@@ -1,0 +1,102 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0029 de ztMETRO (listes
+déroulantes : ouverture jusqu'au bout, choix pris, page sans noir).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0025
+et 0028.
+Licence : celle du fichier modifié, GPL-2.0-or-later (en-tête SPDX gardé).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+ztOS 0.4.5 (branche toucher ; défauts filmés par x13alx sur la 0.4.4).
+- Avant (core/zrnmetrocore.c, zmc_picker) : l'animation n'était redessinée
+  (frame_done) que jusqu'à « now + 100 », posé seulement pour 0 < p < 1.
+  La première image d'une ouverture est à p = 0 : rien n'est posé, la
+  liste reste dessinée fermée jusqu'au prochain redessin venu d'ailleurs
+  (minuteur de la page, autre toucher), et une image de plus de 100 ms
+  l'arrête à moitié, lignes délavées. Tant qu'elle n'est pas dessinée
+  entière, sa seule cible est le champ (arg -1) : le toucher suivant la
+  referme (« il faut toucher plusieurs fois »), un toucher sur une ligne
+  la ferme sans choix (sonnerie restée sur Nokia-Tune).
+- Après : redessinée jusqu'à la fin du mouvement, quelle que soit la durée
+  d'une image (borne : une seconde après la fin prévue, si la page est
+  quittée en route) ; liste ouverte, chaque ligne est touchable dès la
+  première image, à sa place finale, et le champ n'est plus une cible ;
+  fermée, le champ seul, à sa taille fermée.
+- cache_ensure : le défilement est ramené à la fin de toute page, plus
+  seulement d'une longue liste (zmc_list) : une liste refermée raccourcit
+  la page, qui restait défilée au-delà, titre seul sur du noir.
+- Essai : scripts/test-toucher-b1lte.sh (P1, P3).
+diff --git a/core/zrnmetrocore.c b/core/zrnmetrocore.c
+index 88486e9..ba0ed18 100644
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -1657,10 +1657,11 @@ static void cache_ensure(int scale) {
+ 		zmc.pivot_set = false;
+ 		zmc.content_h = safe_content(zmc.app->render(cr, zmc.page));
+ 		vl_skip = false;
+-		if (vl.active) {
+-			if (!vl_frozen && zmc.scroll > scroll_max() && !zmc.touching && !zmc.fling) {
+-				zmc.scroll = scroll_max();	/* fewer people than when it was left */
+-			}
++		/* fewer people than when it was left. ztOS 0029: any page, not only
++		 * a long list: a picker closed shortens the page, and a page left
++		 * scrolled past its new end showed its title over black */
++		if (!vl_frozen && zmc.scroll > scroll_max() && !zmc.touching && !zmc.fling) {
++			zmc.scroll = scroll_max();
+ 		}
+ 		if (scroll_to_end) {
+ 			scroll_to_end = false;
+@@ -4638,12 +4639,22 @@ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const
+ 		if (p <= 0.001) {
+ 			moving = 0;
+ 			p = 0;
++			zmc.picker_until = 0;	/* ztOS 0029: closed */
+ 		}
+ 	}
+ 	if (!zmc.configured) {
+ 		p = open ? 1 : 0;	/* drawn into a file: no motion, the end state */
+ 	}
+-	if (p > 0.001 && p < 0.999) {
++	/* ztOS 0029: drawn again until the motion has ended, however long a frame
++	 * takes. A frame of 100 ms or more (a Settings page on the phone) let the
++	 * old deadline (now + 100) pass: the picker stayed half open, washed out,
++	 * with only its box to tap, so a tap on a row closed it. A bound a
++	 * second after the motion's end, should its page be left mid-way. */
++	if (moving == action) {
++		bool done = opening ? p >= 0.999 : moving == 0;
++		zmc.picker_until = done ? 0 :
++			since + (opening ? PICKER_OPEN_MS : PICKER_CLOSE_MS) + 1000;
++	} else if (p > 0.001 && p < 0.999) {
+ 		zmc.picker_until = now + 100;
+ 	}
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+@@ -4662,6 +4673,11 @@ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const
+ 	cairo_rectangle(cr, x, y, w, h);
+ 	cairo_clip(cr);
+ 	for (int i = 0; i < count; i++) {
++		/* ztOS 0029: open, each row answers where it is going, from the
++		 * first frame, drawn or not yet (before, only once fully drawn open) */
++		if (open) {
++			zmc_add_hit(0, y + 4 + i * row, zmc.width, row, action, i);
++		}
+ 		/* each option slides from where the chosen one sits to its own place */
+ 		double top = y + 4 * p + i * row * p;
+ 		if (i == selected) {
+@@ -4676,13 +4692,12 @@ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const
+ 			cairo_set_source_rgba(cr, 0, 0, 0, p);
+ 		}
+ 		zmc_text(cr, options[i], FONT_REGULAR, 17, x + 10, top + 9, w - 20);
+-		if (p >= 0.999) {
+-			zmc_add_hit(0, top, zmc.width, row, action, i);
+-		}
+ 	}
+ 	cairo_restore(cr);
+-	if (p < 0.999) {
+-		zmc_add_hit(0, y - 28, zmc.width, h + 32, action, -1);
++	/* ztOS 0029: closed (or closing), the box opens it, at its closed size;
++	 * open, it is never a box to tap: a tap on a row is a choice */
++	if (!open) {
++		zmc_add_hit(0, y - 28, zmc.width, row + 32, action, -1);
+ 	}
+ 	return y + h + 18;
+ }

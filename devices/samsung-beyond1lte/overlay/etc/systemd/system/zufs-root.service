@@ -1,0 +1,33 @@
+# Galaxy S10 (beyond1lte) : verrou de l'UFS dans la racine (zufs lock,
+# docs/procedures/installation-ztos.md section 2.4, proposition d validée par x13alx le
+# 2026-11-22). L'initramfs (zufs root) a laissé écrivables userdata et son
+# disque SEULEMENT ; la racine y est montée en lecture seule, puis remontée en
+# écriture par systemd-remount-fs, puis agrandie au premier démarrage
+# (zboot-grow). Ce service remet alors le disque et userdata en lecture seule :
+# ext4 continue d'écrire (bio_check_ro ne fait qu'avertir), mais plus aucun
+# programme ne peut écrire sur un /dev/sd*, root compris (EPERM). Il vérifie
+# ensuite getro=1 sur TOUS les sd*. Un échec redémarre le téléphone.
+# Le noyau garde /proc/sys/kernel/hotplug = /bin/zufs : tout nouveau sd* est
+# mis en lecture seule à son apparition.
+# Conséquence : plus de remontage en écriture de / (fs/super.c l.1037-1040).
+# Écrit pour ztOS beyond1lte, 2026-11-22.
+[Unit]
+Description=zboot (Galaxy S10) : verrou de l'UFS (tout en lecture seule)
+DefaultDependencies=no
+After=systemd-remount-fs.service zboot-grow.service
+Before=sysinit.target local-fs.target zvendor-firmware.service
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/zufs lock
+# un échec arrête le démarrage normal : on ne continue pas avec un UFS écrivable
+FailureAction=reboot-force
+# et redémarre vers la RECOVERY, explicitement : sans argument, un redémarrage
+# va désormais au système (reboot-mode, INFORM3), donc ici en boucle
+# (2026-12-03, point 59, docs/etudes/etude-redemarrage.md 3.3)
+RebootArgument=recovery
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,218 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0070 de ztMETRO (barre d'état : type
+de réseau au-dessus des barres, balayage seulement en recherche, marques « pas
+de carte » et « refusé » ; tuile « données mobiles » tenue comme touchée).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0060, 0062 à 0066, 0068, 0069 (0020, 0043, 0048, 0061 et
+0067 : aucun correctif de ce numéro ici ; 0061 est pris par la branche
+ecran-eteint-051, 0067 par la branche demarrage-051).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-07
+(branche reseau-051), d'après les réponses de x13alx du 2026-12-07 (tuile des
+données ; affichage du réseau). Shell seulement (ztmetro.c).
+- Type de réseau : en petit au-dessus des barres courtes, dans le coin que
+  les grandes laissent libre (il était à côté des barres, à la taille de
+  l'horloge). Libellés d'après la technologie de l'état (cell_tech_label) :
+  G, E → 2G ; 3G ; H, H+ → H+ ; 4G, LTE → 4G ; 5G et une valeur inconnue
+  telles quelles. Il ne prend plus de place : il reste donc affiché avec le
+  Wi-Fi actif, tant que l'état donne une technologie.
+- La flèche des données mobiles quitte ce coin : elle est au coin haut droit
+  des barres (son dessin, draw_data_arrow, ne change pas).
+- Balayage des barres : seulement tant que le téléphone cherche un réseau
+  (cell_searching : état connu, pas de mode avion, pas inscrit, carte
+  présente, pas refusé). Avant, elles balayaient aussi sans carte et après un
+  refus, sans fin.
+- États distincts : sans carte (« sim » autre que « ready »), barres éteintes
+  et une croix ; refusé (« registered=denied »), barres éteintes et un point
+  d'exclamation. Dessinés, pas des textes. Ligne de détail de la barre
+  d'état : « Refused by the network » (clé déjà dans les tables).
+- Tuile « données mobiles » du centre de notifications : elle bougeait bien au
+  toucher (le centre est redessiné sans relire l'état), mais un état relu
+  avant la réponse de zcell (horloge, autre publication) la ramenait à
+  l'ancienne place. Le choix (cell_data_asked) est tenu jusqu'à ce que l'état
+  dise la même chose, 15 s au plus, comme le curseur de Paramètres (0069).
+- Rendus : ZT_CELL_STATUS nomme un autre fichier d'état ; sous « --render » le
+  minuteur du balayage n'existe pas, signal_sweep_kick ne l'arme plus (le cas
+  « recherche » plantait au rendu ; jamais atteint avant, faute d'état).
+
+diff --git a/ztmetro.c b/ztmetro.c
+index a215ceb..a3adc45 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -854,6 +854,11 @@ struct zt_server {
+ 	bool cell_data;			/* a data connection is up on the mobile network */
+ 	bool cell_call;		/* a call dialing, alerting or active: the volume keys are its */
+ 	bool cell_data_on;		/* and whether one is wanted */
++	/* ztOS 0070: the data tile touched here, until the report says the same
++	 * (0 nothing asked, 1 off, 2 on): a report read in between does not put
++	 * the tile back where it was */
++	int cell_data_asked;
++	uint32_t cell_data_asked_ms;
+ 	/* the status row's icons come and go: each grows from its middle, and
+ 	 * what stands beside it slides */
+ 	float st_wifi, st_tech, st_arrow;	/* 0 away, 1 there */
+@@ -6273,9 +6278,33 @@ static bool cell_registered(struct zt_server *server) {
+ 	return strcmp(server->cell_reg, "home") == 0 || strcmp(server->cell_reg, "roaming") == 0;
+ }
+ 
+-/* The modem reports and is not on a network: searching, or no service. */
++/* ztOS 0070: no card in the phone, and a network that refused it, each have
++ * their own mark on the bars; neither is a search. */
++static bool cell_no_sim(struct zt_server *server) {
++	return server->cell_known && !server->cell_airplane && strcmp(server->cell_sim, "ready") != 0;
++}
++
++static bool cell_denied(struct zt_server *server) {
++	return server->cell_known && !server->cell_airplane && !cell_no_sim(server) &&
++		strcmp(server->cell_reg, "denied") == 0;
++}
++
++/* The modem reports and is not on a network yet: searching, or no service.
++ * (ztOS 0070: the bars sweep only then; not without a card, nor once refused.) */
+ static bool cell_searching(struct zt_server *server) {
+-	return server->cell_known && !server->cell_airplane && !cell_registered(server);
++	return server->cell_known && !server->cell_airplane && !cell_registered(server) &&
++		!cell_no_sim(server) && !cell_denied(server);
++}
++
++/* ztOS 0070: the kind of network over the bars, by the report's technology:
++ * 2G, 3G, H+ or 4G (5G as it is; one we do not know, as it is). */
++static const char *cell_tech_label(const char *tech) {
++	if (!strcmp(tech, "G") || !strcmp(tech, "E") || !strcmp(tech, "2G") || !strcmp(tech, "GSM") ||
++			!strcmp(tech, "GPRS") || !strcmp(tech, "EDGE")) return "2G";
++	if (!strcmp(tech, "3G") || !strcmp(tech, "UMTS")) return "3G";
++	if (!strcmp(tech, "H") || !strcmp(tech, "H+") || !strncmp(tech, "HS", 2)) return "H+";
++	if (!strcmp(tech, "4G") || !strcmp(tech, "4G+") || !strncmp(tech, "LTE", 3)) return "4G";
++	return tech;
+ }
+ 
+ #define SIGNAL_SWEEP_MS 280	/* one bar to the next */
+@@ -6284,7 +6313,8 @@ static bool cell_searching(struct zt_server *server) {
+  * draws the row again, and that arms the next. Stops by itself on service or
+  * with the screen off. */
+ static void signal_sweep_kick(struct zt_server *server) {
+-	if (!server->signal_sweep_armed && server->screen_on && cell_searching(server)) {
++	/* (ztOS 0070: no timer under --render, where a report can now be given) */
++	if (!server->signal_sweep_armed && server->signal_sweep_timer && server->screen_on && cell_searching(server)) {
+ 		server->signal_sweep_armed = true;
+ 		wl_event_source_timer_update(server->signal_sweep_timer, SIGNAL_SWEEP_MS);
+ 	}
+@@ -6294,7 +6324,9 @@ static void signal_sweep_kick(struct zt_server *server) {
+  * file of key=value lines, read when it says so on the control pipe and with
+  * the clock. Nothing here waits on a program. */
+ static void modem_read(struct zt_server *server) {
+-	FILE *f = fopen("/run/ztoscorenetworking/status", "r");
++	/* (ztOS 0070: ZT_CELL_STATUS names another report, for --render) */
++	const char *named = getenv("ZT_CELL_STATUS");
++	FILE *f = fopen(named && named[0] ? named : "/run/ztoscorenetworking/status", "r");
+ 	if (!f) f = fopen("/run/zrn-modem/status", "r");
+ 	server->cell_known = f != NULL;
+ 	server->cell_bars = 0;
+@@ -6337,6 +6369,15 @@ static void modem_read(struct zt_server *server) {
+ 	if (f) {
+ 		fclose(f);
+ 	}
++	if (server->cell_data_asked) {
++		/* ztOS 0070: the tile stays as touched until the daemon says so too, or 15 s */
++		bool asked = server->cell_data_asked == 2;
++		if (server->cell_data_on == asked || now_ms() - server->cell_data_asked_ms > 15000) {
++			server->cell_data_asked = 0;
++		} else {
++			server->cell_data_on = asked;
++		}
++	}
+ 	if (server->cell_call && !was_call)
+ 		server->call_volume = CALL_VOLUME_START;	/* zcell starts each call there */
+ 	if (wifi > -2) {
+@@ -6567,22 +6608,40 @@ static void status_row(struct zt_server *server, cairo_t *cr, bool details, bool
+ 		draw_signal(cr, x, base, cell * 1.75, cell * 1.15, there ? server->cell_bars : 0,
+ 			searching ? server->signal_sweep % 5 : -1);
+ 		if (searching) signal_sweep_kick(server);
+-		if (server->st_arrow_at == 1 && server->st_arrow > 0.001f) {
+-			status_pop(cr, x + arrow / 2, base - cell * 1.15 + arrow / 2, server->st_arrow);
+-			draw_data_arrow(cr, x, base - cell * 1.15, arrow);
+-			status_pop_end(cr, server->st_arrow);
+-		}
+-		x += cell * 1.75 + 5;
+-		double size = cell * 1.0;
+-		double tw = text_width(server->st_tech_text, FONT_SEMIBOLD, size);
+-		if (server->st_tech > 0.001f) {
+-			status_pop(cr, x + tw / 2, base - size * 0.5, server->st_tech);
++		/* ztOS 0070: over the short bars, in the corner the tall ones leave
++		 * free: the kind of network (2G, 3G, H+, 4G) while registered; a cross
++		 * without a card; an exclamation mark when the network refused */
++		const double top = base - cell * 1.15, mark = cell * 0.62;
++		if (cell_no_sim(server)) {
++			double s = cell * 0.42;
+ 			cairo_set_source_rgb(cr, 1, 1, 1);
+-			draw_text(cr, server->st_tech_text, FONT_SEMIBOLD, size, x, base - size * 1.12, 0, 0, false);
++			cairo_set_line_width(cr, cell * 0.11);
++			cairo_move_to(cr, x, top);
++			cairo_line_to(cr, x + s, top + s);
++			cairo_move_to(cr, x + s, top);
++			cairo_line_to(cr, x, top + s);
++			cairo_stroke(cr);
++		} else if (cell_denied(server)) {
++			double s = cell * 0.46, w = cell * 0.13, cx = x + cell * 0.16;
++			cairo_set_source_rgb(cr, 1, 1, 1);
++			cairo_rectangle(cr, cx - w / 2, top - cell * 0.04, w, s * 0.62);	/* drawn, not a text */
++			cairo_rectangle(cr, cx - w / 2, top - cell * 0.04 + s * 0.78, w, w);
++			cairo_fill(cr);
++		} else if (server->st_tech > 0.001f) {
++			double tw = text_width(server->st_tech_text, FONT_SEMIBOLD, mark);
++			status_pop(cr, x + tw / 2, top + mark * 0.35, server->st_tech);
++			cairo_set_source_rgb(cr, 1, 1, 1);
++			draw_text(cr, server->st_tech_text, FONT_SEMIBOLD, mark, x, top - mark * 0.3, 0, 0, false);
+ 			status_pop_end(cr, server->st_tech);
+ 		}
+-		/* what stands to the right of it moves over as it comes and goes */
+-		x += 3 + (tw + 3) * server->st_tech;
++		x += cell * 1.75 + 2;
++		/* the arrow gave its corner to the kind of network: now at the bars' top right */
++		if (server->st_arrow_at == 1 && server->st_arrow > 0.001f) {
++			status_pop(cr, x + arrow / 2, top + arrow / 2, server->st_arrow);
++			draw_data_arrow(cr, x, top, arrow);
++			status_pop_end(cr, server->st_arrow);
++		}
++		x += arrow + 6;
+ 	}
+ 	if (server->st_wifi > 0.001f) {
+ 		double s = cell * 1.15;
+@@ -6769,6 +6828,7 @@ static void status_row(struct zt_server *server, cairo_t *cr, bool details, bool
+ 		const char *sim = server->cell_airplane ? "airplane mode" :
+ 			!server->cell_known ? "No service" :
+ 			strcmp(server->cell_sim, "ready") != 0 ? "No SIM" :
++			cell_denied(server) ? "Refused by the network" :	/* ztOS 0070 */
+ 			server->cell_operator[0] ? server->cell_operator :
+ 			strcmp(server->cell_reg, "searching") == 0 ? "Searching..." : "No service";
+ 		draw_text(cr, sim, FONT_REGULAR, size, 14, y, 0, 0, false);
+@@ -6783,14 +6843,16 @@ static void status_want(struct zt_server *server) {
+ 	bool wifi = bars >= 0;
+ 	bool cell = !server->cell_airplane && server->cell_known && cell_registered(server);
+ 	/* with Wi-Fi up the data goes over it: the bars stand alone */
+-	bool tech = cell && !wifi && server->cell_tech[0];
++	/* (ztOS 0070: the kind of network stands over the bars and takes no room:
++	 * it stays with Wi-Fi up, as long as the report gives one) */
++	bool tech = cell && server->cell_tech[0];
+ 	/* the arrow: on the network in use, while something is going over it */
+ 	int arrow = !server->net_active ? 0 : wifi ? 2 : cell && server->cell_data ? 1 : 0;
+ 	if (wifi) {
+ 		server->st_wifi_bars = bars;
+ 	}
+ 	if (tech) {
+-		snprintf(server->st_tech_text, sizeof(server->st_tech_text), "%s", server->cell_tech);
++		snprintf(server->st_tech_text, sizeof(server->st_tech_text), "%s", cell_tech_label(server->cell_tech));
+ 	}
+ 	if (!server->st_ready) {
+ 		server->st_ready = true;
+@@ -10359,6 +10421,8 @@ static void shade_activate(struct zt_server *server, int index) {
+ 		/* ztoscorenetworkingd's: it says in its report what came of it */
+ 		hap(server, HAP_TAP, HG_SYSTEM);
+ 		server->cell_data_on = !server->cell_data_on;
++		server->cell_data_asked = server->cell_data_on ? 2 : 1;	/* ztOS 0070 */
++		server->cell_data_asked_ms = now_ms();
+ 		modem_tell(server->cell_data_on ? "data on\n" : "data off\n");
+ 		draw_shade(server);
+ 		damage(server);

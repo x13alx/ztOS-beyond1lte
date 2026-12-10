@@ -1,0 +1,48 @@
+--- a/modem_ctrl_s5000ap.c
++++ b/modem_ctrl_s5000ap.c
+@@ -111,6 +111,10 @@
+ }
+ 
+ static int hw_rev;
++/* board revision for the CP, see get_system_rev (beyond1lte) */
++static int zrn_sys_rev = -1;
++module_param_named(sys_rev, zrn_sys_rev, int, 0444);
++MODULE_PARM_DESC(sys_rev, "board revision given to the CP (0..0xff); none: the CP is not started");
+ #ifdef CONFIG_HW_REV_DETECT
+ static int __init console_setup(char *str)
+ {
+@@ -135,9 +139,18 @@
+ 	 * (TWRP's kernel, 2026-10-18) both groups are 1001: 0x99. 0x90 left the
+ 	 * CP never transmitting (registration "denied", activity tx 0 ms); the
+ 	 * CP picks its radio settings by this number (ztOS modem/README). */
++	/* beyond1lte (ztOS, 2026-12-06): no pins in our overlay and no value
++	 * known for the S10, so no fixed 0x99 (that of the S10 5G): the
++	 * revision is the sys_rev parameter, given on purpose at insmod
++	 * (docs/etude-modem.md 8.2 and 15.8, path R3). Without it the CP is
++	 * not started (-EINVAL at MODEM_ON, nothing written to the mailbox). */
+ 	if (!of_find_property(np, "gpios", NULL)) {
+-		hw_rev = 0x99;
+-		mif_info("hw_rev (fixed, see get_system_rev): 0x%x\n", hw_rev);
++		if (zrn_sys_rev < 0 || zrn_sys_rev > 0xff) {
++			mif_err("zrn-modem: sys_rev not given (0..0xff): CP not started\n");
++			return -EINVAL;
++		}
++		hw_rev = zrn_sys_rev;
++		mif_info("zrn-modem: hw_rev from sys_rev: 0x%x\n", hw_rev);
+ 		return hw_rev;
+ 	}
+ 
+@@ -341,6 +354,13 @@
+ 	mif_info("+++\n");
+ 	mif_info("cp_active:%d cp_status:%d\n", cp_active, cp_status);
+ 
++	/* beyond1lte: init_mailbox_regs' error is only logged below, and the
++	 * CP would start with revision 0; without sys_rev, nothing is done */
++	if (zrn_sys_rev < 0 || zrn_sys_rev > 0xff) {
++		mif_err("zrn-modem: sys_rev not given (0..0xff): CP not started\n");
++		return -EINVAL;
++	}
++
+ 	receive_first_ipc = 0;
+ 
+ #ifndef CONFIG_CP_SECURE_BOOT

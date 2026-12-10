@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte): UART_BT, the serial port of the BCM4375
+ * Bluetooth core (ztOS 0.5, branch bluetooth-05, docs/etudes/etude-bluetooth.md).
+ * Included by scripts/build-boot-b1lte.sh only with BT=1, root profile only:
+ * a test BOOT, built after step B1 (read-only) of docs/procedures/procedure-bluetooth.md
+ * has shown the UART_BT clock gates open and given its clock rate.
+ *
+ * From the stock tree (releves/06-live.dts l.11522-11541): uart@10840000,
+ * reg 0x100 (the USI registers of this port sit at +0xc0, inside it),
+ * SPI 0x198 (408), FIFO 0x100, alias uart1. Mainline samsung_tty drives it
+ * as "samsung,exynos8895-uart" (same generation, FIFO size from the tree,
+ * 32-bit registers); the alias serial1 gives /dev/ttySAC1.
+ *
+ * The probe of the built-in samsung_tty masks the port interrupts (UINTM,
+ * UINTP, UINTSP at +0x38, +0x30, +0x34): a write at boot, in this test
+ * BOOT only. No pinctrl state (zbt-b1lte checks gpq0-0..3, function 2), no
+ * USI node (zbt-b1lte checks SW_CONF and USI_CON), no child node: no serdev
+ * device, the port stays a plain tty and btattach (zbt-b1lte-attach.service)
+ * puts the hci_uart line discipline on it, in real mode only.
+ *
+ * Clocks: two fixed clocks stand in for the UART_BT gate and its ipclk, at
+ * BT_UART_HZ, the rate read in step B1 (CMU_PERIC1 MUX 0x108001c0, DIV
+ * 0x10801814). build-boot-b1lte.sh refuses BT=1 without it and defines it
+ * before including this file. With clk_ignore_unused on the command line,
+ * the kernel never gates them; enabling a fixed clock touches nothing.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-06.
+ */
+
+#ifndef BT_UART_HZ
+#error "BT_UART_HZ (the UART_BT clock rate read in step B1) is not defined"
+#endif
+
+/ {
+	aliases {
+		serial1 = &uart_bt;
+	};
+
+	uart_bt_pclk: clock-uart-bt-pclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <BT_UART_HZ>;
+		clock-output-names = "uart_bt_pclk";
+	};
+
+	uart_bt_ipclk: clock-uart-bt-ipclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <BT_UART_HZ>;
+		clock-output-names = "uart_bt_ipclk";
+	};
+};
+
+&soc {
+	uart_bt: serial@10840000 {
+		compatible = "samsung,exynos8895-uart";
+		reg = <0x10840000 0x100>;
+		reg-io-width = <4>;
+		samsung,uart-fifosize = <256>;
+		interrupts = <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&uart_bt_pclk>, <&uart_bt_ipclk>;
+		clock-names = "uart", "clk_uart_baud0";
+		status = "okay";
+	};
+};

@@ -1,0 +1,142 @@
+#!/bin/bash
+# tests-rapides : les modes rapides des essais de ztMETRO et de zbatt-pub,
+# lancés ensemble (en parallèle), avec un seul bilan. Écrit pour ztOS
+# beyond1lte, 2026-11-26 (règle 13 de CLAUDE.md : pendant le travail,
+# seulement les modes rapides ; la série complète une fois par lot).
+#
+#   scripts/tests-rapides.sh
+#
+# Sans root, sans compilation et sans la racine arm64 :
+#   test-ztmetro-patches.sh --no-render  correctifs appliqués, contrôles du texte
+#   test-ztlang-fr.sh --no-render        table française, clés par programme
+#   test-zbatt-pub.sh --sans-rendu       zbatt-pub en simulation
+#   test-dtmf-ztos-sounds.sh             tonalités du pavé fabriquées (0057), gcc
+#                                        du PC (ajouté le 2026-12-06, interface-051)
+#   test-accents-clavier.sh              lettres accentuées du clavier (0063),
+#                                        gcc et libxkbcommon du PC (ajouté le
+#                                        2026-12-06, interface-053)
+#   test-modem-b1lte.sh                 correctifs du modem, rild-lite contre
+#                                        une fausse RIL (gcc du PC, pas de qemu ;
+#                                        ajouté le 2026-12-04, branche modem-code)
+#   test-ztrecorder-b1lte.sh --rapide    l'Enregistreur (0047) : correctifs,
+#                                        texte, tuile, installation (ajouté le
+#                                        2026-12-06, branche enregistreur-05)
+#   test-micro-b1lte.sh                  la section du codec du pilote du son,
+#                                        par le gcc du PC, contre un CS47L93
+#                                        émulé (ajouté le 2026-12-06, micro-05)
+#   test-correctif-hub.sh                extraction du correctif du hub, hors
+#                                        dépôt (2026-12-06, branche capteurs-05)
+#   test-hub-b1lte.sh                    pilote du hub : correctif sur B0, dry et
+#                                        gnss=0 par défaut, table contre le DT
+#   test-flash-b1lte.sh                  pilote du flash (K3) : dry, simulation
+#                                        contre un faux S2MPB02
+#   test-camera-k1.sh                    lectures de K1 contre un faux devmem
+#                                        (2026-12-06, branche camera-05)
+#   test-gph-verrou-b1lte.sh             verrou de gph0 entre le son et le
+#                                        pinctrl : texte, valeurs, simulation,
+#                                        concurrence (2026-12-07, verrou-gph0-051)
+#   test-zrepos-zrtc-b1lte.sh            lanceurs du repos et de la RTC, leurs
+#                                        unités, controle_repos et controle_rtc
+#                                        (2026-12-07, integration-051)
+#   test-cam-avant-b1lte.sh              séquence d'alimentation de la caméra
+#                                        avant (K4) contre un faux S2MPB02
+#   test-cam-boot-b1lte.sh               option CAM=1 de build-boot : choix,
+#                                        DTB par cpp et dtc, fautes, Kconfig
+#                                        rejoué sur une copie (rien de compilé)
+#   test-camera-seance-b1lte.sh          camera.sh (séance de la suite de K4)
+#                                        contre un faux téléphone (camera-051)
+#   test-zbt-b1lte.sh                    zbt-b1lte (Bluetooth) en simulation et
+#                                        controle_bt (2026-12-06, bluetooth-05)
+#   test-modem-sim-b1lte.sh              module du modem : sources assemblées,
+#                                        simulation, overlay (sans compilation ;
+#                                        ajouté le 2026-12-06, branche modem-05)
+#   test-zmodem-b1lte.sh                 zmodem-b1lte à vide : faux /sys,
+#                                        sauvegarde de system (1er Mio), images
+#                                        du 2026-11-26, sans EFS (modem-05)
+#   test-seance-b1lte.sh                 BOOT d'essai unique (docs/seances/boot-unique-051.md) :
+#                                        fichiers de séance, ESSAI051, DT complet
+#   test-repos-b1lte.sh                  état de repos C2 : séquences de zrepos-seq.h
+#                                        contre les tables de Samsung (gcc du PC),
+#                                        option REPOS, repos.sh (2026-12-06,
+#                                        branche repos-051)
+#   test-modem-seance-b1lte.sh           modem.sh de la séance à vide : faux
+#                                        devmem et zmodem-b1lte (modem-05)
+#   test-zseance-b1lte.sh                la séance automatique à vide (0.5.1)
+# La sortie complète de chacun va dans releves/tests-rapides/<essai>.log
+# (ignoré par Git). Ici : ses lignes KO et AV, sa dernière ligne, son code et sa
+# durée, puis le total. Code de sortie : 0 seulement si tous réussissent.
+#
+# Variables : OUT (défaut releves/tests-rapides du dépôt) ; BX, ROOTFS, TMPDIR
+# passent aux essais.
+set -euo pipefail
+SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+OUT=${OUT:-$SRC/releves/tests-rapides}
+die() { echo "tests-rapides: $*" >&2; exit 1; }
+[ "$(id -u)" != 0 ] || die "à lancer SANS root"
+[ $# = 0 ] || die "aucune option (usage : scripts/tests-rapides.sh)"
+
+# nom|script|option
+ESSAIS=(
+	"ztmetro-patches|test-ztmetro-patches.sh|--no-render"
+	"ztlang-fr|test-ztlang-fr.sh|--no-render"
+	"zbatt-pub|test-zbatt-pub.sh|--sans-rendu"
+	"dtmf|test-dtmf-ztos-sounds.sh|"
+	"accents|test-accents-clavier.sh|"
+	"zseance|test-zseance-b1lte.sh|"
+	"modem|test-modem-b1lte.sh|"
+	"ztrecorder|test-ztrecorder-b1lte.sh|--rapide"
+	"micro|test-micro-b1lte.sh|"
+	"correctif-hub|test-correctif-hub.sh|"
+	"hub|test-hub-b1lte.sh|"
+	"flash|test-flash-b1lte.sh|"
+	"rotation|test-rotation-b1lte.sh|"
+	"essai-capteurs|test-essai-capteurs-b1lte.sh|"
+	"camera-k1|test-camera-k1.sh|"
+	"cam-avant|test-cam-avant-b1lte.sh|"
+	"cam-boot|test-cam-boot-b1lte.sh|"
+	"camera-seance|test-camera-seance-b1lte.sh|"
+	"bluetooth|test-zbt-b1lte.sh|"
+	"modem-sim|test-modem-sim-b1lte.sh|"
+	"zmodem|test-zmodem-b1lte.sh|"
+	"repos|test-repos-b1lte.sh|"
+	"seance|test-seance-b1lte.sh|"
+	"modem-seance|test-modem-seance-b1lte.sh|"
+	"gph-verrou|test-gph-verrou-b1lte.sh|"
+	"repos-rtc|test-zrepos-zrtc-b1lte.sh|"
+)
+mkdir -p "$OUT"
+T=$(mktemp -d "${TMPDIR:-/tmp}/zt-rapides.XXXXXX")
+trap 'rm -rf --one-file-system "${T:?}"' EXIT
+
+debut=$SECONDS
+for e in "${ESSAIS[@]}"; do
+	IFS='|' read -r n s o <<<"$e"
+	[ -f "$SRC/scripts/$s" ] || die "$s absent"
+	# chaque essai écrit son code et sa durée dans $T/<nom>.rc
+	(
+		d=$SECONDS rc=0
+		bash "$SRC/scripts/$s" ${o:+"$o"} > "$OUT/$n.log" 2>&1 || rc=$?
+		echo "$rc $((SECONDS - d))" > "$T/$n.rc"
+	) &
+done
+wait
+
+tok=0 tko=0 tav=0 echec=0
+for e in "${ESSAIS[@]}"; do
+	IFS='|' read -r n s o <<<"$e"
+	rc=? duree=?
+	[ ! -s "$T/$n.rc" ] || read -r rc duree < "$T/$n.rc"
+	echo "== $n ($s $o) : code $rc, $duree s"
+	grep -E '^(KO|AV) ' "$OUT/$n.log" | sed 's/^/    /' || true
+	der=$(tail -n 1 "$OUT/$n.log" 2>/dev/null || true)
+	echo "    $der"
+	if [[ $der =~ ^==\ ([0-9]+)\ OK,\ ([0-9]+)\ KO(,\ ([0-9]+)\ AV)? ]]; then
+		tok=$((tok + BASH_REMATCH[1])) tko=$((tko + BASH_REMATCH[2])) tav=$((tav + ${BASH_REMATCH[4]:-0}))
+	else
+		echo "    (pas de bilan : essai interrompu ; voir $OUT/$n.log)"
+		echec=1
+	fi
+	[ "$rc" = 0 ] || echec=1
+done
+echo "== total : $tok OK, $tko KO, $tav AV en $((SECONDS - debut)) s ; journaux : $OUT"
+if [ "$echec" = 0 ] && [ "$tko" = 0 ]; then echo "== TOUT OK"; else echo "== ÉCHEC"; exit 1; fi

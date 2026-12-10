@@ -1,0 +1,226 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0012 de ztMETRO (Appareils et
+services : seulement ce qui existe sur le S10).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0011.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-11-26,
+d'après le relevé d'Appareils et services sur ztOS 0.4 et les décisions de
+x13alx (docs/appareils-services.md).
+- Services (devices/ztdevices.c, extras[]) : retirés les services du Galaxy
+  S9 (ztoscoresensorframework, zrn-bluetooth, zrn-bluetooth-addr, zrn-charge,
+  zrn-cpuidle, ztos-panel-selfmask) et ce que l'image laisse de côté (sshd,
+  ztos-update-check, ztos-pstore-keep, bluetooth et ztos-bt-state jusqu'à
+  zbt-b1lte) ; ajouté l'unité de session zson-b1lte-session. Les services
+  système du S10 sont dans le fichier components de la couche appareil
+  (overlay/etc/ztoscoresensorframework/components), qui remplace celui du
+  S9 ; ZT_COMPONENTS permet au test de le lire.
+- Appareils (devices[]) : plus de voyant de notification (le S10 n'en a pas) ;
+  la ligne du GPU s'appelle « Graphics (Mali-G76) » (Mali-G76 MP12 du S10 ;
+  le Mali-G72 est celui du S9) ; « fonctionne » seulement sur la preuve du
+  matériel : Graphismes, panfrost lié à 18500000.gpu (en lecture, dry=1, il
+  ne l'est pas) ; tactile, s6sy761 lié à 1-0048 (le pilote est intégré au
+  noyau, son dossier existe toujours) ; son, /run/zson-b1lte.charge (pilote
+  chargé en réel, carte présente) ; chargeur, un pilote du noyau ou zchg en
+  mode réel (zchg_real : /run/zchg.pid, que zchg n'écrit qu'avec
+  zboot.chg=man ou on, contient un pid dont /proc/<pid>/cmdline contient
+  « zchg » ; un fichier resté après un kill -9 ne suffit pas ; ztdevices
+  tourne sous metro, pas de kill -0 sur un processus de root), sinon
+  « charge pas encore pilotée par ztOS ». La table devices[] reçoit pour
+  cela une colonne proof (une preuve propre à la ligne). Un toucher ouvre le
+  service du S10 : zgpu-b1lte, ztouch,
+  zbatt-pub, zson-b1lte (plus ztoscirrusaudio), zboot-guards (où tourne
+  zchg) ; plus rien pour le Bluetooth (zbt-b1lte, plus tard), le modem, les
+  capteurs, le vibreur et les états de repos.
+- Traductions françaises (core/ztlang-fr.h) des titres du components du S10
+  et des deux nouveaux textes.
+- Une ligne « Modified for ztOS (Galaxy S10), 2026-11-26 (0012) » dans
+  devices/ztdevices.c.
+
+--- a/devices/ztdevices.c
++++ b/devices/ztdevices.c
+@@ -21,6 +21,17 @@
+  * Mali-G76 ("no driver"), the S10's DRM connector as the display, zbatt's
+  * /run/zbatt as a battery.
+  * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
++ * Modified for ztOS (Galaxy S10), 2026-11-26 (0012): only what exists on the
++ * S10. extras[] without the Galaxy S9's units nor those ztOS leaves out of
++ * this image (SSH, update check, crash log keeper, display self mask,
++ * Bluetooth until zbt-b1lte); the S10's own list is the device layer's
++ * components file (ZT_COMPONENTS for the test). Devices: no notification
++ * light (the S10 has none); a row says "working" only on the hardware's own
++ * proof (GPU and touch: the driver bound to the device; sound: zson-b1lte's
++ * /run/zson-b1lte.charge; charger: zchg in real mode, /run/zchg.pid holding
++ * the pid of a running zchg, never in simulation); the GPU row titled Mali-G76 (the S10's
++ * Mali-G76 MP12); a tap opens the S10's service (zgpu-b1lte, ztouch,
++ * zbatt-pub, zson-b1lte, zboot-guards).
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
+@@ -41,7 +52,11 @@
+ enum state { ST_CRASHED, ST_MISSING, ST_RUNNING, ST_UNKNOWN };
+ enum kind { K_SYSTEM, K_USER, K_MODULE, K_SESSION };
+ 
+-#define COMPONENTS	"/etc/ztoscoresensorframework/components"
++/* ztOS (Galaxy S10), 0012: the test reads the device layer's own file */
++#ifndef ZT_COMPONENTS
++#define ZT_COMPONENTS	"/etc/ztoscoresensorframework/components"
++#endif
++#define COMPONENTS	ZT_COMPONENTS
+ #define MAX_ITEMS	96
+ #define REFRESH_MS	3000
+ #define RED		0xe51400	/* Windows Phone's red and amber */
+@@ -62,27 +77,23 @@
+ static int n_items, shown = -1;	/* shown: the item on the detail page */
+ static bool loaded;
+ 
+-/* The units that are ztOS beyond the sensor framework's own list. */
++/* The units that are ztOS beyond the sensor framework's own list.
++ * ztOS (Galaxy S10), 0012: only those in the S10's image. Left out: the
++ * Galaxy S9's (ztoscoresensorframework, zrn-bluetooth, zrn-bluetooth-addr,
++ * zrn-charge, zrn-cpuidle, ztos-panel-selfmask), and what ztOS keeps out of
++ * this image (sshd, ztos-update-check, ztos-pstore-keep, bluetooth and
++ * ztos-bt-state: back with zbt-b1lte). The S10's system services are in the
++ * device layer's components file; its user unit is here. */
+ static const struct { enum kind kind; const char *id, *title; } extras[] = {
+-	{ K_SYSTEM, "ztoscoresensorframework.service", "ztOSCoreSensorFramework" },
+-	{ K_SYSTEM, "zrn-bluetooth.service", "Bluetooth controller" },
+-	{ K_SYSTEM, "zrn-bluetooth-addr.service", "Bluetooth address" },
+-	{ K_SYSTEM, "bluetooth.service", "Bluetooth (BlueZ)" },
+ 	{ K_SYSTEM, "NetworkManager.service", "Networking" },
+-	{ K_SYSTEM, "zrn-charge.service", "Charging" },
+-	{ K_SYSTEM, "zrn-cpuidle.service", "Processor idle states" },
+-	{ K_SYSTEM, "ztos-panel-selfmask.service", "Display self mask" },
+-	{ K_SYSTEM, "ztos-pstore-keep.service", "Crash log keeper" },
+ 	{ K_SYSTEM, "zboot-usb-gadget.service", "USB networking" },
+-	{ K_SYSTEM, "ztos-update-check.timer", "Update check" },
+-	{ K_SYSTEM, "sshd.service", "SSH" },
+ 	{ K_SYSTEM, "greetd.service", "Session manager" },
+ 	{ K_USER, "pipewire.service", "Audio (PipeWire)" },
+ 	{ K_USER, "wireplumber.service", "Audio policy (WirePlumber)" },
+ 	{ K_USER, "pipewire-pulse.service", "Audio for PulseAudio programs" },
++	{ K_USER, "zson-b1lte-session.service", "Speakers at session start" },
+ 	{ K_SESSION, "ztmetro", "ztMETRO shell" },
+ 	{ K_SESSION, "ztnotifyd", "Notifications" },
+-	{ K_SESSION, "ztos-bt-state", "Bluetooth status" },
+ };
+ 
+ static struct item *add(enum kind kind, const char *id, const char *title) {
+@@ -647,33 +658,76 @@
+ 	return false;
+ }
+ 
++/* ztOS (Galaxy S10), 0012: zchg charging for real. Its pid file is written
++ * only with zboot.chg=man or on (never in dry) and removed when it stops
++ * normally, but a kill -9 (or a second signal while it stops) leaves it: the
++ * pid it holds must be running, and be zchg (its cmdline, as this app runs
++ * as metro and cannot kill -0 a process of root's). */
++static bool zchg_real(void) {
++	char path[96], cmd[512];
++	long pid = 0;
++	size_t n = 0;
++	FILE *f = fopen(ZT_HW_ROOT "/run/zchg.pid", "r");
++	if (f) {
++		if (fscanf(f, "%ld", &pid) != 1) pid = 0;
++		fclose(f);
++	}
++	if (pid <= 0) return false;
++	snprintf(path, sizeof(path), ZT_HW_ROOT "/proc/%ld/cmdline", pid);
++	f = fopen(path, "r");
++	if (!f) return false;
++	n = fread(cmd, 1, sizeof(cmd) - 1, f);
++	fclose(f);
++	for (size_t i = 0; i < n; i++) {
++		if (cmd[i] == 0) cmd[i] = ' ';	/* the arguments, NUL-separated */
++	}
++	cmd[n] = 0;
++	return strstr(cmd, "zchg") != NULL;
++}
++
+ /* unit: the service or module behind it, whose page a tap opens.
+- * radio: 1 Wi-Fi, 2 Bluetooth, switched on and off from the row. */
++ * radio: 1 Wi-Fi, 2 Bluetooth, switched on and off from the row.
++ * proof (ztOS, 0012): when a path is not proof enough, a check of its own. */
+ static const struct device {
+ 	const char *what, *paths[4], *missing, *unit;
+ 	int radio;
++	bool (*proof)(void);
+ } devices[] = {
+ 	{ "Display", { "/sys/class/drm/card0-DSI-1", "/sys/class/drm/card1-DSI-1", "/sys/class/graphics/fb0",
+ 		ZT_HW_ROOT "/sys/class/drm/card0-Unknown-1" }, "no panel driver" },	/* ztOS: the S10's connector */
+ 	{ "Display brightness", { "/sys/class/backlight/s9p-panel/brightness" }, "no backlight device: dimmed in software" },
+-	{ "Graphics (Mali-G72)", { "/sys/class/devfreq/17500000.gpu", "/sys/bus/platform/drivers/panfrost" }, "no GPU driver" },
+-	{ "Touch screen", { "/sys/bus/i2c/drivers/s6sy761" }, "no touch driver" },
++	/* ztOS (Galaxy S10), 0012: the S10's Mali-G76 MP12 (the Galaxy S9's was
++	 * the Mali-G72); panfrost bound to gpu@18500000, as zgpu-b1lte checks it;
++	 * only loaded (zgpu-b1lte's read mode, dry=1), it is not */
++	{ "Graphics (Mali-G76)", { ZT_HW_ROOT "/sys/bus/platform/drivers/panfrost/18500000.gpu" }, "no GPU driver",
++		"zgpu-b1lte.service" },
++	/* 0012: s6sy761 is built in, its folder always there: bound to 1-0048 */
++	{ "Touch screen", { ZT_HW_ROOT "/sys/bus/i2c/drivers/s6sy761/1-0048" }, "no touch driver", "ztouch.service" },
+ 	{ "Wi-Fi", { "/sys/class/net/wlp1s0", "/sys/class/net/wlan0" }, "no Wi-Fi interface", "NetworkManager.service", 1 },
+-	{ "Bluetooth", { "/sys/class/bluetooth/hci0" }, "no controller", "zrn-bluetooth.service", 2 },
+-	{ "Mobile network", { "/dev/umts_ipc0", "/sys/module/zrn_modem" }, "no modem driver", "ztoscorenetworking-modem.service" },
+-	{ "Battery", { "/sys/class/power_supply/max170xx_battery", ZT_HW_ROOT "/run/zbatt/capacity" }, "no fuel gauge" },	/* ztOS: or zbatt (lot E) */
+-	{ "Charger", { "/sys/class/power_supply/max77705-charger" }, "no charger driver", "zrn-charge.service" },
+-	{ "Sound", { "/proc/asound/ZrnAbox", "/proc/asound/card0" }, "no sound card", "ztoscirrusaudio.service" },
+-	{ "Sensors", { "/sys/module/zrn_bbd", "/run/ztoscsf-sensors/light" }, "no sensor hub", "ztoscsf-sensord.service" },
+-	{ "Vibration", { "/sys/module/zrn_haptic" }, "no haptics driver", "zrn_haptic" },
+-	{ "Notification light", { "/sys/module/zrn_led" }, "no LED driver", "zrn_led" },
++	/* 0012: zbt-b1lte.service, once written (the S9's zrn-bluetooth is not here) */
++	{ "Bluetooth", { "/sys/class/bluetooth/hci0" }, "no controller", NULL, 2 },
++	{ "Mobile network", { "/dev/umts_ipc0", "/sys/module/zrn_modem" }, "no modem driver" },
++	{ "Battery", { "/sys/class/power_supply/max170xx_battery", ZT_HW_ROOT "/run/zbatt/capacity" }, "no fuel gauge",
++		"zbatt-pub.service" },	/* ztOS: or zbatt (lot E) */
++	/* 0012: a kernel driver, or zchg in real mode (zchg_real); zchg runs
++	 * under zboot-guards */
++	{ "Charger", { "/sys/class/power_supply/max77705-charger" },
++		"charging not driven by ztOS yet", "zboot-guards.service", 0, zchg_real },
++	/* 0012: zson-b1lte's mark (the driver loaded for real, the card there) */
++	{ "Sound", { ZT_HW_ROOT "/run/zson-b1lte.charge" }, "no sound card", "zson-b1lte.service" },
++	{ "Sensors", { "/sys/module/zrn_bbd", "/run/ztoscsf-sensors/light" }, "no sensor hub" },
++	{ "Vibration", { "/sys/module/zrn_haptic" }, "no haptics driver" },
++	/* 0012: no notification light on the S10 (no max77705-rgb in its tree) */
+ 	{ "Flashlight", { "/sys/class/leds/white:torch" }, "no flash driver" },
+ 	{ "Camera", { "/dev/video0" }, "not supported yet" },
+ 	{ "Fingerprint", { NULL }, "not supported: held by the secure world" },
+-	{ "Processor idle states", { "/sys/devices/system/cpu/cpu0/cpuidle" }, "cores only wait for interrupts", "zrn-cpuidle.service" },
++	{ "Processor idle states", { "/sys/devices/system/cpu/cpu0/cpuidle" }, "cores only wait for interrupts" },
+ };
+ 
+ static bool device_present(const struct device *d) {
++	if (d->proof && d->proof()) {	/* ztOS, 0012 */
++		return true;
++	}
+ 	for (int i = 0; i < 4 && d->paths[i]; i++) {
+ 		if (exists(d->paths[i])) {
+ 			return true;
+@@ -770,7 +824,7 @@
+ 		const struct device *d = &devices[i];
+ 		bool in = device_present(d);
+ 		int linked = item_named(d->unit);
+-		bool gpu = g76 && strcmp(d->what, "Graphics (Mali-G72)") == 0;
++		bool gpu = g76 && strcmp(d->what, "Graphics (Mali-G76)") == 0;	/* 0012: its own title */
+ 		const char *what = gpu ? "Graphics (Mali-G76)" : d->what;
+ 		const char *detail = in ? "working" : gpu ? "no driver" : d->missing;
+ 		if (d->radio == 1 && in && !wifi_on) {
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1192,6 +1192,16 @@
+ { "no sensor hub", "aucun hub de capteurs" },
+ { "no sound card", "aucune carte son" },
+ { "no touch driver", "aucun pilote tactile" },
++/* 0012 (2026-11-26) : les services du S10 (fichier components de la couche) */
++{ "Speakers at session start", "Haut-parleurs au début de la session" },
++{ "charging not driven by ztOS yet", "charge pas encore pilotée par ztOS" },
++{ "UFS lock (read-only)", "Verrou de l'UFS (lecture seule)" },
++{ "Boot guards (watchdogs, temperature, charge)", "Gardes du démarrage (chiens de garde, température, charge)" },
++{ "Firmware from VENDOR", "Micrologiciel depuis VENDOR" },
++{ "Battery reading", "Lecture de la batterie" },
++{ "Low battery shutdown", "Extinction sur batterie faible" },
++{ "Wi-Fi signal for the status bar", "Signal Wi-Fi de la barre d'état" },
++{ "Sound (two CS35L40 amplifiers)", "Son (deux amplis CS35L40)" },
+ 
+ /* ---- ztOSIAL (osial/ztosial.c) ---- */
+ { "OSIAL MANAGEMENT", "GESTION D'OSIAL" },

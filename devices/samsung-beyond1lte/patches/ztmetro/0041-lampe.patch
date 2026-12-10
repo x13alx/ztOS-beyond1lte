@@ -1,0 +1,126 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0041 de ztMETRO (la tuile lampe du
+centre de contrôle, pour le flash du S10).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0032
+(0020 : aucun correctif de ce numéro ; 0033 à 0040 : pas dans cette branche).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(marche K3, docs/flash-b1lte.md ; numéro réservé par x13alx pour la lampe).
+- Shell (ztmetro.c), tuile « flashlight » du centre de contrôle (elle
+  existait, pensée pour le flash du S9, leds/zrn-flash.ko) :
+  - niveau : 4 sur les 10 du S10 (pilote s2mpb02-flash-b1lte, table
+    torch_table du DT : code 5, 100 mA, le cran 3 sur 5 de Samsung,
+    valeur 1004 de leds-s2mpb02.c) au lieu de 9 sur 15 ; jamais au-dessus
+    de max_brightness, relu ;
+  - état : celui de la LED, relu dans brightness à chaque dessin du
+    panneau et avant chaque bascule, au lieu d'un drapeau gardé par le
+    shell (faux après un redémarrage du shell, une veille, ou un autre
+    programme) ;
+  - écriture vérifiée (fprintf et fclose) : un refus ne change ni le
+    retour haptique ni la tuile.
+  Sans le pilote (aucun white:torch), rien ne change : tuile pâle, sans effet.
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -349,8 +349,11 @@
+ #define FOV_DEG		34	/* vertical field of view of the one projection */
+ /* the press, as everywhere (ZMC_TILT_* in core/zrnmetrocore.h) */
+ #define TILT_DEG	14	/* how far a pressed tile leans toward the finger */
+-#define TORCH_PATH	"/sys/class/leds/white:torch/brightness"	/* leds/zrn-flash.ko */
+-#define TORCH_LEVEL	9	/* of 15: the top of Samsung's torch table */
++#define TORCH_PATH	"/sys/class/leds/white:torch/brightness"	/* s2mpb02-flash-b1lte.ko */
++#define TORCH_MAX_PATH	"/sys/class/leds/white:torch/max_brightness"
++/* ztOS (Galaxy S10) 0041: level 4 of the S10's 10 (torch code 5, 100 mA:
++ * Samsung's step 3 of 5, 1004 in leds-s2mpb02.c), never above max_brightness */
++#define TORCH_LEVEL	4
+ #define TILT_IN_MS	70
+ #define TILT_OUT_MS	200	/* back up on Log(10) (Windows Phone's TiltUp) */
+ #define MAGNET_RANGE	188.0	/* points: WP's 250 px threshold on its 480-px-wide screen */
+@@ -3088,6 +3091,42 @@
+ 	return s;
+ }
+ 
++/* ztOS (Galaxy S10) 0041: the lamp is what the LED says it is, read back
++ * (another program, a restart of the shell, the driver's own switch-off on
++ * suspend), not a flag kept here. -1: no LED. */
++static int torch_read(const char *path) {
++	FILE *f = fopen(path, "r");
++	int v = -1;
++	if (f) {
++		if (fscanf(f, "%d", &v) != 1) {
++			v = -1;
++		}
++		fclose(f);
++	}
++	return v;
++}
++
++static bool torch_lit(void) {
++	return torch_read(TORCH_PATH) > 0;
++}
++
++/* false: not switched (no driver, or the write refused) */
++static bool torch_switch(bool on) {
++	int level = TORCH_LEVEL, max = torch_read(TORCH_MAX_PATH);
++	if (max > 0 && level > max) {
++		level = max;
++	}
++	FILE *f = fopen(TORCH_PATH, "w");
++	if (!f) {
++		return false;
++	}
++	bool ok = fprintf(f, "%d\n", on ? level : 0) > 0;
++	if (fclose(f) != 0) {
++		ok = false;
++	}
++	return ok;
++}
++
+ /* The quick actions there are to choose from (Settings > notifications +
+  * actions puts one in each of the eight places; `quick` in the config). */
+ enum quick {
+@@ -7436,7 +7475,8 @@
+ 	}
+ 	/* Bluetooth, rotation and location have nothing behind them on this
+ 	 * phone yet (no driver, no service), nor the flashlight while
+-	 * zrn-flash is not loaded: shown, faint, and not pretending to switch */
++	 * there is no white:torch LED (s2mpb02-flash-b1lte, ztOS 0041): shown,
++	 * faint, and not pretending to switch */
+ 	bool missing = q == Q_ROTATION || q == Q_LOCATION ||
+ 		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0) ||
+ 		(q == Q_BLUETOOTH && access("/sys/class/bluetooth/hci0", F_OK) != 0);
+@@ -7747,6 +7787,7 @@
+ 
+ static void draw_shade(struct zt_server *server) {
+ 	const double height = SHADE_MAX_H;
++	server->shade_torch = torch_lit();	/* ztOS 0041: the LED's own state */
+ 	if (!g_dump_dir && server->shade_layer.tex && (server->shade_open || server->shade_h > 0.1f) &&
+ 			server->shade_sig_rest == shade_panel_sig_gen(server, 0)) {
+ 		/* (0019) On screen, with nothing of the panel changed but perhaps
+@@ -9703,20 +9744,16 @@
+ 		draw_shade(server);
+ 		damage(server);
+ 		break;
+-	case 100 + Q_FLASHLIGHT: {
+-		/* the rear flash LED at a torch's current (leds/zrn-flash.ko) */
+-		FILE *f = fopen(TORCH_PATH, "w");
+-		if (!f) {
++	case 100 + Q_FLASHLIGHT:
++		/* the rear flash LED at a torch's current (s2mpb02-flash-b1lte.ko,
++		 * ztOS 0041): switched from what the LED says, redrawn from it */
++		if (!torch_switch(!torch_lit())) {
+ 			break;	/* not loaded: the tile is drawn faint */
+ 		}
+ 		hap(server, HAP_TAP, HG_SYSTEM);
+-		server->shade_torch = !server->shade_torch;
+-		fprintf(f, "%d\n", server->shade_torch ? TORCH_LEVEL : 0);
+-		fclose(f);
+ 		draw_shade(server);
+ 		damage(server);
+ 		break;
+-	}
+ 	case 100 + Q_BLUETOOTH:
+ 		/* bluetoothd's adapter (zrn-bluetooth.service attaches it) */
+ 		if (access("/sys/class/bluetooth/hci0", F_OK) != 0) {

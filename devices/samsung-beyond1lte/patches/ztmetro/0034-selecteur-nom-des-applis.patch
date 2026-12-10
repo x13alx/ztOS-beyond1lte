@@ -1,0 +1,245 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0034 de ztMETRO (le sélecteur
+d'applis donne le nom de l'application, plus son identifiant ; point 42 de
+docs/etat-du-projet.md).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0033
+(0020 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-05, ztOS 0.5). Cause et remède : docs/etude-interface.md,
+section 1.
+- Shell (ztmetro.c) : les cartes du sélecteur avaient pour titre l'app_id
+  Wayland (« org.gnome.Maps ») ; seules les applis Android étaient
+  traduites. Le titre vient maintenant de app_label, dans cet ordre :
+  1. la vignette lancée par la même commande (son libellé) ;
+  2. l'entrée de la liste d'applis (app_item_of) : même commande ; pour une
+     appli Android, l'entrée de son paquet (comme avant) ; le .desktop
+     nommé comme l'app_id (casse ignorée) ; la commande qui lance le
+     programme nommé par l'app_id (après « env » et ses VAR=valeur, sans le
+     dossier) ;
+  3. à défaut, la dernière partie de l'app_id (« Maps »), comme la pastille.
+  La pastille (pill_for) cherche son entrée de la même façon. Le titre est
+  dessiné par card_title_draw, aussi en --render : switcher-title-N.png et
+  switcher-titles.png (l'app_id en gris, le titre en blanc) pour foot,
+  ztfiles, org.gnome.Maps et ZTPHONE.
+- Rien d'écrit, aucune clé de traduction nouvelle (le nom passe par
+  draw_text comme avant : « Maps » devient « Cartes »).
+Recalé le 2026-12-06 à la fusion dans lot-05 (ztOS 0.5) : régénéré après 0033
+(ligne d'en-tête de ztmetro.c après la sienne), sans autre changement.
+
+diff --git a/ztmetro.c b/ztmetro.c
+index 058f2ac..241c40b 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -104,6 +104,8 @@
+  *   (about 5 mm of play) is armed: the screen blinks twice, it says "slide down to reset and
+  *   restart", and pulled down past half it lets go the guards of the GPU, Wi-Fi and sound
+  *   (zgardes-reprise-b1lte.service, root, by polkit), then restarts, instead of powering off.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0034): the app switcher's cards are titled with the
++ *   app's name (its tile, its entry in the app list), no longer its app id (org.gnome.Maps).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -6790,8 +6792,85 @@ static void pill_draw(struct zt_server *server, cairo_t *cr) {
+ 	draw_text(cr, server->pill_name, FONT_PILL, size, tx, y, tw, h, true);
+ }
+ 
++/* ztOS (Galaxy S10), 2026-12-06 (0034, point 42): the app list's entry for an
++ * open app, or NULL. In this order: the entry started by the same command;
++ * for an Android app, the entry of its package (as the switcher did); the
++ * entry whose desktop file is named after the app id ("org.gnome.Maps" and
++ * org.gnome.Maps.desktop, in any case); the entry whose command starts the
++ * program named by the app id ("foot" and "foot --server"). */
++static const struct app_item *app_item_of(struct zt_server *server, struct zt_toplevel *app) {
++	const char *id = app_name(app);
++	char android[256] = "";
++	if (app->android_runtime) {
++		bool waydroid = !strncmp(id, "waydroid.", 9);
++		android_window_command(server, waydroid ? id + 9 : id, waydroid ? "waydroid" : "atl",
++			android, sizeof(android));
++	}
++	size_t n = strlen(id);
++	const struct app_item *by_file = NULL, *by_program = NULL;
++	for (int k = 0; k < server->n_items; k++) {
++		const struct app_item *item = &server->items[k];
++		if (item->header) {
++			continue;
++		}
++		if ((app->launch_command[0] && !strcmp(item->command, app->launch_command)) ||
++				(android[0] && !strcmp(item->command, android))) {
++			return item;
++		}
++		if (!n || !strcmp(id, "?")) {
++			continue;
++		}
++		const char *file = strrchr(item->desktop_path, '/');
++		file = file ? file + 1 : item->desktop_path;
++		if (!by_file && !strncasecmp(file, id, n) && !strcmp(file + n, ".desktop")) {
++			by_file = item;
++		}
++		/* the command's program, past "env" and its VAR=value, without its folder */
++		const char *c = item->command;
++		for (;;) {
++			c += strspn(c, " \t");
++			size_t w = strcspn(c, " \t");
++			if ((w == 3 && !strncmp(c, "env", 3)) || memchr(c, '=', w)) {
++				c += w;
++				continue;
++			}
++			const char *base = c;
++			for (const char *s = c; s < c + w; s++) {
++				if (*s == '/') {
++					base = s + 1;
++				}
++			}
++			if (!by_program && w && (size_t)(c + w - base) == n && !strncasecmp(base, id, n)) {
++				by_program = item;
++			}
++			break;
++		}
++	}
++	return by_file ? by_file : by_program;
++}
++
++/* ztOS 0034: the name an open app goes by, for the pill and the switcher: its
++ * tile's label, else its entry's name in the app list (app_item_of), else
++ * the app id's last part ("Maps" for org.gnome.Maps), as the pill did */
++static const char *app_label(struct zt_server *server, struct zt_toplevel *app) {
++	if (!app || !app->xdg_toplevel) {
++		return "";
++	}
++	int i = app->launch_command[0] ? tile_of(server, app->launch_command) : -1;
++	if (i >= 0 && server->tiles[i].label[0]) {
++		return server->tiles[i].label;
++	}
++	const struct app_item *item = app_item_of(server, app);
++	if (item && item->name[0]) {
++		return item->name;
++	}
++	const char *id = app_name(app), *dot = strrchr(id, '.');
++	return dot && dot[1] ? dot + 1 : id;
++}
++
+ /* the pill's name and colour for `app` (NULL: Start, no pill): its tile's,
+- * else its entry in the list with the accent, else its app id's last part */
++ * else its entry in the list with the accent, else its app id's last part
++ * (ztOS 0034: the entry found as for the switcher, app_item_of) */
+ static void pill_for(struct zt_server *server, struct zt_toplevel *app) {
+ 	server->pill_name[0] = 0;
+ 	snprintf(server->pill_icon, sizeof(server->pill_icon), "@-");	/* none: its initial */
+@@ -6806,18 +6885,15 @@ static void pill_for(struct zt_server *server, struct zt_toplevel *app) {
+ 		server->pill_color = server->tiles[i].color;
+ 		return;
+ 	}
+-	for (int k = 0; k < server->n_items; k++) {
+-		struct app_item *item = &server->items[k];
+-		if (!item->header && app->launch_command[0] && !strcmp(item->command, app->launch_command)) {
+-			snprintf(server->pill_name, sizeof(server->pill_name), "%s", item->name);
+-			if (item->key[0] && strcmp(item->key, "-") != 0) {
+-				snprintf(server->pill_icon, sizeof(server->pill_icon), "@%s", item->key);
+-			}
+-			return;
++	const struct app_item *item = app_item_of(server, app);
++	if (item) {
++		snprintf(server->pill_name, sizeof(server->pill_name), "%s", item->name);
++		if (item->key[0] && strcmp(item->key, "-") != 0) {
++			snprintf(server->pill_icon, sizeof(server->pill_icon), "@%s", item->key);
+ 		}
++		return;
+ 	}
+-	const char *id = app_name(app), *dot = strrchr(id, '.');
+-	snprintf(server->pill_name, sizeof(server->pill_name), "%s", dot && dot[1] ? dot + 1 : id);
++	snprintf(server->pill_name, sizeof(server->pill_name), "%s", app_label(server, app));
+ }
+ 
+ static uint64_t shade_panel_sig(struct zt_server *server);
+@@ -9416,6 +9492,17 @@ static void switcher_close(struct zt_server *server) {
+ 
+ /* Holding the Start button: every open app as a card, the one in front in
+  * the middle and the older ones off to its left. */
++/* ztOS (Galaxy S10), 0034 (point 42): a card's title, the app's name
++ * (app_label) and not its app id; also drawn by --render */
++static void card_title_draw(struct zt_server *server, struct zt_layer *layer,
++		struct zt_toplevel *app, double w) {
++	cairo_t *cr;
++	struct zt_buffer *buffer = zt_buffer_create(server, w, 24, &cr);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	draw_text(cr, app_label(server, app), FONT_SEMILIGHT, 15, 0, 0, w, 24, false);
++	zt_buffer_show(server, layer, buffer, cr, w, 24);
++}
++
+ static void switcher_open(struct zt_server *server) {
+ 	if (server->switcher) {
+ 		return;
+@@ -9435,24 +9522,7 @@ static void switcher_open(struct zt_server *server) {
+ 	clock_gettime(CLOCK_MONOTONIC, &t0);
+ 	double w = server->width * CARD_SCALE;
+ 	for (int i = 0; i < server->n_cards; i++) {
+-		cairo_t *cr;
+-		struct zt_buffer *buffer = zt_buffer_create(server, w, 24, &cr);
+-		cairo_set_source_rgb(cr, 1, 1, 1);
+-		const char *label = app_name(server->cards[i]);
+-        if (server->cards[i]->android_runtime) {
+-            char command[256];
+-            bool waydroid = !strncmp(label, "waydroid.", 9);
+-            android_window_command(server, waydroid ? label + 9 : label,
+-                waydroid ? "waydroid" : "atl", command, sizeof(command));
+-			for (int j = 0; j < server->n_items; j++) {
+-				if (!strcmp(server->items[j].command, command)) {
+-					label = server->items[j].name;
+-					break;
+-				}
+-			}
+-		}
+-		draw_text(cr, label, FONT_SEMILIGHT, 15, 0, 0, w, 24, false);
+-		zt_buffer_show(server, &server->card_title[i], buffer, cr, w, 24);
++		card_title_draw(server, &server->card_title[i], server->cards[i], w);
+ 	}
+ 	{
+ 		/* ztOS (Galaxy S10), 2026-12-03: "close all", a Metro button (white
+@@ -18703,6 +18773,43 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 		cairo_surface_write_to_png(full, path);
+ 		cairo_surface_destroy(full);
+ 	}
++	/* ztOS (Galaxy S10), 0034 (point 42): the switcher's titles for open
++	 * apps known by their app id alone (no tile, no launch command):
++	 * switcher-title-N.png as the switcher draws them, and
++	 * switcher-titles.png, each app id (grey) over its title (white) */
++	{
++		static const char *const ids[] = { "foot", "ztfiles", "org.gnome.Maps", "ZTPHONE" };
++		const int n = sizeof(ids) / sizeof(ids[0]);
++		static struct wlr_xdg_toplevel xdg[4];
++		static struct zt_toplevel apps[4];
++		static struct zt_layer layers[4];
++		double w = server->width * CARD_SCALE;
++		double sc = server->scale > 0.0f ? server->scale : 4.0;
++		cairo_surface_t *all = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
++			(int)ceil(server->width * sc), (int)ceil(n * 48 * sc));
++		cairo_t *cr = cairo_create(all);
++		cairo_scale(cr, sc, sc);
++		cairo_set_source_rgb(cr, 0, 0, 0);
++		cairo_paint(cr);
++		for (int i = 0; i < n; i++) {
++			xdg[i].app_id = (char *)ids[i];
++			apps[i].server = server;
++			apps[i].xdg_toplevel = &xdg[i];
++			char name[32];
++			snprintf(name, sizeof(name), "switcher-title-%d", i);
++			g_dump_name = name;
++			card_title_draw(server, &layers[i], &apps[i], w);
++			cairo_set_source_rgb(cr, 0.55, 0.55, 0.55);
++			draw_text(cr, ids[i], FONT_REGULAR, 11, 12, i * 48 + 4, 0, 0, false);
++			cairo_set_source_rgb(cr, 1, 1, 1);
++			draw_text(cr, app_label(server, &apps[i]), FONT_SEMILIGHT, 15, 12, i * 48 + 20, w, 24, false);
++		}
++		cairo_destroy(cr);
++		char path[512];
++		snprintf(path, sizeof(path), "%s/switcher-titles.png", dir);
++		cairo_surface_write_to_png(all, path);
++		cairo_surface_destroy(all);
++	}
+ 	return 0;
+ }
+ 

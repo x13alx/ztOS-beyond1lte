@@ -1,0 +1,34 @@
+# Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx, GPL-3.0), commit b05e159, modem/ril/boot.prop
+#
+# Propriétés qu'init d'Android pose au démarrage (depuis les androidboot.* de
+# S-Boot), pour zprops ; les build.prop passent avant celui-ci. Valeurs du
+# S10 (SM-G973F) relevées dans releves/05-cmdline.txt le 2026-11-21 ; adapté
+# pour ztOS beyond1lte le 2026-12-06 (docs/etudes/etude-modem.md 15.8). Le numéro
+# de série est factice, comme chez BX (règle 3). CHANGÉ par rapport à BX :
+# chargeur de démarrage, opérateur (carrierid VD2), modèle, révision 26,
+# dram_info. Pas de ro.csc.country_code ni countryiso_code : non relevés
+# (ceux de BX sont coréens). Simple SIM (ss) comme BX : à confirmer en M7.
+ro.boot.hardware=exynos9820
+ro.hardware=exynos9820
+ro.boot.bootloader=G973FXXSGHWC2
+ro.bootloader=G973FXXSGHWC2
+ro.boot.carrierid=VD2
+ro.boot.em.model=SM-G973F
+ro.boot.revision=26
+ro.revision=26
+ro.boot.serialno=0000000000
+ro.serialno=0000000000
+ro.boot.dram_info=01,06,03,8G
+ro.boot.debug_level=0x4f4c
+ro.boot.warranty_bit=1
+ro.boot.verifiedbootstate=orange
+ro.boot.selinux=permissive
+ro.boot.hardware.revision=26
+ro.csc.sales_code=VD2
+ro.csc.omcnw_code=VD2
+ro.vendor.multisim.simslotcount=1
+persist.radio.multisim.config=ss
+ro.telephony.default_network=9
+ro.baseband=mp
+ro.debuggable=1
+log.tag=V

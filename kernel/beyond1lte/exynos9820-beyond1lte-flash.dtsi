@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte): hsi2c@10920000 (USI10 of PERIC1, Samsung's
+ * hsi2c_24) and the S2MPB02 at 0x59 on it, for the rear flash's test BOOT
+ * (step K3, docs/procedures/flash-b1lte.md, docs/procedures/procedure-capteurs.md). Included by
+ * scripts/build-boot-b1lte.sh only with FLASH=1, which needs PERIC=1 and the
+ * root profile, after "#define FLASH_I2C_HZ", the USI10 clock read on the
+ * phone at step H2a (USI10_IPCLK_HZ=, never guessed). Without FLASH=1 none
+ * of this exists.
+ *
+ * Values from this phone's device tree (releves/06-live.dts, out of Git):
+ * hsi2c@10920000 l.9947-9965 (reg, SPI 0x1a6 = 422), its pins hsi2c24-bus
+ * l.2880-2885 (gpp6-0, gpp6-1, function 2, no pull, drive 0), the PMIC
+ * s2mpb02_pmic@59 l.9967. Written like hsi2c_10 in exynos9820.dtsi (one
+ * fixed clock, 100 kHz rather than Samsung's 400: a first bus).
+ *
+ * What it does on the phone:
+ * - at boot, i2c-exynos5 (a module the initramfs loads for the touchscreen)
+ *   probes this bus too: it applies hsi2c24-bus (CON, PUD, DRV of gpp6-0/1
+ *   only) and resets its own HSI2C registers; nothing goes on the bus;
+ * - no usi node: the USI10 mode (SYSREG_PERIC1 0x10821038) is left as
+ *   S-Boot leaves it, read at H2a;
+ * - pmic@59 binds only to s2mpb02-flash-b1lte, loaded by hand with dry=1
+ *   (the default): its probe reads registers (step K2) and writes none.
+ * The label s2mpb02 on /soc@0/i2c@10920000/pmic@59 is the contract with the
+ * camera's CAM=1 (branch camera-05, controle_dts_cam: "s2mpb02: pmic@59 {"),
+ * whose node points at it with ztos,s2mpb02 and borrows this driver's regmap.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-06.
+ */
+
+#ifndef FLASH_I2C_HZ
+#error "FLASH_I2C_HZ (USI10_IPCLK_HZ read at step H2a) is not defined"
+#endif
+
+/ {
+	/* stands in for the USI10 ipclk (CLKCMU_PERIC1_IP, mux 0x10800260, div 0x10801828) */
+	usi10_ipclk: clock-usi10-ipclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <FLASH_I2C_HZ>;
+		clock-output-names = "usi10_ipclk";
+	};
+};
+
+&soc {
+	hsi2c_24: i2c@10920000 {
+		compatible = "samsung,exynos9820-hsi2c",
+			     "samsung,exynosautov9-hsi2c";
+		reg = <0x10920000 0x1000>;
+		interrupts = <GIC_SPI 422 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&usi10_ipclk>;
+		clock-names = "hsi2c";
+		clock-frequency = <100000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&hsi2c24_bus>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+
+		s2mpb02: pmic@59 {
+			compatible = "ztos,beyond1lte-s2mpb02-flash";
+			reg = <0x59>;
+		};
+	};
+};
+
+&pinctrl_peric1 {
+	hsi2c24_bus: hsi2c24-bus-pins {
+		samsung,pins = "gpp6-0", "gpp6-1";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};

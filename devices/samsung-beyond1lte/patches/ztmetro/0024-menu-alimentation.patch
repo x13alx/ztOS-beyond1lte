@@ -1,0 +1,562 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0024 de ztMETRO (menu marche/arrêt
+à la façon de Windows Phone : « glissez vers le bas pour éteindre »,
+redémarrer, redémarrer vers… ; redémarrages sans sudo).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0023
+(0020 : aucun correctif de ce numéro). Écrit après 0001 à 0018 (branche
+menu-alim) ; recalé le 2026-12-04 à la fusion dans lot-044 : son morceau
+d'en-tête de ztmetro.c suit la ligne de 0023 (comme 0015 après 0014). 0024 ne
+touche pas les mêmes fonctions que 0019, 0021, 0022 et 0023.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après la demande de x13alx (marche R6 de docs/procedure-redemarrage.md, étude
+docs/etude-redemarrage.md section 4).
+- Shell (ztmetro.c), Power tenu 700 ms comme avant :
+  - un rideau de la couleur d'accent descend du haut (176 points), « slide
+    down to power off » ; tiré au-delà de la moitié de la course et lâché :
+    extinction (systemctl poweroff, comme avant) ; en deçà, il remonte ;
+  - dessous, trois boutons ronds de 64 points : « restart » (ztOS, sans
+    argument), « restart to… », « cancel » ;
+  - « restart to… » met à leur place une liste de lignes de 56 points :
+    system, recovery, download mode (Odin), cancel (retour aux boutons) ;
+    recovery et mode téléchargement demandent un second toucher (« tap again
+    to confirm », comme la désinstallation) ;
+  - boutons et lignes agissent quand le doigt se lève là où il s'est posé ;
+    ailleurs, le menu se ferme ; Power de nouveau le ferme aussi ; pendant un
+    redémarrage ou l'extinction, plus rien n'agit (« restarting… »).
+- reboot_to(mode) : « systemctl reboot --reboot-argument=X » échoue sans
+  root (systemd 262 : systemctl écrit lui-même /run/systemd/reboot-param,
+  update_reboot_parameter_and_warn). Le mode passe donc par logind
+  (busctl call … SetRebootParameter s MODE, polkit
+  org.freedesktop.login1.set-reboot-parameter, allow_active = yes dans
+  l'image), puis « systemctl reboot » seulement si cela a marché : jamais de
+  redémarrage vers un autre mode que celui demandé. Sans mode : systemctl
+  reboot (ztOS, ou la recovery si /etc/ztos/reboot.recovery existe).
+- reboot_recovery (boîte de dialogue) et l'écran « hub de capteurs » :
+  reboot_to("recovery") au lieu de « sudo -n … », « reboot recovery » et
+  « systemctl reboot » lancés ensemble (ce dernier, sans argument, mènerait
+  maintenant à ztOS).
+- --render : power, power-curtain, power-restart-to, power-confirm,
+  power-restarting.
+- Table française (core/ztlang-fr.h) : « slide down to power off » → « glissez vers le bas pour
+  éteindre », « restart to… » → « redémarrer vers… », « RESTART TO » →
+  « REDÉMARRER VERS », « recovery », « download mode (Odin) » → « mode
+  téléchargement (Odin) », « tap again to confirm » → « touchez encore pour
+  confirmer », « restarting… » → « redémarrage… » (« restart », « system »,
+  « cancel » existaient). « slide to power off », plus dessiné, reste dans
+  la table : c'est une clé de la table ouzbèke (règle du lot F).
+
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index b352e1d..31d05ea 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1459,3 +1459,11 @@
+ { "select all", "tout sélectionner" },
+ /* ---- ztOS (Galaxy S10), 2026-12-03 (0015): the app switcher ---- */
+ { "close all", "tout fermer" },
++/* ---- ztOS (Galaxy S10), 2026-12-04 (0024): the power menu ---- */
++{ "slide down to power off", "glissez vers le bas pour éteindre" },
++{ "restart to…", "redémarrer vers…" },
++{ "RESTART TO", "REDÉMARRER VERS" },
++{ "recovery", "recovery" },
++{ "download mode (Odin)", "mode téléchargement (Odin)" },
++{ "tap again to confirm", "touchez encore pour confirmer" },
++{ "restarting…", "redémarrage…" },
+diff --git a/ztmetro.c b/ztmetro.c
+index 6e051d0..b6ca1f2 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -92,6 +92,8 @@
+  *   closed as if thrown off the top; a call going on is kept).
+  * Modified for ztOS (Galaxy S10), 2026-12-04 (0023): in the Saver power mode (zenergie-b1lte,
+  *   /run/zenergie-b1lte), on the DECON (bx-decon) only, a frame every other vblank: 30 a second.
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (0024): the power menu as on Windows Phone (a curtain
++ *   pulled down to power off; restart; restart to system, recovery or download mode), without sudo.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -593,7 +595,8 @@ enum touch_role {
+ 	ROLE_CURSOR,	/* holding the keyboard cursor dot */
+ 	ROLE_SHADE,	/* dragging or interacting with the status bar shade / Action Center */
+ 	ROLE_MENU,	/* while the app list's menu is open */
+-	ROLE_POWER,	/* the power menu's slider knob */
++	ROLE_POWER,	/* pulling the power menu's curtain down */
++	ROLE_POWER_BTN,	/* on a power menu button or line: it acts as the finger lifts */
+ 	ROLE_BOARD,	/* while the app list's letters are up */
+ 	ROLE_HYPER,	/* on Hyperscan, the search over everything */
+ 	ROLE_RETRO,	/* on a ztRetrofit style's home (the DotMatrix launcher) */
+@@ -879,12 +882,15 @@ struct zt_server {
+ 	bool dialog_stacked;
+ 	struct zt_layer dialog_layer;
+ 
+-	/* The power menu: hold the power key, slide the knob to power off */
++	/* The power menu: hold the power key, pull the curtain down to power off */
+ 	bool pm_open;
+ 	float pm_a;			/* 0 gone, 1 shown */
+-	float pm_knob;			/* the knob's travel along the track, points */
+-	float pm_knob0;			/* where it was when the finger came down */
+-	struct zt_layer pm_layer, pm_knob_layer;
++	float pm_pull;			/* how far the curtain is pulled down, points */
++	float pm_pull0;			/* where it was when the finger came down */
++	bool pm_sub;			/* "restart to…": the list of modes is up */
++	int pm_confirm;			/* the line tapped once (recovery, download), or 0 */
++	bool pm_busy;			/* restarting or powering off: taps do nothing */
++	struct zt_layer pm_layer, pm_curtain_layer;
+ 	struct wl_event_source *pwr_timer;
+ 	bool pwr_down, pwr_woke, pwr_menu, pwr_ignore;
+ 	bool volup_down;		/* OmonullOS: for power + volume up */
+@@ -9379,6 +9385,26 @@ static void run_detached(const char *program, const char *a1, const char *a2, co
+ 	}
+ }
+ 
++/* ztOS (Galaxy S10), 0024: restart, into a mode or not, without sudo.
++ * "systemctl reboot --reboot-argument=" writes /run/systemd/reboot-param
++ * itself (systemd 262, update_reboot_parameter_and_warn), which this user may
++ * not, and then gives up. logind's SetRebootParameter writes it for the active
++ * session (polkit org.freedesktop.login1.set-reboot-parameter, allow_active
++ * yes), and a plain "systemctl reboot" follows only if that worked: never a
++ * restart into another mode than the one asked. Without a mode: the default
++ * (ztOS, or the recovery while /etc/ztos/reboot.recovery is there). The mode
++ * is one of ours (system, recovery, download), never typed in. */
++static void reboot_to(const char *mode) {
++	if (!mode) {
++		run_detached("systemctl", "reboot", NULL, NULL);
++		return;
++	}
++	run_detached("/bin/sh", "-c",
++		"busctl call org.freedesktop.login1 /org/freedesktop/login1 "
++		"org.freedesktop.login1.Manager SetRebootParameter s \"$0\" && exec systemctl reboot",
++		mode);
++}
++
+ static void modem_tell(const char *line) {
+ 	int fd = open("/run/ztoscorenetworking.ctl", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+ 	if (fd >= 0) {
+@@ -12135,9 +12161,9 @@ static void dialog_handle_action(struct zt_server *server, const char *act) {
+ 	wlr_log(WLR_INFO, "dialog: executing action '%s'", act);
+ 	if (strcmp(act, "reboot_recovery") == 0) {
+ 		pipe_tell("/run/ztoscsf.ctl", "reboot_recovery\n");
+-		run_detached("reboot", "recovery", NULL, NULL);
+-		run_detached("systemctl", "reboot", NULL, NULL);
+-		run_detached("/bin/sh", "-c", "sudo -n systemctl reboot --reboot-argument=recovery 2>/dev/null", NULL);
++		/* ztOS (Galaxy S10), 0024: one restart, into the recovery or none
++		 * (a plain "systemctl reboot" here would now go to ztOS) */
++		reboot_to("recovery");
+ 	} else if (strcmp(act, "stop_sensorhub") == 0) {
+ 		pipe_tell("/run/ztoscsf.ctl", "stop_sensorhub\n");
+ 		run_detached("/bin/sh", "-c",
+@@ -12449,22 +12475,73 @@ static int idle_fired(void *data) {
+ }
+ 
+ /* ---- power menu ----------------------------------------------------------
+- * OmonullOS: holding the power key (POWER_HOLD_MS) dims the screen and shows a
+- * slider, "slide to power off", as on the iPhone, and a cancel button. The
+- * knob has to go (nearly) all the way; anything else, or the power key again,
+- * puts the menu away. A short press still sleeps and wakes the screen. */
++ * OmonullOS: holding the power key (POWER_HOLD_MS) dims the screen and shows
++ * the menu; the power key again puts it away. A short press still sleeps and
++ * wakes the screen.
++ * ztOS (Galaxy S10), 0024, as on Windows Phone: a curtain in the accent
++ * colour comes down from the top, "slide down to power off"; let go past half
++ * the way down, the phone powers off, short of it the curtain goes back up.
++ * Under it, three round buttons: "restart" (ztOS), "restart to…" and
++ * "cancel". "restart to…" puts up a list in their place: system, recovery,
++ * download mode (Odin), cancel (back to the buttons); recovery and download
++ * mode want a second tap ("tap again to confirm"). Buttons and lines act when
++ * the finger lifts where it came down; a touch anywhere else puts the menu
++ * away. Restarts go through reboot_to(), without sudo. */
+ #define POWER_HOLD_MS	700
+-#define PM_TRACK_Y	140.0
+-#define PM_TRACK_H	64.0
+-#define PM_KNOB		56.0
+-#define PM_CANCEL	64.0
++#define PM_CURTAIN_H	176.0	/* the curtain's height, pulled up */
++#define PM_BTN		64.0	/* a round button's diameter */
++#define PM_ROW		56.0	/* a line of the "restart to…" list */
++
++/* what a touch on the power menu lands on */
++enum { PMH_NONE, PMH_RESTART, PMH_RESTART_TO, PMH_CANCEL, PMH_SYSTEM, PMH_RECOVERY,
++	PMH_DOWNLOAD, PMH_BACK };
++
++static double pm_travel(struct zt_server *server) { return server->height - PM_CURTAIN_H; }
++static double pm_btn_cy(struct zt_server *server) { return server->height - 168.0; }
++static double pm_btn_cx(struct zt_server *server, int i) { return server->width * (1 + 2 * i) / 6.0; }
++static double pm_list_y(struct zt_server *server) { return server->height - 96.0 - 4 * PM_ROW; }
++
++static int pm_hit(struct zt_server *server, double x, double y) {
++	if (server->pm_sub) {
++		double top = pm_list_y(server);
++		if (x < 12.0 || x > server->width - 12.0 || y < top || y >= top + 4 * PM_ROW) {
++			return PMH_NONE;
++		}
++		return PMH_SYSTEM + (int)((y - top) / PM_ROW);	/* system, recovery, download, back */
++	}
++	double cy = pm_btn_cy(server);
++	if (y < cy - PM_BTN / 2.0 - 12.0 || y > cy + PM_BTN / 2.0 + 36.0) {	/* the name under it counts */
++		return PMH_NONE;
++	}
++	for (int i = 0; i < 3; i++) {
++		if (fabs(x - pm_btn_cx(server, i)) <= server->width / 6.0) {
++			return PMH_RESTART + i;
++		}
++	}
++	return PMH_NONE;
++}
+ 
+-static double pm_track_x(void) { return 24.0; }
+-static double pm_track_w(struct zt_server *server) { return server->width - 48.0; }
+-static double pm_travel(struct zt_server *server) {
+-	return pm_track_w(server) - PM_KNOB - 8.0;
++/* a circle open at the top, an arrowhead at its end: restart */
++static void restart_glyph(cairo_t *cr, double cx, double cy, double r) {
++	cairo_set_line_width(cr, r * 0.2);
++	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
++	cairo_new_sub_path(cr);
++	cairo_arc(cr, cx, cy, r, -M_PI / 2 + 0.6, 3 * M_PI / 2 - 0.25);
++	cairo_stroke(cr);
++	cairo_move_to(cr, cx + r * 0.15, cy - r);
++	cairo_line_to(cr, cx - r * 0.35, cy - r - r * 0.4);
++	cairo_line_to(cr, cx - r * 0.35, cy - r + r * 0.4);
++	cairo_close_path(cr);
++	cairo_fill(cr);
++}
++
++/* three dots: more */
++static void more_glyph(cairo_t *cr, double cx, double cy) {
++	for (int i = -1; i <= 1; i++) {
++		cairo_arc(cr, cx + i * 9.0, cy, 2.5, 0, 2 * M_PI);
++		cairo_fill(cr);
++	}
+ }
+-static double pm_cancel_y(struct zt_server *server) { return server->height - 200.0; }
+ 
+ static void power_glyph(cairo_t *cr, double cx, double cy, double r) {
+ 	cairo_set_line_width(cr, r * 0.22);
+@@ -12477,6 +12554,7 @@ static void power_glyph(cairo_t *cr, double cx, double cy, double r) {
+ 	cairo_stroke(cr);
+ }
+ 
++/* what is under the curtain: the buttons, the list of modes, or "restarting…" */
+ static void draw_power_menu(struct zt_server *server) {
+ 	double w = server->width, h = server->height;
+ 	cairo_t *cr;
+@@ -12485,42 +12563,71 @@ static void draw_power_menu(struct zt_server *server) {
+ 	cairo_paint(cr);
+ 	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+ 
+-	/* the track: a frosted pill with the caption in it */
+-	double tx = pm_track_x(), tw = pm_track_w(server), r = PM_TRACK_H / 2.0;
+-	cairo_new_sub_path(cr);
+-	cairo_arc(cr, tx + r, PM_TRACK_Y + r, r, M_PI / 2, 3 * M_PI / 2);
+-	cairo_arc(cr, tx + tw - r, PM_TRACK_Y + r, r, -M_PI / 2, M_PI / 2);
+-	cairo_close_path(cr);
+-	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
+-	cairo_fill(cr);
+-	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.9);
+-	draw_text(cr, "slide to power off", FONT_REGULAR, 17.0,
+-		tx + PM_KNOB + 12.0, PM_TRACK_Y, tw - PM_KNOB - 24.0, PM_TRACK_H, true);
+-
+-	/* cancel: a round button with a cross, its name under it */
+-	double cx = w / 2.0, cy = pm_cancel_y(server) + PM_CANCEL / 2.0;
+-	cairo_arc(cr, cx, cy, PM_CANCEL / 2.0, 0, 2 * M_PI);
+-	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
+-	cairo_fill(cr);
+-	cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+-	draw_icon(cr, "close", cx, cy, 22.0);
+-	draw_text(cr, "cancel", FONT_REGULAR, 15.0, 0, cy + PM_CANCEL / 2.0 + 8.0, w, 24.0, true);
++	if (server->pm_busy) {
++		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.9);
++		draw_text(cr, "restarting…", FONT_SEMILIGHT, 22.0, 0, pm_btn_cy(server) - 20.0, w, 40.0, true);
++	} else if (!server->pm_sub) {
++		/* three round buttons, their names under them */
++		static const char *const names[3] = { "restart", "restart to…", "cancel" };
++		double cy = pm_btn_cy(server);
++		for (int i = 0; i < 3; i++) {
++			double cx = pm_btn_cx(server, i);
++			cairo_arc(cr, cx, cy, PM_BTN / 2.0, 0, 2 * M_PI);
++			cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
++			cairo_fill(cr);
++			cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
++			if (i == 0) {
++				restart_glyph(cr, cx, cy, 13.0);
++			} else if (i == 1) {
++				more_glyph(cr, cx, cy);
++			} else {
++				draw_icon(cr, "close", cx, cy, 22.0);
++			}
++			draw_text(cr, names[i], FONT_REGULAR, 15.0, cx - w / 6.0, cy + PM_BTN / 2.0 + 8.0,
++				w / 3.0, 24.0, true);
++		}
++	} else {
++		/* the modes, one per line; the one tapped once says so */
++		static const char *const rows[4] = { "system", "recovery", "download mode (Odin)", "cancel" };
++		double y = pm_list_y(server);
++		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.7);
++		draw_text(cr, "RESTART TO", FONT_SEMIBOLD, 14.0, 24.0, y - 32.0, w - 48.0, 24.0, false);
++		for (int i = 0; i < 4; i++, y += PM_ROW) {
++			bool confirm = server->pm_confirm == PMH_SYSTEM + i;
++			cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
++			draw_text(cr, rows[i], FONT_SEMILIGHT, 22.0, 24.0, y + (confirm ? 2.0 : 12.0), w - 48.0, 32.0, false);
++			if (confirm) {
++				set_rgb(cr, server->accent);
++				draw_text(cr, "tap again to confirm", FONT_REGULAR, 15.0, 24.0, y + 31.0, w - 48.0, 22.0, false);
++			}
++		}
++	}
+ 	zt_buffer_show(server, &server->pm_layer, buffer, cr, w, h);
++}
+ 
+-	/* the knob: white, with a red power sign */
+-	if (g_dump_dir) {
+-		g_dump_name = "power-knob";
+-	}
+-	buffer = zt_buffer_create(server, (int)PM_KNOB, (int)PM_KNOB, &cr);
+-	cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
++/* the curtain: as tall as the screen, its caption and arrow at the bottom;
++ * only PM_CURTAIN_H of it shows until it is pulled */
++static void draw_pm_curtain(struct zt_server *server) {
++	double w = server->width, h = server->height;
++	cairo_t *cr;
++	struct zt_buffer *buffer = zt_buffer_create(server, (int)w, (int)h, &cr);
++	set_rgb(cr, server->accent);
+ 	cairo_paint(cr);
+-	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+-	cairo_arc(cr, PM_KNOB / 2.0, PM_KNOB / 2.0, PM_KNOB / 2.0, 0, 2 * M_PI);
+ 	cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+-	cairo_fill(cr);
+-	cairo_set_source_rgb(cr, 0.86, 0.16, 0.16);
+-	power_glyph(cr, PM_KNOB / 2.0, PM_KNOB / 2.0 + 1.0, PM_KNOB * 0.22);
+-	zt_buffer_show(server, &server->pm_knob_layer, buffer, cr, PM_KNOB, PM_KNOB);
++	power_glyph(cr, w / 2.0, h - PM_CURTAIN_H + 34.0, 10.0);
++	draw_text(cr, "slide down to power off", FONT_SEMILIGHT, 22.0,
++		24.0, h - PM_CURTAIN_H + 56.0, w - 48.0, 32.0, true);
++	double ax = w / 2.0, ay = h - 40.0;
++	cairo_set_line_width(cr, 2.5);
++	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
++	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
++	cairo_move_to(cr, ax, ay - 26.0);
++	cairo_line_to(cr, ax, ay);
++	cairo_move_to(cr, ax - 10.0, ay - 10.0);
++	cairo_line_to(cr, ax, ay);
++	cairo_line_to(cr, ax + 10.0, ay - 10.0);
++	cairo_stroke(cr);
++	zt_buffer_show(server, &server->pm_curtain_layer, buffer, cr, w, h);
+ }
+ 
+ static void pm_show(struct zt_server *server) {
+@@ -12528,9 +12635,13 @@ static void pm_show(struct zt_server *server) {
+ 		return;
+ 	}
+ 	wlr_log(WLR_INFO, "power menu: shown");
++	server->pm_sub = false;
++	server->pm_confirm = 0;
++	server->pm_busy = false;
+ 	draw_power_menu(server);
++	draw_pm_curtain(server);
+ 	server->pm_open = true;
+-	server->pm_knob = 0.0f;
++	server->pm_pull = 0.0f;
+ 	animate(server, &server->pm_a, 1.0f, 220, 0, false);
+ 	hap(server, HAP_HEAVY, HG_SYSTEM);
+ 	activity(server);
+@@ -12542,20 +12653,70 @@ static void pm_close(struct zt_server *server) {
+ 		return;
+ 	}
+ 	server->pm_open = false;
++	server->pm_busy = false;
+ 	animate(server, &server->pm_a, 0.0f, 170, 0, false);
+-	animate(server, &server->pm_knob, 0.0f, 170, 0, false);
++	animate(server, &server->pm_pull, 0.0f, 170, 0, false);
+ 	damage(server);
+ }
+ 
+ static void pm_power_off(struct zt_server *server) {
+ 	wlr_log(WLR_INFO, "power menu: powering off");
+ 	hap(server, HAP_HEAVY, HG_SYSTEM);
+-	server->pm_knob = (float)pm_travel(server);
++	server->pm_busy = true;
++	animate(server, &server->pm_pull, (float)pm_travel(server), 150, 0, false);
+ 	damage(server);
+ 	/* logind lets the active seat session power off (polkit allow_active) */
+ 	run_detached("systemctl", "poweroff", NULL, NULL);
+ }
+ 
++/* mode NULL: ztOS (the default); else "system", "recovery" or "download" */
++static void pm_restart(struct zt_server *server, const char *mode) {
++	wlr_log(WLR_INFO, "power menu: restarting%s%s", mode ? " to " : "", mode ? mode : "");
++	hap(server, HAP_HEAVY, HG_SYSTEM);
++	server->pm_busy = true;
++	draw_power_menu(server);
++	damage(server);
++	reboot_to(mode);
++}
++
++/* a button or a line, the finger lifted where it came down */
++static void pm_tap(struct zt_server *server, int hit) {
++	switch (hit) {
++	case PMH_RESTART:
++		pm_restart(server, NULL);
++		return;
++	case PMH_SYSTEM:
++		pm_restart(server, "system");
++		return;
++	case PMH_RECOVERY:
++	case PMH_DOWNLOAD:
++		if (server->pm_confirm == hit) {
++			pm_restart(server, hit == PMH_RECOVERY ? "recovery" : "download");
++			return;
++		}
++		server->pm_confirm = hit;
++		break;
++	case PMH_RESTART_TO:
++		server->pm_sub = true;
++		server->pm_confirm = 0;
++		break;
++	case PMH_BACK:
++		server->pm_sub = false;
++		server->pm_confirm = 0;
++		break;
++	case PMH_CANCEL:
++		hap(server, HAP_TAP, HG_SYSTEM);
++		pm_close(server);
++		return;
++	default:
++		return;
++	}
++	hap(server, HAP_TAP, HG_SYSTEM);
++	draw_power_menu(server);
++	activity(server);
++	damage(server);
++}
++
+ /* the power key held this long: the menu */
+ static int pwr_timer_fired(void *data) {
+ 	struct zt_server *server = data;
+@@ -13092,19 +13253,24 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+ 		damage(server);
+ 	}
+ 	if (server->pm_open) {
+-		/* the power menu: the knob slides; cancel, or anywhere else, puts it away */
+-		double kx = pm_track_x() + 4.0 + server->pm_knob;
+-		double ky = PM_TRACK_Y + (PM_TRACK_H - PM_KNOB) / 2.0;
+-		if (x >= kx - 12 && x <= kx + PM_KNOB + 12 && y >= ky - 12 && y <= ky + PM_KNOB + 12) {
+-			server->pm_knob0 = server->pm_knob;
++		/* the power menu (0024): the curtain is pulled down; a button or a
++		 * line acts as the finger lifts; anywhere else puts the menu away.
++		 * Restarting or powering off, nothing more. */
++		p->role = ROLE_NONE;
++		if (server->pm_busy) {
++			return;
++		}
++		if (y <= PM_CURTAIN_H + server->pm_pull + 12.0) {
++			server->pm_pull0 = server->pm_pull;
+ 			p->role = ROLE_POWER;
+ 			return;
+ 		}
+-		if (y < PM_TRACK_Y - 12 || y > PM_TRACK_Y + PM_TRACK_H + 12) {
+-			hap(server, HAP_TAP, HG_SYSTEM);
+-			pm_close(server);
++		if (pm_hit(server, x, y) != PMH_NONE) {
++			p->role = ROLE_POWER_BTN;
++			return;
+ 		}
+-		p->role = ROLE_NONE;
++		hap(server, HAP_TAP, HG_SYSTEM);
++		pm_close(server);
+ 		return;
+ 	}
+ 	if (server->sensorhub_fail_screen) {
+@@ -13115,7 +13281,9 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+ 		if (x >= pad && x <= pad + content_w) {
+ 			if (y >= btn_y1 && y <= btn_y1 + btn_h) {
+ 				hap(server, HAP_TAP, HG_SYSTEM);
+-				run_detached("/bin/sh", "-c", "sudo -n systemctl reboot --reboot-argument=recovery 2>/dev/null || reboot recovery 2>/dev/null || reboot 2>/dev/null", NULL);
++				/* ztOS (Galaxy S10), 0024: the recovery or nothing; no plain
++				 * reboot to fall back on (it would now go to ztOS) */
++				reboot_to("recovery");
+ 				p->role = ROLE_NONE;
+ 				return;
+ 			} else if (y >= btn_y2 && y <= btn_y2 + btn_h) {
+@@ -13609,9 +13777,9 @@ static void touch_update(struct zt_server *server, int32_t id, double x, double
+ 		}
+ 		break;
+ 	case ROLE_POWER: {
+-		float t = server->pm_knob0 + (float)(x - p->x0);
++		float t = server->pm_pull0 + (float)(y - p->y0);
+ 		float travel = (float)pm_travel(server);
+-		server->pm_knob = t < 0 ? 0 : t > travel ? travel : t;
++		server->pm_pull = t < 0 ? 0 : t > travel ? travel : t;
+ 		damage(server);
+ 		break;
+ 	}
+@@ -13994,10 +14162,20 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool
+ 	}
+ 	switch (p->role) {
+ 	case ROLE_POWER:
+-		if (!cancelled && server->pm_open && server->pm_knob >= 0.92f * (float)pm_travel(server)) {
++		/* 0024: past half the way down, off; short of it, the curtain goes back up */
++		if (!cancelled && server->pm_open && !server->pm_busy &&
++				server->pm_pull >= 0.5f * (float)pm_travel(server)) {
+ 			pm_power_off(server);
+-		} else {
+-			animate(server, &server->pm_knob, 0.0f, 200, 0, false);
++		} else if (!server->pm_busy) {
++			animate(server, &server->pm_pull, 0.0f, 200, 0, false);
++		}
++		break;
++	case ROLE_POWER_BTN:
++		if (!cancelled && server->pm_open && !server->pm_busy) {
++			int hit = pm_hit(server, p->x0, p->y0);
++			if (hit == pm_hit(server, p->x, p->y)) {
++				pm_tap(server, hit);
++			}
+ 		}
+ 		break;
+ 	case ROLE_RETRO:
+@@ -16614,15 +16792,17 @@ static void render_frame(struct zt_server *server) {
+ 		layer_draw(server, &server->dialog_layer, 0, server->dialog_y, 1.0f);
+ 	}
+ 	if (server->pm_a > 0.01f && server->pm_layer.tex) {
+-		/* the power menu over everything: the screen dims, the slider shows */
++		/* the power menu over everything: the screen dims; the curtain comes
++		 * down from the top with pm_a, then follows the finger (0024) */
+ 		float m[16];
+ 		mat_identity(m);
+ 		mat_scale(m, server->width, server->height);
+ 		quad(server, GL_TEXTURE_2D, server->black_tex, m, 0.72f * server->pm_a, false, false, 1.0f, 1.0f);
+ 		layer_draw(server, &server->pm_layer, 0, 0, server->pm_a);
+-		layer_draw(server, &server->pm_knob_layer,
+-			(float)(pm_track_x() + 4.0) + server->pm_knob,
+-			(float)(PM_TRACK_Y + (PM_TRACK_H - PM_KNOB) / 2.0), server->pm_a);
++		if (server->pm_curtain_layer.tex) {
++			layer_draw(server, &server->pm_curtain_layer, 0,
++				server->pm_pull + (float)PM_CURTAIN_H * server->pm_a - (float)server->height, 1.0f);
++		}
+ 	}
+ 	if (server->show_touches) {
+ 		for (int i = 0; i < MAX_TOUCH; i++) {
+@@ -17296,6 +17476,22 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 	draw_shade(server);
+ 	g_dump_name = "power";
+ 	draw_power_menu(server);
++	/* ztOS (Galaxy S10), 0024: the curtain; the list of modes; recovery
++	 * tapped once; restarting */
++	g_dump_name = "power-curtain";
++	draw_pm_curtain(server);
++	server->pm_sub = true;
++	g_dump_name = "power-restart-to";
++	draw_power_menu(server);
++	server->pm_confirm = PMH_RECOVERY;
++	g_dump_name = "power-confirm";
++	draw_power_menu(server);
++	server->pm_busy = true;
++	g_dump_name = "power-restarting";
++	draw_power_menu(server);
++	server->pm_sub = false;
++	server->pm_confirm = 0;
++	server->pm_busy = false;
+     g_dump_name = "authentication";
+     server->auth_active = true;
+     snprintf(server->auth_status, sizeof(server->auth_status), "Enter your password");

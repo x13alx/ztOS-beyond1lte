@@ -1,0 +1,268 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0040 de ztMETRO (clavier : le
+verrouillage des majuscules, maj touchée deux fois).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0033,
+0034 à 0039 (0020 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-05, ztOS 0.5), à la demande de x13alx.
+- Shell (ztmetro.c), clavier à l'écran :
+  - maj touchée une fois : la touche suivante seulement, comme avant ;
+    touchée de nouveau dans les 400 ms (OSK_CAPS_TAP_MS) : verrouillée, elle
+    reste enfoncée après chaque lettre ; touchée encore : relâchée ;
+  - verrouillée, la touche garde la couleur d'accent et sa flèche pleine
+    a une barre dessous (dessin « shift-lock ») ; les lettres en capitales ;
+  - le verrou ne vaut que sur les lettres : les pages de symboles et
+    d'émojis tapent sans maj et le retrouvent au retour aux lettres ;
+    ranger le clavier le lâche ;
+  - ctrl et alt lâchés après une touche, comme avant (osk_mods_done, aux
+    mêmes endroits : clavier, recherche, recherche étendue, mot de passe,
+    coller, copier du terminal).
+- --render : keyboard-caps.png, et dans le journal les états de maj et du
+  verrou, pas à pas.
+- Aucune clé de traduction nouvelle.
+Recalé le 2026-12-06 à la fusion dans lot-05 (ztOS 0.5) : régénéré après 0033
+(ligne d'en-tête de ztmetro.c après la sienne), sans autre changement.
+
+diff --git a/ztmetro.c b/ztmetro.c
+index 4fce882..967dfbb 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -114,6 +114,8 @@
+  *   the part kept written beside it as <name>_crop.png.
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0038): a held row of the app list has "app
+  *   info" between pin and uninstall: its page in Settings (ztsettings app <its .desktop>).
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0040): the keyboard's shift tapped twice is caps
++ *   lock (it stays down, a bar under its arrow) until tapped again.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -1223,6 +1225,10 @@ struct zt_server {
+ 	bool audio_active, audio_known;
+ 	int key_sound_fd;
+ 	bool osk_shift, osk_ctrl, osk_alt;
++	/* ztOS 0040: shift tapped twice within OSK_CAPS_TAP_MS: it stays down
++	 * (caps lock) until tapped again; osk_shift_ms: when it went down */
++	bool osk_caps;
++	uint32_t osk_shift_ms;
+ 	struct osk_key keys[MAX_KEYS];
+ 	int n_keys;
+ 	int osk_pressed;		/* -1: none */
+@@ -2591,6 +2597,15 @@ static void draw_icon_vector(cairo_t *cr, const char *name, double cx, double cy
+ 	} else if (strcmp(name, "shift-on") == 0) {
+ 		shift_arrow_path(cr, u);
+ 		cairo_fill(cr);
++	} else if (strcmp(name, "shift-lock") == 0) {
++		/* ztOS 0040: caps lock: the arrow filled, raised, a bar under it */
++		cairo_save(cr);
++		cairo_translate(cr, 0, -u * 0.15);
++		shift_arrow_path(cr, u);
++		cairo_fill(cr);
++		cairo_restore(cr);
++		cairo_rectangle(cr, -u * 0.35, u * 0.72, u * 0.7, u * 0.2);
++		cairo_fill(cr);
+ 	} else if (strcmp(name, "backspace") == 0) {
+ 		cairo_move_to(cr, -u * 0.9, 0);
+ 		cairo_line_to(cr, -u * 0.35, -u * 0.55);
+@@ -8783,7 +8798,7 @@ static void draw_osk(struct zt_server *server) {
+ 			cairo_set_source_rgb(bcr, 1, 1, 1);
+ 			if (key->icon) {
+ 				const char *icon = key->action == ACT_SHIFT && server->osk_shift ?
+-					"shift-on" : key->icon;
++					(server->osk_caps ? "shift-lock" : "shift-on") : key->icon;
+ 				draw_icon(bcr, icon, key->x + key->w / 2, key->y + key->h / 2, 18);
+ 			} else {
+ 				char label[16];
+@@ -8826,7 +8841,7 @@ static void draw_osk(struct zt_server *server) {
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+ 		if (key->icon) {
+ 			const char *icon = key->action == ACT_SHIFT && server->osk_shift ?
+-				"shift-on" : key->icon;
++				(server->osk_caps ? "shift-lock" : "shift-on") : key->icon;
+ 			draw_icon(cr, icon, key->x + key->w / 2, key->y + key->h / 2, 18);
+ 		} else {
+ 			char label[16];
+@@ -9025,6 +9040,7 @@ static void osk_show(struct zt_server *server, bool visible) {
+ 		draw_osk(server);
+ 	} else {
+ 		server->osk_shift = server->osk_ctrl = server->osk_alt = false;
++		server->osk_caps = false;	/* ztOS 0040: put away, caps lock goes */
+ 		server->osk_symbols = false;
+ 		server->osk_symbols2 = false;
+ 		server->osk_emoji = false;
+@@ -10587,6 +10603,40 @@ static void hyper_tap(struct zt_server *server, double x, double y) {
+ 	}
+ }
+ 
++/* ztOS (Galaxy S10), 2026-12-06 (0040): caps lock. Shift tapped once: the
++ * next key only, as before; tapped again within OSK_CAPS_TAP_MS: it stays
++ * down (its arrow filled over a bar) until shift is tapped once more. Caps
++ * lock holds on the letters only: the symbol and emoji pages type without
++ * shift, and find it again back on the letters; the keyboard put away lets
++ * it go. */
++#define OSK_CAPS_TAP_MS	400
++
++/* shift as it is with no key just typed: down only under caps lock, on the letters */
++static bool osk_caps_shift(struct zt_server *server) {
++	return server->osk_caps && !server->osk_symbols && !server->osk_emoji;
++}
++
++/* a key typed: ctrl and alt let go, and shift unless caps lock holds it */
++static void osk_mods_done(struct zt_server *server) {
++	bool shift = osk_caps_shift(server);
++	if (server->osk_ctrl || server->osk_alt || server->osk_shift != shift) server->osk_base_dirty = true;
++	server->osk_ctrl = server->osk_alt = false;
++	server->osk_shift = shift;
++}
++
++/* the shift key tapped, at `now` */
++static void osk_shift_tap(struct zt_server *server, uint32_t now) {
++	if (server->osk_caps) {
++		server->osk_caps = server->osk_shift = false;	/* caps lock off */
++	} else if (server->osk_shift && now - server->osk_shift_ms <= OSK_CAPS_TAP_MS) {
++		server->osk_caps = true;			/* the second tap: it stays */
++	} else {
++		server->osk_shift = !server->osk_shift;
++		server->osk_shift_ms = now;
++	}
++	server->osk_base_dirty = true;
++}
++
+ static void keyboard_sound(struct zt_server *server, const struct osk_key *key) {
+     if (!server->key_sound) return;
+     ui_sound(server, key->keycode == KEY_SPACE ? UIS_SPACE :
+@@ -10599,20 +10649,17 @@ static void osk_activate(struct zt_server *server, int index) {
+ 	struct osk_key *key = &server->keys[index];
+ 	if (server->hyper && key->action == ACT_CHAR) {
+ 		hyper_key(server, key);
+-		if (server->osk_shift || server->osk_ctrl || server->osk_alt) server->osk_base_dirty = true;
+-		server->osk_shift = server->osk_ctrl = server->osk_alt = false;
++		osk_mods_done(server);	/* (ztOS 0040) */
+ 		return;
+ 	}
+ 	if (!server->shown && server->searching && key->action == ACT_CHAR) {
+ 		search_key(server, key);
+-		if (server->osk_shift || server->osk_ctrl || server->osk_alt) server->osk_base_dirty = true;
+-		server->osk_shift = server->osk_ctrl = server->osk_alt = false;
++		osk_mods_done(server);	/* (ztOS 0040) */
+ 		return;
+ 	}
+ 	switch (key->action) {
+ 	case ACT_SHIFT:
+-		server->osk_shift = !server->osk_shift;
+-		server->osk_base_dirty = true;
++		osk_shift_tap(server, now_ms());	/* ztOS 0040: twice, caps lock */
+ 		break;
+ 	case ACT_CTRL:
+ 		server->osk_ctrl = !server->osk_ctrl;
+@@ -10624,7 +10671,7 @@ static void osk_activate(struct zt_server *server, int index) {
+ 		break;
+ 	case ACT_EMOJI:
+ 		server->osk_emoji = !server->osk_emoji;
+-		server->osk_shift = false;
++		server->osk_shift = osk_caps_shift(server);	/* (ztOS 0040) */
+ 		osk_layout(server);
+ 		break;
+ 	case ACT_PASTE:
+@@ -10633,7 +10680,8 @@ static void osk_activate(struct zt_server *server, int index) {
+ 		server->osk_ctrl = true;
+ 		server->osk_alt = false;
+ 		vkbd_send(server, KEY_V, server->osk_terminal);
+-		server->osk_shift = server->osk_ctrl = false;
++		server->osk_ctrl = false;
++		server->osk_shift = osk_caps_shift(server);	/* (ztOS 0040) */
+ 		server->osk_base_dirty = true;
+ 		break;
+ 	case ACT_HIDE:
+@@ -10644,12 +10692,12 @@ static void osk_activate(struct zt_server *server, int index) {
+ 		server->osk_emoji = false;
+ 		server->osk_symbols = !server->osk_symbols;
+ 		server->osk_symbols2 = false;
+-		server->osk_shift = false;
++		server->osk_shift = osk_caps_shift(server);	/* (ztOS 0040) */
+ 		osk_layout(server);
+ 		break;
+ 	case ACT_PAGE2:
+ 		server->osk_symbols2 = !server->osk_symbols2;
+-		server->osk_shift = false;
++		server->osk_shift = osk_caps_shift(server);
+ 		osk_layout(server);
+ 		break;
+ 	case ACT_CHAR:
+@@ -10660,8 +10708,7 @@ static void osk_activate(struct zt_server *server, int index) {
+             char text[64] = "";
+             if (n > 0) xkb_keysym_to_utf8(syms[0], text, sizeof(text));
+             auth_input(server, key->keycode, text);
+-            if (server->osk_shift) server->osk_base_dirty = true;
+-            server->osk_shift = server->osk_ctrl = server->osk_alt = false;
++            osk_mods_done(server);	/* (ztOS 0040) */
+             server->key_prefix[0] = 0;
+             break;
+         }
+@@ -10676,9 +10723,9 @@ static void osk_activate(struct zt_server *server, int index) {
+                 server->key_prefix[n] = key->label[0]; server->key_prefix[n + 1] = 0;
+             }
+         } else server->key_prefix[0] = 0;
+-		/* shift, ctrl and alt apply to one key, then let go */
+-		if (server->osk_shift || server->osk_ctrl || server->osk_alt) server->osk_base_dirty = true;
+-		server->osk_shift = server->osk_ctrl = server->osk_alt = false;
++		/* shift, ctrl and alt apply to one key, then let go (ztOS 0040:
++		 * shift stays under caps lock) */
++		osk_mods_done(server);
+ 		break;
+ 	}
+ }
+@@ -12482,7 +12529,8 @@ static void selbar_press(struct zt_server *server, double x) {
+ 		server->osk_ctrl = true;
+ 		server->osk_alt = false;
+ 		vkbd_send(server, k == 0 ? KEY_C : KEY_V, true);
+-		server->osk_shift = server->osk_ctrl = false;
++		server->osk_ctrl = false;
++		server->osk_shift = osk_caps_shift(server);	/* (ztOS 0040) */
+ 		server->osk_base_dirty = true;
+ 	}
+ 	if (k == 0) {
+@@ -19443,6 +19491,41 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 	server->osk_terminal = false;
+ 	osk_layout(server);
+ 	draw_osk(server);
++	{
++		/* ztOS (Galaxy S10), 0040: caps lock, its keyboard (keyboard-caps),
++		 * and shift's states as taps and keys come, in the journal */
++		char trace[200];
++		int n = 0;
++#define CAPS_STEP(what) n += snprintf(trace + n, sizeof(trace) - n, "%s%s %d%d", n ? ", " : "", what, \
++			server->osk_shift, server->osk_caps)
++		osk_shift_tap(server, 1000);
++		CAPS_STEP("tap");
++		osk_mods_done(server);
++		CAPS_STEP("letter");
++		osk_shift_tap(server, 2000);
++		osk_shift_tap(server, 2250);
++		CAPS_STEP("double tap");
++		g_dump_name = "keyboard-caps";
++		draw_osk(server);
++		osk_mods_done(server);
++		CAPS_STEP("letter");
++		server->osk_symbols = true;
++		server->osk_shift = osk_caps_shift(server);
++		CAPS_STEP("symbols");
++		server->osk_symbols = false;
++		server->osk_shift = osk_caps_shift(server);
++		CAPS_STEP("letters");
++		osk_shift_tap(server, 3000);
++		CAPS_STEP("tap");
++		osk_shift_tap(server, 4000);
++		osk_shift_tap(server, 4000 + OSK_CAPS_TAP_MS + 200);
++		CAPS_STEP("slow taps");
++#undef CAPS_STEP
++		wlr_log(WLR_INFO, "render: caps lock (shift, caps): %s", trace);
++		server->osk_shift = server->osk_caps = false;
++		server->osk_base_dirty = true;
++		osk_layout(server);
++	}
+     g_dump_name = "keyboard-trackpad";
+     server->osk_trackpad = true;
+     draw_osk(server);

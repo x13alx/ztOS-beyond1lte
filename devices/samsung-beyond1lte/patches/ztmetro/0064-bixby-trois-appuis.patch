@@ -1,0 +1,538 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0064 de ztMETRO (bouton Bixby :
+double appui, appui long, « ouvrir une application » : « Pour plus tard » 17).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0060, 0062 à 0063 (0020, 0043, 0048 et 0061 : aucun
+correctif de ce numéro ici ; 0061 est pris par la branche ecran-eteint-051).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-053, version corrective 0.5.1), d'après la décision de x13alx
+du 2026-12-06 (question 3 de docs/bouton-bixby.md) : le double appui et l'appui
+long ont, pour l'instant, les mêmes possibilités de réglage que l'appui simple,
+chacun réglé à part dans Paramètres ; les trois reçoivent une option « ouvrir
+une application », avec le choix de l'application.
+- Shell (ztmetro.c) : deux clés de plus, bixby_double et bixby_long (vides par
+  défaut : rien), lues comme bixby_key (0032) et rangées par 0051 avec les
+  réglages lus là où ils servent. « none » ne fait rien. « app:ID » ouvre
+  l'application de la liste dont le .desktop s'appelle ID (le nom par lequel
+  Paramètres la désigne, item_info_id de 0038), comme depuis la liste ; une
+  appli qui n'est plus installée : rien, une ligne au journal.
+- Le corps de 0032 devient bixby_do, commun aux trois appuis : « Accueil » agit
+  même verrouillé ; le reste ni verrouillé ni menu marche/arrêt ouvert.
+- Distinction des appuis (bixby_key_event, minuteur bixby_timer) :
+  - double appui : un second appui moins de 300 ms après le premier relâché ;
+    il agit à l'appui ;
+  - appui long : la touche tenue 600 ms ; il agit à ce moment-là, avec un
+    retour haptique ; le relâché ne fait plus rien ;
+  - appui simple : au relâché si l'appui long est réglé ; 300 ms après le
+    relâché si le double appui est réglé ;
+  - **sans double appui ni appui long réglés** (le défaut), l'appui simple agit
+    à l'appui, sans attente, exactement comme avant.
+- Paramètres (settings/ztsettings.c), page « barre de navigation » : trois
+  listes, « Bouton Bixby », « Bouton Bixby, double appui », « Bouton Bixby,
+  appui long ». Mêmes sept choix pour les trois : les cinq de 0032, puis
+  « Rien » (none) et « Ouvrir une application ». Ce dernier ouvre une page des
+  applications installées (la liste de ztapps, déjà lue par « applications »,
+  par paquets de 64), l'application choisie en couleur d'accent ; un toucher la
+  garde (« app:ID ») et revient ; « retour » ne change rien. Une fois choisie,
+  la liste montre son nom à la place de « Ouvrir une application ».
+- Chaque liste n'écrit que sa ligne (bixby_keep, 0032), puis SIGHUP : une
+  commande écrite à la main sur une autre ligne est gardée.
+- Tables (core/ztlang-fr.h, core/ztlang-de.h) : les quatre libellés nouveaux.
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index 84cecf6..ab859d3 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1694,3 +1694,8 @@
+ { "Charging stays off until the next start (journalctl -u zchg-b1lte). Unplug the cable.", "Das Laden bleibt bis zum nächsten Start aus (journalctl -u zchg-b1lte). Kabel abziehen." },
+ /* ---- ztOS (Galaxy S10), 2026-12-06 (0060): the switcher; kept in English (x13alx, point 35) ---- */
+ { "task killer", "task killer" },
++/* ---- ztOS (Galaxy S10), 2026-12-06 (0064): the Bixby key, double and long presses, an app ---- */
++{ "Bixby button, double press", "Bixby-Taste, zweimal drücken" },
++{ "Bixby button, held", "Bixby-Taste, gedrückt halten" },
++{ "Nothing", "Nichts" },
++{ "Open an app", "App öffnen" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 6c536ed..fce7b47 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1715,3 +1715,8 @@
+ { "Charging stays off until the next start (journalctl -u zchg-b1lte). Unplug the cable.", "La charge reste coupée jusqu'au prochain démarrage (journalctl -u zchg-b1lte). Débranchez le câble." },
+ /* ---- ztOS (Galaxy S10), 2026-12-06 (0060): the switcher; kept in English (x13alx, point 35) ---- */
+ { "task killer", "task killer" },
++/* ---- ztOS (Galaxy S10), 2026-12-06 (0064): the Bixby key, double and long presses, an app ---- */
++{ "Bixby button, double press", "Bouton Bixby, double appui" },
++{ "Bixby button, held", "Bouton Bixby, appui long" },
++{ "Nothing", "Rien" },
++{ "Open an app", "Ouvrir une application" },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 1564a65..676395b 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -87,6 +87,9 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0054): the main page's display summary says
+  *   the screen's timeout from the display page's own list (TIMEOUT_NAMES), not "1 min"
+  *   whatever it was.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0064): the Bixby key's press, double press and
++ *   long press, each its own picker with the same choices, "Nothing" and "Open an app" added;
++ *   that one opens a page of the installed apps, and the app is kept as "app:ID".
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -174,6 +177,7 @@ enum page {
+ 	PAGE_PASSCODE_KEY,	/* the recovery key, shown once */
+ 	PAGE_MONITOR,	/* ztOS 0031: the resource monitor, read only */
+ 	PAGE_APP_LOGS,	/* ztOS 0038: an app's lines in the journal and the session log */
++	PAGE_BIXBY_APP,	/* ztOS 0064: the app a Bixby press opens */
+ };
+ 
+ enum action {
+@@ -229,6 +233,8 @@ enum action {
+ 	ACT_NAV_INK,	/* OmonullOS: the line's colour: arg 0 auto, 1 white, 2 black, 3 accent */
+ 	ACT_PILL_STYLE,	/* OmonullOS: the camera hole's pill: arg an index in PILL_KEYS */
+ 	ACT_BIXBY,	/* ztOS 0032: the Bixby key: arg an index in BIXBY_KEYS */
++	ACT_BIXBY_DOUBLE, ACT_BIXBY_LONG,	/* ztOS 0064: its double and long presses, the same */
++	ACT_BIXBY_APP,	/* ztOS 0064: arg an index in installed_apps */
+ 	ACT_CABLE_SOUND,	/* ztOS 0049: arg an index in CABLE_SOUNDS */
+ 	ACT_NOTIFY_SOUND,	/* ztOS 0049: arg an index in NOTIFY_SOUNDS */
+ 	ACT_BOOT_SOUND,		/* ztOS 0049: arg an index in BOOT_SOUNDS */
+@@ -359,7 +365,11 @@ static struct {
+ 	 * language has them); no AM/PM after a 12-hour time */
+ 	int clock_mode, date_order;
+ 	bool ampm_off;
+-	int bixby;		/* ztOS 0032: index in BIXBY_KEYS (0, the action centre, by default) */
++	/* ztOS 0032: index in BIXBY_KEYS (0, the action centre, by default);
++	 * ztOS 0064: [0] the press, [1] the double press, [2] the long press
++	 * (BIXBY_NONE by default), and the app's id when it is BIXBY_APP */
++	int bixby[3];
++	char bixby_app[3][200];
+ 	/* ztOS 0049: indexes in CABLE_SOUNDS, NOTIFY_SOUNDS and BOOT_SOUNDS (0 by default) */
+ 	int cable_sound, notify_sound, boot_sound;
+ 	int scale_idx;
+@@ -1048,10 +1058,30 @@ static int key_index(const char *const *keys, int n, const char *val, int fallba
+ 
+ /* ztOS 0032: the Bixby key's choices, as ztMETRO reads bixby_key. ztMETRO
+  * also takes any other command written there by hand; this page offers these
+- * five only (such a command shows here as the first, until one is picked). */
+-#define N_BIXBY 5
+-static const char *const BIXBY_KEYS[N_BIXBY] = { "shade", "start", "screenshot", "foot", "ztfiles" };
+-static const char *const BIXBY_NAMES[N_BIXBY] = { "Action centre", "Start", "Screenshot", "Terminal", "Files" };
++ * five only (such a command shows here as the first, until one is picked).
++ * ztOS 0064: the same for its double press (bixby_double) and its long press
++ * (bixby_long), "Nothing" by default; for all three, "Nothing" ("none") and
++ * "Open an app" ("app:ID", ID the app's .desktop name, chosen on a page). */
++#define N_BIXBY 7
++#define BIXBY_NONE 5
++#define BIXBY_APP 6
++static const char *const BIXBY_KEYS[N_BIXBY] = { "shade", "start", "screenshot", "foot", "ztfiles", "none", "app:" };
++static const char *const BIXBY_NAMES[N_BIXBY] = { "Action centre", "Start", "Screenshot", "Terminal", "Files",
++	"Nothing", "Open an app" };
++static const char *const BIXBY_CONF[3] = { "bixby_key", "bixby_double", "bixby_long" };
++static int bixby_pick = -1;	/* ztOS 0064: which press the app page chooses for */
++
++/* ztOS 0064: one press's value, as written in the config */
++static void bixby_parse(int w, const char *val) {
++	if (!strncmp(val, "app:", 4) && val[4]) {
++		app.bixby[w] = BIXBY_APP;
++		snprintf(app.bixby_app[w], sizeof(app.bixby_app[w]), "%s", val + 4);
++	} else if (!val[0]) {
++		app.bixby[w] = BIXBY_NONE;	/* empty: nothing, as the shell has it */
++	} else {
++		app.bixby[w] = key_index(BIXBY_KEYS, BIXBY_APP, val, w == 0 ? 0 : BIXBY_NONE);
++	}
++}
+ 
+ /* ztOS 0049: the sounds that can be chosen, as ztos-sounds reads their keys;
+  * the first of each is the default. Files in ZT_CHOICE_DIR (from the branch
+@@ -1083,8 +1113,11 @@ static int choice_index(const struct sound_choice *c, int n, const char *val) {
+ }
+ 
+ /* ztOS 0032: bixby_key alone into the config (its line replaced, or added;
+- * the rest kept as it is, as config_save does), then the shell told */
+-static void bixby_keep(void) {
++ * the rest kept as it is, as config_save does), then the shell told.
++ * ztOS 0064: one press's line, w (0 the press, 1 double, 2 long) */
++static void bixby_keep(int w) {
++	const char *conf = BIXBY_CONF[w];
++	size_t len = strlen(conf);
+ 	char path[512], tmp[520], line[256];
+ 	config_path(path, sizeof(path));
+ 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+@@ -1095,11 +1128,12 @@ static void bixby_keep(void) {
+ 	}
+ 	while (in && fgets(line, sizeof(line), in)) {
+ 		const char *p = line + strspn(line, " \t");
+-		if (strncmp(p, "bixby_key", 9) == 0 && (p[9] == ' ' || p[9] == '=' || p[9] == '\t')) continue;
++		if (strncmp(p, conf, len) == 0 && (p[len] == ' ' || p[len] == '=' || p[len] == '\t')) continue;
+ 		fputs(line, out);
+ 	}
+ 	if (in) fclose(in);
+-	fprintf(out, "bixby_key = %s\n", BIXBY_KEYS[app.bixby % N_BIXBY]);
++	int i = app.bixby[w] % N_BIXBY;
++	fprintf(out, "%s = %s%s\n", conf, BIXBY_KEYS[i], i == BIXBY_APP ? app.bixby_app[w] : "");
+ 	fclose(out);
+ 	rename(tmp, path);
+ 	if (system("pkill -HUP -x ztmetro 2>/dev/null") != 0) {}
+@@ -1114,6 +1148,7 @@ static void config_load(void) {
+ 	char path[512], line[256];
+ 	config_path(path, sizeof(path));
+ 	FILE *f = fopen(path, "r");
++	app.bixby[1] = app.bixby[2] = BIXBY_NONE;	/* ztOS 0064: without their lines */
+ 	while (f && fgets(line, sizeof(line), f)) {
+ 		char *eq = strchr(line, '=');
+ 		if (line[0] == '#' || !eq) continue;
+@@ -1141,7 +1176,11 @@ static void config_load(void) {
+ 		} else if (strcmp(key, "nav_line_color") == 0) {
+ 			app.nav_ink = key_index(NAV_INK_KEYS, 4, val, 0);
+ 		} else if (strcmp(key, "bixby_key") == 0) {
+-			app.bixby = key_index(BIXBY_KEYS, N_BIXBY, val, 0);	/* ztOS 0032 */
++			bixby_parse(0, val);	/* ztOS 0032, 0064 */
++		} else if (strcmp(key, "bixby_double") == 0) {
++			bixby_parse(1, val);	/* ztOS 0064 */
++		} else if (strcmp(key, "bixby_long") == 0) {
++			bixby_parse(2, val);
+ 		} else if (strcmp(key, "cable_sound") == 0) {	/* ztOS 0049 */
+ 			app.cable_sound = choice_index(CABLE_SOUNDS, N_CHOICES(CABLE_SOUNDS), val);
+ 		} else if (strcmp(key, "notify_sound") == 0) {
+@@ -2146,6 +2185,51 @@ static double draw_installed_apps(cairo_t *cr) {
+ 	return y + 20;
+ }
+ 
++/* ztOS 0064: one Bixby press's picker: "Open an app" shows the app's name
++ * once one is chosen (its id, if it is no longer installed) */
++static double bixby_picker(cairo_t *cr, double y, const char *caption, int w, int action) {
++	const char *names[N_BIXBY];
++	for (int i = 0; i < N_BIXBY; i++) names[i] = BIXBY_NAMES[i];
++	if (app.bixby[w] == BIXBY_APP && app.bixby_app[w][0]) {
++		if (!installed_count) installed_load();
++		names[BIXBY_APP] = app.bixby_app[w];
++		for (int i = 0; i < installed_count; i++) {
++			if (!strcmp(installed_apps[i].id, app.bixby_app[w])) {
++				names[BIXBY_APP] = installed_apps[i].name;
++				break;
++			}
++		}
++	}
++	return picker(cr, y, caption, names, N_BIXBY, app.bixby[w] % N_BIXBY, action);
++}
++
++/* ztOS 0064: the installed apps, one to be opened by a Bixby press */
++static double draw_bixby_apps(cairo_t *cr) {
++	static const char *const titles[3] = { "Bixby button", "Bixby button, double press", "Bixby button, held" };
++	double y = zmc_header(cr, titles[bixby_pick >= 0 && bixby_pick < 3 ? bixby_pick : 0]);
++	if (!installed_count) {
++		cairo_set_source_rgb(cr, .6, .6, .6);
++		return y + zmc_text(cr, "No installed apps found. The app list is still being prepared.",
++			FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN);
++	}
++	int end = installed_batch + SETTINGS_APPS_BATCH;
++	if (end > installed_count) end = installed_count;
++	if (installed_batch) y = zmc_entry(cr, y, "previous apps", "", ACT_APP_BATCH, -1);
++	for (int i = installed_batch; i < end; i++) {
++		struct settings_app *a = &installed_apps[i];
++		bool chosen = bixby_pick >= 0 && bixby_pick < 3 && app.bixby[bixby_pick] == BIXBY_APP &&
++			!strcmp(app.bixby_app[bixby_pick], a->id);
++		installed_draw_icon(cr, a, y);
++		if (chosen) zmc_accent(cr);
++		else cairo_set_source_rgb(cr, 1, 1, 1);
++		zmc_text_line(cr, a->name, FONT_SEMILIGHT, 22, MARGIN + 52, y + 8, zmc.width - 2 * MARGIN - 52);
++		zmc_add_hit(0, y - 2, zmc.width, 57, ACT_BIXBY_APP, i);
++		y += 59;
++	}
++	if (end < installed_count) y = zmc_entry(cr, y, "more apps", "", ACT_APP_BATCH, 1);
++	return y + 20;
++}
++
+ /*
+  * ztOS (Galaxy S10), 2026-12-06 (0038): what an app's page tells, under its
+  * switch. Read in the background (a shell, as the Wi-Fi page reads nmcli):
+@@ -5758,6 +5842,7 @@ static double render_page_content(cairo_t *cr, int p) {
+ 	case PAGE_INSTALLED_APPS: return draw_installed_apps(cr);
+ 	case PAGE_APP_DETAIL: return draw_app_detail(cr);
+ 	case PAGE_APP_LOGS: return draw_app_logs(cr);	/* ztOS 0038 */
++	case PAGE_BIXBY_APP: return draw_bixby_apps(cr);	/* ztOS 0064 */
+ 	case PAGE_THEME: return draw_theme(cr);
+ 	case PAGE_ACCENTS: return draw_accents(cr);
+ 	case PAGE_WALLS: return draw_wallpapers(cr);
+@@ -5767,8 +5852,11 @@ static double render_page_content(cairo_t *cr, int p) {
+ 		/* OmonullOS: the three buttons, or the line (swipes) */
+ 		static const char *const styles[] = { "Buttons", "Line (like iPhone)" };
+ 		y = picker(cr, y, "Navigation style", styles, 2, app.nav_style, ACT_NAV_STYLE);
+-		/* ztOS 0032: the Bixby key, with the buttons or the line */
+-		y = picker(cr, y, "Bixby button", BIXBY_NAMES, N_BIXBY, app.bixby % N_BIXBY, ACT_BIXBY);
++		/* ztOS 0032: the Bixby key, with the buttons or the line;
++		 * ztOS 0064: its press, double press and long press */
++		y = bixby_picker(cr, y, "Bixby button", 0, ACT_BIXBY);
++		y = bixby_picker(cr, y, "Bixby button, double press", 1, ACT_BIXBY_DOUBLE);
++		y = bixby_picker(cr, y, "Bixby button, held", 2, ACT_BIXBY_LONG);
+ 		if (app.nav_style) {
+ 			static const char *const hides[] = { "Always shown", "After 3 seconds", "After 5 seconds", "After 10 seconds" };
+ 			static const char *const inks[] = { "Automatic (by the background)", "White", "Black", "Accent colour" };
+@@ -5837,7 +5925,7 @@ static bool is_picker(int action) {
+ 	case ACT_DEV_MENU_SPEED: case ACT_APN_AUTH: case ACT_LANGUAGE: case ACT_DATE_REGION: case ACT_DATE_LANG:
+ 	case ACT_CLOCK_FORMAT: case ACT_DATE_ORDER:	/* ztOS 0045 */
+ 	case ACT_EMOJI: case ACT_NAV_STYLE: case ACT_NAV_HIDE: case ACT_NAV_INK: case ACT_PILL_STYLE:
+-	case ACT_KB_LAYOUT: case ACT_BIXBY:
++	case ACT_KB_LAYOUT: case ACT_BIXBY: case ACT_BIXBY_DOUBLE: case ACT_BIXBY_LONG:	/* ztOS 0064 */
+ 	case ACT_CABLE_SOUND: case ACT_NOTIFY_SOUND: case ACT_BOOT_SOUND:	/* ztOS 0049 */
+ 		return true;
+ 	}
+@@ -5949,12 +6037,28 @@ static void activate(int action, int arg) {
+ 		}
+ 		break;
+ 	case ACT_BIXBY:	/* ztOS 0032 */
+-		if (arg >= 0 && arg < N_BIXBY) {
+-			app.bixby = arg;
+-			bixby_keep();	/* the shell takes it on SIGHUP */
++	case ACT_BIXBY_DOUBLE: case ACT_BIXBY_LONG: {	/* ztOS 0064 */
++		int w = action == ACT_BIXBY ? 0 : action == ACT_BIXBY_DOUBLE ? 1 : 2;
++		if (arg == BIXBY_APP) {
++			/* the app is chosen on its page; nothing kept until then */
++			bixby_pick = w;
++			installed_load();
++			zmc_go(PAGE_BIXBY_APP, 1);
++		} else if (arg >= 0 && arg < N_BIXBY) {
++			app.bixby[w] = arg;
++			bixby_keep(w);	/* the shell takes it on SIGHUP */
+ 			zmc_redraw();
+ 		}
+ 		break;
++	}
++	case ACT_BIXBY_APP:	/* ztOS 0064 */
++		if (bixby_pick >= 0 && bixby_pick < 3 && arg >= 0 && arg < installed_count) {
++			app.bixby[bixby_pick] = BIXBY_APP;
++			snprintf(app.bixby_app[bixby_pick], sizeof(app.bixby_app[bixby_pick]), "%s", installed_apps[arg].id);
++			bixby_keep(bixby_pick);
++			zmc_go(PAGE_NAVIGATION, -1);
++		}
++		break;
+ 	case ACT_APN_SAVE:
+ 		apn_focus = -1;
+ 		zmc_keyboard(false);
+@@ -6839,6 +6943,10 @@ static bool back(void) {
+ 		zmc_go(PAGE_THEME, -1);	/* ztOS 0039: under the theme page too */
+ 		return true;
+ 	}
++	if (zmc.page == PAGE_BIXBY_APP) {
++		zmc_go(PAGE_NAVIGATION, -1);	/* ztOS 0064: nothing chosen, nothing changed */
++		return true;
++	}
+ 	if (zmc.page == PAGE_WALLS) {
+ 		if (wall_cat_open >= 0) {	/* a category: its photos swivel out, then back to the categories */
+ 			if (!wall_leave_at) {
+diff --git a/ztmetro.c b/ztmetro.c
+index 51843b4..34f48c4 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -152,6 +152,10 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0063): French accented letters on the keyboard:
+  *   a letter held (e a u i o c y) shows its accented letters over it, as Windows Phone's;
+  *   the finger slides to one and lifts to type it (x13alx: our keyboard kept, Stevia set aside).
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0064): the Bixby key's double press
++ *   (bixby_double) and long press (bixby_long), each with the same choices as the press
++ *   (bixby_key), nothing by default; "none" does nothing, and "app:ID" opens the app whose
++ *   .desktop is ID (x13alx's decisions).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -1019,6 +1023,13 @@ struct zt_server {
+ 	/* ztOS 0032: what the Bixby key does (bixby_key): "shade" (the action
+ 	 * centre), "start", "screenshot", or a command, launched as a tile's */
+ 	char bixby_key[200];
++	/* ztOS 0064: the double press and the long press, as bixby_key ("":
++	 * nothing, then the press acts at once, as before); the timer that tells
++	 * them apart, the key down, held long enough, a first press waiting for
++	 * a second, and the second press's release (nothing more) */
++	char bixby_double[200], bixby_long[200];
++	struct wl_event_source *bixby_timer;
++	bool bixby_down, bixby_held, bixby_wait, bixby_second;
+ 	uint32_t shot_flash;		/* when the screen's white flash began; 0 none */
+ 	/* ztOS (Galaxy S10), 0037: once a screenshot is written, its card (a
+ 	 * preview, where it is, crop, close), then the crop screen */
+@@ -3821,6 +3832,7 @@ static enum cfg_group cfg_group(const char *key) {
+ 	static const char *const quiet[] = {
+ 		"timeout", "haptics", "haptic_strength", "ring_volume", "media_volume", "key_sound",
+ 		"boot_sound", "slow_motion", "show_touches", "lock", "wifi_suspend", "bixby_key",
++		"bixby_double", "bixby_long",	/* ztOS 0064 */
+ 		"menu_speed", "notify_sound", "cable_sound", "style", "scale", "display_size",
+ 	};
+ 	if (!strcmp(key, "start_wallpaper") || !strcmp(key, "lock_wallpaper")) {
+@@ -3898,6 +3910,7 @@ static void load_config(struct zt_server *server) {
+ 	server->dm_amoled = false;
+ 	server->dm_cfg = (struct dm_config){ .launch_delay = 800, .sys_stats = true, .event_banners = true };
+ 	snprintf(server->bixby_key, sizeof(server->bixby_key), "%s", "shade");	/* ztOS 0032 */
++	server->bixby_double[0] = server->bixby_long[0] = 0;	/* ztOS 0064: nothing */
+ 	memset(server->cfg_sum, 0, sizeof(server->cfg_sum));	/* ztOS 0051 */
+ 	FILE *f = fopen(path, "r");
+ 	if (!f) {
+@@ -4005,6 +4018,13 @@ static void load_config(struct zt_server *server) {
+ 		} else if (strcmp(key, "bixby_key") == 0) {
+ 			/* ztOS 0032: shade, start, screenshot, or a command (empty: nothing) */
+ 			snprintf(server->bixby_key, sizeof(server->bixby_key), "%s", value);
++		} else if (strcmp(key, "bixby_double") == 0) {
++			/* ztOS 0064: as bixby_key; "none" or empty: nothing */
++			snprintf(server->bixby_double, sizeof(server->bixby_double), "%s",
++				strcmp(value, "none") ? value : "");
++		} else if (strcmp(key, "bixby_long") == 0) {
++			snprintf(server->bixby_long, sizeof(server->bixby_long), "%s",
++				strcmp(value, "none") ? value : "");
+ 		} else if (strcmp(key, "style") == 0) {
+ 			/* ztRetrofit's look: metro (Start), dotmatrix (ZrnDotMatrix).
+ 			 * The session runs in one; this is the one the next starts in */
+@@ -17829,6 +17849,111 @@ static void bixby_shade(struct zt_server *server) {
+ 	damage(server);
+ }
+ 
++/* ztOS 0064: "app:ID": the app of the list whose .desktop is ID (the id
++ * Settings shows it by), opened as from the list */
++static void bixby_app(struct zt_server *server, const char *id) {
++	char item_id[200];
++	for (int i = 0; i < server->n_items; i++) {
++		if (server->items[i].header) continue;
++		item_info_id(&server->items[i], item_id);
++		if (item_id[0] && !strcmp(item_id, id)) {
++			if (server->switcher) {
++				switcher_close(server);
++			}
++			wlr_log(WLR_INFO, "key: bixby, the app %s", id);
++			launch_cmd(server, server->items[i].command);
++			return;
++		}
++	}
++	wlr_log(WLR_INFO, "key: bixby, the app %s is not in the list: nothing", id);
++}
++
++/* ztOS 0032, made a function by 0064 for the three presses: what one does.
++ * "start" acts even locked; the rest not locked, nor with the power menu up;
++ * "none" or empty: nothing. */
++static void bixby_do(struct zt_server *server, const char *what, const char *how) {
++	if (!strcmp(what, "start")) {
++		wlr_log(WLR_INFO, "key: start (%s)", how);
++		if (server->switcher) {
++			switcher_close(server);
++		} else if (server->shown) {
++			show_toplevel(server, NULL);
++		} else {
++			home_reset(server);
++		}
++	} else if (server->locked || server->pm_open || !what[0] || !strcmp(what, "none")) {
++		wlr_log(WLR_INFO, "key: bixby %s (%s), nothing now", how, what[0] ? what : "none");
++	} else if (!strcmp(what, "shade")) {
++		bixby_shade(server);
++	} else if (!strcmp(what, "screenshot")) {
++		wlr_log(WLR_INFO, "key: bixby %s, screenshot", how);
++		screenshot_take(server);
++	} else if (!strncmp(what, "app:", 4)) {
++		bixby_app(server, what + 4);
++	} else {
++		wlr_log(WLR_INFO, "key: bixby %s, %s", how, what);
++		launch_cmd(server, what);
++	}
++}
++
++/* ztOS 0064: a double press is a second press within BIXBY_DOUBLE_MS of the
++ * first's release; a long press, the key held BIXBY_LONG_MS. Only what is set
++ * makes the press wait: with neither, it acts at once, as before. */
++#define BIXBY_DOUBLE_MS	300
++#define BIXBY_LONG_MS	600
++static int bixby_fired(void *data) {
++	struct zt_server *server = data;
++	if (server->bixby_down && !server->bixby_held) {
++		server->bixby_held = true;	/* the release does nothing more */
++		hap(server, HAP_TAP, HG_SYSTEM);
++		bixby_do(server, server->bixby_long, "long press");
++	} else if (server->bixby_wait) {
++		server->bixby_wait = false;	/* no second press: it was one */
++		bixby_do(server, server->bixby_key, "press");
++	}
++	return 0;
++}
++
++static void bixby_key_event(struct zt_server *server, bool pressed) {
++	bool dbl = server->bixby_double[0], lng = server->bixby_long[0];
++	if (pressed) {
++		if (server->bixby_wait) {
++			/* the second press: the double press, at once */
++			server->bixby_wait = false;
++			server->bixby_second = true;
++			wl_event_source_timer_update(server->bixby_timer, 0);
++			bixby_do(server, server->bixby_double, "double press");
++			return;
++		}
++		if (!dbl && !lng) {
++			bixby_do(server, server->bixby_key, "press");	/* as before 0064 */
++			return;
++		}
++		server->bixby_down = true;
++		server->bixby_held = false;
++		wl_event_source_timer_update(server->bixby_timer, lng ? BIXBY_LONG_MS : 0);
++		return;
++	}
++	if (server->bixby_second) {
++		server->bixby_second = false;
++		return;
++	}
++	if (!server->bixby_down) {
++		return;
++	}
++	server->bixby_down = false;
++	if (server->bixby_held) {
++		return;	/* the long press has acted */
++	}
++	if (dbl) {
++		server->bixby_wait = true;
++		wl_event_source_timer_update(server->bixby_timer, BIXBY_DOUBLE_MS);
++	} else {
++		wl_event_source_timer_update(server->bixby_timer, 0);
++		bixby_do(server, server->bixby_key, "press");
++	}
++}
++
+ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
+ 	struct zt_keyboard *keyboard = wl_container_of(listener, keyboard, key);
+ 	struct zt_server *server = keyboard->server;
+@@ -17966,30 +18091,9 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
+ 		 * ztOS (Galaxy S10), 0032: that is now one choice of bixby_key
+ 		 * ("start", unchanged); by default ("shade") it pulls the action
+ 		 * centre down, or puts it back up; "screenshot"; any other word is
+-		 * a command, launched as a tile's. Locked, only Start acts. */
+-		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+-			const char *what = server->bixby_key;
+-			if (!strcmp(what, "start")) {
+-				wlr_log(WLR_INFO, "key: start");
+-				if (server->switcher) {
+-					switcher_close(server);
+-				} else if (server->shown) {
+-					show_toplevel(server, NULL);
+-				} else {
+-					home_reset(server);
+-				}
+-			} else if (server->locked || server->pm_open || !what[0]) {
+-				wlr_log(WLR_INFO, "key: bixby (%s), nothing now", what[0] ? what : "none");
+-			} else if (!strcmp(what, "shade")) {
+-				bixby_shade(server);
+-			} else if (!strcmp(what, "screenshot")) {
+-				wlr_log(WLR_INFO, "key: bixby, screenshot");
+-				screenshot_take(server);
+-			} else {
+-				wlr_log(WLR_INFO, "key: bixby, %s", what);
+-				launch_cmd(server, what);
+-			}
+-		}
++		 * a command, launched as a tile's. Locked, only Start acts.
++		 * ztOS 0064: and its double and long presses (bixby_key_event). */
++		bixby_key_event(server, event->state == WL_KEYBOARD_KEY_STATE_PRESSED);
+ 		return;
+ 	}
+ 	wlr_seat_set_keyboard(server->seat, keyboard->wlr_keyboard);
+@@ -20882,6 +20986,7 @@ int main(int argc, char *argv[]) {
+ 	server.pm_hold_timer = wl_event_loop_add_timer(server.loop, pm_hold_fired, &server);	/* 0033 */
+ 	server.pm_flash_timer = wl_event_loop_add_timer(server.loop, pm_flash_fired, &server);
+ 	server.hwkey_timer = wl_event_loop_add_timer(server.loop, hwkey_held_fired, &server);
++	server.bixby_timer = wl_event_loop_add_timer(server.loop, bixby_fired, &server);	/* 0064 */
+ 	server.press_timer = wl_event_loop_add_timer(server.loop, press_fired, &server);
+ 	server.key_repeat_timer = wl_event_loop_add_timer(server.loop, key_repeat_fired, &server);
+ 	server.repeat_index = -1;

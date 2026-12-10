@@ -1,0 +1,339 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0063 de ztMETRO (lettres
+accentuées du français sur le clavier : « Pour plus tard » 7).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0060, 0062 (0020, 0043, 0048 et 0061 : aucun
+correctif de ce numéro ici ; 0061 est pris par la branche ecran-eteint-051).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-053, version corrective 0.5.1), d'après les décisions de
+x13alx du 2026-12-06 : notre clavier est gardé (Stevia écarté, choix 2.4 de
+choix-etudes-05.md), et il reçoit les lettres accentuées du français.
+- Geste, comme le clavier français de Windows Phone : une lettre tenue
+  450 ms (LONG_PRESS_MS) montre au-dessus d'elle ses lettres accentuées, à la
+  place de la bulle de la touche. Le doigt glisse le long de la bande, la
+  lettre sous lui prend la couleur d'accent, avec un petit retour haptique ; le
+  doigt levé l'écrit. La première est choisie d'office : tenir puis lever
+  écrit « é » sur le e. Un toucher bref écrit la lettre simple, comme avant.
+- Lettres (OSK_ACCENTS, les plus courantes d'abord) : e → é è ê ë ;
+  a → à â æ ; u → ù û ü ; i → î ï ; o → ô œ ; c → ç ; y → ÿ. Avec shift ou
+  le verrouillage des majuscules (0040), les capitales (É, À, Œ, Ÿ…).
+  En AZERTY comme en QWERTY.
+- Envoi : chaque lettre a son code de touche (OSK_ACCENT_CODE0, après les 24
+  émojis : KEY_F13 + 24 à + 39) ; la table de touches que le shell donne aux
+  applis (main) leur attribue la lettre et, au niveau 2, sa capitale. Le reste
+  suit le chemin des touches : texte remis par text-input s'il est actif
+  (osk_commit_text), sinon une vraie frappe (vkbd_send) ; recherche de la
+  liste des applis : la lettre ajoutée à la recherche (search_key).
+- Pas de bande : sur l'écran de verrouillage (code et mot de passe), dans la
+  recherche Hyperscan, sur les pages de symboles et d'émojis. Waydroid lit les
+  codes evdev à sa façon : comme les émojis, les lettres accentuées n'y sont
+  pas garanties (à voir sur le téléphone).
+- Rien ne change pour l'effacement tenu (répétition), le pavé de curseur du
+  point d'accent, le clavier tiré vers le bas ni le glissement vers une autre
+  touche avant que la bande ne s'ouvre (la bande ne s'ouvre alors pas).
+- KEYBOARD.md : un paragraphe pour le geste.
+
+diff --git a/KEYBOARD.md b/KEYBOARD.md
+index 118cdc4..6286734 100644
+--- a/KEYBOARD.md
++++ b/KEYBOARD.md
+@@ -21,6 +21,13 @@ The smile key opens 24 emoji; `abc` returns to letters. Unicode is delivered
+ through the virtual keyboard's XKB map, including to applications without a
+ text-input protocol. ZrnMetroCore clients also decode that keymap as UTF-8.
+ 
++ztOS (0063): French accented letters. Hold e, a, u, i, o, c or y for 450 ms
++and its accented letters appear over it (é è ê ë, à â æ, ù û ü, î ï, ô œ, ç,
++ÿ), the first one chosen; slide along them and lift to type the one in the
++accent colour. Shift or caps lock gives the capitals. Each has its own key
++code after the emoji's, given the letter and its capital in the same keymap.
++Not on the lock screen, in Hyperscan, nor on the symbol and emoji pages.
++
+ Touch targets cover the gaps between keys. An English common-word prefix
+ model modestly expands likely next letters at key edges; the center of every
+ key always selects that key. It does not replace text or save typed words.
+diff --git a/ztmetro.c b/ztmetro.c
+index d454cfe..51843b4 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -149,6 +149,9 @@
+  *   as the power key held does; nothing is powered off before its curtain is pulled.
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0060): "task killer" in light grey under the
+  *   switcher's "close all" (point 35, x13alx's idea), in English in every language.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0063): French accented letters on the keyboard:
++ *   a letter held (e a u i o c y) shows its accented letters over it, as Windows Phone's;
++ *   the finger slides to one and lifts to type it (x13alx: our keyboard kept, Stevia set aside).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -1044,6 +1047,13 @@ struct zt_server {
+ 	float lock_lift;		/* the Metro lock's clock block: 0 low, 1 raised with the notification row shown */
+ 	bool keypop;			/* the pressed key shown enlarged above the finger */
+ 	float keypop_x, keypop_y;
++	/* ztOS 0063: a letter held shows its accented letters over it, in the
++	 * keypop's place: the key held (-1: none), how many are shown (0: none),
++	 * the one under the finger, the first of them in OSK_ACCENTS, and the
++	 * strip's left edge and cell width, in points */
++	struct wl_event_source *accent_timer;
++	int accent_key, accent_n, accent_sel, accent_first;
++	double accent_x0, accent_cw;
+ 	float shade_h;			/* pull-down height of the Action Center shade */
+ 	bool shade_open;
+ 	bool shade_wifi;
+@@ -8814,6 +8824,22 @@ static double osk_dot_y(struct zt_server *server) {
+     return server->osk_h - server->key_height - KEY_GAP / 2.0;
+ }
+ 
++/* ztOS 0063: the accented letters of French, held from their letter, in the
++ * order shown (the most used first, as Windows Phone's French keyboard).
++ * Each is typed with its own key code, from OSK_ACCENT_CODE0 on, which the
++ * shell's keymap (main) gives the letter and, with shift, its capital. */
++static void osk_accent_close(struct zt_server *server);
++static const struct osk_accent { char base; uint32_t lower, upper; } OSK_ACCENTS[] = {
++	{ 'e', 0xe9, 0xc9 }, { 'e', 0xe8, 0xc8 }, { 'e', 0xea, 0xca }, { 'e', 0xeb, 0xcb },
++	{ 'a', 0xe0, 0xc0 }, { 'a', 0xe2, 0xc2 }, { 'a', 0xe6, 0xc6 },
++	{ 'u', 0xf9, 0xd9 }, { 'u', 0xfb, 0xdb }, { 'u', 0xfc, 0xdc },
++	{ 'i', 0xee, 0xce }, { 'i', 0xef, 0xcf },
++	{ 'o', 0xf4, 0xd4 }, { 'o', 0x153, 0x152 },
++	{ 'c', 0xe7, 0xc7 },
++	{ 'y', 0xff, 0x178 },
++};
++#define OSK_N_ACCENTS	(int)(sizeof(OSK_ACCENTS) / sizeof(OSK_ACCENTS[0]))
++#define OSK_ACCENT_CODE0	(KEY_F13 + 24)	/* after the 24 emoji */
+ #define K(label, code) { label, NULL, code, false, ACT_CHAR, 1 }
+ #define KS(label, code) { label, NULL, code, true, ACT_CHAR, 1 }
+ #define KBACKSPACE { NULL, "backspace", KEY_BACKSPACE, false, ACT_CHAR, 1.5 }
+@@ -8957,12 +8983,76 @@ static void osk_layout(struct zt_server *server) {
+ 	}
+ }
+ 
++/* ztOS 0063: a code point as UTF-8 (the accented letters are all below 0x800) */
++static void utf8_put(uint32_t cp, char out[4]) {
++	if (cp < 0x80) {
++		out[0] = (char)cp;
++		out[1] = 0;
++	} else {
++		out[0] = (char)(0xc0 | (cp >> 6));
++		out[1] = (char)(0x80 | (cp & 0x3f));
++		out[2] = 0;
++	}
++}
++
++/* ztOS 0063: the accented letters of the key held: how many, and the first */
++static int osk_accents_of(struct zt_server *server, int index, int *first) {
++	if (index < 0 || index >= server->n_keys || server->auth_active || server->hyper ||
++			server->osk_emoji || server->osk_symbols) {
++		return 0;
++	}
++	const struct osk_key *key = &server->keys[index];
++	if (!key->label || key->action != ACT_CHAR || strlen(key->label) != 1) {
++		return 0;
++	}
++	int n = 0;
++	for (int i = 0; i < OSK_N_ACCENTS; i++) {
++		if (OSK_ACCENTS[i].base == key->label[0]) {
++			if (n++ == 0) *first = i;
++		}
++	}
++	return n;
++}
++
++/* ztOS 0063: the strip of accented letters over the key held, the one under
++ * the finger in the accent colour */
++static void draw_accents(struct zt_server *server) {
++	const struct osk_key *key = &server->keys[server->accent_key];
++	double cw = server->accent_cw, w = cw * server->accent_n, h = server->key_height + 10;
++	cairo_t *cr;
++	struct zt_buffer *buffer = zt_buffer_create(server, w, h, &cr);
++	cairo_set_source_rgb(cr, 0.12, 0.12, 0.12);
++	cairo_paint(cr);
++	for (int i = 0; i < server->accent_n; i++) {
++		const struct osk_accent *a = &OSK_ACCENTS[server->accent_first + i];
++		char label[4];
++		utf8_put(server->osk_shift ? a->upper : a->lower, label);
++		if (i == server->accent_sel) {
++			set_rgb(cr, server->accent);
++			cairo_rectangle(cr, i * cw, 0, cw, h);
++			cairo_fill(cr);
++		}
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		draw_text(cr, label, FONT_REGULAR, 28, i * cw, 0, cw, h, true);
++	}
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	cairo_set_line_width(cr, 2);
++	cairo_rectangle(cr, 1, 1, w - 2, h - 2);
++	cairo_stroke(cr);
++	zt_buffer_show(server, &server->keypop_layer, buffer, cr, w, h);
++	server->keypop_x = (float)server->accent_x0;
++	server->keypop_y = (float)(server->height - NAV_H - server->osk_h + key->y - h);
++	server->keypop = true;
++}
++
+ /* The key under the finger, drawn again larger just above it, where the
+  * finger does not hide it. Letters and symbols only. */
+ static void draw_keypop(struct zt_server *server) {
+ 	bool was = server->keypop;
+ 	server->keypop = false;
+-	if (!server->auth_active && server->osk_pressed >= 0 && server->osk_pressed < server->n_keys) {
++	if (server->accent_n > 0 && server->accent_key >= 0 && server->accent_key < server->n_keys) {
++		draw_accents(server);	/* ztOS 0063 */
++	} else if (!server->auth_active && server->osk_pressed >= 0 && server->osk_pressed < server->n_keys) {
+ 		struct osk_key *key = &server->keys[server->osk_pressed];
+ 		if (key->label && key->action == ACT_CHAR && strlen(key->label) == 1 &&
+ 				key->label[0] != ' ') {
+@@ -9320,6 +9410,7 @@ static void osk_show(struct zt_server *server, bool visible) {
+     server->osk_trackpad = false;
+ 	server->osk_visible = visible;
+ 	server->osk_pressed = -1;
++	osk_accent_close(server);	/* ztOS 0063 */
+ 	if (server->width > 0 && !NAV_LINE) {
+ 		draw_nav(server);	/* the search button shows the keyboard while it is up */
+ 	}
+@@ -11058,6 +11149,70 @@ static void osk_activate(struct zt_server *server, int index) {
+ 	}
+ }
+ 
++/* ztOS 0063: the letter held long enough: its accented letters over it, the
++ * first one chosen (a lift right away types it) */
++static int accent_fired(void *data) {
++	struct zt_server *server = data;
++	int first = 0, i = server->accent_key;
++	int n = osk_accents_of(server, i, &first);
++	if (n == 0 || server->osk_pressed != i || !server->osk_visible) {
++		server->accent_key = -1;
++		return 0;
++	}
++	const struct osk_key *key = &server->keys[i];
++	server->accent_n = n;
++	server->accent_first = first;
++	server->accent_sel = 0;
++	server->accent_cw = key->w + 8 > 40 ? key->w + 8 : 40;
++	double w = server->accent_cw * n;
++	double x = key->x + key->w / 2 - server->accent_cw / 2;	/* the first over the key */
++	server->accent_x0 = x < 0 ? 0 : x + w > server->width ? server->width - w : x;
++	wlr_log(WLR_INFO, "keyboard: %d accented letters for «%s»", n, key->label);
++	hap(server, HAP_TICK, HG_KEYS);
++	draw_keypop(server);
++	damage(server);
++	return 0;
++}
++
++/* ztOS 0063: the finger moved along the strip: the letter under it */
++static void osk_accent_pick(struct zt_server *server, double x) {
++	int sel = (int)floor((x - server->accent_x0) / server->accent_cw);
++	sel = sel < 0 ? 0 : sel >= server->accent_n ? server->accent_n - 1 : sel;
++	if (sel != server->accent_sel) {
++		server->accent_sel = sel;
++		hap(server, HAP_TICK, HG_KEYS);
++		draw_keypop(server);
++		damage(server);
++	}
++}
++
++/* ztOS 0063: the strip closed, nothing typed */
++static void osk_accent_close(struct zt_server *server) {
++	if (server->accent_timer) wl_event_source_timer_update(server->accent_timer, 0);
++	server->accent_key = -1;
++	server->accent_n = 0;
++}
++
++/* ztOS 0063: the lift on the strip types the letter chosen, as a key would:
++ * into the search of the app list, or as text to the app (its own key code
++ * on the shell's keymap, so terminals and apps without text-input get it) */
++static void osk_accent_type(struct zt_server *server) {
++	const struct osk_accent *a = &OSK_ACCENTS[server->accent_first + server->accent_sel];
++	uint32_t code = OSK_ACCENT_CODE0 + server->accent_first + server->accent_sel;
++	char label[4];
++	utf8_put(a->lower, label);
++	wlr_log(WLR_INFO, "keyboard: accented letter typed");
++	if (!server->shown && server->searching) {
++		struct osk_key key = { label, NULL, code, false, ACT_CHAR, 1 };
++		search_key(server, &key);
++	} else if (!osk_commit_text(server, code, server->osk_shift)) {
++		vkbd_send(server, code, server->osk_shift);
++	}
++	server->key_prefix[0] = 0;
++	osk_mods_done(server);
++	osk_accent_close(server);
++}
++
+ #define KEY_REPEAT_DELAY_MS	450
+ #define KEY_REPEAT_MS		60
+ /* backspace held down: once it has been held a moment it deletes again and
+@@ -15326,6 +15481,13 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+ 			server->repeat_index = p->index;
+ 			wl_event_source_timer_update(server->key_repeat_timer, KEY_REPEAT_DELAY_MS);
+ 		}
++		/* ztOS 0063: a letter with accented letters, held: they come over it */
++		int accent_first = 0;
++		osk_accent_close(server);
++		if (osk_accents_of(server, p->index, &accent_first) > 0) {
++			server->accent_key = p->index;
++			wl_event_source_timer_update(server->accent_timer, LONG_PRESS_MS);
++		}
+ 		draw_osk(server);
+ 		hap(server, HAP_KEY, HG_KEYS);
+ 		return;
+@@ -15856,6 +16018,10 @@ static void touch_update(struct zt_server *server, int32_t id, double x, double
+ 		damage(server);
+ 		break;
+ 	case ROLE_KEY: {
++		if (server->accent_n > 0) {
++			osk_accent_pick(server, x);	/* ztOS 0063: along the accented letters */
++			break;
++		}
+ 		/* OmonullOS: no line over the keyboard, but a finger that went down
+ 		 * on its bottom edge and goes up is the line's all the same: the
+ 		 * key is not typed, and it is a swipe (Start, the switcher, along) */
+@@ -15903,6 +16069,7 @@ static void touch_update(struct zt_server *server, int32_t id, double x, double
+ 		/* sliding to another key before lifting picks that key instead */
+ 		int index = key_at(server, x, y);
+ 		if (index != p->index) {
++			osk_accent_close(server);	/* ztOS 0063: not held on its letter */
+ 			p->index = index;
+ 			server->osk_pressed = index;
+ 			if (index >= 0) {
+@@ -16314,9 +16481,15 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool
+ 	case ROLE_KEY:
+ 		wl_event_source_timer_update(server->key_repeat_timer, 0);
+ 		server->repeat_index = -1;
+-		if (!cancelled && p->index >= 0 && !server->repeated) {
++		if (server->accent_n > 0) {
++			/* ztOS 0063: lifted on the accented letters: the one chosen */
++			if (!cancelled) {
++				osk_accent_type(server);
++			}
++		} else if (!cancelled && p->index >= 0 && !server->repeated) {
+ 			osk_activate(server, p->index);
+ 		}
++		osk_accent_close(server);
+ 		server->repeated = false;
+ 		server->osk_pressed = -1;
+ 		if (server->osk_visible) {
+@@ -20681,6 +20854,15 @@ int main(int argc, char *argv[]) {
+             if (name) used += snprintf(map + used, sizeof(map) - used,
+                 "key <%s> { [ U%04X ] }; ", name, OSK_EMOJI_CODES[i]);
+         }
++        /* ztOS 0063: the accented letters, each on its own key, its capital
++         * with shift */
++        for (int i = 0; i < OSK_N_ACCENTS; i++) {
++            const char *name = xkb_keymap_key_get_name(server.vkbd.keymap, OSK_ACCENT_CODE0 + i + 8);
++            if (name) used += snprintf(map + used, sizeof(map) - used,
++                "key <%s> { type= \"TWO_LEVEL\", [ U%04X, U%04X ] }; ", name,
++                OSK_ACCENTS[i].lower, OSK_ACCENTS[i].upper);
++            else wlr_log(WLR_ERROR, "keyboard: no key name for accented letter %d", i);
++        }
+         snprintf(map + used, sizeof(map) - used, "}; };");
+         struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+         struct xkb_keymap *emoji_map = xkb_keymap_new_from_string(ctx, map,
+@@ -20692,6 +20874,8 @@ int main(int argc, char *argv[]) {
+ 	wlr_seat_set_keyboard(server.seat, &server.vkbd);
+ 
+ 	server.long_press_timer = wl_event_loop_add_timer(server.loop, long_press_fired, &server);
++	server.accent_timer = wl_event_loop_add_timer(server.loop, accent_fired, &server);	/* 0063 */
++	server.accent_key = -1;
+ 	server.line_idle_timer = wl_event_loop_add_timer(server.loop, line_idle_fired, &server);
+ 	server.line_dim = 1.0f;
+ 	server.pwr_timer = wl_event_loop_add_timer(server.loop, pwr_timer_fired, &server);

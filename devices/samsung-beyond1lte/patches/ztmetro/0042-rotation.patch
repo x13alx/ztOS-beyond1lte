@@ -1,0 +1,478 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0042 de ztMETRO (la rotation
+automatique de l'appli affichée, et le verrou de rotation du centre de
+contrôle).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0041
+(0020 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés ;
+core/ztrotate.h, nouveau, sous la même licence).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(docs/rotation-b1lte.md ; numéro réservé par x13alx pour la rotation).
+- core/ztrotate.h (nouveau, C pur, testé sur le PC) : l'accéléromètre lu par
+  IIO (in_accel_{x,y,z}_raw, in_accel_scale, in_accel_mount_matrix si le
+  pilote en donne une) ; la décision : droit à 30° près, sur un côté entre
+  60° et 120°, rien à plat (plus de 60° vers le ciel ou le sol), rien hors
+  de 6 à 13,5 m/s² (main qui bouge, chute), rien la tête en bas ; entre les
+  zones, rien ne change ; la même réponse 600 ms avant de tourner.
+- Shell (ztmetro.c) :
+  - la mise en marche : SEULEMENT si /etc/ztos/rotation.on existe ET si un
+    périphérique IIO nommé bcm4775-accel (le pilote du hub) est là, lus au
+    démarrage. Sinon, rien ne change : pas de minuterie, tuile pâle, le côté
+    « bord gauche en bas » de toujours pour les applis plein écran ;
+  - une lecture toutes les 200 ms, seulement avec une appli affichée, écran
+    allumé, non verrouillé, verrou de rotation ôté ; le shell lui-même reste
+    en portrait ;
+  - l'appli affichée, téléphone tenu sur un côté, reçoit l'écran en largeur
+    (comme le plein écran) et se dessine couchée, sans barre d'état ;
+  - sur le côté droit, l'autre sens : dessin, surface sous le doigt et
+    mouvement du doigt retournés (sur le côté gauche, inchangé) ;
+  - tuile « rotation lock » : vivante avec la rotation automatique (allumée :
+    portrait forcé) ; sans elle, pâle et sans effet comme avant ;
+  - --render dessine en plus shade-rotation-lock quand la rotation est là
+    (lecture de fichiers seulement).
+- Makefile : ztmetro dépend de core/ztrotate.h.
+Recalé le 2026-12-06 à la fusion dans lot-05 (ztOS 0.5) : régénéré après 0033 à
+0041 (dans render_to_files, le rendu de la rotation après celui des
+notifications de 0036), sans autre changement.
+
+--- a/Makefile
++++ b/Makefile
+@@ -43,7 +43,7 @@
+ DM_WRAP = retro/dm-wrap.c
+ DM_WRAP_LDFLAGS = -Wl,--wrap=cairo_fill,--wrap=cairo_fill_preserve,--wrap=cairo_stroke,--wrap=cairo_stroke_preserve,--wrap=cairo_paint
+ 
+-ztmetro: ztmetro.c auth/prompt.c xdg-shell-protocol.h passcoded/passcode-proto.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS)
++ztmetro: ztmetro.c core/ztrotate.h auth/prompt.c xdg-shell-protocol.h passcoded/passcode-proto.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS)
+ 	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) $(IAL_FLAGS) \
+ 		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(LANG_SRC) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
+ 
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -151,6 +151,7 @@
+ #include <sys/stat.h>
+ #include <time.h>
+ #include <unistd.h>
++#include "core/ztrotate.h"	/* ztOS 0042: the automatic rotation */
+ 
+ #include <EGL/egl.h>
+ #include <GLES2/gl2.h>
+@@ -1006,7 +1007,13 @@
+ 	char bt_name[64];
+ 	int bt_battery;			/* percent, -1 unknown */
+ 	bool shade_torch;
+-	bool shade_rotation;
++	bool shade_rotation;	/* ztOS 0042: the rotation lock (the tile lit: locked upright) */
++	/* ztOS 0042: the automatic rotation, off unless the switch file and the
++	 * hub's accelerometer are both there (core/ztrotate.h) */
++	bool rot_on;
++	int orient;		/* enum zt_orient: the way the shown app is turned */
++	struct zt_rot rot;
++	struct wl_event_source *rot_timer;
+ 	bool shade_airplane;
+ 	bool shade_location;
+ 	bool shade_notifs_cleared;
+@@ -7652,16 +7659,18 @@
+ 		cairo_fill(cr);
+ 		return;
+ 	}
+-	/* Bluetooth, rotation and location have nothing behind them on this
++	/* Bluetooth, rotation (until ztOS 0042 has its accelerometer) and
++	 * location have nothing behind them on this
+ 	 * phone yet (no driver, no service), nor the flashlight while
+ 	 * there is no white:torch LED (s2mpb02-flash-b1lte, ztOS 0041): shown,
+ 	 * faint, and not pretending to switch */
+-	bool missing = q == Q_ROTATION || q == Q_LOCATION ||
++	bool missing = (q == Q_ROTATION && !server->rot_on) || q == Q_LOCATION ||	/* 0042 */
+ 		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0) ||
+ 		(q == Q_BLUETOOTH && access("/sys/class/bluetooth/hci0", F_OK) != 0);
+ 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
+ 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
+ 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
++		q == Q_ROTATION ? server->shade_rotation :	/* ztOS 0042: lit, locked */
+ 		q == Q_BRIGHTNESS;
+ 	/* on: the accent colour; off: a dark grey block */
+ 	if (on) {
+@@ -7903,12 +7912,13 @@
+ static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double h) {
+ 	int q = server->quick[i];
+ 	/* (as shade_tile_draw sees them) */
+-	bool missing = q == Q_ROTATION || q == Q_LOCATION ||
++	bool missing = (q == Q_ROTATION && !server->rot_on) || q == Q_LOCATION ||	/* 0042 */
+ 		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0) ||
+ 		(q == Q_BLUETOOTH && access("/sys/class/bluetooth/hci0", F_OK) != 0);
+ 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
+ 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
+ 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
++		q == Q_ROTATION ? server->shade_rotation :	/* ztOS 0042: lit, locked */
+ 		q == Q_BRIGHTNESS;
+ 	uint64_t s = (uint64_t)q;
+ 	s = s * 31 + (uint64_t)missing;
+@@ -9021,6 +9031,21 @@
+ 	return geo->width > geo->height && geo->width > server->width;
+ }
+ 
++/* ztOS 0042: on its side, which side down. The left, as always, unless the
++ * accelerometer says the phone is on its right side. */
++static bool side_right(struct zt_server *server) {
++	return server->rot_on && server->orient == ZT_ORIENT_RIGHT;
++}
++
++static void rot_apply(struct zt_server *server, int orient);
++
++/* ztOS 0042: the shown app is asked for the screen on its side (the phone
++ * held on a side, the lock off) */
++static bool app_turned(struct zt_server *server, struct zt_toplevel *toplevel) {
++	return server->rot_on && toplevel == server->shown && !server->shade_rotation &&
++		server->orient != ZT_ORIENT_UP;
++}
++
+ static double app_fit(struct zt_server *server, struct zt_toplevel *toplevel) {
+ 	int w = toplevel->xdg_toplevel->base->geometry.width;
+ 	/* on its side, across is the screen's height */
+@@ -9043,9 +9068,10 @@
+ 		return;
+ 	}
+ 	bool full = toplevel->wants_full;
+-	double room = full ? server->width :
++	bool across = full || app_turned(server, toplevel);	/* ztOS 0042 */
++	double room = across ? server->width :
+ 		toplevel == server->shown ? app_height(server) : app_room(server, toplevel);
+-	int w = full ? server->height : server->width;
++	int w = across ? server->height : server->width;
+ 	int h = (int)(room / app_fit(server, toplevel));
+ 	if (w != toplevel->sent_w || h != toplevel->sent_h) {
+ 		toplevel->sent_w = w;
+@@ -9989,6 +10015,16 @@
+ 		damage(server);
+ 		break;
+ 	case 100 + Q_ROTATION:
++		/* ztOS 0042: the lock, only with the automatic rotation */
++		if (!server->rot_on) {
++			break;	/* nothing behind it: drawn faint */
++		}
++		hap(server, HAP_TAP, HG_SYSTEM);
++		server->shade_rotation = !server->shade_rotation;
++		rot_apply(server, server->shade_rotation ? ZT_ORIENT_UP : server->rot.current);
++		draw_shade(server);
++		damage(server);
++		break;
+ 	case 100 + Q_LOCATION:
+ 	case 100 + Q_NONE:
+ 		break;	/* nothing behind them yet: see shade_tile_draw */
+@@ -11001,6 +11037,40 @@
+ 	damage(server);
+ }
+ 
++/* ztOS 0042: turn the shown app (asked again for its size; drawn and
++ * touched the new way once it answers, app_on_side) */
++static void rot_apply(struct zt_server *server, int orient) {
++	if (orient == server->orient) {
++		return;
++	}
++	wlr_log(WLR_INFO, "rotation: %d -> %d quarter turns", server->orient, orient);
++	server->orient = orient;
++	if (server->shown && server->shown->mapped) {
++		app_configure(server, server->shown);
++		wlr_xdg_surface_schedule_configure(server->shown->xdg_toplevel->base);
++	}
++	damage(server);
++}
++
++/* ztOS 0042: a reading every ZT_ROT_POLL_MS, only while an app is shown on a
++ * lit, unlocked screen with the lock off; the shell itself stays upright */
++static int rot_tick(void *data) {
++	struct zt_server *server = data;
++	wl_event_source_timer_update(server->rot_timer, ZT_ROT_POLL_MS);
++	if (!server->screen_on || server->locked || server->shade_rotation ||
++			!server->shown || !server->shown->mapped) {
++		return 0;
++	}
++	double a[3];
++	if (!zt_rot_sample(&server->rot, a)) {
++		return 0;	/* gone or unreadable: stays as it is */
++	}
++	if (zt_rot_feed(&server->rot, a, (long long)now_ms())) {
++		rot_apply(server, server->rot.current);
++	}
++	return 0;
++}
++
+ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data) {
+ 	struct zt_server *server = wl_container_of(listener, server, new_xdg_toplevel);
+ 	struct wlr_xdg_toplevel *xdg_toplevel = data;
+@@ -11252,7 +11322,12 @@
+ 	double ox, oy, fit = app_fit(server, server->shown);
+ 	app_origin(server->shown, &ox, &oy);
+ 	if (app_on_side(server, server->shown)) {
+-		/* on its side: its top is the screen's right edge (draw_app_surface) */
++		/* on its side: its top is the screen's right edge (draw_app_surface),
++		 * or its left edge on the phone's right side (ztOS 0042) */
++		if (side_right(server)) {
++			return wlr_xdg_surface_surface_at(server->shown->xdg_toplevel->base,
++				(server->height - y) / fit - ox, x / fit + STATUS_H - oy, sx, sy);
++		}
+ 		return wlr_xdg_surface_surface_at(server->shown->xdg_toplevel->base,
+ 			y / fit - ox, (server->width - x) / fit + STATUS_H - oy, sx, sy);
+ 	}
+@@ -15333,7 +15408,11 @@
+ 		}
+ 		/* Coordinates stay relative to the surface the finger went down on
+ 		 * (on its side, the app's x is the screen's y) */
+-		if (server->shown && app_on_side(server, server->shown)) {
++		if (server->shown && app_on_side(server, server->shown) && side_right(server)) {
++			/* ztOS 0042: on the phone's right side, the other way round */
++			wlr_seat_touch_notify_motion(server->seat, time, id,
++				p->ox - (y - p->y0) / p->fit, p->oy + (x - p->x0) / p->fit);
++		} else if (server->shown && app_on_side(server, server->shown)) {
+ 			wlr_seat_touch_notify_motion(server->seat, time, id,
+ 				p->ox + (y - p->y0) / p->fit, p->oy - (x - p->x0) / p->fit);
+ 		} else {
+@@ -17491,9 +17570,17 @@
+ 		mat_translate(m, 0, -(float)STATUS_H);
+ 		float t[16];
+ 		mat_identity(t);
+-		t[0] = 0; t[1] = 1;
+-		t[4] = -1; t[5] = 0;
+-		t[12] = (float)server->width;
++		if (side_right(server)) {
++			/* ztOS 0042: the phone's right side down, its top along the
++			 * screen's left edge: (u, v) is the screen's (v, height - u) */
++			t[0] = 0; t[1] = -1;
++			t[4] = 1; t[5] = 0;
++			t[13] = (float)server->height;
++		} else {
++			t[0] = 0; t[1] = 1;
++			t[4] = -1; t[5] = 0;
++			t[12] = (float)server->width;
++		}
+ 		mat_mul(m, m, t);
+ 	}
+ 	mat_scale(m, (float)draw->fit, (float)draw->fit);
+@@ -19449,6 +19536,7 @@
+ 	draw_sensorhub_fail(server);
+ 	g_dump_name = "shade";
+ 	server->shade_wifi = wifi_up();
++	server->rot_on = zt_rot_open(&server->rot);	/* ztOS 0042: files read, no timer */
+ 	draw_shade(server);
+ 	/* ztOS (Galaxy S10), 0036: the action centre with notifications on their
+ 	 * cards: two of one app (one opened to all of its text), one of another
+@@ -19488,6 +19576,12 @@
+ 		server->n_notes = 0;
+ 		server->notes_dirty = true;
+ 	}
++	if (server->rot_on) {
++		g_dump_name = "shade-rotation-lock";	/* ztOS 0042: the lock on */
++		server->shade_rotation = true;
++		draw_shade(server);
++		server->shade_rotation = false;
++	}
+ 	g_dump_name = "power";
+ 	draw_power_menu(server);
+ 	/* ztOS (Galaxy S10), 0024: the curtain; the list of modes; recovery
+@@ -20025,6 +20119,15 @@
+ 	server.volume_repeat_timer = wl_event_loop_add_timer(server.loop, volume_repeat, &server);
+ 	server.volume_pip_timer = wl_event_loop_add_timer(server.loop, volume_pip, &server);
+ 	server.peek_timer = wl_event_loop_add_timer(server.loop, peek_timed_out, &server);
++	/* ztOS 0042: the automatic rotation, only with its switch file and the
++	 * hub's accelerometer; otherwise not even a timer */
++	server.orient = ZT_ORIENT_UP;
++	server.rot_on = zt_rot_open(&server.rot);
++	if (server.rot_on) {
++		wlr_log(WLR_INFO, "rotation: automatic, %s", server.rot.dir);
++		server.rot_timer = wl_event_loop_add_timer(server.loop, rot_tick, &server);
++		wl_event_source_timer_update(server.rot_timer, ZT_ROT_POLL_MS);
++	}
+ 	server.live_fd = -1;
+ 	live_watch_start(&server);
+ 	server.net_timer = wl_event_loop_add_timer(server.loop, net_tick, &server);
+--- /dev/null
++++ b/core/ztrotate.h
+@@ -0,0 +1,186 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * ztOS (Galaxy S10, beyond1lte) 0042: which way the phone is held, for the
++ * automatic rotation of the shown app. Written for ztOS, 2026-12-06
++ * (docs/rotation-b1lte.md). Plain C, no compositor: scripts/test-ztmetro-
++ * patches.sh and the rotation test build it on the PC against a fake IIO
++ * device (ZT_HW_ROOT).
++ *
++ * Off unless both are there: the switch file ZT_HW_ROOT/etc/ztos/rotation.on
++ * (put in place once the hub's accelerometer is proven on this phone, steps
++ * H5 and H6) and an IIO device named "bcm4775-accel" (the hub's driver).
++ * Without them the shell is exactly as before.
++ *
++ * Axes as IIO and Android have them: x to the right of the screen, y up it,
++ * z out of it; held upright, y reads +1 g. Left side down, x reads +1 g. An
++ * in_accel_mount_matrix, when the driver gives one, turns the chip's axes
++ * into these first.
++ */
++#ifndef ZTROTATE_H
++#define ZTROTATE_H
++
++#include <dirent.h>
++#include <math.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#ifndef ZT_HW_ROOT
++#define ZT_HW_ROOT ""
++#endif
++
++#define ZT_ROT_SWITCH	ZT_HW_ROOT "/etc/ztos/rotation.on"
++#define ZT_ROT_IIO	ZT_HW_ROOT "/sys/bus/iio/devices"
++#define ZT_ROT_NAME	"bcm4775-accel"
++
++/* the way the phone is held: as wl_output_transform counts quarter turns */
++enum zt_orient {
++	ZT_ORIENT_UP = 0,	/* upright: portrait, the shell's own way */
++	ZT_ORIENT_LEFT = 1,	/* on its left side: the app's top on the right edge */
++	ZT_ORIENT_RIGHT = 3,	/* on its right side: the app's top on the left edge */
++};
++
++/* Starting values, to be tuned on the phone (H6). Between the zones, and
++ * upside down, the way it is held does not change (the hysteresis). */
++#define ZT_ROT_UP_DEG		30	/* within 30 degrees of upright: portrait */
++#define ZT_ROT_SIDE_MIN_DEG	60	/* 60 to 120 degrees round: on a side */
++#define ZT_ROT_SIDE_MAX_DEG	120
++#define ZT_ROT_FLAT_DEG		60	/* screen more than 60 degrees from upright, toward the sky or the ground: no say */
++#define ZT_ROT_G_MIN		6.0	/* m/s^2: a hand moving, a fall, a car: no say */
++#define ZT_ROT_G_MAX		13.5
++#define ZT_ROT_SETTLE_MS	600	/* the same answer this long before turning */
++#define ZT_ROT_POLL_MS		200	/* a reading every 200 ms, only while an app is shown */
++
++struct zt_rot {
++	char dir[300];		/* the IIO device, "" when there is none */
++	double scale;		/* in_accel_scale (m/s^2 per step), 0 when not given */
++	double mount[9];	/* in_accel_mount_matrix, identity when not given */
++	int current;		/* enum zt_orient: what the shell shows */
++	int candidate;		/* what the readings say, -1: nothing yet */
++	long long since_ms;	/* since when they have said it */
++};
++
++static bool zt_rot_read_line(const char *path, char *buf, size_t n) {
++	FILE *f = fopen(path, "r");
++	if (!f) {
++		return false;
++	}
++	bool ok = fgets(buf, (int)n, f) != NULL;
++	fclose(f);
++	return ok;
++}
++
++/* Find the accelerometer; false (and nothing done) when switched off or absent. */
++static bool zt_rot_open(struct zt_rot *r) {
++	memset(r, 0, sizeof(*r));
++	r->current = ZT_ORIENT_UP;
++	r->candidate = -1;
++	r->mount[0] = r->mount[4] = r->mount[8] = 1.0;
++	if (access(ZT_ROT_SWITCH, F_OK) != 0) {
++		return false;
++	}
++	DIR *d = opendir(ZT_ROT_IIO);
++	if (!d) {
++		return false;
++	}
++	struct dirent *e;
++	char path[400], buf[64];
++	while ((e = readdir(d))) {
++		if (strncmp(e->d_name, "iio:device", 10) != 0) {
++			continue;
++		}
++		snprintf(path, sizeof(path), ZT_ROT_IIO "/%s/name", e->d_name);
++		if (zt_rot_read_line(path, buf, sizeof(buf)) && strcmp(strtok(buf, "\n"), ZT_ROT_NAME) == 0) {
++			snprintf(r->dir, sizeof(r->dir), ZT_ROT_IIO "/%s", e->d_name);
++			break;
++		}
++	}
++	closedir(d);
++	if (!r->dir[0]) {
++		return false;
++	}
++	snprintf(path, sizeof(path), "%s/in_accel_scale", r->dir);
++	if (!zt_rot_read_line(path, buf, sizeof(buf)) || sscanf(buf, "%lf", &r->scale) != 1 || r->scale <= 0) {
++		r->scale = 0;
++	}
++	char m[200];
++	double v[9];
++	snprintf(path, sizeof(path), "%s/in_accel_mount_matrix", r->dir);
++	if (zt_rot_read_line(path, m, sizeof(m)) &&
++	    sscanf(m, "%lf, %lf, %lf; %lf, %lf, %lf; %lf, %lf, %lf",
++		   &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8]) == 9) {
++		memcpy(r->mount, v, sizeof(v));
++	}
++	return true;
++}
++
++/* One reading, in m/s^2 when the scale is known, turned by the mount matrix. */
++static bool zt_rot_sample(const struct zt_rot *r, double a[3]) {
++	static const char axis[3] = { 'x', 'y', 'z' };
++	char path[400], buf[64];
++	double raw[3];
++	for (int i = 0; i < 3; i++) {
++		snprintf(path, sizeof(path), "%s/in_accel_%c_raw", r->dir, axis[i]);
++		if (!zt_rot_read_line(path, buf, sizeof(buf)) || sscanf(buf, "%lf", &raw[i]) != 1) {
++			return false;
++		}
++		if (r->scale > 0) {
++			raw[i] *= r->scale;
++		}
++	}
++	for (int i = 0; i < 3; i++) {
++		a[i] = r->mount[3 * i] * raw[0] + r->mount[3 * i + 1] * raw[1] + r->mount[3 * i + 2] * raw[2];
++	}
++	return true;
++}
++
++/* What one reading says: an enum zt_orient, or -1 for no say. Without a
++ * scale, the size of the reading cannot be judged, only its direction. */
++static int zt_rot_decide(const double a[3], bool scaled) {
++	double g = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
++	if (g <= 0 || (scaled && (g < ZT_ROT_G_MIN || g > ZT_ROT_G_MAX))) {
++		return -1;
++	}
++	double tilt = asin(fabs(a[2]) / g) * 180.0 / M_PI;
++	if (tilt > ZT_ROT_FLAT_DEG) {
++		return -1;
++	}
++	double round = atan2(a[0], a[1]) * 180.0 / M_PI;	/* 0 upright, +90 left side down */
++	if (fabs(round) <= ZT_ROT_UP_DEG) {
++		return ZT_ORIENT_UP;
++	}
++	if (round >= ZT_ROT_SIDE_MIN_DEG && round <= ZT_ROT_SIDE_MAX_DEG) {
++		return ZT_ORIENT_LEFT;
++	}
++	if (round <= -ZT_ROT_SIDE_MIN_DEG && round >= -ZT_ROT_SIDE_MAX_DEG) {
++		return ZT_ORIENT_RIGHT;
++	}
++	return -1;
++}
++
++/* Feed one reading; true when the shell should turn to r->current. A new
++ * answer has to hold ZT_ROT_SETTLE_MS; no say keeps the clock running. */
++static bool zt_rot_feed(struct zt_rot *r, const double a[3], long long now_ms) {
++	int say = zt_rot_decide(a, r->scale > 0);
++	if (say < 0) {
++		return false;
++	}
++	if (say == r->current) {
++		r->candidate = -1;
++		return false;
++	}
++	if (say != r->candidate) {
++		r->candidate = say;
++		r->since_ms = now_ms;
++		return false;
++	}
++	if (now_ms - r->since_ms < ZT_ROT_SETTLE_MS) {
++		return false;
++	}
++	r->current = say;
++	r->candidate = -1;
++	return true;
++}
++
++#endif

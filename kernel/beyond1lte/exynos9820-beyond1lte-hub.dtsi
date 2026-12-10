@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte): SPI17 (USI16 of PERIC1) and the BCM4775 sensor
+ * hub on it, for the test BOOT of step H2b (docs/etudes/capteurs-hub.md,
+ * docs/procedures/procedure-capteurs.md). Included by scripts/build-boot-b1lte.sh only
+ * with HUB=1, which needs PERIC=1 and the root profile, after
+ * "#define HUB_SPI_HZ", the USI16 clock read on the phone at step H2a
+ * (USI16_IPCLK_HZ=, never guessed). Without HUB=1 none of this exists.
+ *
+ * Values from this phone's device tree (releves/06-live.dts, out of Git):
+ * spi@10970000 l.11364-11378 (reg, SPI 0x1aa = 426, FIFO 0x40), its pins
+ * spi17-bus l.3236 and spi17-cs-func l.3254 (gph0-0..2 and gph0-3, function
+ * 2, no pull, drive 0), the hub l.11380-11395 (25 MHz, mode 3, pwr-en gpg0-2,
+ * host-req gpa1-7, mcu-req gpg4-1, mcu-resp gpg4-2, batch-wake gpa0-5, the
+ * "ap-sleep" of pulpoff/linux-beyond0lte 9fe9e62). Node layout as B0
+ * (mobian/uboot/exynos9820.dtsi, spi17; exynos9820-beyond0lte.dts, sensorhub).
+ *
+ * What it does on the phone:
+ * - at boot, the built-in spi-s3c64xx probes spi@10970000: it applies the
+ *   two pin groups (CON, PUD, DRV of gph0-0..3 only) and resets its own
+ *   SPI registers; the chip select is the controller's own (function 2, as
+ *   Samsung; B0 drives it as a GPIO instead), CS_AUTO in exynos850's port
+ *   config;
+ * - no usi node: the USI16 mode (SYSREG_PERIC1 0x10821048) is left as S-Boot
+ *   leaves it, read at H2a; samsung,exynos850-usi would write it;
+ * - the hub node has no pinctrl state and no vdd-supply (LDO21M is
+ *   regulator-always-on, 06-live.dts l.12472-12480; a dummy regulator
+ *   stands in): bcm4775-shub, loaded by hand with dry=1 (the default), only
+ *   looks its five GPIOs up as they are (GPIOD_ASIS) and stops.
+ * With a fixed clock, spi-s3c64xx's clk_set_rate changes nothing: the bus
+ * runs at HUB_SPI_HZ / 4 whatever the hub asks.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-06.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+
+#ifndef HUB_SPI_HZ
+#error "HUB_SPI_HZ (USI16_IPCLK_HZ read at step H2a) is not defined"
+#endif
+
+/ {
+	/* stands in for the USI16 ipclk (CLKCMU_PERIC1_IP, mux 0x108002a0, div 0x10801830) */
+	usi16_ipclk: clock-usi16-ipclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <HUB_SPI_HZ>;
+		clock-output-names = "usi16_ipclk";
+	};
+};
+
+&soc {
+	spi17: spi@10970000 {
+		compatible = "samsung,exynos850-spi";
+		reg = <0x10970000 0x100>;
+		interrupts = <GIC_SPI 426 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&usi16_ipclk>, <&usi16_ipclk>;
+		clock-names = "spi", "spi_busclk0";
+		samsung,spi-src-clk = <0>;
+		num-cs = <1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&spi17_bus &spi17_cs_func>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+
+		sensorhub@0 {
+			compatible = "brcm,bcm4775-shub";
+			reg = <0>;
+			spi-max-frequency = <25000000>;
+			spi-cpol;
+			spi-cpha;
+			pwr-en-gpios = <&gpg0 2 GPIO_ACTIVE_HIGH>;
+			mcu-req-gpios = <&gpg4 1 GPIO_ACTIVE_HIGH>;
+			mcu-resp-gpios = <&gpg4 2 GPIO_ACTIVE_HIGH>;
+			host-req-gpios = <&gpa1 7 GPIO_ACTIVE_HIGH>;
+			ap-sleep-gpios = <&gpa0 5 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
+
+&pinctrl_peric1 {
+	spi17_bus: spi17-bus-pins {
+		samsung,pins = "gph0-2", "gph0-1", "gph0-0";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+
+	spi17_cs_func: spi17-cs-func-pins {
+		samsung,pins = "gph0-3";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};

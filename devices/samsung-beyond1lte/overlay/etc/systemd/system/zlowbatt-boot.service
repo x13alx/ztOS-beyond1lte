@@ -1,0 +1,24 @@
+# Galaxy S10 (beyond1lte) : au démarrage, AVANT l'interface (greetd), si la
+# batterie est sous 5 % sans chargeur, ztOS s'éteint au lieu de lancer
+# ztMETRO (zlowbatt demarrage). Lit /run/zbatt SEULEMENT ; sans valeur lisible
+# après 30 s, le démarrage continue normalement. Écrit pour ztOS beyond1lte,
+# 2026-11-23 (lot G, demande de x13alx).
+[Unit]
+Description=zlowbatt (Galaxy S10) : pas d'interface sur batterie presque vide
+After=zbatt-pub.service
+Before=greetd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/zlowbatt demarrage
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+DevicePolicy=closed
+DeviceAllow=/dev/kmsg w
+
+[Install]
+WantedBy=multi-user.target

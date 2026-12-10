@@ -1,0 +1,285 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0044 de ztMETRO (le câble branché
+ou débranché : un son, et l'écran rallumé).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0033,
+0034 à 0042 (0020 et 0043 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-05, ztOS 0.5), à la demande de x13alx.
+- Shell (ztmetro.c) :
+  - le câble lu comme ztMETRO lit déjà la charge (on_charger :
+    /sys/class/power_supply, puis /run/zbatt/online), sans accès nouveau au
+    matériel : à chaque évènement « power_supply » du noyau (écran éteint
+    aussi), chaque seconde écran allumé, et à « charger » sur ztmetro.ctl
+    (zbatt-pub ou zchg peuvent l'envoyer : une lecture, rien d'autre) ;
+  - branché ou débranché : le son 23 (UIS_CHARGER), au volume des sons du
+    système et muet à zéro, comme tous (ui_sound) ; l'écran rallumé, sans
+    déverrouiller (lock() comme au bouton), puis éteint au délai habituel ;
+    pas rallumé si l'oreille le tient noir pendant un appel ;
+  - muet au démarrage du shell (la première lecture est seulement gardée) ;
+    au plus un son et un réveil par 3 s (CABLE_GAP_MS) : un état qui
+    clignote ne sonne qu'au premier changement.
+- Sons (sounds/ztos-sounds.c) : le son 23, system/charger.wav (WAV PCM
+  16 bits, 44 100 ou 48 000 Hz, fourni plus tard par x13alx avec sa licence) ;
+  tant qu'il manque ou ne se lit pas, pip.wav à sa place. Le dossier des
+  sons dans une variable (sounds_dir) et le chargement dans load_sounds(),
+  pour l'essai scripts/test-ztos-sounds-charger.c.
+  Joué en entier, comme tout son du système, quelle que soit sa durée
+  (corrigé le 2026-12-06, relevé par la branche sons-05, décision de x13alx) :
+  le son 23 n'est plus rangé avec les touches du clavier téléphonique (sons
+  10 et plus, coupés à 150 ms, l'un arrêtant l'autre) ; ce groupe reste 10 à
+  22, les douze touches et le déclencheur photo, comme avant (KEY_TONE).
+- --render : dans le journal, le câble pas à pas.
+- Aucune clé de traduction nouvelle.
+Recalé le 2026-12-06 à la fusion dans lot-05 (ztOS 0.5) : régénéré après 0033
+(ligne d'en-tête de ztmetro.c après la sienne), sans autre changement.
+
+diff --git a/sounds/ztos-sounds.c b/sounds/ztos-sounds.c
+index 12e8051..2df774d 100644
+--- a/sounds/ztos-sounds.c
++++ b/sounds/ztos-sounds.c
+@@ -1,5 +1,9 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ // Four predecoded voices share one event stream; taps never queue new streams.
++// Modified for ztOS (Galaxy S10), 2026-12-06 (0044): sound 23, the cable plugged in or
++//   pulled out: system/charger.wav, or pip.wav while there is none (or it cannot be read);
++//   played whole, as a system sound is, whatever its length: not one of the keypad's tones
++//   (cut at 150 ms, one stopping another), which stay 10..22 as before (KEY_TONE).
+ #define _GNU_SOURCE
+ #include <pulse/pulseaudio.h>
+ #include <errno.h>
+@@ -21,8 +25,13 @@
+ #define IDLE_MS 500
+ struct sound { int16_t *pcm; size_t frames; };
+ struct voice { int sound; size_t position; double gain; uint64_t age; bool active; };
+-#define SOUNDS 23
++#define SOUNDS 24
++#define SOUND_PIP 9
++#define SOUND_CHARGER 23	/* ztOS 0044 */
+ #define SOUND_DTMF 10	/* the keypad's twelve, cut short: a press is a blip, one at a time */
++/* ztOS 0044: those cut short are 10..22, the keypad's twelve and the shutter
++ * (22), as upstream; the cable's sound (23) and any after it play whole */
++#define KEY_TONE(i) ((i)>=SOUND_DTMF && (i)<SOUND_CHARGER)
+ #define DTMF_FRAMES (RATE*150/1000)
+ #define DTMF_FADE (RATE*10/1000)
+ static struct sound sounds[SOUNDS];
+@@ -46,6 +55,7 @@ static const char *const files[SOUNDS] = {
+  "phone/dtmf5.wav", "phone/dtmf6.wav", "phone/dtmf7.wav", "phone/dtmf8.wav", "phone/dtmf9.wav",
+  "phone/dtmfast.wav", "phone/dtmfpd.wav",
+  "system/shutter.wav",
++ "system/charger.wav",	// ztOS 0044: x13alx's, later; pip.wav meanwhile
+ };
+ 
+ static uint64_t now_ms(void) {
+@@ -61,8 +71,10 @@ static struct timeval after_ms(int ms) {
+ static uint32_t le32(const unsigned char *p) {
+  return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24;
+ }
++// ztOS 0044: where the sounds are (scripts/test-ztos-sounds-charger.c sets its own)
++static const char *sounds_dir = "/usr/local/share/sounds/ztos";
+ static void load_sound(int index) {
+- char path[256]; snprintf(path, sizeof(path), "/usr/local/share/sounds/ztos/%s", files[index]);
++ char path[256]; snprintf(path, sizeof(path), "%s/%s", sounds_dir, files[index]);
+  FILE *f = fopen(path, "rb"); if (!f) return;
+  unsigned char header[12], chunk[8], *raw = NULL;
+  uint32_t rate = 0, size = 0; unsigned channels = 0;
+@@ -96,7 +108,7 @@ static void load_sound(int index) {
+      pcm[i*2+c]=(int16_t)(x+(y-x)*fraction);
+     }
+    }
+-   if(index>=SOUND_DTMF && frames>DTMF_FRAMES) {
++   if(KEY_TONE(index) && frames>DTMF_FRAMES) {
+     frames=DTMF_FRAMES;
+     for(size_t i=0;i<DTMF_FADE;i++) for(unsigned c=0;c<2;c++)
+      pcm[(frames-1-i)*2+c]=(int16_t)(pcm[(frames-1-i)*2+c]*(double)i/DTMF_FADE);
+@@ -110,7 +122,7 @@ done:
+ static void trigger_voice(int sound, unsigned volume) {
+  int pick=-1;
+  // A new key replaces the key before it: tones never pile up.
+- if(sound>=SOUND_DTMF) for(int i=0;i<VOICES;i++) if(voices[i].active && voices[i].sound>=SOUND_DTMF) voices[i].active=false;
++ if(KEY_TONE(sound)) for(int i=0;i<VOICES;i++) if(voices[i].active && KEY_TONE(voices[i].sound)) voices[i].active=false;
+  for(int i=0;i<VOICES;i++) if(!voices[i].active) {pick=i;break;}
+  if(pick<0) {
+   pick=0;
+@@ -271,6 +283,12 @@ static void tap(pa_mainloop_api *a,pa_io_event *event,int socket_fd,pa_io_event_
+   if(op)pa_operation_unref(op);
+  }
+ }
++// ztOS 0044: every sound, and the pip for charger.wav while there is none (or
++// it is not a WAV this reads): the same samples, loaded once and never freed
++static void load_sounds(void) {
++ for(int i=0;i<SOUNDS;i++)load_sound(i);
++ if(!sounds[SOUND_CHARGER].pcm)sounds[SOUND_CHARGER]=sounds[SOUND_PIP];
++}
+ int main(void) {
+  const char *runtime=getenv("XDG_RUNTIME_DIR");if(!runtime)return 1;
+  snprintf(socket_path,sizeof(socket_path),"%s/ztos-sounds.sock",runtime);
+@@ -282,7 +300,7 @@ int main(void) {
+   if(errno!=EADDRINUSE || sendto(fd,"",0,0,(struct sockaddr*)&addr,sizeof(addr))>=0)return 0;
+   unlink(socket_path);if(bind(fd,(struct sockaddr*)&addr,sizeof(addr))<0)return 1;
+  }
+- for(int i=0;i<SOUNDS;i++)load_sound(i);
++ load_sounds();
+  loop=pa_mainloop_new();api=pa_mainloop_get_api(loop);
+  api->io_new(api,fd,PA_IO_EVENT_INPUT,tap,NULL);connect_audio();
+  int result;pa_mainloop_run(loop,&result);unlink(socket_path);return result;
+diff --git a/ztmetro.c b/ztmetro.c
+index 967dfbb..2d49481 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -116,6 +116,9 @@
+  *   info" between pin and uninstall: its page in Settings (ztsettings app <its .desktop>).
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0040): the keyboard's shift tapped twice is caps
+  *   lock (it stays down, a bar under its arrow) until tapped again.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0044): the cable plugged in or pulled out sounds
++ *   (system/charger.wav, else pip.wav) and wakes the screen, locked; not at the start, nor
++ *   twice within 3 s.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -826,6 +829,10 @@ struct zt_server {
+ 	char power_text[16];		/* "+4.1W", for DotMatrix's charging widget */
+ 	unsigned long long net_bytes;
+ 	bool net_active, charging;
++	/* ztOS 0044: the cable as last seen (cable_update), and when it last
++	 * sounded and woke the screen; cable_known: seen once (the start is silent) */
++	bool cable, cable_known;
++	uint32_t cable_ms;
+ 	float st_plug;			/* the plug in the battery while it charges: it comes and goes */
+ 	/* ...as a small picture of its own laid over the status bar, so that its
+ 	 * coming and going costs a quad and not the whole row drawn again */
+@@ -7356,7 +7363,8 @@ static void draw_lock(struct zt_server *server) {
+ /* The system sounds (sounds/ztos-sounds.c plays them, indices as its
+  * files[]): Windows Phone's own, from its sound kit. */
+ enum ui_sound { UIS_KEY, UIS_SPACE, UIS_FUNCTION, UIS_LOCK, UIS_UNLOCK, UIS_NOTIFY,
+-	UIS_COPY, UIS_MENU, UIS_BATTERY_LOW, UIS_PIP, UIS_SHUTTER = 22 };
++	UIS_COPY, UIS_MENU, UIS_BATTERY_LOW, UIS_PIP, UIS_SHUTTER = 22,
++	UIS_CHARGER = 23 };	/* ztOS 0044: system/charger.wav, else pip.wav */
+ 
+ /* Played at the ring volume, and not at all with it at zero. */
+ static void ui_sound(struct zt_server *server, enum ui_sound sound) {
+@@ -7427,6 +7435,8 @@ static bool bt_state_read(struct zt_server *server) {
+ 	return changed;
+ }
+ 
++static void cable_check(struct zt_server *server);	/* ztOS 0044 */
++
+ static int net_tick(void *data) {
+ 	struct zt_server *server = data;
+ 	if (!server->screen_on || server->width == 0) {
+@@ -7482,6 +7492,7 @@ static int net_tick(void *data) {
+ 	}
+ 	bool charging = on_charger();
+ 	int battery = read_battery();
++	cable_check(server);	/* ztOS 0044: plugged or unplugged, its sound */
+ 	/* unplugged and going down through 15 % or 5 %: the low battery chime */
+ 	if (!charging && battery >= 0 && server->battery_level > battery &&
+ 	    ((server->battery_level > 15 && battery <= 15) || (server->battery_level > 5 && battery <= 5))) {
+@@ -13051,6 +13062,53 @@ static void screen_set(struct zt_server *server, bool on) {
+ 	screen_set_how(server, on, false);
+ }
+ 
++/*
++ * ztOS (Galaxy S10), 2026-12-06 (0044): the cable plugged in or pulled out,
++ * as ztMETRO already reads it (on_charger: power_supply, then
++ * /run/zbatt/online): its sound (system/charger.wav, ztos-sounds falling
++ * back on pip.wav; at the ring volume, none at zero, as every system
++ * sound), and the screen woken, locked as ever (lock() runs as it comes
++ * on), to go dark again at its usual time. Read at each kernel power event
++ * (screen off too), each second while the screen is on, and at "charger"
++ * on ztmetro.ctl (zbatt-pub or zchg may send it: a reading, nothing else).
++ * Not at the shell's start (that first reading is only kept), and not more
++ * than once in CABLE_GAP_MS (a state that flickers: the first change only);
++ * the screen is not woken while the ear keeps it dark in a call.
++ */
++static void activity(struct zt_server *server);
++
++#define CABLE_GAP_MS	3000
++
++enum cable_did { CABLE_SAME, CABLE_FIRST, CABLE_TOO_SOON, CABLE_SOUNDED };
++
++static enum cable_did cable_update(struct zt_server *server, bool plugged, uint32_t now) {
++	if (!server->cable_known) {
++		server->cable_known = true;
++		server->cable = plugged;
++		return CABLE_FIRST;
++	}
++	if (plugged == server->cable) {
++		return CABLE_SAME;
++	}
++	server->cable = plugged;
++	if (server->cable_ms && now - server->cable_ms < CABLE_GAP_MS) {
++		wlr_log(WLR_INFO, "cable: %s again within %d ms: silent", plugged ? "in" : "out", CABLE_GAP_MS);
++		return CABLE_TOO_SOON;
++	}
++	server->cable_ms = now ? now : 1;
++	wlr_log(WLR_INFO, "cable: %s", plugged ? "plugged in" : "pulled out");
++	ui_sound(server, UIS_CHARGER);
++	if (!server->screen_on && !server->prox_dark) {
++		screen_set(server, true);
++	}
++	activity(server);	/* dark again after the usual time */
++	return CABLE_SOUNDED;
++}
++
++static void cable_check(struct zt_server *server) {
++	cable_update(server, on_charger(), now_ms());
++}
++
+ /* Something was touched or pressed: put the sleep timer back to the start.
+  * Re-armed at most once a second, however many events a drag produces. */
+ static void activity(struct zt_server *server) {
+@@ -16361,6 +16419,8 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 		server->prox_dark = false;
+ 	} else if (strncmp(line, "screen off", 10) == 0) {
+ 		screen_set(server, false);
++	} else if (!strcmp(line, "charger")) {
++		cable_check(server);	/* ztOS 0044: the cable read again */
+ 	} else if (strncmp(line, "screen on", 9) == 0) {
+ 		screen_set(server, true);
+ 		activity(server);
+@@ -19337,6 +19397,9 @@ static int uevent_readable(int fd, uint32_t mask, void *data) {
+ 			power = power || strcmp(field, "SUBSYSTEM=power_supply") == 0;
+ 		}
+ 	}
++	if (power && server->width > 0) {
++		cable_check(server);	/* ztOS 0044: screen off too */
++	}
+ 	if (power && server->width > 0 && server->screen_on) {
+ 		power_tick(server, true);	/* (only if the draw is being looked at) */
+ 		draw_status(server);
+@@ -19526,6 +19589,24 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 		server->osk_base_dirty = true;
+ 		osk_layout(server);
+ 	}
++	{
++		/* ztOS 0044: the cable, step by step (no output here: nothing is
++		 * woken, and the sound goes to no one): the start, the same, in,
++		 * out and in again within CABLE_GAP_MS, out later */
++		static const char *const did[] = { "same", "first", "too soon", "sounded" };
++		bool was_known = server->cable_known, was = server->cable;
++		uint32_t was_ms = server->cable_ms;
++		server->cable_known = false;
++		server->cable_ms = 0;
++		enum cable_did a = cable_update(server, false, 1000), b = cable_update(server, false, 2000),
++			c = cable_update(server, true, 10000), d = cable_update(server, false, 11000),
++			e = cable_update(server, true, 12500), f = cable_update(server, false, 10000 + CABLE_GAP_MS + 1);
++		wlr_log(WLR_INFO, "render: cable: start %s, same %s, in %s, out %s, in %s, out later %s",
++			did[a], did[b], did[c], did[d], did[e], did[f]);
++		server->cable_known = was_known;
++		server->cable = was;
++		server->cable_ms = was_ms;
++	}
+     g_dump_name = "keyboard-trackpad";
+     server->osk_trackpad = true;
+     draw_osk(server);
+@@ -19994,6 +20075,7 @@ int main(int argc, char *argv[]) {
+ 	wl_event_source_timer_update(server.net_timer, 3000);
+ 	server.st_plug = 1.0f;
+ 	server.charging = on_charger();
++	cable_update(&server, server.charging, now_ms());	/* ztOS 0044: kept, silent */
+ 	server.toast_timer = wl_event_loop_add_timer(server.loop, toast_hide, &server);
+ 	server.shot_timer = wl_event_loop_add_timer(server.loop, shot_timer_fired, &server);	/* ztOS 0037 */
+ 	server.selbar_timer = wl_event_loop_add_timer(server.loop, selbar_hide, &server);

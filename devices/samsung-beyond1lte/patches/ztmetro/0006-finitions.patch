@@ -1,0 +1,813 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0006 de ztMETRO, finitions (lot G).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0005.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+But (demandes de x13alx, 2026-11-23, lot G) :
+- Date et région : « Régler l'heure automatiquement » passait sur deux lignes
+  et chevauchait « Activé » : « Heure automatique » (table française).
+- Gestion de l'énergie (power/ztpower.c) : la batterie lue dans power_supply,
+  sinon dans /run/zbatt (capacity, status, voltage_now, current_now, online),
+  comme Settings (0003, 0004) ; « inconnu » pour ce que ni l'un ni l'autre ne
+  donne : plus de 0 %, 0.00 V, 0.0 °C, « Bonne » ni « 0 cycles » inventés (la
+  NTC et le nombre de cycles ne sont pas publiés : inconnus). Heure du réveil :
+  « aucun : pas de veille enregistrée » au lieu de « - • stat=- » (stat est le
+  champ wake_stat= du journal de zrn-sleepd, absent du S10). Circuit : le
+  MAX77705 (chargeur et jauge), pas un MAX17055.
+- ZrnDevTest, page système : les trois moyennes de /proc/loadavg seulement.
+- Shell : Retour et Accueil pendant « Chargement... » abandonnent le lancement
+  et ramènent l'accueil (ils ne faisaient rien) ; ztos-waydroid-power n'est
+  plus jamais lancé (pas de Waydroid sur le S10 ; échec 127 et shell bloqué à
+  chaque écran éteint), ni son fichier d'état écrit.
+- DotMatrix retiré (décision de x13alx) : shell et applications toujours en
+  Metro, quoi que disent la config ou ZTRF_SHELL_STYLE ; plus de choix
+  « Style de l'interface » dans Paramètres > thème.
+- Paramètres > à propos de (décision de x13alx) : « vérifier les mises à jour du
+  système » (pas encore disponible, inactif) et « vérifier les mises à jour des
+  applications » (pacman, comme checkupdates : listes des dépôts dans un
+  dossier temporaire, sous fakeroot, sans root ni toucher la base de pacman ;
+  actif seulement avec un réseau). Vérification seule ; omonullos-update non
+  réintroduit. 2026-12-03 (branche maj-applis) : pacman -Sy avec
+  --disable-sandbox-filesystem, comme checkupdates depuis pacman 7.1
+  (pacman-contrib ea3ed064, issue 140) : le bac à sable durci de pacman 7.1
+  empêche fakeroot, et le bouton répondait toujours « Impossible de vérifier
+  les mises à jour » (ztOS 0.4.2, pacman 7.1.0 dans l'image). Les erreurs de
+  pacman -Sy vont à la sortie d'erreur de Paramètres (celle du shell, a
+  priori le journal) au lieu de /dev/null.
+- Table française : ces chaînes, et l'avertissement de zlowbatt (« Batterie
+  presque vide ») ; « Plugged in » en double retiré.
+- Rendus seulement (--render, aucun effet sur le téléphone) : ZMC_RENDER_WIDTH
+  (largeur d'une app en points) et ZTMETRO_RENDER_SIZE (écran du shell en
+  points), et l'accueil dessiné en entier (start-full.png), pour comparer
+  les échelles 4.0 et 3.5 (« À régler » 20).
+Aucune écriture matérielle nouvelle.
+
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -4,6 +4,9 @@
+  * (Wayland EGL/GLES, cached Cairo/Pango pages, touch; no toolkit).
+  *
+  * Modified for OmonullOS, October 2026: text drawn in the language (ztlang.h).
++ * Modified for ztOS (Galaxy S10), 2026-11-23 (0006): ZMC_RENDER_WIDTH, the app's width in
++ *   points for --render only (pages drawn as at another shell scale); DotMatrix removed
++ *   (apps always in the Metro style, whatever the config or ZTRF_SHELL_STYLE says).
+  * Modified for OmonullOS, November 2026: zmc_go_end, a page turn that arrives at
+  *   the page's end (a conversation opens on its newest message, not its oldest).
+  */
+@@ -288,7 +291,7 @@
+ 	zmc.style = ZMC_STYLE_METRO;
+ 	while (f && fgets(line, sizeof(line), f)) {
+ 		if (sscanf(line, " style = %31s", value) == 1) {
+-			zmc.style = strcmp(value, "dotmatrix") == 0 ? ZMC_STYLE_DOTMATRIX : ZMC_STYLE_METRO;
++			zmc.style = ZMC_STYLE_METRO;	/* ztOS 0006: DotMatrix removed */
+ 		} else if (sscanf(line, " dotmatrix_palette = %31s", value) == 1) {
+ 			palette = isdigit((unsigned char)value[0]) ? atoi(value) : dm_palette_index(value);
+ 		}
+@@ -301,7 +304,7 @@
+ 	 * keeps the style everything else around it has */
+ 	const char *session = getenv("ZTRF_SHELL_STYLE");
+ 	if (session) {
+-		zmc.style = strcmp(session, "dotmatrix") == 0 ? ZMC_STYLE_DOTMATRIX : ZMC_STYLE_METRO;
++		zmc.style = ZMC_STYLE_METRO;	/* ztOS 0006: DotMatrix removed */
+ 	}
+ 	if (palette < 0 || palette >= DM_PALETTES) palette = 0;
+ 	zmc.dm_main = dm_palettes[palette][0];
+@@ -4645,6 +4648,12 @@
+ int zmc_render_png(const struct zmc_app *app, int page, int height, const char *path) {
+ 	zmc.app = app;
+ 	zmc.height = height;
++	/* ztOS 0006: --render only, the width the shell would give at another
++	 * scale (1440 px at 3.5 = 411 points); on the phone the shell sets it */
++	const char *rw = getenv("ZMC_RENDER_WIDTH");
++	if (rw && atoi(rw) >= 200 && atoi(rw) <= 1000) {
++		zmc.width = atoi(rw);
++	}
+ 	zmc.accent = zmc_config_accent();
+ 	zmc_config_style();
+ 	safe_load();	/* (ZTOS_SAFE_BOTTOM=18 without a shell: how it looks over the line) */
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -395,7 +395,7 @@
+ { "Time (HH:MM)", "Heure (HH:MM)" },
+ { "Time zone", "Fuseau horaire" },
+ { "Regional formats", "Formats régionaux" },
+-{ "Set time automatically", "Régler l'heure automatiquement" },
++{ "Set time automatically", "Heure automatique" },
+ { "Request time from your NTP server", "Demander l'heure à votre serveur NTP" },
+ { "NTP servers", "Serveurs NTP" },
+ { "sync now", "synchroniser" },
+@@ -991,6 +991,30 @@
+ { "Newer events", "Plus récents" },
+ { "Older events", "Plus anciens" },
+ { "%s • %ld cycles recorded", "%s • %ld cycles enregistrés" },
++/* ztOS 0006 : Gestion de l'énergie, valeurs lues seulement */
++{ "%ld cycles recorded", "%ld cycles enregistrés" },
++{ "cycles unknown", "cycles inconnus" },
++{ "health unknown", "santé inconnue" },
++{ "state unknown", "état inconnu" },
++{ "temperature unknown", "température inconnue" },
++{ "%s (+%ld mA)", "%s (+%ld mA)" },
++{ "%s (%ld mA)", "%s (%ld mA)" },
++{ "none: no sleep recorded", "aucun : pas de veille enregistrée" },
++{ "check for system updates", "vérifier les mises à jour du système" },
++{ "check for app updates", "vérifier les mises à jour des applications" },
++{ "Not available yet.", "Pas encore disponible." },
++{ "Available once the phone is connected to a network.", "Disponible quand le téléphone est connecté à un réseau." },
++{ "Checking for updates...", "Recherche de mises à jour..." },
++{ "No updates: the apps are up to date.", "Aucune mise à jour : les applications sont à jour." },
++{ "1 update available. To install it: sudo pacman -Syu in the Terminal.", "1 mise à jour disponible. Pour l'installer : sudo pacman -Syu dans le Terminal." },
++{ "%d updates available. To install them: sudo pacman -Syu in the Terminal.", "%d mises à jour disponibles. Pour les installer : sudo pacman -Syu dans le Terminal." },
++{ "Could not check for updates. Check the internet and try again.", "Impossible de vérifier les mises à jour. Vérifiez votre connexion Internet et réessayez." },
++{ "Battery almost empty", "Batterie presque vide" },
++{ "The phone will turn off in one minute. Plug in the charger.", "Le téléphone va s'éteindre dans une minute. Branchez le chargeur." },
++{ "GPU not loaded", "GPU non chargé" },
++{ "A start stopped before the interface: the GPU is off, software rendering. To try again: sudo rm /var/lib/zgpu-b1lte/bloque in the Terminal, then restart.", "Un démarrage s'est arrêté avant l'interface : GPU coupé, rendu logiciel. Pour réessayer : sudo rm /var/lib/zgpu-b1lte/bloque dans le Terminal, puis redémarrez." },
++{ "The interface was not confirmed on the GPU: it stays off at the next start. To try again: sudo rm /var/lib/zgpu-b1lte/bloque in the Terminal, then restart.", "L'interface n'a pas été validée sur le GPU : il restera coupé au prochain démarrage. Pour réessayer : sudo rm /var/lib/zgpu-b1lte/bloque dans le Terminal, puis redémarrez." },
++{ "Maxim MAX77705 PMIC (charger and fuel gauge)", "Maxim MAX77705 PMIC (chargeur et jauge)" },
+ { "BATTERY & HARDWARE", "BATTERIE ET MATÉRIEL" },
+ { "Power supply", "Alimentation" },
+ { "Charging (+%ld mA) • %.2f V • %.1f °C", "En charge (+%ld mA) • %.2f V • %.1f °C" },
+--- a/devtest/zrndevtest.c
++++ b/devtest/zrndevtest.c
+@@ -11,6 +11,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-11-23: the battery's state from
+  * /run/zbatt/status when power_supply has none.
+  * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
++ * Modified for ztOS (Galaxy S10), 2026-11-23 (0006): the system page shows the three load
++ *   averages only.
+  */
+ #define _GNU_SOURCE
+ #include <dirent.h>
+@@ -28,6 +30,10 @@
+ 
+ #include "ztos-hw.h"
+ #include "zrnmetrocore.h"
++/* ztOS 0006: needed above its first use (the system page reads /proc/loadavg) */
++#ifndef ZT_HW_ROOT
++#define ZT_HW_ROOT ""
++#endif
+ 
+ enum page { PAGE_HUB, PAGE_SYSTEM, PAGE_SENSORS, PAGE_JOURNAL, PAGE_KERNEL, PAGE_SHELL, PAGE_HARDWARE,
+ 	PAGE_LOGS /* the hub's second tab */, PAGE_ANIM, PAGE_PREVIEW };
+@@ -170,8 +176,14 @@
+ 		snprintf(value, sizeof(value), ZT_("%d processes"), si.procs);
+ 		y = zmc_field(cr, y, "Tasks", value);
+ 	}
+-	zmc_read_file("/proc/loadavg", a, sizeof(a));
+-	y = zmc_field(cr, y, "Load", a);
++	/* ztOS 0006: the three averages only (1, 5 and 15 min), as Settings (0004) */
++	zmc_read_file(ZT_HW_ROOT "/proc/loadavg", a, sizeof(a));
++	char avg[3][16];
++	if (sscanf(a, "%15s %15s %15s", avg[0], avg[1], avg[2]) == 3)
++		snprintf(a, sizeof(a), "%s %s %s", avg[0], avg[1], avg[2]);
++	else
++		a[0] = 0;
++	y = zmc_field(cr, y, "Load", a[0] ? a : "unknown");
+ 	struct statvfs fs;
+ 	if (statvfs("/", &fs) == 0) {
+ 		snprintf(value, sizeof(value), ZT_("%.1f GB free of %.1f GB"),
+--- a/power/ztpower.c
++++ b/power/ztpower.c
+@@ -8,6 +8,10 @@
+  * go through ZT_().
+  * Modified for OmonullOS, November 2026: the drain page's lines too.
+  * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
++ * Modified for ztOS (Galaxy S10), 2026-11-23 (0006): the battery read from power_supply,
++ *   else /run/zbatt; "unknown" for what neither has (no invented 0 %, 0.00 V,
++ *   0.0 °C, "Good" or 0 cycles); the wake time readable without a sleep log;
++ *   the S10's power IC.
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
+@@ -75,6 +79,7 @@
+ 	double temp_c;
+ 	long cycle_count;
+ 	char health[32];
++	bool has_current, has_temp, has_charger_node;	/* ztOS 0006 */
+ 	char charge_type[32];
+ 	long input_limit_ma;
+ 	long time_to_empty_s;
+@@ -186,25 +191,58 @@
+ 	out[len] = '\0';
+ }
+ 
++/* ztOS 0006: what the battery says, from the gauge's power_supply node, else
++ * from what zbatt publishes (/run/zbatt: capacity, status, voltage_now,
++ * current_now, online; lot E), as Settings does (0003, 0004). A value
++ * neither has stays unknown (shown "unknown"), never a 0 or a "Good". The
++ * S10's temperature (NTC) and cycle count are not published: unknown. */
++#ifndef ZT_HW_ROOT
++#define ZT_HW_ROOT ""
++#endif
++#define ZBATT_PATH	ZT_HW_ROOT "/run/zbatt"
++
++/* a number from the battery node, else from /run/zbatt (when `zbatt`) */
++static bool battery_long(const char *leaf, bool zbatt, long *out) {
++	char path[160], buf[64], *end;
++	snprintf(path, sizeof(path), "%s/%s", BATTERY_PATH, leaf);
++	zmc_read_file(path, buf, sizeof(buf));
++	if (!buf[0] && zbatt) {
++		snprintf(path, sizeof(path), "%s/%s", ZBATT_PATH, leaf);
++		zmc_read_file(path, buf, sizeof(buf));
++	}
++	if (!buf[0]) return false;
++	*out = strtol(buf, &end, 10);
++	return end != buf;
++}
++
+ static void load_battery_data(void) {
+-	pdata.capacity = (int)read_sysfs_long(BATTERY_PATH "/capacity");
+-	if (pdata.capacity < 0) pdata.capacity = 0;
+-	if (pdata.capacity > 100) pdata.capacity = 100;
+-
+-	read_sysfs_str(BATTERY_PATH "/status", pdata.status, sizeof(pdata.status), "Unknown");
+-	pdata.voltage_v = read_sysfs_long(BATTERY_PATH "/voltage_now") / 1e6;
+-	pdata.current_ma = read_sysfs_long(BATTERY_PATH "/current_now") / 1000;
+-	pdata.current_avg_ma = read_sysfs_long(BATTERY_PATH "/current_avg") / 1000;
+-	pdata.temp_c = read_sysfs_long(BATTERY_PATH "/temp") / 10.0;
+-	pdata.cycle_count = read_sysfs_long(BATTERY_PATH "/cycle_count");
+-	read_sysfs_str(BATTERY_PATH "/health", pdata.health, sizeof(pdata.health), "Good");
++	long v;
++
++	pdata.capacity = battery_long("capacity", true, &v) && v >= 0 && v <= 100 ? (int)v : -1;
++	read_sysfs_str(BATTERY_PATH "/status", pdata.status, sizeof(pdata.status), "");
++	if (!pdata.status[0])
++		read_sysfs_str(ZBATT_PATH "/status", pdata.status, sizeof(pdata.status), "");
++	pdata.voltage_v = battery_long("voltage_now", true, &v) && v > 0 ? v / 1e6 : -1;
++	pdata.has_current = battery_long("current_now", true, &v);
++	pdata.current_ma = pdata.has_current ? v / 1000 : 0;
++	pdata.current_avg_ma = battery_long("current_avg", false, &v) ? v / 1000 : 0;
++	pdata.has_temp = battery_long("temp", false, &v);
++	pdata.temp_c = pdata.has_temp ? v / 10.0 : 0;
++	pdata.cycle_count = battery_long("cycle_count", false, &v) && v >= 0 ? v : -1;
++	read_sysfs_str(BATTERY_PATH "/health", pdata.health, sizeof(pdata.health), "");
+ 
+ 	pdata.time_to_empty_s = read_sysfs_long(BATTERY_PATH "/time_to_empty_now");
+ 	pdata.time_to_full_s = read_sysfs_long(BATTERY_PATH "/time_to_full_now");
+ 
+ 	char chg_stat[32];
+-	read_sysfs_str(CHARGER_PATH "/status", chg_stat, sizeof(chg_stat), "Disconnected");
+-	pdata.charger_online = (strcmp(chg_stat, "Charging") == 0 || strcmp(chg_stat, "Full") == 0);
++	read_sysfs_str(CHARGER_PATH "/status", chg_stat, sizeof(chg_stat), "");
++	pdata.has_charger_node = chg_stat[0] != 0;
++	if (pdata.has_charger_node) {
++		pdata.charger_online = (strcmp(chg_stat, "Charging") == 0 || strcmp(chg_stat, "Full") == 0);
++	} else {
++		/* no charger node (the S10): zbatt's online, 1 = a valid input */
++		pdata.charger_online = battery_long("online", true, &v) && v == 1;
++	}
+ 	read_sysfs_str(CHARGER_PATH "/charge_type", pdata.charge_type, sizeof(pdata.charge_type), "Normal");
+ 	pdata.input_limit_ma = read_sysfs_long(CHARGER_PATH "/input_current_limit") / 1000;
+ }
+@@ -482,20 +520,37 @@
+ 
+ 	// Large, crisp percentage number
+ 	char cap_str[16];
+-	snprintf(cap_str, sizeof(cap_str), "%d%%", pdata.capacity);
++	/* ztOS 0006: "unknown" rather than an invented 0 % */
++	if (pdata.capacity >= 0)
++		snprintf(cap_str, sizeof(cap_str), "%d%%", pdata.capacity);
++	else
++		snprintf(cap_str, sizeof(cap_str), "%s", ZT_("unknown"));
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	zmc_text(cr, cap_str, FONT_LIGHT, 56, ZMC_MARGIN, y, 0);
+ 	y += 62;
+ 
+ 	// Status line with current draw, voltage, and temperature
+-	char sub[128];
+-	if (charging) {
+-		snprintf(sub, sizeof(sub), ZT_("Charging (+%ld mA) • %.2f V • %.1f °C"),
+-			 labs(pdata.current_ma), pdata.voltage_v, pdata.temp_c);
+-	} else {
+-		snprintf(sub, sizeof(sub), ZT_("Discharging (%ld mA) • %.2f V • %.1f °C"),
+-			 pdata.current_ma, pdata.voltage_v, pdata.temp_c);
+-	}
++	/* ztOS 0006: the state as the gauge or zbatt says it, each value only
++	 * when it was read ("voltage unknown", "temperature unknown") */
++	char sub[192], state[64], volt[48], temp[48];	/* 64 + 48 + 48 + the dots */
++	const char *word = pdata.status[0] ? pdata.status : (charging ? "Charging" : "");
++	if (!word[0])
++		snprintf(state, sizeof(state), "%s", ZT_("state unknown"));
++	else if (pdata.has_current && strcmp(word, "Charging") == 0)
++		snprintf(state, sizeof(state), ZT_("%s (+%ld mA)"), ZT_(word), labs(pdata.current_ma));
++	else if (pdata.has_current)
++		snprintf(state, sizeof(state), ZT_("%s (%ld mA)"), ZT_(word), pdata.current_ma);
++	else
++		snprintf(state, sizeof(state), "%s", ZT_(word));
++	if (pdata.voltage_v > 0)
++		snprintf(volt, sizeof(volt), "%.2f V", pdata.voltage_v);
++	else
++		snprintf(volt, sizeof(volt), "%s", ZT_("voltage unknown"));
++	if (pdata.has_temp)
++		snprintf(temp, sizeof(temp), "%.1f °C", pdata.temp_c);
++	else
++		snprintf(temp, sizeof(temp), "%s", ZT_("temperature unknown"));
++	snprintf(sub, sizeof(sub), "%s • %s • %s", state, volt, temp);
+ 	cairo_set_source_rgb(cr, 0.65, 0.65, 0.65);
+ 	zmc_text(cr, sub, FONT_REGULAR, 13.5, ZMC_MARGIN, y, 0);
+ 	y += 24;
+@@ -507,10 +562,10 @@
+ 	cairo_rectangle(cr, ZMC_MARGIN, y, bar_w, bar_h);
+ 	cairo_fill(cr);
+ 
+-	double fill_w = bar_w * (pdata.capacity / 100.0);
++	double fill_w = pdata.capacity > 0 ? bar_w * (pdata.capacity / 100.0) : 0;	/* unknown: empty */
+ 	if (fill_w > bar_w) fill_w = bar_w;
+ 	if (fill_w < 3.0 && pdata.capacity > 0) fill_w = 3.0;
+-	if (charging) {
++	if (charging || pdata.capacity < 0) {
+ 		zmc_accent(cr);
+ 	} else if (pdata.capacity <= 15) {
+ 		cairo_set_source_rgb(cr, 0.90, 0.08, 0.00); // Red
+@@ -557,11 +612,24 @@
+ 	char last_buf[128];
+ 	char dur_buf[32];
+ 	format_duration(pdata.last_slept_s, dur_buf, sizeof(dur_buf));
+-	snprintf(last_buf, sizeof(last_buf), "%s (%s)", ZT_(pdata.last_reason_label), dur_buf);
++	/* ztOS 0006: with no sleep in zrn-sleepd's log (none on the S10: the
++	 * sleep daemon is not installed), no "(< 1s)" duration, and no
++	 * "- • stat=-": "stat" is the wake_stat= field zrn-sleepd writes at
++	 * each wake (the SoC's wakeup status register), shown only when read */
++	bool no_wake = strcmp(pdata.last_reason_label, "No wake recorded") == 0;
++	if (no_wake)
++		snprintf(last_buf, sizeof(last_buf), "%s", ZT_(pdata.last_reason_label));
++	else
++		snprintf(last_buf, sizeof(last_buf), "%s (%s)", ZT_(pdata.last_reason_label), dur_buf);
+ 	y = zmc_field(cr, y, "Wake reason & duration", last_buf);
+ 
+ 	char wake_det[96];
+-	snprintf(wake_det, sizeof(wake_det), "%s • stat=%s", pdata.last_time_str, pdata.last_stat);
++	if (no_wake || strcmp(pdata.last_time_str, "-") == 0)
++		snprintf(wake_det, sizeof(wake_det), "%s", ZT_("none: no sleep recorded"));
++	else if (pdata.last_stat[0] && strcmp(pdata.last_stat, "-") != 0)
++		snprintf(wake_det, sizeof(wake_det), "%s • stat=%s", ZT_(pdata.last_time_str), pdata.last_stat);
++	else
++		snprintf(wake_det, sizeof(wake_det), "%s", ZT_(pdata.last_time_str));
+ 	y = zmc_field(cr, y, "Wake timestamp", wake_det);
+ 
+ 	// Section 3: Aggregate Performance
+@@ -587,18 +655,28 @@
+ 	zmc_text(cr, "BATTERY & HARDWARE", FONT_SEMIBOLD, 11.5, ZMC_MARGIN, y, 0);
+ 	y += 18;
+ 
+-	char health_buf[64];
+-	snprintf(health_buf, sizeof(health_buf), ZT_("%s • %ld cycles recorded"), ZT_(pdata.health), pdata.cycle_count);
++	/* ztOS 0006: no "Good" nor "0 cycles" when the gauge does not say */
++	char health_buf[96], cycles_buf[48];
++	if (pdata.cycle_count >= 0)
++		snprintf(cycles_buf, sizeof(cycles_buf), ZT_("%ld cycles recorded"), pdata.cycle_count);
++	else
++		snprintf(cycles_buf, sizeof(cycles_buf), "%s", ZT_("cycles unknown"));
++	snprintf(health_buf, sizeof(health_buf), "%s • %s",
++		 pdata.health[0] ? ZT_(pdata.health) : ZT_("health unknown"), cycles_buf);
+ 	y = zmc_field(cr, y, "Battery health & cycles", health_buf);
+ 
+ 	char chg_buf[64];
+-	if (charging)
++	if (charging && !pdata.has_charger_node)	/* ztOS 0006: no mode nor limit to show */
++		snprintf(chg_buf, sizeof(chg_buf), "%s", ZT_("Plugged in"));
++	else if (charging)
+ 		snprintf(chg_buf, sizeof(chg_buf), ZT_("Connected (%s mode, %ld mA limit)"), pdata.charge_type, pdata.input_limit_ma);
+ 	else
+ 		snprintf(chg_buf, sizeof(chg_buf), "Disconnected (running on battery)");
+ 	y = zmc_field(cr, y, "Power supply", chg_buf);
+ 
+-	y = zmc_field(cr, y, "Power IC hardware", "Maxim MAX17055 Fuel Gauge • MAX77705 PMIC");
++	/* ztOS 0006: the S10's gauge is the MAX77705's own (06-live.dts:
++	 * battery,fuelgauge_name = "max77705-fuelgauge"), not the gauge chip the S9 had */
++	y = zmc_field(cr, y, "Power IC hardware", "Maxim MAX77705 PMIC (charger and fuel gauge)");
+ 	y += 16;
+ 
+ 	// Action buttons
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -31,6 +31,8 @@
+  *   in), the three load averages only on the processor page.
+  * Modified for ztOS (Galaxy S10), 2026-11-23: French in the language list (third line), the lines put
+  *   together with snprintf passed through ZT_().
++ * Modified for ztOS (Galaxy S10), 2026-11-23 (0006): no "Shell style" choice (DotMatrix removed);
++ *   the updates in about: the system's (not yet), the apps' (pacman, with a network).
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -204,6 +206,7 @@
+ 	ACT_MEDIA_DOWNLOAD,	/* ztOS's wallpapers and ringtones, downloaded */
+ 	ACT_COMMONS_DOWNLOAD,	/* the rest of the Commons wallpapers, downloaded */
+ 	ACT_ABOUT_REPO,
++	ACT_UPDATE_APPS,	/* ztOS 0006: check the apps' updates (pacman) */
+ 	ACT_IB_MODE,		/* arg: 0 off, 1 shadow, 2 on */
+ 	ACT_IB_ENGINE,		/* arg: 0 the processor, 1 SCORE */
+ 	ACT_QUICK_SLOT,		/* then one for each of the eight places */
+@@ -970,7 +973,7 @@
+         } else if (strcmp(key, "columns") == 0) {
+ 			app.columns = atoi(val);
+ 		} else if (strcmp(key, "style") == 0) {
+-			app.style = strcmp(val, "dotmatrix") == 0 || strcmp(val, "1") == 0;
++			app.style = 0;	/* ztOS 0006: DotMatrix removed, Metro whatever the file says */
+ 		} else if (strcmp(key, "haptics") == 0) {
+ 			app.haptics = strcmp(val, "off") != 0 && strcmp(val, "0") != 0;
+ 		} else if (strcmp(key, "haptic_strength") == 0) {
+@@ -2528,32 +2531,11 @@
+ 	}
+ 	y += 60;
+ 
+-	/* ztRetrofit's styles: the same shell, the same apps, another look */
+-	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	zmc_text(cr, "Shell style", FONT_REGULAR, 13.5, MARGIN, y, 0);
+-	y += 24;
+-	static const char *const styles[] = { "Metro", "DotMatrix" };
+-	for (int k = 0; k < 2; k++) {
+-		double btn_w = (zmc.width - 2 * MARGIN - gap) / 2.0;
+-		double bx = MARGIN + k * (btn_w + gap);
+-		if (app.style == k) {
+-			zmc_set_rgb(cr, ACCENTS[app.accent].color);
+-		} else {
+-			cairo_set_source_rgb(cr, 0.18, 0.18, 0.18);
+-		}
+-		cairo_rectangle(cr, bx, y, btn_w, 36);
+-		cairo_fill(cr);
+-		cairo_set_source_rgb(cr, 1, 1, 1);
+-		zmc_text(cr, styles[k], FONT_REGULAR, 13, bx + 10, y + 9, 0);
+-		zmc_add_hit(bx, y, btn_w, 36, ACT_STYLE, k);
+-	}
+-	/* the two never share a screen: the whole session starts again */
+-	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	zmc_text(cr, "Changing it restarts the shell and closes open apps", FONT_REGULAR, 12, MARGIN, y + 42, zmc.width - 2 * MARGIN);
+-	y += 20;
++	/* ztOS 0006: no "Shell style" choice any more: DotMatrix removed (x13alx's
++	 * decision), Metro only */
+ 	/* OmonullOS: the app in front, drawn in the camera hole (screenshots only) */
+ 	static const char *const pills[] = { "Outline with icon", "Icon only", "Dot and name", "Off" };
+-	y = picker(cr, y + 60, "App name at the camera", pills, 4, app.pill_style, ACT_PILL_STYLE);
++	y = picker(cr, y, "App name at the camera", pills, 4, app.pill_style, ACT_PILL_STYLE);
+ 	y = draw_wall_row(cr, y);
+ 
+ 	/* OmonullOS: the rest of the Commons wallpapers, downloaded on request */
+@@ -4038,6 +4020,107 @@
+ 	return y + 8;
+ }
+ 
++/* ztOS (Galaxy S10), 2026-11-23 (0006, x13alx's decision): the updates, in
++ * about. The system's: not yet (no update channel for this image). The
++ * apps': pacman as checkupdates (not in the image) does it: the repos'
++ * lists in a folder of its own, under fakeroot (no root, the system's
++ * database untouched), --disable-sandbox-filesystem as checkupdates since
++ * pacman 7.1 (2026-12-03: without it fakeroot fails, always "Could not
++ * check"); pacman's errors kept (stderr). Only with a network (a default
++ * route). It only checks: "sudo pacman -Syu" installs; no old updater. */
++#define UPD_CHECK "d=$(mktemp -d) || exit 1; ln -s /var/lib/pacman/local \"$d/local\"; " \
++	"if fakeroot -- pacman -Sy --disable-sandbox-filesystem --dbpath \"$d\" --logfile /dev/null >/dev/null; then " \
++	"echo \"ok $(pacman -Qqu --dbpath \"$d\" 2>/dev/null | wc -l)\"; else echo fail; fi; " \
++	"rm -rf \"${d:?}\""
++static FILE *upd_pipe;
++static char upd_buf[128], upd_note[200];
++static size_t upd_len;
++
++static bool net_up(void) {
++	FILE *f = fopen(ZT_HW_ROOT "/proc/net/route", "r");
++	char line[256], iface[32], dest[16];
++	bool up = false;
++	if (!f) return false;
++	while (!up && fgets(line, sizeof(line), f)) {
++		up = sscanf(line, "%31s %15s", iface, dest) == 2 && strcmp(dest, "00000000") == 0 &&
++			strcmp(iface, "lo") != 0;
++	}
++	fclose(f);
++	return up;
++}
++
++static void upd_ready(int fd, void *data) {
++	(void)data;
++	ssize_t got = read(fd, upd_buf + upd_len, sizeof(upd_buf) - 1 - upd_len);
++	if (got > 0) {
++		upd_len += (size_t)got;
++		if (upd_len < sizeof(upd_buf) - 1) return;	/* more to come */
++	}
++	zmc_watch_fd(fd, NULL, NULL);
++	pclose(upd_pipe);
++	upd_pipe = NULL;
++	upd_buf[upd_len] = 0;
++	int count;
++	if (sscanf(upd_buf, "ok %d", &count) != 1) {
++		snprintf(upd_note, sizeof(upd_note), "%s", ZT_("Could not check for updates. Check the internet and try again."));
++	} else if (count == 0) {
++		snprintf(upd_note, sizeof(upd_note), "%s", ZT_("No updates: the apps are up to date."));
++	} else if (count == 1) {
++		snprintf(upd_note, sizeof(upd_note), "%s", ZT_("1 update available. To install it: sudo pacman -Syu in the Terminal."));
++	} else {
++		snprintf(upd_note, sizeof(upd_note), ZT_("%d updates available. To install them: sudo pacman -Syu in the Terminal."), count);
++	}
++	zmc_busy(false);
++	zmc_redraw();
++}
++
++static void upd_start(void) {
++	if (upd_pipe || !net_up()) return;
++	upd_pipe = popen(UPD_CHECK, "r");
++	if (!upd_pipe) {
++		snprintf(upd_note, sizeof(upd_note), "%s", ZT_("Could not check for updates. Check the internet and try again."));
++		return;
++	}
++	upd_len = 0;
++	snprintf(upd_note, sizeof(upd_note), "%s", ZT_("Checking for updates..."));
++	zmc_watch_fd(fileno(upd_pipe), upd_ready, NULL);
++	zmc_busy(true);
++}
++
++/* a whole-width button: the accent when it can be pressed, grey when not */
++static double upd_button(cairo_t *cr, double y, const char *label, bool live, int action) {
++	double btn_w = zmc.width - 2 * MARGIN;
++	if (live) {
++		zmc_set_rgb(cr, ACCENTS[app.accent].color);
++	} else {
++		cairo_set_source_rgb(cr, 0.18, 0.18, 0.18);
++	}
++	cairo_rectangle(cr, MARGIN, y, btn_w, 36);
++	cairo_fill(cr);
++	double k = live ? 1 : 0.45;
++	cairo_set_source_rgb(cr, k, k, k);
++	zmc_text(cr, label, FONT_REGULAR, 13, MARGIN + 10, y + 9, btn_w - 20);
++	if (live) zmc_add_hit(MARGIN, y, btn_w, 36, action, 0);
++	return y + 42;
++}
++
++static double draw_updates(cairo_t *cr, double y) {
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	zmc_text(cr, "Updates", FONT_REGULAR, 13, MARGIN, y, 0);
++	y += 22;
++	y = upd_button(cr, y, "check for system updates", false, 0);
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "Not available yet.", FONT_REGULAR, 12, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
++	bool net = net_up();
++	y = upd_button(cr, y, "check for app updates", net && !upd_pipe, ACT_UPDATE_APPS);
++	const char *note = upd_note[0] ? upd_note : net ? "" : "Available once the phone is connected to a network.";
++	if (note[0]) {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		y += zmc_text(cr, note, FONT_REGULAR, 12, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
++	}
++	return y + 16;
++}
++
+ static double draw_about(cairo_t *cr) {
+ 	char value[256];
+ 	double y = zmc_header(cr, "about");
+@@ -4090,6 +4173,8 @@
+ 		y += zmc_text(cr, value, FONT_SEMILIGHT, 19, MARGIN, y + 18, zmc.width - 2 * MARGIN) + 30;
+ 	}
+ 
++	y = draw_updates(cr, y);	/* ztOS 0006 */
++
+ 	/* ztOS (Galaxy S10): the three credits, a tap shows where each lives */
+ 	double start_y = y;
+ 	y = about_credit(cr, y, "built on ztOS, a project by", "Zerone Brainstorm AKA Ometh Abeyrathne",
+@@ -4359,6 +4444,9 @@
+ 	case ACT_ABOUT_REPO:
+ 		app.about_show_repo = !app.about_show_repo;
+ 		break;
++	case ACT_UPDATE_APPS:	/* ztOS 0006 */
++		upd_start();
++		break;
+ 	case ACT_HAPTIC_TRY: {
+ 		static const char *const pulses[] = { "tick system", "tap system", "click system", "heavy system" };
+ 		zmc_haptic(pulses[arg & 3]);
+@@ -4495,7 +4583,7 @@
+ 		config_save();
+ 		break;
+ 	case ACT_STYLE:
+-		app.style = arg;
++		app.style = 0;	/* ztOS 0006: Metro only (no button leads here) */
+ 		config_save();	/* the shell reads it on SIGHUP and starts the session again in it */
+ 		break;
+ 	case ACT_HAPTICS:
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -73,6 +73,10 @@
+  *   through the language table (Uzbek: "ztOS asosida", as before).
+  * Modified for ztOS (Galaxy S10), 2026-11-23: French by default (core/ztlang-fr.h); Start drawn in --render too;
+  *   the selection bar's labels are English keys (Uzbek kept in core/ztlang-uz.h).
++ * Modified for ztOS (Galaxy S10), 2026-11-23 (0006): back and Start give up a launch still
++ *   "Loading..." and bring Start back; ztos-waydroid-power is never run (no Waydroid on the S10);
++ *   DotMatrix removed (Metro only, whatever the config says);
++ *   ZTMETRO_RENDER_SIZE and start-full.png for --render (Start drawn whole, as at another scale).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -3602,8 +3606,8 @@
+ 		} else if (strcmp(key, "style") == 0) {
+ 			/* ztRetrofit's look: metro (Start), dotmatrix (ZrnDotMatrix).
+ 			 * The session runs in one; this is the one the next starts in */
+-			server->style_config = strcmp(value, "dotmatrix") == 0 || strcmp(value, "1") == 0 ?
+-				STYLE_DOTMATRIX : STYLE_METRO;
++			/* ztOS 0006: DotMatrix removed, Metro whatever the file says */
++			server->style_config = STYLE_METRO;
+ 		} else if (strcmp(key, "dotmatrix_palette") == 0) {
+ 			int n = isdigit((unsigned char)value[0]) ? atoi(value) : dm_palette_index(value);
+ 			server->dm_palette = n < 0 || n >= DM_PALETTES ? 0 : n;
+@@ -8471,17 +8475,8 @@
+ 	static char last[16];
+ 	if (!strcmp(state, "active") && strcmp(last, "active")) waydroid_woke_ms = now_ms() | 1;
+ 	snprintf(last, sizeof(last), "%s", state);
+-	const char *runtime = getenv("XDG_RUNTIME_DIR");
+-	if (!runtime) return;
+-	char path[512], temporary[520];
+-	snprintf(path, sizeof(path), "%s/ztos-waydroid-power-state", runtime);
+-	snprintf(temporary, sizeof(temporary), "%s.new", path);
+-	FILE *out = fopen(temporary, "w");
+-	if (out) {
+-		fprintf(out, "%s\n", state);
+-		fclose(out);
+-		if (rename(temporary, path) != 0) unlink(temporary);
+-	}
++	/* ztOS 0006: no ztos-waydroid-power-state any more: it was only for
++	 * ztos-waydroid-power, which is never called (no Waydroid on the S10) */
+ }
+ 
+ /* OmonullOS: the line back (a touch, another app), and its clock set again
+@@ -8543,12 +8538,10 @@
+ 		/* in front only where it is seen: not under the lock screen or with
+ 		 * the screen off (screen_set and unlocking wake Android then) */
+ 		waydroid_power_request(!server->screen_on ? "screen-off" : server->locked ? "idle" : "active");
+-		run_detached("ztos-waydroid-power", "sync", NULL, NULL);
+ 		if (runtime_app_id[8] == '.')
+ 			waydroid_visible(runtime_app_id);
+ 	} else {
+ 		waydroid_power_request(demoloop ? "active" : "idle");
+-		run_detached("ztos-waydroid-power", "sync", NULL, NULL);
+ 	}
+ 	server->pending_command[0] = 0;
+ 	server->pending_pid = 0;
+@@ -8746,7 +8739,6 @@
+ 	 * no window is in front yet to ask for that (ztos-android does it for apps) */
+ 	if (!strcmp(command, "waydroid")) {
+ 		waydroid_power_request("active");
+-		run_detached("ztos-waydroid-power", "sync", NULL, NULL);
+ 	}
+ 	prepare_loading(server);
+ 	uint32_t launch_at = now_ms();
+@@ -8838,7 +8830,6 @@
+ 		start_turn(server, false, 0);
+ 		/* (Android may have been kept awake for a window: waydroid_rewake) */
+ 		waydroid_power_request(demoloop_active() ? "active" : "idle");
+-		run_detached("ztos-waydroid-power", "sync", NULL, NULL);
+ 	}
+ 	return 0;
+ }
+@@ -10923,6 +10914,29 @@
+ 			return;
+ 		}
+ 	}
++	/* ztOS 0006: back or Start while an app is still "Loading..." (no window
++	 * yet, so nothing below would do anything: home_reset() only scrolls
++	 * Start, and back looks for a menu): the launch is given up, as the
++	 * cancel under "Compiling..." does, and Start comes back */
++	if ((index == NAV_BACK || index == NAV_START) && !server->shown && server->loading_since &&
++			!server->locked && !retro_on(server)) {
++		wlr_log(WLR_INFO, "nav: %s while loading: launch given up, back to Start",
++			index == NAV_BACK ? "back" : "start");
++		if (server->pending_pid > 0) {
++			pid_t job = server->pending_pid;
++			/* shell launches have their own session/process group */
++			kill(-job, SIGTERM);
++			kill(job, SIGTERM);
++		}
++		server->pending_pid = 0;
++		server->pending_command[0] = 0;
++		server->android_compiling = false;
++		server->loading_since = 0;
++		wl_event_source_timer_update(server->launch_timer, 0);
++		start_turn(server, false, 0);
++		damage(server);
++		return;
++	}
+ 	if (index == NAV_START) {
+ 		wlr_log(WLR_INFO, "nav: start");
+ 		if (server->shown) {
+@@ -11972,29 +11986,12 @@
+ 	bool demoloop = demoloop_active();
+ 	if (ear) {
+ 		/* nothing below the output itself */
+-	} else
+-	/* Freeze completes before the display-off transition can let zrn-sleepd
+-	 * enter SoC sleep. The configured keep_awake list is honored by the helper. */
+-	if (!on && !demoloop) {
+-		/* system() must reap this child to confirm completion. Other launch
+-		 * children normally auto-reap through the ignored SIGCHLD action. */
+-		waydroid_power_request("screen-off");
+-		struct sigaction previous, reap = { .sa_handler = SIG_DFL };
+-		sigemptyset(&reap.sa_mask);
+-		sigaction(SIGCHLD, &reap, &previous);
+-		int status = system("/usr/local/bin/ztos-waydroid-power screen-off");
+-		sigaction(SIGCHLD, &previous, NULL);
+-		if (status != 0) {
+-			wlr_log(WLR_ERROR, "Waydroid did not confirm screen-off freeze");
+-		} else {
+-			wlr_log(WLR_INFO, "Waydroid screen-off policy completed");
+-		}
+ 	} else {
+-		const char *id = server->shown ? server->shown->xdg_toplevel->app_id : NULL;
+-		/* an Android app under the lock screen (lock() below) is not in front */
+-		bool locking = server->locked || (on && server->lock_enabled && server->width);
+-		waydroid_power_request(demoloop || (waydroid_window(id) && !locking) ? "active" : "idle");
+-		run_detached("ztos-waydroid-power", "sync", NULL, NULL);
++		/* ztOS 0006: no Waydroid on the S10 (neither it nor ztos-waydroid-power
++		 * is in the image): nothing to freeze or sync, and the helper is never
++		 * called (its screen-off call failed with 127 and held the shell up
++		 * at every screen-off) */
++		(void)demoloop;
+ 	}
+ 	if (on && !ear) {
+ 		perf_tell("screen on\n");	/* clocks back up before the first frame */
+@@ -12370,6 +12367,10 @@
+ }
+ 
+ static void style_switch(struct zt_server *server, int style) {
++	if (style == STYLE_DOTMATRIX) {	/* ztOS 0006: DotMatrix removed */
++		wlr_log(WLR_INFO, "ztRetrofit: no DotMatrix in this ztOS, Metro stays");
++		style = STYLE_METRO;
++	}
+ 	server->style_config = style;
+ 	config_keep_text("style", style == STYLE_DOTMATRIX ? "dotmatrix" : "metro");
+ 	if (style != server->style) {
+@@ -13747,7 +13748,6 @@
+ 			if (waydroid_window(shown_id)) {
+ 				/* the Android app that was open is in front again */
+ 				waydroid_power_request("active");
+-				run_detached("ztos-waydroid-power", "sync", NULL, NULL);
+ 			}
+ 			wlr_log(WLR_INFO, "unlocked");
+ 		} else if (!p->moved) {
+@@ -14338,7 +14338,6 @@
+         bg_reload();
+         perf_focus(server->shown);
+         perf_tell("background reload\n");
+-        run_detached("ztos-waydroid-power", "sync", NULL, NULL);
+     } else if (strncmp(line, "apps", 4) == 0) {
+ 		load_apps(server);	/* ztapps: an application came or went */
+ 	} else if (strncmp(line, "haptic ", 7) == 0) {
+@@ -16929,6 +16928,14 @@
+ 	g_dump_dir = dir;
+ 	server->width = 360;
+ 	server->height = 740;
++	/* ztOS 0006: ZTMETRO_RENDER_SIZE=WxH, the screen in points (the S10's
++	 * 1440x3040 at scale 4: 360x760; at 3.5: 411x869), for --render only */
++	const char *size = getenv("ZTMETRO_RENDER_SIZE");
++	int rw, rh;
++	if (size && sscanf(size, "%dx%d", &rw, &rh) == 2 && rw >= 200 && rw <= 2000 && rh >= 200 && rh <= 4000) {
++		server->width = rw;
++		server->height = rh;
++	}
+ 	server->screen_on = true;
+ 	load_logo(server);
+ 	load_tiles(server);
+@@ -17018,6 +17025,40 @@
+ 		draw_glyph(server, cr, t->icon, t->label, t->w / 2, t->h * 0.44, t->h * 0.46);
+ 		zt_buffer_show(server, &t->layer, buffer, cr, t->w, t->h);
+ 	}
++	/* ztOS 0006: Start put together in one picture (start-full.png): the
++	 * tiles in their places under the status bar's height, faces as
++	 * draw_tile() paints them, at the shell's scale; to compare scales */
++	{
++		double sc = server->scale > 0.0f ? server->scale : 4.0;
++		cairo_surface_t *full = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
++			(int)ceil(server->width * sc), (int)ceil(server->height * sc));
++		cairo_t *cr = cairo_create(full);
++		cairo_scale(cr, sc, sc);
++		cairo_set_source_rgb(cr, 0, 0, 0);
++		cairo_paint(cr);
++		for (int i = 0; i < server->n_tiles; i++) {
++			struct tile *t = &server->tiles[i];
++			double k = t->icon[0] == '@' ? 0.86 : 1.0;
++			cairo_save(cr);
++			cairo_translate(cr, t->x, STATUS_H + t->y);
++			set_rgb(cr, t->color);
++			cairo_rectangle(cr, 0, 0, t->w, t->h);
++			cairo_fill(cr);
++			cairo_set_source_rgb(cr, 1, 1, 1);
++			if (t->size == TILE_SMALL) {
++				draw_glyph(server, cr, t->icon, t->label, t->w / 2, t->h / 2, t->h * 0.56 * k);
++			} else {
++				draw_glyph(server, cr, t->icon, t->label, t->w / 2, t->h * 0.44, t->h * 0.46 * k);
++				draw_text(cr, t->label, FONT_REGULAR, 13, 8, t->h - 23, t->w - 16, 0, false);
++			}
++			cairo_restore(cr);
++		}
++		cairo_destroy(cr);
++		char path[512];
++		snprintf(path, sizeof(path), "%s/start-full.png", dir);
++		cairo_surface_write_to_png(full, path);
++		cairo_surface_destroy(full);
++	}
+ 	return 0;
+ }
+ 
+@@ -17065,7 +17106,8 @@
+ 	 * the config as ZTRF_SHELL_STYLE; every app started from here inherits it.
+ 	 * The two styles never meet: changing it starts the session again. */
+ 	const char *style = getenv("ZTRF_SHELL_STYLE");
+-	server.style = style ? (strcmp(style, "dotmatrix") == 0 ? STYLE_DOTMATRIX : STYLE_METRO) : server.style_config;
++	(void)style;
++	server.style = STYLE_METRO;	/* ztOS 0006: DotMatrix removed */
+ 	setenv("ZTRF_SHELL_STYLE", server.style == STYLE_DOTMATRIX ? "dotmatrix" : "metro", 1);
+ 	wlr_log(WLR_INFO, "ztRetrofit: the %s style", server.style == STYLE_DOTMATRIX ? "DotMatrix" : "Metro");
+ 	const char *scale = getenv("ZTMETRO_SCALE");

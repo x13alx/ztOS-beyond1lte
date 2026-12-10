@@ -1,0 +1,222 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0010 de ztMETRO, ztOS 0.4 (l'agent polkit).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0009.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-11-24,
+d'après les relevés de la 0.3 (l'agent n'écrivait rien au journal ; les messages
+de PAM n'étaient pas relayés ; « prompted » survivait d'une session à l'autre) :
+- auth/ztos-polkit-agent.c écrit chaque étape au journal (syslog,
+  « ztos-polkit-agent », LOG_AUTHPRIV) : la demande (son numéro dans l'agent,
+  l'action, l'identité), PAM qui demande le mot de passe, le mot de passe remis
+  (jamais son texte, ni le cookie), la fin de chaque session (correct ou non, et
+  si aucun mot de passe n'a été donné), l'annulation et sa raison (polkitd, la
+  feuille fermée, CANCEL du shell), la fin de la demande.
+- Les erreurs de PAM (show-error, par exemple un compte verrouillé par
+  faillock) s'affichent sur la feuille par la ligne FAIL existante (le shell
+  n'est pas modifié) et servent de message final si la demande échoue ; les
+  notes de PAM (show-info) vont au journal.
+- « Mot de passe incorrect » seulement après un mot de passe donné puis refusé ;
+  une nouvelle session (jusqu'à 3) seulement après un tel refus : une session
+  finie sans mot de passe (une erreur de PAM) finirait de même, et chaque échec
+  compte pour faillock.
+- core/ztlang-fr.h : « Entrez de nouveau votre mot de passe. ».
+
+--- a/auth/ztos-polkit-agent.c
++++ b/auth/ztos-polkit-agent.c
+@@ -1,5 +1,11 @@
+ /* Modified for ztOS (Galaxy S10), 2026-11-23: its messages through ztlang (core/ztlang.h),
+- * in the language of the session (French by default). */
++ * in the language of the session (French by default).
++ * Modified for ztOS (Galaxy S10), 2026-11-24 (0010): each step written to the journal
++ *   (syslog, "ztos-polkit-agent": request, PAM asking, password handed over, never its
++ *   text, end of a session, cancellation and its reason); PAM's own errors (show-error)
++ *   shown on the sheet, its notes (show-info) written to the journal; "Incorrect password"
++ *   only after a password was given and refused; a new try only after such a refusal
++ *   (a PAM error without a password asked again three times for nothing). */
+ #define _GNU_SOURCE
+ #define POLKIT_AGENT_I_KNOW_API_IS_SUBJECT_TO_CHANGE
+ #include <polkitagent/polkitagent.h>
+@@ -9,6 +15,7 @@
+ #include <sys/un.h>
+ #include <sys/prctl.h>
+ #include <signal.h>
++#include <syslog.h>
+ #include <unistd.h>
+ #include <errno.h>
+ #include <string.h>
+@@ -30,8 +37,14 @@
+     guint watch;
+     char input[1024]; size_t used;
+     gboolean prompted, done, gained;
++    /* 0010 */
++    unsigned id;            /* this agent's own number for the request, for the journal */
++    gboolean answered;      /* this session was given a password */
++    gboolean last_wrong;    /* the session before was given one, and it was refused */
++    char pam_error[256];    /* PAM's last error in this request (show-error) */
+ } Request;
+ 
++static unsigned next_id;
+ static void start_session(Request *r);
+ static void finish(Request *r, gboolean gained);
+ static void send_line(Request *r, const char *kind, const char *message) {
+@@ -54,27 +67,42 @@
+ static void finish(Request *r,gboolean gained) {
+     if(r->done) return;
+     r->done=TRUE; r->gained=gained;
++    syslog(LOG_INFO,"request %u: %s after %d session(s)",r->id,
++        gained?"authenticated (polkitd decides what follows)":"not authenticated",r->attempts);
+     if(r->watch) { g_source_remove(r->watch); r->watch=0; }
+-    if(r->fd>=0) send_line(r,gained?"OK":"FAIL",gained?ZT_("Password accepted"):ZT_("Authentication cancelled or failed"));
++    if(r->fd>=0) send_line(r,gained?"OK":"FAIL",gained?ZT_("Password accepted"):
++        r->pam_error[0]?r->pam_error:ZT_("Authentication cancelled or failed"));
+     g_timeout_add(r->fd>=0?650:1,finish_done,r);
+ }
+-static void cancelled(GCancellable *cancel,gpointer data) {
+-    Request *r=data;
++/* the request given up, and why, in the journal */
++static void stop(Request *r,const char *why) {
+     if(r->done) return;
++    syslog(LOG_NOTICE,"request %u: cancelled: %s",r->id,why);
+     if(r->session) polkit_agent_session_cancel(r->session);
+     finish(r,FALSE);
+ }
++static void cancelled(GCancellable *cancel,gpointer data) {
++    stop(data,"by polkitd (the caller gave up, or its time ran out)");
++}
+ static gboolean answer(int fd,GIOCondition condition,gpointer data) {
+     Request *r=data;
+-    if(condition&(G_IO_HUP|G_IO_ERR)) { r->watch=0; cancelled(NULL,r); return G_SOURCE_REMOVE; }
++    if(condition&(G_IO_HUP|G_IO_ERR)) { r->watch=0; stop(r,"the sheet closed (shell gone)"); return G_SOURCE_REMOVE; }
+     ssize_t n=read(fd,r->input+r->used,sizeof(r->input)-1-r->used);
+     if(n<0 && (errno==EINTR||errno==EAGAIN)) return G_SOURCE_CONTINUE;
+-    if(n<=0) { r->watch=0; cancelled(NULL,r); return G_SOURCE_REMOVE; }
++    if(n<=0) { r->watch=0; stop(r,"the sheet closed (shell gone, or the screen went off)"); return G_SOURCE_REMOVE; }
+     r->used+=n; r->input[r->used]=0;
+     char *end=strchr(r->input,'\n');
+     if(!end && r->used<sizeof(r->input)-1) return G_SOURCE_CONTINUE;
+-    if(!end || strncmp(r->input,"PASSWORD\t",9)) { r->watch=0; cancelled(NULL,r); return G_SOURCE_REMOVE; }
++    if(!end || strncmp(r->input,"PASSWORD\t",9)) {
++        gboolean cancel=end && !strncmp(r->input,"CANCEL\n",7);
++        explicit_bzero(r->input,sizeof(r->input)); r->used=0;
++        r->watch=0;
++        stop(r,cancel?"the sheet sent CANCEL (cancel touched, locked or on the boot screen)":"a line from the sheet not understood");
++        return G_SOURCE_REMOVE;
++    }
+     *end=0;
++    syslog(LOG_INFO,"request %u: session %d: password handed over",r->id,r->attempts);
++    r->answered=TRUE;
+     polkit_agent_session_response(r->session,r->input+9);
+     explicit_bzero(r->input,sizeof(r->input)); r->used=0;
+     return G_SOURCE_CONTINUE;
+@@ -82,25 +110,47 @@
+ static void password_request(PolkitAgentSession *session,const char *prompt,gboolean echo,gpointer data) {
+     Request *r=data;
+     if(r->done) return;
+-    send_line(r,r->prompted?"FAIL":"PROMPT",r->prompted?ZT_("Incorrect password. Try again."):r->message);
++    syslog(LOG_INFO,"request %u: session %d: PAM asks for the password",r->id,r->attempts);
++    if(!r->prompted) send_line(r,"PROMPT",r->message);
++    else send_line(r,"FAIL",r->last_wrong?ZT_("Incorrect password. Try again."):ZT_("Enter your password again."));
+     r->prompted=TRUE;
+ }
++static void show_error(PolkitAgentSession *session,const char *text,gpointer data) {
++    Request *r=data;
++    if(r->done || !text) return;
++    syslog(LOG_NOTICE,"request %u: session %d: PAM error: %.200s",r->id,r->attempts,text);
++    snprintf(r->pam_error,sizeof(r->pam_error),"%s",text);
++    g_strdelimit(r->pam_error,"\t\r\n",' ');
++    if(r->prompted) send_line(r,"FAIL",r->pam_error);
++}
++static void show_info(PolkitAgentSession *session,const char *text,gpointer data) {
++    Request *r=data;
++    if(!r->done && text) syslog(LOG_INFO,"request %u: session %d: PAM note: %.200s",r->id,r->attempts,text);
++}
+ static gboolean after_session(gpointer data) {
+     Request *r=data;
+     if(r->done) return G_SOURCE_REMOVE;
+-    if(!r->gained && r->attempts<3) start_session(r);
++    /* again only after a password given and refused: a session that ended
++     * without one (a PAM error) would end the same way */
++    if(!r->gained && r->answered && r->attempts<3) { r->last_wrong=TRUE; start_session(r); }
+     else finish(r,r->gained);
+     return G_SOURCE_REMOVE;
+ }
+ static void completed(PolkitAgentSession *session,gboolean gained,gpointer data) {
+     Request *r=data;
+-    if(!r->done) { r->gained=gained; g_idle_add(after_session,r); }
++    if(r->done) return;
++    syslog(LOG_INFO,"request %u: session %d: ended, %s%s",r->id,r->attempts,
++        gained?"password correct":"not authenticated",gained||r->answered?"":" (no password was given)");
++    r->gained=gained; g_idle_add(after_session,r);
+ }
+ static void start_session(Request *r) {
+     if(r->session) { g_signal_handlers_disconnect_by_data(r->session,r); g_clear_object(&r->session); }
+     r->attempts++;
++    r->answered=FALSE;
+     r->session=polkit_agent_session_new(r->identity,r->cookie);
+     g_signal_connect(r->session,"request",G_CALLBACK(password_request),r);
++    g_signal_connect(r->session,"show-error",G_CALLBACK(show_error),r);
++    g_signal_connect(r->session,"show-info",G_CALLBACK(show_info),r);
+     g_signal_connect(r->session,"completed",G_CALLBACK(completed),r);
+     polkit_agent_session_initiate(r->session);
+ }
+@@ -108,21 +158,27 @@
+         const char *icon,PolkitDetails *details,const char *cookie,GList *identities,
+         GCancellable *cancel,GAsyncReadyCallback callback,gpointer user_data) {
+     Request *r=g_new0(Request,1); r->fd=-1;
++    r->id=++next_id;
+     r->task=g_task_new(listener,cancel,callback,user_data);
+-    if(!identities) { finish(r,FALSE); return; }
++    if(!identities) { syslog(LOG_WARNING,"request %u: %s: no identity to ask for",r->id,action); finish(r,FALSE); return; }
+     PolkitIdentity *identity=identities->data;
+     for(GList *p=identities;p;p=p->next)
+         if(POLKIT_IS_UNIX_USER(p->data)&&polkit_unix_user_get_uid(p->data)==getuid()) identity=p->data;
+     r->identity=g_object_ref(identity); r->cookie=g_strdup(cookie);
+     char *name=polkit_identity_to_string(identity);
++    syslog(LOG_INFO,"request %u: %s, password of %s",r->id,action,name);
+     r->message=g_strdup_printf("%.180s — %.60s",message,name); g_free(name);
+     g_strdelimit(r->message,"\t\r\n",' ');
+     if(cancel) { r->cancel=g_object_ref(cancel); r->cancel_handler=g_signal_connect(cancel,"cancelled",G_CALLBACK(cancelled),r); }
+     const char *runtime=g_getenv("XDG_RUNTIME_DIR");
+     struct sockaddr_un addr={.sun_family=AF_UNIX};
+-    if(!runtime||snprintf(addr.sun_path,sizeof(addr.sun_path),"%s/ztos-auth.sock",runtime)>=sizeof(addr.sun_path)) { finish(r,FALSE); return; }
++    if(!runtime||snprintf(addr.sun_path,sizeof(addr.sun_path),"%s/ztos-auth.sock",runtime)>=sizeof(addr.sun_path)) {
++        syslog(LOG_WARNING,"request %u: no XDG_RUNTIME_DIR for the sheet",r->id); finish(r,FALSE); return;
++    }
+     r->fd=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
+-    if(r->fd<0||connect(r->fd,(struct sockaddr*)&addr,sizeof(addr))) { finish(r,FALSE); return; }
++    if(r->fd<0||connect(r->fd,(struct sockaddr*)&addr,sizeof(addr))) {
++        syslog(LOG_WARNING,"request %u: the shell's sheet cannot be reached: %m",r->id); finish(r,FALSE); return;
++    }
+     r->watch=g_unix_fd_add(r->fd,G_IO_IN|G_IO_HUP|G_IO_ERR,answer,r);
+     start_session(r);
+ }
+@@ -137,13 +193,15 @@
+ static void zt_agent_init(ZtAgent *self) {}
+ int main(void) {
+     prctl(PR_SET_PDEATHSIG,SIGTERM);
++    openlog("ztos-polkit-agent",LOG_PID,LOG_AUTHPRIV);
+     GError *error=NULL;
+     PolkitSubject *subject=polkit_unix_session_new_for_process_sync(getpid(),NULL,&error);
+-    if(!subject) { g_printerr("ztos-polkit-agent: %s\n",error->message); return 1; }
++    if(!subject) { g_printerr("ztos-polkit-agent: %s\n",error->message); syslog(LOG_ERR,"no session: %s",error->message); return 1; }
+     PolkitAgentListener *agent=g_object_new(zt_agent_get_type(),NULL);
+     gpointer registration=polkit_agent_listener_register(agent,POLKIT_AGENT_REGISTER_FLAGS_NONE,
+         subject,"/org/ztos/AuthenticationAgent",NULL,&error);
+-    if(!registration) { g_printerr("ztos-polkit-agent: %s\n",error->message); return 1; }
++    if(!registration) { g_printerr("ztos-polkit-agent: %s\n",error->message); syslog(LOG_ERR,"not registered: %s",error->message); return 1; }
++    syslog(LOG_INFO,"registered for this session");
+     GMainLoop *loop=g_main_loop_new(NULL,FALSE); g_main_loop_run(loop);
+     polkit_agent_listener_unregister(registration);
+     return 0;
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -84,6 +84,7 @@
+ { "Authentication required", "Authentification requise" },
+ { "Enter your password", "Entrez votre mot de passe" },
+ { "Incorrect password. Try again.", "Mot de passe incorrect. Veuillez réessayer." },
++{ "Enter your password again.", "Entrez de nouveau votre mot de passe." },	/* 0010 */
+ { "authenticate", "valider" },
+ { "Checking password...", "Vérification du mot de passe..." },
+ { "Password accepted", "Mot de passe accepté" },

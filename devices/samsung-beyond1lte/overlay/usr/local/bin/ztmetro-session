@@ -1,0 +1,94 @@
+#!/bin/sh
+# Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx, GPL-3.0), commit b05e159, os/overlay/usr/local/bin/ztmetro-session
+# What greetd starts: the ztMETRO session, the only one ztOS has. The log is
+# kept for one run back.
+# Modified for OmonullOS, November 2026: ztRetrofit's style from the config,
+# as ztmetro/ztmetro-session (ztOS BETA-1.1) sets it.
+# Modifié pour ztOS (Galaxy S10), 2026-11-23 (lot G, décisions de x13alx) : plus
+# de Bienvenue au premier démarrage (os.ztos.welcome n'est pas dans l'image,
+# et l'app est retirée) ; plus de DotMatrix : le style est toujours Metro,
+# quoi que dise la config.
+# Modifié pour ztOS (Galaxy S10), 2026-11-24 (ztOS 0.4, décision de x13alx) :
+# tant que le mot de passe est celui de l'installation (marqueur
+# ~/.config/ztos/mot-de-passe-a-changer, effacé par Paramètres quand
+# ztos-passwd réussit, correctif 0011), Paramètres s'ouvre sur la page « mot
+# de passe » à chaque session.
+# Modifié pour ztOS (Galaxy S10), 2026-11-26 (ztOS 0.4.1, décision de x13alx) :
+# media_volume = 67 (20 graduations sur 30) à chaque session.
+# Modifié pour ztOS (Galaxy S10), 2026-12-03 (lot 1, F11, d'après ztOS
+# fbc5521) : cinq journaux gardés (ztmetro.log.1 est le précédent) ; fichier
+# facultatif ~/.config/ztmetro/env (une ligne VAR=valeur, par exemple
+# ZTMETRO_PERFLOG=1 pendant une mesure), sans reconstruire ; ztMETRO n'est
+# plus lancé par exec : son statut de fin est écrit à la fin de son journal.
+[ -f /etc/ztos/session.env ] && . /etc/ztos/session.env
+state=${XDG_STATE_HOME:-$HOME/.local/state}
+mkdir -p "$state/ztos"
+log=$state/ztmetro.log
+for i in 4 3 2 1; do [ -f "$log.$i" ] && mv -f "$log.$i" "$log.$((i + 1))"; done
+[ -f "$log" ] && mv "$log" "$log.1"
+runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+
+# ztOS (lot 1, F11) : variables facultatives pour le shell, une VAR=valeur par
+# ligne (ZTMETRO_PERFLOG=1 pendant une mesure) ; absent d'ordinaire. Lu avant
+# le style, qui reste Metro quoi qu'il dise.
+envf=${XDG_CONFIG_HOME:-$HOME/.config}/ztmetro/env
+[ -f "$envf" ] && { set -a; . "$envf"; set +a; }
+
+# The warm runtime of SDK apps (Qt loaded once, apps forked from it), up
+# before the first tap: no app waits for Qt to load.
+z=$HOME/.local/share/ztos/zygote.py
+if [ -f "$z" ]; then
+	(sleep 3; XDG_RUNTIME_DIR=$runtime setsid python3 -I "$z" > "$state/ztos/zygote.log" 2>&1 < /dev/null &) &
+fi
+
+# ztOS (Galaxy S10) : le style de toute la session est Metro (DotMatrix retiré).
+style=metro
+export ZTRF_SHELL_STYLE=$style
+systemctl --user set-environment ZTRF_SHELL_STYLE=$style >/dev/null 2>&1 || true
+
+# ztOS (Galaxy S10) : mot de passe de l'installation à changer. ztMETRO ignore
+# « launch » tant que l'écran est verrouillé (il l'est au démarrage) : la
+# demande est refaite toutes les 3 s, jusqu'à ce que Paramètres tourne, que
+# le marqueur disparaisse, ou que la session (ce script, qui attend ztMETRO)
+# s'arrête.
+marque=$HOME/.config/ztos/mot-de-passe-a-changer
+if [ -e "$marque" ] || [ -L "$marque" ]; then
+	(
+		moi=$$
+		while kill -0 "$moi" 2>/dev/null && { [ -e "$marque" ] || [ -L "$marque" ]; }; do
+			sleep 3
+			pgrep -u "$(id -u)" -x -f '/usr/local/bin/ztsettings password' >/dev/null 2>&1 && break
+			# (2 s au plus : sans lecteur, l'ouverture du tube attendrait toujours)
+			[ -p "$runtime/ztmetro.ctl" ] &&
+				timeout 2 sh -c 'printf "launch /usr/local/bin/ztsettings password\n" > "$1"' _ "$runtime/ztmetro.ctl"
+		done
+	) </dev/null >/dev/null 2>&1 &
+fi
+
+# ztOS 0.4.1 (x13alx, 2026-11-26) : le volume des médias repart à 20 graduations
+# sur 30 à chaque session. ztMETRO lit media_volume en pourcentage (67 * 30 /
+# 100 = 20) et règle alors PipeWire à 66 % ; zson-b1lte session le refait
+# quand la sortie Haut-parleurs est prête. Même réécriture que ztMETRO
+# (config_keep_text : toute ligne de la clé retirée, la nouvelle à la fin) ;
+# rien si la config ou le fichier temporaire est un lien.
+cfg=$HOME/.config/ztmetro/config
+if [ ! -L "$cfg" ] && [ ! -L "$cfg.zs" ] && mkdir -p "$HOME/.config/ztmetro"; then
+	{
+		[ -f "$cfg" ] && grep -vE '^[[:space:]]*media_volume[[:space:]=]' "$cfg"
+		echo "media_volume = 67"
+	} > "$cfg.zs" && mv -f "$cfg.zs" "$cfg"
+fi
+
+# ztOS (lot 1, F11, d'après ztOS fbc5521) : pas d'exec. À la fin du shell, son
+# statut va à la fin de son journal (un signal donne 128 + son numéro : 139
+# pour SIGSEGV, 134 pour SIGABRT). greetd voit la session finir quand ce
+# script finit, avec le même statut ; un TERM, INT ou HUP reçu (fin de
+# session, arrêt de greetd) est passé au shell.
+/usr/local/bin/ztmetro >"$log" 2>&1 &
+pid=$!
+trap 'kill -TERM "$pid" 2>/dev/null' TERM INT HUP
+wait "$pid"; status=$?
+# (wait revient plus tôt sur un signal attrapé : on attend la vraie fin)
+while kill -0 "$pid" 2>/dev/null; do wait "$pid"; status=$?; done
+echo "$(date '+%F %T') ztmetro-session: the shell ended with status $status" >>"$log"
+exit "$status"

@@ -1,0 +1,882 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0038 de ztMETRO (appui long dans
+la liste des applications : « infos de l'appli », et sa page dans
+Paramètres ; point 41 de docs/etat-du-projet.md, section 5 de
+docs/etude-interface.md).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0033,
+0034 à 0037 (0020 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-05, ztOS 0.5), à la demande de x13alx.
+- Shell (ztmetro.c), menu d'une ligne tenue de la liste : « épingler »,
+  « infos de l'appli » (si l'appli a un .desktop au nom sûr : lettres,
+  chiffres, ._+@-), « désinstaller » (comme avant, deux touchers, si
+  l'appli est reconnue). « infos de l'appli » lance « ztsettings app
+  <nom du .desktop> ». Les vignettes de l'accueil : inchangées (voulu).
+- Paramètres (settings/ztsettings.c) :
+  - « ztsettings app ID » ouvre la page de l'appli (le retour sort de
+    Paramètres) ; une appli absente de la liste : la liste ;
+  - la page dit sous le nom le genre d'appli (Linux, ztOS, Waydroid,
+    Android Translation Layer), puis, lus en tâche de fond :
+    - infos : paquet (pacman -Qoq du .desktop), version et taille
+      installée (pacman -Qi) ; appli du SDK : son id et la taille de son
+      dossier ; appli Android : son paquet ;
+    - stockage : ~/.local/share, ~/.config et ~/.cache nommés comme le
+      .desktop, le paquet, le programme ou l'id du SDK, avec leur taille ;
+      « vider le cache » (deux touchers) efface ceux de ~/.cache : un vrai
+      dossier (pas un lien) juste sous ~/.cache, rien d'autre ; une appli
+      Android garde ses données dans Android (dit) ;
+    - autorisations : aucune à accorder pour une appli Linux (dit) ; une
+      appli Waydroid : sa page dans Android (waydroid app intent
+      android.settings.APPLICATION_DETAILS_SETTINGS package:<paquet>) ;
+    - journaux (nouvelle page) : ses lignes dans le journal de ce
+      démarrage (_COMM, le programme tronqué à 15 caractères) et dans
+      ~/.local/state/ztmetro.log, où la session envoie ce qu'affichent les
+      applis ; seules les lignes qui nomment le programme s'y retrouvent.
+  - Les noms de l'appli passent au script en arguments (sh -c SCRIPT sh
+    ...), jamais dans son texte.
+- Traductions (core/ztlang-fr.h) : 26 clés.
+- --render : list-menu.png (ztMETRO, le menu de la première appli de la
+  liste qui a un .desktop) ; « app » et « app-logs » (Paramètres, l'appli
+  ZT_RENDER_APP ; ZT_RENDER_CONFIRM : « vider le cache » touché une fois ;
+  ZT_RENDER_CLEAR : fait, puis relu),
+  avec ce qui a été lu, dans le journal du rendu.
+Recalé le 2026-12-06 à la fusion dans lot-05 (ztOS 0.5) : régénéré après 0033
+(ligne d'en-tête de ztmetro.c après la sienne), sans autre changement.
+Corrigé le 2026-12-06 (suite complète de lot-05, accord de x13alx) : le rendu
+list-menu prend l'appli nommée par ZTMETRO_MENU_APP s'il est donné, sinon la
+première qui a un .desktop, comme avant ; le banc le donne (« Foot »), pour ne
+pas dépendre de l'ordre de la liste (triée par le nom affiché depuis 0007).
+Seul le rendu change.
+
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 2647a11..3ff1495 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -746,6 +746,36 @@
+ { "Screenshots", "Captures d'écran" },
+ { "crop", "rogner" },
+ { "drag the corners or the edges", "faites glisser les coins ou les bords" },
++/* ztOS (Galaxy S10), 2026-12-06 (0038): the app list's menu, and an app's page in
++ * Settings ("Version", "storage", "logs", "Settings", "Reading…" and "Android
++ * Translation Layer" are there already) */
++{ "app info", "infos de l'appli" },
++{ "Linux app", "Application Linux" },
++{ "ztOS app", "Application ztOS" },
++{ "info", "infos" },
++{ "Package", "Paquet" },
++{ "App id", "Identifiant" },
++{ "Size", "Taille" },
++{ "Not from a package", "N'appartient à aucun paquet" },
++{ "Installed size", "Taille installée" },
++{ "Folders", "Dossiers" },
++{ "An Android app keeps its data and its cache inside Android.", "Une application Android garde ses données et son cache dans Android." },
++{ "No folder of its own found in your home.", "Aucun dossier à elle dans votre dossier personnel." },
++{ "Cache", "Cache" },
++{ "Data", "Données" },
++{ "clear cache", "vider le cache" },
++{ "tap again to clear the cache", "touchez encore pour vider le cache" },
++{ "permissions", "autorisations" },
++{ "Android permissions", "Autorisations Android" },
++{ "Opens its page in Android", "Ouvre sa page dans Android" },
++{ "Not shown for an app of the Android Translation Layer.", "Non affichées pour une application de l'Android Translation Layer." },
++{ "None to grant: a Linux app runs with your rights, as any program you start.", "Aucune à accorder : une application Linux s'exécute avec vos droits, comme tout programme que vous lancez." },
++{ "Its logs are kept inside Android.", "Ses journaux sont gardés dans Android." },
++{ "Its lines in the journal and the session log", "Ses lignes dans le journal système et celui de la session" },
++{ "In this boot's journal", "Dans le journal de ce démarrage" },
++{ "In the session log (what apps print)", "Dans le journal de la session (ce qu'affichent les applis)" },
++{ "Nothing.", "Rien." },
++{ "No program to look for: its logs cannot be told apart.", "Aucun programme à chercher : ses journaux ne se distinguent pas." },
+ { "Hide the line over apps", "Masquer la ligne sur les applications" },
+ { "Always shown", "Toujours affichée" },
+ { "After 3 seconds", "Après 3 secondes" },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 10a8a11..532621f 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -67,6 +67,9 @@
+  *   Bixby key does (bixby_key: the action centre, Start, a screenshot, Terminal or Files).
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0035): a volume slider let go plays its sound at
+  *   the new level for 3 s (the ringtone chosen; the notification sound for media + apps).
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0038): an app's page tells its package,
++ *   version and size, its folders (the cache emptied on demand), its permissions and its
++ *   logs; "ztsettings app ID" opens it, from the shell's app list.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -151,11 +154,13 @@ enum page {
+ 	PAGE_PASSCODE_ENTRY,	/* typing one: new, confirm, current */
+ 	PAGE_PASSCODE_KEY,	/* the recovery key, shown once */
+ 	PAGE_MONITOR,	/* ztOS 0031: the resource monitor, read only */
++	PAGE_APP_LOGS,	/* ztOS 0038: an app's lines in the journal and the session log */
+ };
+ 
+ enum action {
+ 	ACT_RINGTONE = 700,
+ 	ACT_APP_SELECT = 600, ACT_APP_BACKGROUND, ACT_APP_BATCH,
++	ACT_APP_CLEAR_CACHE, ACT_APP_LOGS, ACT_APP_ANDROID,	/* ztOS 0038 */
+ 	ACT_DATE_AUTO = 500, ACT_DATE_FIELD, ACT_DATE_REGION, ACT_DATE_SAVE, ACT_DATE_SYNC, ACT_DATE_LANG,
+ 	ACT_NONE = 0,
+ 	ACT_OPEN_PAGE,
+@@ -1897,6 +1902,7 @@ static double draw_main(cairo_t *cr) {
+ #define SETTINGS_APPS_BATCH 64
+ static struct settings_app {
+ 	char name[256], id[256], key[128];
++	char command[512], desktop[512];	/* ztOS 0038: for its info page */
+ 	cairo_surface_t *icon;
+ 	bool icon_loaded;
+ } installed_apps[SETTINGS_MAX_APPS];
+@@ -1936,6 +1942,8 @@ static void installed_load(void) {
+ 		snprintf(a->name, sizeof(a->name), "%s", line);
+ 		snprintf(a->key, sizeof(a->key), "%s", key);
+ 		snprintf(a->id, sizeof(a->id), "%.*s", (int)len - 8, id);
++		snprintf(a->command, sizeof(a->command), "%s", command);
++		snprintf(a->desktop, sizeof(a->desktop), "%s", desktop);
+ 	}
+ 	fclose(f);
+ }
+@@ -2017,20 +2025,451 @@ static double draw_installed_apps(cairo_t *cr) {
+ 	return y + 20;
+ }
+ 
++/*
++ * ztOS (Galaxy S10), 2026-12-06 (0038): what an app's page tells, under its
++ * switch. Read in the background (a shell, as the Wi-Fi page reads nmcli):
++ *  - a Linux app: its package (pacman -Qoq of its .desktop, as the shell's
++ *    uninstall finds it), version and installed size (pacman -Qi); an app
++ *    of the ztOS SDK: the size of its folder;
++ *  - its folders in the home: ~/.local/share, ~/.config and ~/.cache named
++ *    as its .desktop, its package, its program or its SDK id; each with its
++ *    size. "clear cache" (two taps) empties the cache ones: removed, but
++ *    only a real folder (no link) right under ~/.cache;
++ *  - permissions: none to grant for a Linux app (it runs as the user); a
++ *    Waydroid app's page in Android, opened (waydroid app intent);
++ *  - logs (PAGE_APP_LOGS): its lines in this boot's journal (_COMM, its
++ *    program as the kernel shortens it) and in ztmetro.log, where the shell
++ *    sends what its apps print (ztmetro-session).
++ * An Android app keeps its folders and logs inside Android: said so.
++ */
++enum app_kind { AK_LINUX, AK_WAYDROID, AK_ATL, AK_SDK };
++
++/* the kind of `a`; its Android package or SDK id in `pkg` ("" for a Linux app) */
++static enum app_kind app_kind_of(const struct settings_app *a, char *pkg, size_t size) {
++	pkg[0] = 0;
++	const char *sdk = strstr(a->command, "/.local/share/ztos/apps/");
++	if (sdk) {
++		sdk += 24;
++		snprintf(pkg, size, "%.*s", (int)strcspn(sdk, " /"), sdk);
++		return AK_SDK;
++	}
++	if (!strncmp(a->id, "waydroid.", 9)) {
++		snprintf(pkg, size, "%s", a->id + 9);
++		return AK_WAYDROID;
++	}
++	if (!strncmp(a->id, "ztos-android-", 13)) {
++		snprintf(pkg, size, "%s", a->id + 13);
++		return AK_ATL;
++	}
++	return AK_LINUX;
++}
++
++/* a name as it may be handed to the shell's script: letters, digits, ._+@- */
++static bool app_word_ok(const char *s) {
++	if (!*s || !strcmp(s, ".") || !strcmp(s, "..")) return false;
++	for (; *s; s++) {
++		if (!isalnum((unsigned char)*s) && !strchr("._+@-", *s)) return false;
++	}
++	return true;
++}
++
++/* the program its command runs, its last part ("" if none fits) */
++static void app_program(const struct settings_app *a, char *out, size_t size) {
++	const char *c = a->command;
++	out[0] = 0;
++	while (*c) {
++		while (*c == ' ') c++;
++		size_t n = strcspn(c, " ");
++		if (!n) break;
++		char word[256];
++		snprintf(word, sizeof(word), "%.*s", (int)n, c);
++		c += n;
++		if (strchr(word, '=') || !strcmp(word, "env") || !strcmp(word, "exec")) continue;
++		const char *base = strrchr(word, '/');
++		snprintf(out, size, "%s", base ? base + 1 : word);
++		break;
++	}
++	if (!app_word_ok(out)) out[0] = 0;
++}
++
++#define APPINFO_DIRS 12
++static struct {
++	int app;		/* the installed_apps row it is of; -1 none */
++	bool loading, confirm;	/* confirm: "clear cache" tapped once */
++	char package[160], version[80], size[40];
++	int n_dirs;
++	struct { char base[16], name[128]; long kb; } dirs[APPINFO_DIRS];
++	int fd;			/* the script's output while it runs; -1 */
++	pid_t pid;
++	char buf[8192];
++	size_t len;
++} appinfo = { .app = -1, .fd = -1 };
++static struct { int app, fd; pid_t pid; char buf[16384]; size_t len; bool loading; } applog = { .app = -1, .fd = -1 };
++
++/* `argv` run with its output on a pipe: the pipe's end to read, or -1 */
++static int app_script(char **argv, pid_t *pid) {
++	int fds[2];
++	if (pipe2(fds, O_CLOEXEC) < 0) return -1;
++	*pid = fork();
++	if (*pid == 0) {
++		dup2(fds[1], STDOUT_FILENO);
++		int null = open("/dev/null", O_RDWR);
++		if (null >= 0) { dup2(null, STDIN_FILENO); dup2(null, STDERR_FILENO); }
++		execvp(argv[0], argv);
++		_exit(127);
++	}
++	close(fds[1]);
++	if (*pid < 0) { close(fds[0]); return -1; }
++	return fds[0];
++}
++
++/* what is left of it read into buf (len), then the child waited for */
++static void app_script_finish(int fd, pid_t pid, char *buf, size_t size, size_t *len) {
++	ssize_t r;
++	while (*len < size - 1 && (r = read(fd, buf + *len, size - 1 - *len)) > 0) *len += (size_t)r;
++	close(fd);
++	waitpid(pid, NULL, 0);
++	buf[*len] = 0;
++}
++
++#define APPINFO_SH \
++	"desk=$1 prog=$2 id=$3 sdk=$4; shift 4\n" \
++	"for d in \"$@\"; do case $d in \"$HOME\"/.cache/?*) [ -d \"$d\" ] && [ ! -L \"$d\" ] && rm -rf -- \"$d\";; esac; done\n" \
++	"pkg=\n" \
++	"if [ -n \"$desk\" ] && pkg=$(pacman -Qoq -- \"$desk\" 2>/dev/null); then\n" \
++	"  printf 'package\\t%s\\n' \"$pkg\"\n" \
++	"  LC_ALL=C pacman -Qi -- \"$pkg\" 2>/dev/null | sed -n -e 's/^Version *: */version\\t/p' -e 's/^Installed Size *: */size\\t/p'\n" \
++	"else pkg=; fi\n" \
++	"if [ -n \"$sdk\" ] && [ -d \"$HOME/.local/share/ztos/apps/$sdk\" ]; then\n" \
++	"  printf 'size\\t%s KiB\\n' \"$(du -sk -- \"$HOME/.local/share/ztos/apps/$sdk\" | cut -f1)\"; fi\n" \
++	"seen=\n" \
++	"for n in \"$id\" \"$pkg\" \"$prog\" \"$sdk\"; do\n" \
++	"  [ -n \"$n\" ] || continue\n" \
++	"  case \" $seen \" in *\" $n \"*) continue;; esac\n" \
++	"  seen=\"$seen $n\"\n" \
++	"  for b in .local/share .config .cache; do\n" \
++	"    d=$HOME/$b/$n\n" \
++	"    [ -d \"$d\" ] && [ ! -L \"$d\" ] && printf 'dir\\t%s\\t%s\\t%s\\n' \"$b\" \"$n\" \"$(du -sk -- \"$d\" 2>/dev/null | cut -f1)\"\n" \
++	"  done\n" \
++	"done\n"
++
++static void appinfo_parse(void) {
++	appinfo.buf[appinfo.len] = 0;
++	appinfo.package[0] = appinfo.version[0] = appinfo.size[0] = 0;
++	appinfo.n_dirs = 0;
++	for (char *line = strtok(appinfo.buf, "\n"); line; line = strtok(NULL, "\n")) {
++		char *f[4] = { line, NULL, NULL, NULL };
++		for (int k = 1; k < 4; k++) {
++			char *tab = f[k - 1] ? strchr(f[k - 1], '\t') : NULL;
++			if (tab) { *tab = 0; f[k] = tab + 1; }
++		}
++		if (!f[1]) continue;
++		if (!strcmp(f[0], "package")) snprintf(appinfo.package, sizeof(appinfo.package), "%s", f[1]);
++		else if (!strcmp(f[0], "version")) snprintf(appinfo.version, sizeof(appinfo.version), "%s", f[1]);
++		else if (!strcmp(f[0], "size")) snprintf(appinfo.size, sizeof(appinfo.size), "%s", f[1]);
++		else if (!strcmp(f[0], "dir") && f[3] && appinfo.n_dirs < APPINFO_DIRS) {
++			snprintf(appinfo.dirs[appinfo.n_dirs].base, sizeof(appinfo.dirs[0].base), "%s", f[1]);
++			snprintf(appinfo.dirs[appinfo.n_dirs].name, sizeof(appinfo.dirs[0].name), "%s", f[2]);
++			appinfo.dirs[appinfo.n_dirs++].kb = atol(f[3]);
++		}
++	}
++	appinfo.len = 0;
++}
++
++static void appinfo_ready(int fd, void *data) {
++	(void)data;
++	ssize_t n = read(fd, appinfo.buf + appinfo.len, sizeof(appinfo.buf) - 1 - appinfo.len);
++	if (n > 0) {
++		appinfo.len += (size_t)n;
++		if (appinfo.len < sizeof(appinfo.buf) - 1) return;	/* more to come */
++	}
++	zmc_watch_fd(fd, NULL, NULL);
++	app_script_finish(fd, appinfo.pid, appinfo.buf, sizeof(appinfo.buf), &appinfo.len);
++	appinfo.fd = -1;
++	appinfo.loading = false;
++	appinfo_parse();
++	zmc_busy(false);
++	zmc_redraw();
++}
++
++static bool app_has_cache(void) {
++	for (int i = 0; i < appinfo.n_dirs; i++) {
++		if (!strcmp(appinfo.dirs[i].base, ".cache")) return true;
++	}
++	return false;
++}
++
++/* read app `index`'s facts; `clear`: its cache folders found last time
++ * removed first; `wait`: here and now (--render) */
++static void appinfo_start(int index, bool clear, bool wait) {
++	if (appinfo.fd >= 0 || index < 0 || index >= installed_count) return;
++	struct settings_app *a = &installed_apps[index];
++	char pkg[256], prog[256], id[256], sdk[256], home_cache[600];
++	enum app_kind kind = app_kind_of(a, pkg, sizeof(pkg));
++	app_program(a, prog, sizeof(prog));
++	snprintf(id, sizeof(id), "%s", app_word_ok(a->id) ? a->id : "");
++	snprintf(sdk, sizeof(sdk), "%s", kind == AK_SDK && app_word_ok(pkg) ? pkg : "");
++	const char *home = getenv("HOME");
++	snprintf(home_cache, sizeof(home_cache), "%s/.cache", home ? home : "/nonexistent");
++	/* sh -c SCRIPT sh DESKTOP PROGRAM ID SDK [CACHE FOLDERS...]: nothing of the
++	 * app's goes into the script's text */
++	char *argv[8 + APPINFO_DIRS];
++	char dirs[APPINFO_DIRS][800];
++	int n = 0;
++	argv[n++] = "sh";
++	argv[n++] = "-c";
++	argv[n++] = APPINFO_SH;
++	argv[n++] = "sh";
++	bool android = kind == AK_WAYDROID || kind == AK_ATL;
++	argv[n++] = !android && a->desktop[0] == '/' ? a->desktop : "";
++	argv[n++] = android ? "" : prog;
++	argv[n++] = android ? "" : id;
++	argv[n++] = sdk;
++	for (int i = 0; clear && appinfo.app == index && i < appinfo.n_dirs; i++) {
++		if (strcmp(appinfo.dirs[i].base, ".cache") || !app_word_ok(appinfo.dirs[i].name)) continue;
++		snprintf(dirs[i], sizeof(dirs[i]), "%s/%s", home_cache, appinfo.dirs[i].name);
++		argv[n++] = dirs[i];
++	}
++	argv[n] = NULL;
++	if (appinfo.app != index) {
++		appinfo.package[0] = appinfo.version[0] = appinfo.size[0] = 0;
++		appinfo.n_dirs = 0;
++	}
++	appinfo.app = index;
++	appinfo.confirm = false;
++	appinfo.len = 0;
++	int fd = app_script(argv, &appinfo.pid);
++	if (fd < 0) return;
++	if (wait) {
++		app_script_finish(fd, appinfo.pid, appinfo.buf, sizeof(appinfo.buf), &appinfo.len);
++		appinfo_parse();
++		return;
++	}
++	appinfo.fd = fd;
++	appinfo.loading = true;
++	zmc_watch_fd(fd, appinfo_ready, NULL);
++	zmc_busy(true);
++}
++
++/* ---- its logs ---- */
++#define APPLOG_SH \
++	"prog=$1; c=$(printf %.15s \"$prog\")\n" \
++	"echo '#journal'\n" \
++	"journalctl -b -q --no-pager -o short -n 40 _COMM=\"$c\" 2>/dev/null\n" \
++	"echo '#session'\n" \
++	"grep -aF -- \"$prog\" \"$HOME/.local/state/ztmetro.log\" 2>/dev/null | tail -n 40\n"
++
++static void applog_ready(int fd, void *data) {
++	(void)data;
++	ssize_t n = read(fd, applog.buf + applog.len, sizeof(applog.buf) - 1 - applog.len);
++	if (n > 0) {
++		applog.len += (size_t)n;
++		if (applog.len < sizeof(applog.buf) - 1) return;
++	}
++	zmc_watch_fd(fd, NULL, NULL);
++	app_script_finish(fd, applog.pid, applog.buf, sizeof(applog.buf), &applog.len);
++	applog.fd = -1;
++	applog.loading = false;
++	zmc_busy(false);
++	zmc_redraw();
++}
++
++static void applog_start(int index, bool wait) {
++	if (applog.fd >= 0 || index < 0 || index >= installed_count) return;
++	char prog[256];
++	app_program(&installed_apps[index], prog, sizeof(prog));
++	applog.app = index;
++	applog.len = 0;
++	applog.buf[0] = 0;
++	if (!prog[0]) return;
++	char *argv[] = { "sh", "-c", APPLOG_SH, "sh", prog, NULL };
++	int fd = app_script(argv, &applog.pid);
++	if (fd < 0) return;
++	if (wait) {
++		app_script_finish(fd, applog.pid, applog.buf, sizeof(applog.buf), &applog.len);
++		return;
++	}
++	applog.fd = fd;
++	applog.loading = true;
++	zmc_watch_fd(fd, applog_ready, NULL);
++	zmc_busy(true);
++}
++
++static double draw_app_logs(cairo_t *cr) {
++	double y = zmc_header(cr, "logs");
++	if (applog.app < 0 || applog.app >= installed_count) return y;
++	struct settings_app *a = &installed_apps[applog.app];
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	y += zmc_text(cr, a->name, FONT_SEMILIGHT, 22, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
++	if (applog.loading) {
++		cairo_set_source_rgb(cr, .6, .6, .6);
++		return y + zmc_text(cr, "Reading…", FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN);
++	}
++	/* the two parts, each with its caption; a line per line, small */
++	char copy[sizeof(applog.buf)];
++	snprintf(copy, sizeof(copy), "%s", applog.buf);
++	int part = 0, lines[3] = { 0, 0, 0 };
++	char *save = NULL;
++	for (char *line = strtok_r(copy, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
++		if (!strcmp(line, "#journal") || !strcmp(line, "#session")) {
++			if (part && !lines[part]) {
++				cairo_set_source_rgb(cr, .6, .6, .6);
++				y += zmc_text(cr, "Nothing.", FONT_REGULAR, 13, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
++			}
++			part = line[1] == 'j' ? 1 : 2;
++			zmc_accent(cr);
++			y += zmc_text(cr, part == 1 ? "In this boot's journal" : "In the session log (what apps print)",
++				FONT_SEMIBOLD, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 8;
++			continue;
++		}
++		if (!part) continue;
++		lines[part]++;
++		cairo_set_source_rgb(cr, .85, .85, .85);
++		y += zmc_text(cr, line, FONT_REGULAR, 11, MARGIN, y, zmc.width - 2 * MARGIN) + 4;
++	}
++	if (part && !lines[part]) {
++		cairo_set_source_rgb(cr, .6, .6, .6);
++		y += zmc_text(cr, "Nothing.", FONT_REGULAR, 13, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
++	}
++	if (!part) {
++		cairo_set_source_rgb(cr, .6, .6, .6);
++		y += zmc_text(cr, "No program to look for: its logs cannot be told apart.", FONT_REGULAR, 14,
++			MARGIN, y, zmc.width - 2 * MARGIN);
++	}
++	return y + 20;
++}
++
++/* a size in KiB, as people read it */
++static void app_size_text(long kb, char *out, size_t size) {
++	/* (in pacman's units, as the installed size above) */
++	if (kb < 1024) snprintf(out, size, "%ld KiB", kb);
++	else if (kb < 1024 * 1024) snprintf(out, size, "%.1f MiB", kb / 1024.0);
++	else snprintf(out, size, "%.2f GiB", kb / (1024.0 * 1024.0));
++}
++
++/* the page's lower part: info, storage, permissions, logs */
++static double appinfo_draw(cairo_t *cr, struct settings_app *a, double y) {
++	char pkg[256];
++	enum app_kind kind = app_kind_of(a, pkg, sizeof(pkg));
++	bool android = kind == AK_WAYDROID || kind == AK_ATL;
++	bool here = appinfo.app == (int)(a - installed_apps);
++	const char *wait = here && appinfo.loading ? "…" : "-";
++	zmc_accent(cr);
++	y += zmc_text(cr, "info", FONT_SEMILIGHT, 26, MARGIN, y, 0) + 14;
++	if (android) {
++		y = zmc_field(cr, y, "Package", pkg[0] ? pkg : "-");
++	} else if (kind == AK_SDK) {
++		y = zmc_field(cr, y, "App id", pkg[0] ? pkg : "-");
++		y = zmc_field(cr, y, "Size", here && appinfo.size[0] ? appinfo.size : wait);
++	} else {
++		y = zmc_field(cr, y, "Package", here && appinfo.package[0] ? appinfo.package :
++			here && !appinfo.loading ? "Not from a package" : wait);
++		if (!here || appinfo.package[0] || appinfo.loading) {
++			y = zmc_field(cr, y, "Version", here && appinfo.version[0] ? appinfo.version : wait);
++			y = zmc_field(cr, y, "Installed size", here && appinfo.size[0] ? appinfo.size : wait);
++		}
++	}
++	zmc_accent(cr);
++	y += zmc_text(cr, "storage", FONT_SEMILIGHT, 26, MARGIN, y, 0) + 14;
++	if (android) {
++		cairo_set_source_rgb(cr, .6, .6, .6);
++		y += zmc_text(cr, "An Android app keeps its data and its cache inside Android.", FONT_REGULAR, 14,
++			MARGIN, y, zmc.width - 2 * MARGIN) + 20;
++	} else if (!here || appinfo.loading) {
++		y = zmc_field(cr, y, "Folders", wait);
++	} else if (!appinfo.n_dirs) {
++		cairo_set_source_rgb(cr, .6, .6, .6);
++		y += zmc_text(cr, "No folder of its own found in your home.", FONT_REGULAR, 14,
++			MARGIN, y, zmc.width - 2 * MARGIN) + 20;
++	} else {
++		for (int i = 0; i < appinfo.n_dirs; i++) {
++			char caption[200], value[40];
++			const char *what = !strcmp(appinfo.dirs[i].base, ".cache") ? ZT_("Cache") :
++				!strcmp(appinfo.dirs[i].base, ".config") ? ZT_("Settings") : ZT_("Data");
++			snprintf(caption, sizeof(caption), "%s  ~/%s/%s", what, appinfo.dirs[i].base, appinfo.dirs[i].name);
++			app_size_text(appinfo.dirs[i].kb, value, sizeof(value));
++			y = zmc_field(cr, y, caption, value);
++		}
++		if (app_has_cache()) {
++			y = zmc_button(cr, MARGIN, y, zmc.width - 2 * MARGIN,
++				appinfo.confirm ? "tap again to clear the cache" : "clear cache", ACT_APP_CLEAR_CACHE, 0) + 8;
++		}
++	}
++	zmc_accent(cr);
++	y += zmc_text(cr, "permissions", FONT_SEMILIGHT, 26, MARGIN, y, 0) + 14;
++	if (kind == AK_WAYDROID) {
++		y = zmc_entry(cr, y, "Android permissions", "Opens its page in Android", ACT_APP_ANDROID, 0);
++	} else {
++		cairo_set_source_rgb(cr, .6, .6, .6);
++		y += zmc_text(cr, kind == AK_ATL ? "Not shown for an app of the Android Translation Layer." :
++			"None to grant: a Linux app runs with your rights, as any program you start.",
++			FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 20;
++	}
++	if (android) {
++		cairo_set_source_rgb(cr, .6, .6, .6);
++		y += zmc_text(cr, "Its logs are kept inside Android.", FONT_REGULAR, 14,
++			MARGIN, y, zmc.width - 2 * MARGIN) + 20;
++	} else {
++		y = zmc_entry(cr, y, "logs", "Its lines in the journal and the session log", ACT_APP_LOGS, 0);
++	}
++	return y + 20;
++}
++
++/* opened by the shell: "ztsettings app ID" (ID: its .desktop's name); back
++ * from it leaves */
++static bool app_direct;
++static bool app_open_id(const char *id) {
++	installed_load();
++	for (int i = 0; i < installed_count; i++) {
++		if (!strcmp(installed_apps[i].id, id)) {
++			installed_selected = i;
++			return true;
++		}
++	}
++	return false;
++}
++
++/* a Waydroid app's page in Android: started, not waited for (a grandchild) */
++static void app_android_page(const char *pkg) {
++	char uri[300];
++	snprintf(uri, sizeof(uri), "package:%s", pkg);
++	pid_t pid = fork();
++	if (pid == 0) {
++		if (fork() == 0) {
++			setsid();
++			int null = open("/dev/null", O_RDWR);
++			if (null >= 0) { dup2(null, 0); dup2(null, 1); dup2(null, 2); }
++			execlp("waydroid", "waydroid", "app", "intent", "android.settings.APPLICATION_DETAILS_SETTINGS",
++				uri, (char *)NULL);
++			_exit(127);
++		}
++		_exit(0);
++	}
++	if (pid > 0) waitpid(pid, NULL, 0);
++}
++
+ static double draw_app_detail(cairo_t *cr) {
+ 	double y = zmc_header(cr, "app");
+ 	if (installed_selected < 0 || installed_selected >= installed_count) return y;
+ 	struct settings_app *a = &installed_apps[installed_selected];
+ 	installed_draw_icon(cr, a, y);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	y += zmc_text(cr, a->name, FONT_SEMILIGHT, 24, MARGIN + 52, y, zmc.width - 2 * MARGIN - 52) + 28;
++	double name_h = zmc_text(cr, a->name, FONT_SEMILIGHT, 24, MARGIN + 52, y, zmc.width - 2 * MARGIN - 52);
++	/* ztOS 0038: what kind of app it is, under its name */
++	cairo_set_source_rgb(cr, .6, .6, .6);
++	char pkg[256];
++	enum app_kind kind = app_kind_of(a, pkg, sizeof(pkg));
++	zmc_text_line(cr, kind == AK_WAYDROID ? "Waydroid" : kind == AK_ATL ? "Android Translation Layer" :
++		kind == AK_SDK ? "ztOS app" : "Linux app", FONT_REGULAR, 12, MARGIN + 52, y + name_h + 2,
++		zmc.width - 2 * MARGIN - 52);
++	y += name_h + 28 + 16;
+ 	y = zmc_switch(cr, y, "Background app", bg_contains(a->id), ACT_APP_BACKGROUND);
+ 	cairo_set_source_rgb(cr, .6, .6, .6);
+ 	y += zmc_text(cr, "Keeps running for notifications when closed or while the screen is off. Uses more battery.",
+ 		FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 20;
+ 	if (background_error[0]) y += zmc_text(cr, background_error, FONT_REGULAR, 14,
+ 		MARGIN, y, zmc.width - 2 * MARGIN) + 20;
+-	return y;
++	return appinfo_draw(cr, a, y);
+ }
+ 
+ /* The hub's second tab: what belongs to the system's own programs. */
+@@ -5078,6 +5517,7 @@ static double render_page_content(cairo_t *cr, int p) {
+ 	case PAGE_APPS: return draw_apps(cr);
+ 	case PAGE_INSTALLED_APPS: return draw_installed_apps(cr);
+ 	case PAGE_APP_DETAIL: return draw_app_detail(cr);
++	case PAGE_APP_LOGS: return draw_app_logs(cr);	/* ztOS 0038 */
+ 	case PAGE_THEME: return draw_theme(cr);
+ 	case PAGE_ACCENTS: return draw_accents(cr);
+ 	case PAGE_WALLS: return draw_wallpapers(cr);
+@@ -5327,9 +5767,32 @@ static void activate(int action, int arg) {
+ 			installed_selected = arg;
+ 			background_error[0] = 0;
+ 			bg_reload();
++			appinfo_start(arg, false, false);	/* ztOS 0038 */
+ 			zmc_go(PAGE_APP_DETAIL, 1);
+ 		}
+ 		break;
++	/* ztOS 0038: an app's page */
++	case ACT_APP_CLEAR_CACHE:
++		if (!appinfo.confirm) {
++			appinfo.confirm = true;	/* asked once, done on the second tap */
++			zmc_redraw();
++		} else {
++			appinfo_start(installed_selected, true, false);
++		}
++		break;
++	case ACT_APP_LOGS:
++		applog_start(installed_selected, false);
++		zmc_go(PAGE_APP_LOGS, 1);
++		break;
++	case ACT_APP_ANDROID:
++		if (installed_selected >= 0 && installed_selected < installed_count) {
++			char pkg[256];
++			if (app_kind_of(&installed_apps[installed_selected], pkg, sizeof(pkg)) == AK_WAYDROID &&
++					app_word_ok(pkg)) {
++				app_android_page(pkg);
++			}
++		}
++		break;
+ 	case ACT_APP_BATCH:
+ 		zmc_turn(arg);
+ 		installed_batch += arg * SETTINGS_APPS_BATCH;
+@@ -6089,6 +6552,9 @@ static bool back(void) {
+ 	if (zmc.page == PAGE_MAIN || zmc.page == PAGE_APPS) {
+ 		return false;	/* either tab of the hub: back leaves the app */
+ 	}
++	/* ztOS 0038: from the logs, the app's page; opened by the shell, back leaves */
++	if (zmc.page == PAGE_APP_LOGS) { zmc_go(PAGE_APP_DETAIL, -1); return true; }
++	if (zmc.page == PAGE_APP_DETAIL && app_direct) return false;
+ 	if (zmc.page == PAGE_APP_DETAIL) { zmc_go(PAGE_INSTALLED_APPS, -1); return true; }
+ 	if (pc_back()) return true;	/* ztOS 0021: entry and key pages, back to the passcode page */
+ 	if (zmc.page == PAGE_INSTALLED_APPS) { zmc_go(PAGE_APPS, -1); return true; }
+@@ -6210,7 +6676,7 @@ static const struct zmc_app settings = {
+  * That is how the look is checked without opening the app on the phone. */
+ /* Pages by name: --render PAGE, and `ztsettings PAGE` (Hyperscan opens one). */
+ static const struct { const char *name; enum page page; } pages[] = {
+-	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "display", PAGE_DISPLAY },
++	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "app", PAGE_APP_DETAIL }, { "app-logs", PAGE_APP_LOGS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "display", PAGE_DISPLAY },
+ 	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
+ 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
+ 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
+@@ -6244,6 +6710,39 @@ static int render_to_file(const char *name, const char *path) {
+ 			}
+ 			if (pages[i].page == PAGE_MONITOR) mon_render_prepare();	/* ztOS 0031 */
+ 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
++			if (pages[i].page == PAGE_APP_DETAIL || pages[i].page == PAGE_APP_LOGS) {
++				/* ztOS 0038: the app ZT_RENDER_APP names (its .desktop's name),
++				 * its facts read here and now; ZT_RENDER_CONFIRM: "clear cache"
++				 * tapped once */
++				const char *id = getenv("ZT_RENDER_APP");
++				if (!id || !app_open_id(id)) {
++					fprintf(stderr, "ztsettings: no app called %s\n", id ? id : "(ZT_RENDER_APP)");
++					return 2;
++				}
++				appinfo_start(installed_selected, false, true);
++				if (getenv("ZT_RENDER_CLEAR")) {
++					/* ZT_RENDER_CLEAR: "clear cache" done (the second tap),
++					 * then read again: an essay, in a home made for it */
++					fprintf(stderr, "render: before clearing: folders %d\n", appinfo.n_dirs);
++					appinfo_start(installed_selected, true, true);
++				}
++				appinfo.confirm = getenv("ZT_RENDER_CONFIRM") != NULL;
++				if (pages[i].page == PAGE_APP_LOGS) {
++					applog_start(installed_selected, true);
++					int part = 0, count[3] = { 0, 0, 0 };
++					for (const char *l = applog.buf; *l; l += strcspn(l, "\n"), l += *l == '\n') {
++						if (!strncmp(l, "#journal\n", 9)) part = 1;
++						else if (!strncmp(l, "#session\n", 9)) part = 2;
++						else if (*l != '\n') count[part]++;
++					}
++					fprintf(stderr, "render: logs: journal %d, session %d\n", count[1], count[2]);
++				}
++				fprintf(stderr, "render: app %s: package \"%s\" version \"%s\" size \"%s\" folders %d\n", id,
++					appinfo.package, appinfo.version, appinfo.size, appinfo.n_dirs);
++				for (int k = 0; k < appinfo.n_dirs; k++)
++					fprintf(stderr, "render: folder ~/%s/%s %ld KiB\n", appinfo.dirs[k].base, appinfo.dirs[k].name,
++						appinfo.dirs[k].kb);
++			}
+ 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
+ 			if (pages[i].page >= PAGE_PASSCODE && pages[i].page <= PAGE_PASSCODE_KEY) pc_render_prepare(pages[i].page);
+ 			if (pages[i].page == PAGE_WALLS) app.wall_target = strcmp(name, "lock-wallpapers") == 0 ? 2 : 1;
+@@ -6271,14 +6770,25 @@ int main(int argc, char **argv) {
+ 		}
+ 		return render_to_file(argv[2], argv[3]);
+ 	}
++	/* ztOS 0038: "ztsettings app ID", from the shell's app list: that app's
++	 * page, back leaving; an app not in the list: the list */
++	if (argc == 3 && strcmp(argv[1], "app") == 0) {
++		if (app_open_id(argv[2])) {
++			app_direct = true;
++			appinfo_start(installed_selected, false, false);
++			return zmc_run(&settings, PAGE_APP_DETAIL);
++		}
++		return zmc_run(&settings, PAGE_INSTALLED_APPS);
++	}
+ 	if (argc == 2 && page_named(argv[1]) >= 0) {
+ 		int page = page_named(argv[1]);
++		if (page == PAGE_APP_DETAIL || page == PAGE_APP_LOGS) page = PAGE_INSTALLED_APPS;	/* (without its id) */
+ 		if (page == PAGE_WIFI) wifi_load();
+ 		if (page == PAGE_INSTALLED_APPS) installed_load();
+ 		return zmc_run(&settings, page);
+ 	}
+ 	if (argc > 1) {
+-		fprintf(stderr, "usage: ztsettings [PAGE] [--render PAGE FILE]\n");
++		fprintf(stderr, "usage: ztsettings [PAGE] [app ID] [--render PAGE FILE]\n");
+ 		return 2;
+ 	}
+ 	return zmc_run(&settings, PAGE_MAIN);
+diff --git a/ztmetro.c b/ztmetro.c
+index cea757e..a173271 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -112,6 +112,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0037): a screenshot written shows a card (the
+  *   picture, where it is, crop, close) and a quiet notification; crop opens a frame to drag,
+  *   the part kept written beside it as <name>_crop.png.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0038): a held row of the app list has "app
++ *   info" between pin and uninstall: its page in Settings (ztsettings app <its .desktop>).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -1159,6 +1161,9 @@ struct zt_server {
+ 	bool menu_confirm;	/* "uninstall" was tapped once: the next tap does it */
+ 	enum app_uninstall_kind menu_remove_kind;
+ 	char menu_remove_target[160];
++	/* ztOS 0038: "app info": its page in Settings (ztsettings app ID), ID
++	 * its .desktop name; "" when it has none fit to pass */
++	char menu_info_id[200];
+ 	float menu_t;
+ 	struct zt_layer menu_layer;
+ 	/* an app asked for and not yet showing anything: "Loading..." and the dots,
+@@ -11356,6 +11361,11 @@ static float menu_h(struct zt_server *server) {
+ 	return (float)(MENU_H * (server->menu_rows > 0 ? server->menu_rows : 1));
+ }
+ 
++/* ztOS 0038: the row "uninstall" is on: under "app info" when it is there */
++static int menu_uninstall_row(struct zt_server *server) {
++	return server->menu_info_id[0] ? 2 : 1;
++}
++
+ static float menu_top(struct zt_server *server) {
+ 	struct app_item *it = &server->items[server->menu_item];
+ 	float row = (float)(it->y + STATUS_H - server->list_scroll);
+@@ -11366,6 +11376,15 @@ static float menu_top(struct zt_server *server) {
+ 	return y < STATUS_H ? STATUS_H : y;
+ }
+ 
++/* ztOS 0038: the menu's row at `y` (0 pin, then app info, uninstall); -1 off it */
++static int menu_row_at(struct zt_server *server, double y) {
++	float top = menu_top(server);
++	if (y < top || y >= top + menu_h(server)) {
++		return -1;
++	}
++	return (int)((y - top) / MENU_H);
++}
++
+ /* An app installed by the ztOS SDK (ztos-sdk install): the user's own, in
+  * ~/.local/share/ztos/apps/ID; it can be uninstalled from here. Its id, or NULL. */
+ static const char *sdk_app_id(const char *command) {
+@@ -11442,22 +11461,46 @@ static void menu_draw(struct zt_server *server) {
+ 	cairo_set_source_rgb(cr, 0, 0, 0);
+ 	draw_text(cr, server->menu_unpin ? "unpin from start" : "pin to start", FONT_SEMILIGHT, 24,
+ 		list_margin(server) + 6, 14, 0, 0, false);
+-	if (server->menu_rows > 1) {
++	if (server->menu_info_id[0]) {	/* ztOS 0038 */
++		draw_text(cr, "app info", FONT_SEMILIGHT, 24, list_margin(server) + 6, MENU_H + 14, 0, 0, false);
++	}
++	if (server->menu_remove_kind != APP_REMOVE_NONE) {
+ 		if (server->menu_confirm) {
+ 			set_rgb(cr, server->accent);
+ 		}
+ 		draw_text(cr, server->menu_confirm ? "tap again to uninstall" : "uninstall", FONT_SEMILIGHT, 24,
+-			list_margin(server) + 6, MENU_H + 14, 0, 0, false);
++			list_margin(server) + 6, menu_uninstall_row(server) * MENU_H + 14, 0, 0, false);
+ 	}
+ 	zt_buffer_show(server, &server->menu_layer, buffer, cr, server->width, h);
+ }
+ 
++/* ztOS 0038: the id "ztsettings app" takes for an item: its .desktop's name,
++ * if it is one a shell may be given as it is ("" otherwise) */
++static void item_info_id(const struct app_item *item, char id[200]) {
++	id[0] = 0;
++	const char *base = strrchr(item->desktop_path, '/');
++	base = base ? base + 1 : item->desktop_path;
++	size_t n = strlen(base);
++	if (n <= 8 || n - 8 >= 200 || strcmp(base + n - 8, ".desktop")) {
++		return;
++	}
++	for (size_t i = 0; i < n - 8; i++) {
++		if (!isalnum((unsigned char)base[i]) && !strchr("._+@-", base[i])) {
++			return;
++		}
++	}
++	memcpy(id, base, n - 8);
++	id[n - 8] = 0;
++}
++
+ static void menu_show(struct zt_server *server, int index) {
+ 	server->menu_item = index;
+ 	server->menu_unpin = tile_of(server, server->items[index].command) >= 0;
+ 	server->menu_remove_target[0] = 0;
+ 	server->menu_remove_kind = item_uninstall_target(&server->items[index], server->menu_remove_target);
+-	server->menu_rows = server->menu_remove_kind != APP_REMOVE_NONE ? 2 : 1;
++	/* ztOS 0038: pin, app info (if it has a .desktop to name), uninstall */
++	item_info_id(&server->items[index], server->menu_info_id);
++	server->menu_rows = 1 + (server->menu_info_id[0] != 0) + (server->menu_remove_kind != APP_REMOVE_NONE);
+ 	server->menu_confirm = false;
+ 	menu_draw(server);
+ 	server->menu_open = true;
+@@ -15635,8 +15678,15 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool
+ 			break;	/* the finger that opened it, lifting */
+ 		}
+ 		if (!cancelled && !p->moved && server->menu_open) {
+-			float top = menu_top(server);
+-			if (p->y >= top + MENU_H && p->y < top + menu_h(server)) {
++			int row = menu_row_at(server, p->y);	/* ztOS 0038: three rows at most */
++			if (row == 1 && server->menu_info_id[0]) {
++				/* app info: its page in Settings */
++				hap(server, HAP_TAP, HG_TILES);
++				char cmd[260];
++				snprintf(cmd, sizeof(cmd), "ztsettings app %s", server->menu_info_id);
++				wlr_log(WLR_INFO, "list: %s", cmd);
++				launch(server, cmd);
++			} else if (row == menu_uninstall_row(server) && server->menu_remove_kind != APP_REMOVE_NONE) {
+ 				/* uninstall: asked once, done on the second tap */
+ 				hap(server, HAP_TAP, HG_TILES);
+ 				if (!server->menu_confirm) {
+@@ -15646,7 +15696,7 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool
+ 				}
+ 				uninstall_item(server, server->menu_item);
+ 					menu_hide(server);
+-			} else if (p->y >= top && p->y < top + MENU_H) {
++			} else if (row == 0) {
+ 				int item = server->menu_item;
+ 				hap(server, HAP_TAP, HG_TILES);
+ 				if (server->menu_unpin) {
+@@ -19601,6 +19651,33 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 			cairo_surface_destroy(img);
+ 		}
+ 	}
++	/* ztOS (Galaxy S10), 0038: the menu of a held row of the list (the app
++	 * named in ZTMETRO_MENU_APP, else the first app with a .desktop), its
++	 * three rows as they are drawn: list-menu.png; in the journal, the row a
++	 * finger lands on, top to bottom */
++	const char *menu_app = getenv("ZTMETRO_MENU_APP");
++	for (int i = 0; i < server->n_items; i++) {
++		if (server->items[i].header || !server->items[i].desktop_path[0] ||
++				(menu_app && strcmp(server->items[i].name, menu_app))) {
++			continue;
++		}
++		server->menu_item = i;
++		server->menu_unpin = false;
++		server->menu_confirm = false;
++		item_info_id(&server->items[i], server->menu_info_id);
++		server->menu_remove_kind = APP_REMOVE_PACKAGE;	/* (as for a package's app) */
++		server->menu_rows = 1 + (server->menu_info_id[0] != 0) + 1;
++		g_dump_name = "list-menu";
++		menu_draw(server);
++		float top = menu_top(server);
++		wlr_log(WLR_INFO, "render: list menu \"%s\": info \"%s\", %d rows; rows at %d %d %d %d %d",
++			server->items[i].name, server->menu_info_id, server->menu_rows,
++			menu_row_at(server, top - 5), menu_row_at(server, top + 30), menu_row_at(server, top + MENU_H + 30),
++			menu_row_at(server, top + 2 * MENU_H + 30), menu_row_at(server, top + 3 * MENU_H + 5));
++		server->menu_item = -1;
++		server->menu_rows = 0;
++		break;
++	}
+ 	return 0;
+ }
+ 

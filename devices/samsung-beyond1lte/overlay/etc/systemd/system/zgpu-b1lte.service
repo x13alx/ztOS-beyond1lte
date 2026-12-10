@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-24, ztOS 0.4
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-26, ztOS 0.4.1: GPU actif d'office (gpu.on dans l'image)
+# Galaxy S10 (beyond1lte) : le GPU (panfrost) au démarrage, et la chaleur du
+# G3D. Depuis ztOS 0.4.1, l'image porte /etc/ztos/gpu.on : panfrost dry=0
+# (sans fichier de mode : simulation, aucun module chargé) ; zboot.gpu=read
+# ou /etc/ztos/gpu.read : dry=1 ; interrupteur zboot.gpu=off (BOOT de
+# secours) ou /etc/ztos/gpu.off ; garde anti-boucle : voir
+# /usr/local/sbin/zgpu-b1lte. Avant greetd, pour que wlroots trouve le nœud de
+# rendu (comme zgpu.service de beyondx). Activé par layer.sh (lien dans
+# multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zgpu-b1lte (Galaxy S10) : GPU au démarrage et chaleur du G3D
+After=zboot-guards.service systemd-udevd.service systemd-modules-load.service
+Before=greetd.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/sbin/zgpu-b1lte charger
+ExecStart=/usr/local/sbin/zgpu-b1lte veille
+TimeoutStartSec=60

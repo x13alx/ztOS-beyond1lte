@@ -1,0 +1,45 @@
+#!/bin/sh
+# 50-zb1lte-heure : relance systemd-timesyncd quand le réseau arrive (ztOS
+# 0.4.1, décision de x13alx du 2026-11-26 ; relances différées le 2026-12-03).
+#
+# Défaut constaté le 2026-11-25 : timesyncd, démarré avant le réseau, ne
+# retente jamais le serveur quand le Wi-Fi arrive (Wi-Fi à 04:39, aucun paquet
+# NTP pendant 4 h) ; un restart avec le réseau en place synchronise aussitôt.
+# Constaté encore le 2026-12-03 (Wi-Fi de la maison) : la relance faite sur
+# « up » arrive trop tôt (« Network configuration changed, trying to
+# establish connection », puis plus rien pendant plusieurs minutes), sans
+# doute avant que le DNS soit prêt ; et Arch coupe la vérification de
+# connectivité de NetworkManager : pas de « connectivity-change » ensuite.
+#
+# NetworkManager (NetworkManager-dispatcher) appelle ce script à chaque
+# événement, avec l'interface en $1 et l'action en $2. On relance timesyncd :
+# - sur « up » d'une interface autre que usb0 (la liaison au PC) et lo,
+#   aussitôt, PUIS 30 s et 90 s plus tard par deux minuteries de systemd
+#   (systemd-run, unités zb1lte-heure-30 et zb1lte-heure-90) qui rappellent ce
+#   script avec l'action « relance-differee » : relance SEULEMENT si timesyncd
+#   n'a pas encore synchronisé pendant ce démarrage
+#   (/run/systemd/timesync/synchronized absent). Bornées : deux au plus en
+#   attente (nom d'unité fixe ; un second « up » pendant l'attente n'en ajoute
+#   pas), chaque minuterie disparaît après usage (RemainAfterElapsed=no) ;
+# - sur « connectivity-change », sauf quand la connectivité tombe à NONE.
+# try-restart : rien si timesyncd ne tourne pas (heure automatique coupée
+# dans Paramètres, timedatectl set-ntp no). --no-block : le dispatcher
+# n'attend pas. Aucun autre effet, aucune écriture.
+SELF=/etc/NetworkManager/dispatcher.d/50-zb1lte-heure
+SYNC=/run/systemd/timesync/synchronized
+case $2 in
+up)
+	case $1 in usb0 | lo | '') exit 0 ;; esac
+	for d in 30 90; do
+		systemd-run --quiet --no-block --collect --unit="zb1lte-heure-$d" \
+			--on-active="$d" --timer-property=RemainAfterElapsed=no \
+			"$SELF" - relance-differee > /dev/null 2>&1 || :
+	done ;;
+relance-differee)
+	[ ! -e "$SYNC" ] || exit 0 ;;
+connectivity-change)
+	[ "${CONNECTIVITY_STATE:-}" != NONE ] || exit 0 ;;
+*)
+	exit 0 ;;
+esac
+exec systemctl --no-block try-restart systemd-timesyncd.service

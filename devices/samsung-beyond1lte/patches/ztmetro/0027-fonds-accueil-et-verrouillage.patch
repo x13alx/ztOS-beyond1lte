@@ -1,0 +1,512 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0027 de ztMETRO (deux fonds
+d'écran choisis à part, accueil et verrouillage ; le rideau du menu
+marche/arrêt sur le fond de verrouillage).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0025
+(0020 : aucun correctif de ce numéro ; 0026 est pris par la branche modem-m8,
+qui ne touche ni ztmetro.c ni ztsettings.c). Son morceau d'en-tête de
+ztmetro.c suit la ligne de 0024 ; celui de ztsettings.c suit la ligne de 0013.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après la demande de x13alx (branche fonds-ecran).
+- Avant : ztMETRO avait déjà deux clés, start_wallpaper et lock_wallpaper,
+  mais Paramètres > thème n'avait qu'une ligne, « photo d'arrière-plan »,
+  et un choix « accueil + verrouillage / accueil / verrouillage » en tête du
+  sélecteur ; par défaut, le verrouillage montrait une autre photo que
+  l'accueil (Oʻzbekiston/01.jpg, Khiva).
+- Configuration (~/.config/ztmetro/config) : « lock_wallpaper = same » (ou
+  pas de clé du tout) : l'écran de verrouillage prend la photo de l'accueil.
+  C'est le défaut, dans le shell comme dans Paramètres. Un chemin : sa propre
+  photo ; vide : aucune (comme avant).
+- Paramètres > thème : deux lignes, « fond d'accueil » et « fond de
+  verrouillage » ; chacune ouvre le sélecteur pour sa photo (titre de la
+  page : « accueil » ou « verrouillage » ; les noms des lignes débordaient). Sous « fond de verrouillage » : le nom du
+  fichier, « aucun », ou « comme l'accueil ». Plus de choix « accueil +
+  verrouillage ».
+- Sélecteur du verrouillage : en tête, un bouton « comme l'accueil » (dans
+  la couleur d'accent quand il est pris) ; choisir une photo ou « aucun » le
+  quitte. Le cadre du choix actuel n'est sur aucune photo tant que le
+  verrouillage suit l'accueil.
+- Shell : walls_load lit pour l'écran de verrouillage la photo de l'accueil
+  quand « same » ; rien d'autre ne change à l'écran de verrouillage.
+- Menu marche/arrêt (0024) : le rideau montre la photo de l'écran de
+  verrouillage, à la taille de l'écran, assombrie de 35 % partout et de 60 %
+  sur la bande de « glissez vers le bas pour éteindre » et de la flèche
+  (texte blanc lisible sur une photo claire) ; sans photo (« aucun », ou
+  fichier illisible), la couleur d'accent, comme avant.
+- Photos du shell lues pour de bon : ztmetro ignore SIGCHLD dès main() ;
+  gdk-pixbuf lit les JPEG par glycin, qui lance un processus chargeur et
+  l'attend : avec SIGCHLD ignoré, l'attente échoue (« IO error: No child
+  processes ») et aucune photo n'est lue (accueil, verrouillage, images des
+  tuiles). Vu dans les rendus, dans la racine arm64 (émulée) de l'image
+  0.4.4. Sur le téléphone, une photo de fond était visible le 2026-12-04 :
+  le défaut est peut-être propre à la racine émulée (à confirmer : « wallpaper
+  … No child processes » dans le journal de ztmetro). Le correctif ne change
+  rien là où la lecture réussissait déjà. image_cover (seul appel à
+  gdk_pixbuf_new_from_file) remet SIGCHLD par défaut le temps de la lecture,
+  puis l'ignore de nouveau et ramasse sans attendre (WNOHANG) les enfants
+  finis entre-temps, comme le noyau l'aurait fait. Les rendus le montrent :
+  photos lues, bac à sable de glycin (bwrap) gardé.
+- Rendu (--render) : ZTMETRO_LOCK_WALL donne au verrouillage sa propre
+  photo (sinon il suit ZTMETRO_WALL) ; ztsettings --render lock-wallpapers
+  dessine le sélecteur du verrouillage.
+- Hyperscan : « lock » parmi les mots qui mènent à la page thème.
+- Textes : « start background », « lock screen background », « same as
+  start », « lock » en français et en ouzbek. « background photo », « start
+  + lock » et « lock screen » ne sont plus dessinés ; gardés dans la table
+  française (la table ouzbèke de l'amont les a).
+
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 962c100..dae99f2 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -198,6 +198,11 @@
+ { "background", "arrière-plan" },
+ { "lock screen", "écran de verrouillage" },
+ { "start + lock", "accueil + verrouillage" },
++/* ztOS 0027: Start's background and the lock screen's, apart */
++{ "start background", "fond d'accueil" },
++{ "lock screen background", "fond de verrouillage" },
++{ "same as start", "comme l'accueil" },
++{ "lock", "verrouillage" },	/* the lock screen picker's title */
+ { "Shell style", "Style de l'interface" },
+ { "Changing it restarts the shell and closes open apps", "Le changer redémarre l'interface et ferme les applications ouvertes" },
+ { "Emoji", "Emoji" },
+diff --git a/core/ztlang-uz.h b/core/ztlang-uz.h
+index fe0cfae..7805284 100644
+--- a/core/ztlang-uz.h
++++ b/core/ztlang-uz.h
+@@ -937,6 +937,11 @@
+ { "background", "fon" },
+ { "lock screen", "qulf ekrani" },
+ { "start + lock", "start + qulf" },
++/* ztOS 0027 */
++{ "start background", "start foni" },
++{ "lock screen background", "qulf ekrani foni" },
++{ "same as start", "startdagidek" },
++{ "lock", "qulf" },
+ /* the haptic pulses to try */
+ { "click", "çertiş" },
+ { "heavy", "kuçli" },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index a3eb776..ee91d49 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -52,6 +52,9 @@
+  *   zgov-b1lte asked for, from /run/zgov-b1lte.
+  * Modified for ztOS (Galaxy S10), 2026-11-26 (0013): no switch for demo tiles on Start and no
+  *   demo loop entries in the developer tests (ztos-demoloop is not in the image).
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (0027): theme: Start's background and the lock
++ *   screen's, each its own row and picker (no "start + lock" choice); the lock screen's is
++ *   "same as start" until a photo of its own is chosen ("lock_wallpaper = same").
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -148,7 +151,8 @@ enum action {
+ 	ACT_ACCENT_OPEN,	/* the theme page's box: the picker swivels in over it */
+ 	ACT_PALETTE,	/* the DotMatrix style's palette, as the accent is Metro's */
+ 	ACT_WALL,		/* arg: 0 none, else the photo walls[arg - 1] */
+-	ACT_WALL_TARGET,	/* arg: 0 start and lock, 1 start, 2 lock */
++	ACT_WALL_TARGET,	/* arg: 1 Start, 2 lock: the picker opens for it (0027) */
++	ACT_WALL_SAME,		/* ztOS 0027: the lock screen takes Start's photo again */
+ 	ACT_WALL_CAT,		/* arg: the category to open (a folder of photos) */
+ 	ACT_BT_POWER,
+ 	ACT_BT_DEVICE,		/* arg: which device: pair, connect or disconnect it */
+@@ -290,7 +294,8 @@ static struct {
+ 	int accent;
+ 	int palette;		/* dotmatrix_palette */
+ 	char start_wall[256], lock_wall[256];	/* the photos, or "" */
+-	int wall_target;			/* 0 both, 1 Start, 2 lock screen */
++	bool lock_same;				/* ztOS 0027: the lock screen takes Start's photo */
++	int wall_target;			/* the picker's: 1 Start, 2 lock screen (0027) */
+ 	int columns;
+ 	int style;				/* ztRetrofit's look: 0 Metro, 1 DotMatrix */
+ 	bool haptics;
+@@ -347,7 +352,10 @@ static struct {
+ 	/* our default photos (OmonullOS), until a choice is saved (an empty choice is
+ 	 * "none" and is saved as such) */
+ 	.start_wall = "/usr/local/share/backgrounds/ztos/Togʻlar/02.jpg",
+-	.lock_wall = "/usr/local/share/backgrounds/ztos/Oʻzbekiston/01.jpg",
++	/* ztOS 0027: the lock screen as Start until a photo of its own is chosen */
++	.lock_wall = "",
++	.lock_same = true,
++	.wall_target = 1,
+ 	.haptic_strength = 80,
+ 	.haptic_group = { 100, 100, 100, 100, 100, 100 },
+ 	.quick = { 0, 1, 2, 3, 4, 5, 7, 8 },
+@@ -1001,7 +1009,8 @@ static void config_load(void) {
+ 		if (strcmp(key, "start_wallpaper") == 0) {
+ 			snprintf(app.start_wall, sizeof(app.start_wall), "%s", val);
+ 		} else if (strcmp(key, "lock_wallpaper") == 0) {
+-			snprintf(app.lock_wall, sizeof(app.lock_wall), "%s", val);
++			app.lock_same = strcmp(val, "same") == 0;	/* ztOS 0027 */
++			snprintf(app.lock_wall, sizeof(app.lock_wall), "%s", app.lock_same ? "" : val);
+ 		} else if (strcmp(key, "nav_center_icon") == 0) {
+ 			int n = atoi(val); app.nav_icon_idx = n < 0 ? 0 : n > 4 ? 4 : n;
+ 		} else if (strcmp(key, "nav_style") == 0) {
+@@ -1248,7 +1257,7 @@ static void config_save(void) {
+ 	keys[17 + N_HAPTIC_GROUPS].key = "start_wallpaper";
+ 	snprintf(keys[17 + N_HAPTIC_GROUPS].value, sizeof(keys[0].value), "%s", app.start_wall);
+ 	keys[18 + N_HAPTIC_GROUPS].key = "lock_wallpaper";
+-	snprintf(keys[18 + N_HAPTIC_GROUPS].value, sizeof(keys[0].value), "%s", app.lock_wall);
++	snprintf(keys[18 + N_HAPTIC_GROUPS].value, sizeof(keys[0].value), "%s", app.lock_same ? "same" : app.lock_wall);
+ 	keys[19 + N_HAPTIC_GROUPS].key = "nav_center_icon";
+ 	snprintf(keys[19 + N_HAPTIC_GROUPS].value, 32, "%d", app.nav_icon_idx);
+ 	static const char *const sizes[] = { "compact", "standard", "large" };
+@@ -2308,6 +2317,13 @@ static void wall_card(cairo_surface_t *img, unsigned rev, double x, double y, do
+  * DotMatrix has no turn: each cell fades, as dots do not take perspective. */
+ static cairo_surface_t *wall_grey;
+ 
++/* ztOS 0027: is this photo ("" none) the picker's target's? The lock screen
++ * taking Start's has none of its own. */
++static bool wall_is_current(const char *path) {
++	if (app.wall_target == 2) return !app.lock_same && strcmp(app.lock_wall, path) == 0;
++	return strcmp(app.start_wall, path) == 0;
++}
++
+ static void wall_overlay(int page) {
+ 	if (page != PAGE_WALLS || wall_cat_open < 0 || n_walls < 0) return;
+ 	if (!wall_grey) {
+@@ -2318,7 +2334,6 @@ static void wall_overlay(int page) {
+ 	uint32_t now = zmc_now_ms();
+ 	double gap = 8, tw = (zmc.width - 2 * MARGIN - 2 * gap) / 3.0, th = tw * 16.0 / 9.0;
+ 	int c = wall_cat_open;
+-	const char *current = app.wall_target == 2 ? app.lock_wall : app.start_wall;
+ 	unsigned col = ACCENTS[app.accent].color;
+ 	double ar = ((col >> 16) & 255) / 255.0, ag = ((col >> 8) & 255) / 255.0, ab = (col & 255) / 255.0;
+ 	bool leaving = wall_leave_at != 0, dots = zmc.style == ZMC_STYLE_DOTMATRIX;
+@@ -2343,7 +2358,7 @@ static void wall_overlay(int page) {
+ 		double photo = leaving ? alpha : alpha * fmin(1, (now - wall_arrive[k]) / WALL_PHOTO_IN_MS);
+ 		if (photo <= 0) continue;
+ 		wall_card(wall_atlas[c], wall_atlas_revision[c], x, y, tw, th, deg, photo, k - cat_first[c]);
+-		if (!leaving && own >= run && current[0] && strcmp(current, walls[k]) == 0) {
++		if (!leaving && own >= run && wall_is_current(walls[k])) {
+ 			zmc_gpu_rect(x, y, tw, 4, ar, ag, ab);
+ 			zmc_gpu_rect(x, y + th - 4, tw, 4, ar, ag, ab);
+ 			zmc_gpu_rect(x, y, 4, th, ar, ag, ab);
+@@ -2379,21 +2394,19 @@ static void draw_wall_tile(cairo_t *cr, cairo_surface_t *img, double x, double y
+ 	cairo_restore(cr);
+ }
+ 
+-/* the picker's first row: what Start and the lock screen take the photo for */
++/* ztOS 0027: the picker is Start's or the lock screen's (two rows of the
++ * theme page, no "start + lock" any more); the lock screen's first row: its
++ * own photo, or Start's (the default), as the button in the accent says */
+ static double draw_wall_targets(cairo_t *cr, double y) {
+-	static const char *targets[] = { "start + lock", "start", "lock screen" };
+-	double gap = 8;
+-	double btn_w = (zmc.width - 2 * MARGIN - 2 * gap) / 3.0;
+-	for (int i = 0; i < 3; i++) {
+-		double bx = MARGIN + i * (btn_w + gap);
+-		if (app.wall_target == i) zmc_set_rgb(cr, ACCENTS[app.accent].color);
+-		else cairo_set_source_rgb(cr, 0.18, 0.18, 0.18);
+-		cairo_rectangle(cr, bx, y, btn_w, 36);
+-		cairo_fill(cr);
+-		cairo_set_source_rgb(cr, 1, 1, 1);
+-		zmc_text(cr, targets[i], FONT_REGULAR, 13, bx + 10, y + 9, 0);
+-		zmc_add_hit(bx, y, btn_w, 36, ACT_WALL_TARGET, i);
+-	}
++	if (app.wall_target != 2) return y;
++	double btn_w = zmc.width - 2 * MARGIN;
++	if (app.lock_same) zmc_set_rgb(cr, ACCENTS[app.accent].color);
++	else cairo_set_source_rgb(cr, 0.18, 0.18, 0.18);
++	cairo_rectangle(cr, MARGIN, y, btn_w, 36);
++	cairo_fill(cr);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	zmc_text(cr, "same as start", FONT_REGULAR, 13, MARGIN + 10, y + 9, 0);
++	zmc_add_hit(MARGIN, y, btn_w, 36, ACT_WALL_SAME, 0);
+ 	return y + 36 + 16;
+ }
+ 
+@@ -2431,7 +2444,6 @@ static double draw_wall_categories(cairo_t *cr, double y) {
+ /* one category's photos, three across, "none" first */
+ static double draw_wall_grid(cairo_t *cr, double y) {
+ 	double gap = 8;
+-	const char *current = app.wall_target == 2 ? app.lock_wall : app.start_wall;
+ 	double tw = (zmc.width - 2 * MARGIN - 2 * gap) / 3.0, th = tw * 16.0 / 9.0;
+ 	int c = wall_cat_open;
+ 	int count = cat_count[c];
+@@ -2445,12 +2457,12 @@ static double draw_wall_grid(cairo_t *cr, double y) {
+ 			cairo_fill(cr);
+ 			cairo_set_source_rgb(cr, 0.75, 0.75, 0.75);
+ 			zmc_text(cr, "none", FONT_SEMILIGHT, 18, x + 10, ty + th - 32, 0);
+-			chosen = !current[0];
++			chosen = wall_is_current("");
+ 			zmc_add_hit(x, ty, tw, th, ACT_WALL, 0);
+ 		} else {
+ 			int k = cat_first[c] + i - 1;
+ 			wall_thumb(k);		/* made in the background; the cell and photo are wall_overlay's */
+-			chosen = strcmp(current, walls[k]) == 0;
++			chosen = wall_is_current(walls[k]);
+ 			zmc_add_hit(x, ty, tw, th, ACT_WALL, k + 1);
+ 		}
+ 		if (chosen) {
+@@ -2489,10 +2501,20 @@ static void walls_fresh(void) {
+ 	walls_scan();
+ }
+ 
++/* the picker opening: on the categories, their first photos being made */
++static void walls_open(void) {
++	wall_cat_open = -1;
++	wall_leave_at = 0;
++	walls_fresh();
++	for (int c = 0; c < n_cats; c++) wall_prefetch(cat_first[c]);
++	wall_kick();
++}
++
+ /* the whole picker page: targets, then the categories or one of them */
+ static double draw_wallpapers(cairo_t *cr) {
+ 	walls_fresh();
+-	double y = zmc_header(cr, wall_cat_open >= 0 ? cat_name[wall_cat_open] : "background");
++	double y = zmc_header(cr, wall_cat_open >= 0 ? cat_name[wall_cat_open] :
++		app.wall_target == 2 ? "lock" : "start");	/* (short: the rows' names overflow the title) */
+ 	y = draw_wall_targets(cr, y);
+ 	if (wall_cat_open < 0) {
+ 		y = draw_wall_categories(cr, y);
+@@ -2507,14 +2529,22 @@ static double draw_wallpapers(cairo_t *cr) {
+ 	return y + 24;
+ }
+ 
+-/* the theme page's row: the photo it has now, opening the picker */
++/* the theme page's rows: the photo each has now, opening the picker for it
++ * (ztOS 0027: Start's and the lock screen's, apart; the lock screen's says
++ * "same as start" while it takes Start's) */
++static void wall_detail(char *detail, size_t size, const char *path) {
++	const char *slash = strrchr(path, '/');
++	snprintf(detail, size, "%s", !path[0] ? "none" : slash ? slash + 1 : path);	/* (zmc_text translates) */
++}
++
+ static double draw_wall_row(cairo_t *cr, double y) {
+ 	walls_fresh();
+-	const char *current = app.start_wall[0] ? app.start_wall : "none";
+-	const char *slash = strrchr(current, '/');
+-	char detail[96];
+-	snprintf(detail, sizeof(detail), "%s", slash ? slash + 1 : current);
+-	return zmc_entry(cr, y, "background photo", detail, ACT_OPEN_PAGE, PAGE_WALLS) + 24;
++	char detail[256];	/* (as long as a path: nothing cut) */
++	wall_detail(detail, sizeof(detail), app.start_wall);
++	y = zmc_entry(cr, y, "start background", detail, ACT_WALL_TARGET, 1);
++	if (app.lock_same) snprintf(detail, sizeof(detail), "%s", "same as start");
++	else wall_detail(detail, sizeof(detail), app.lock_wall);
++	return zmc_entry(cr, y, "lock screen background", detail, ACT_WALL_TARGET, 2) + 24;
+ }
+ 
+ /* The accent picker, as the phone's: four swatches a row, each row a strip
+@@ -4837,12 +4867,9 @@ static void activate(int action, int arg) {
+ 		if (arg == PAGE_MAIN || arg == PAGE_APPS) {
+ 			hub_tab = arg;	/* where back returns to from a page under it */
+ 		}
+-		if (arg == PAGE_WALLS) {
+-			wall_cat_open = -1;	/* opens on the categories */
+-			wall_leave_at = 0;
+-			walls_fresh();
+-			for (int c = 0; c < n_cats; c++) wall_prefetch(cat_first[c]);	/* their first photos */
+-			wall_kick();
++		if (arg == PAGE_WALLS) {	/* ztOS 0027: by its name, Start's picker */
++			app.wall_target = 1;
++			walls_open();
+ 		}
+ 		zmc_go(arg, 1);
+ 		break;
+@@ -4876,8 +4903,15 @@ static void activate(int action, int arg) {
+ 			zmc_go(PAGE_THEME, -1);	/* (opened directly, by name) */
+ 		}
+ 		break;
+-	case ACT_WALL_TARGET:
+-		app.wall_target = arg;
++	case ACT_WALL_TARGET:	/* ztOS 0027: a theme row opens the picker for its photo */
++		app.wall_target = arg == 2 ? 2 : 1;
++		walls_open();
++		zmc_go(PAGE_WALLS, 1);
++		break;
++	case ACT_WALL_SAME:
++		app.lock_same = true;
++		app.lock_wall[0] = 0;
++		config_save();
+ 		break;
+ 	case ACT_WALL_CAT:
+ 		/* the first screen of photos made, then the rows swivel out and the
+@@ -4898,8 +4932,13 @@ static void activate(int action, int arg) {
+ 		break;
+ 	case ACT_WALL: {
+ 		const char *path = arg > 0 && arg <= n_walls ? walls[arg - 1] : "";
+-		if (app.wall_target != 2) snprintf(app.start_wall, sizeof(app.start_wall), "%s", path);
+-		if (app.wall_target != 1) snprintf(app.lock_wall, sizeof(app.lock_wall), "%s", path);
++		/* ztOS 0027: Start's photo, or the lock screen's own (no longer Start's) */
++		if (app.wall_target == 2) {
++			app.lock_same = false;
++			snprintf(app.lock_wall, sizeof(app.lock_wall), "%s", path);
++		} else {
++			snprintf(app.start_wall, sizeof(app.start_wall), "%s", path);
++		}
+ 		config_save();
+ 		break;
+ 	}
+@@ -5608,6 +5647,7 @@ static const struct { const char *name; enum page page; } pages[] = {
+ 	{ "language", PAGE_LANGUAGE },	/* ztOS (Galaxy S10), 0005: for the language's renders */
+ 	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "wifihidden", PAGE_WIFI_HIDDEN },{ "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
+ 	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY },	/* ztOS 0021 */
++	{ "lock-wallpapers", PAGE_WALLS },	/* ztOS 0027: the lock screen's picker (render) */
+ };
+ 
+ static int page_named(const char *name) {
+@@ -5626,6 +5666,7 @@ static int render_to_file(const char *name, const char *path) {
+ 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
+ 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
+ 			if (pages[i].page >= PAGE_PASSCODE && pages[i].page <= PAGE_PASSCODE_KEY) pc_render_prepare(pages[i].page);
++			if (pages[i].page == PAGE_WALLS) app.wall_target = strcmp(name, "lock-wallpapers") == 0 ? 2 : 1;
+ 			/* 664 points: the app area on the phone; ZT_RENDER_HEIGHT for a whole long page */
+ 			int height = getenv("ZT_RENDER_HEIGHT") ? atoi(getenv("ZT_RENDER_HEIGHT")) : 664;
+ 			return zmc_render_png(&settings, pages[i].page, height > 0 ? height : 664, path);
+diff --git a/ztmetro.c b/ztmetro.c
+index e9fe1d3..3dca34e 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -94,6 +94,10 @@
+  *   /run/zenergie-b1lte), on the DECON (bx-decon) only, a frame every other vblank: 30 a second.
+  * Modified for ztOS (Galaxy S10), 2026-12-04 (0024): the power menu as on Windows Phone (a curtain
+  *   pulled down to power off; restart; restart to system, recovery or download mode), without sudo.
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (0027): the lock screen takes Start's photo until one
++ *   of its own is chosen ("lock_wallpaper = same", the default); the power menu's curtain shows
++ *   the lock screen's photo, darkened (the accent colour without one). Photos are read with
++ *   SIGCHLD as default (glycin, gdk-pixbuf's loader, waits for its process: it failed before).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -748,6 +752,7 @@ struct zt_server {
+ 	 * as a texture taller than the screen for its parallax, the lock
+ 	 * screen's as an image painted under the clock */
+ 	char start_wall_path[256], lock_wall_path[256];
++	bool lock_wall_same;		/* ztOS 0027: the lock screen takes Start's photo ("same") */
+ 	struct zt_layer wall_layer;
+ 	double wall_h;			/* points: the start photo's height */
+ 	cairo_surface_t *lock_wall;
+@@ -3654,8 +3659,10 @@ static void load_config(struct zt_server *server) {
+ 	/* our default photos (OmonullOS), until a choice is saved (an empty one is "none") */
+ 	snprintf(server->start_wall_path, sizeof(server->start_wall_path),
+ 		"%s", "/usr/local/share/backgrounds/ztos/Togʻlar/02.jpg");
+-	snprintf(server->lock_wall_path, sizeof(server->lock_wall_path),
+-		"%s", "/usr/local/share/backgrounds/ztos/Oʻzbekiston/01.jpg");
++	/* ztOS 0027: the lock screen takes Start's photo until one of its own
++	 * is chosen ("lock_wallpaper = same", or no lock_wallpaper at all) */
++	server->lock_wall_path[0] = 0;
++	server->lock_wall_same = true;
+ 	server->haptics_enabled = true;
+ 	server->haptic_strength = 80;
+ 	for (int i = 0; i < 8; i++) {
+@@ -3699,7 +3706,9 @@ static void load_config(struct zt_server *server) {
+ 		if (strcmp(key, "start_wallpaper") == 0) {
+ 			snprintf(server->start_wall_path, sizeof(server->start_wall_path), "%s", value);
+ 		} else if (strcmp(key, "lock_wallpaper") == 0) {
+-			snprintf(server->lock_wall_path, sizeof(server->lock_wall_path), "%s", value);
++			server->lock_wall_same = strcmp(value, "same") == 0;
++			snprintf(server->lock_wall_path, sizeof(server->lock_wall_path), "%s",
++				server->lock_wall_same ? "" : value);
+ 		} else if (strcmp(key, "nav_bar") == 0) {
+ 			if (strcmp(value, "on") == 0) {
+ 				nav_bar_on = true;
+@@ -4191,7 +4200,18 @@ static void draw_glyph(struct zt_server *server, cairo_t *cr, const char *icon,
+  * cairo image (premultiplied ARGB). NULL if it cannot be read. */
+ static cairo_surface_t *image_cover(const char *path, int pw, int ph) {
+ 	GError *error = NULL;
++	/* ztOS 0027: gdk-pixbuf reads photos through glycin, which runs a loader
++	 * process and waits for it; with SIGCHLD ignored (main) that wait fails
++	 * ("No child processes") and no photo is ever read. SIGCHLD as default
++	 * while it reads, then ignored again, and any child that ended meanwhile
++	 * reaped here, as the kernel would have. */
++	void (*chld)(int) = signal(SIGCHLD, SIG_DFL);
+ 	GdkPixbuf *src = gdk_pixbuf_new_from_file(path, &error);
++	signal(SIGCHLD, chld);
++	if (chld == SIG_IGN) {
++		while (waitpid(-1, NULL, WNOHANG) > 0) {
++		}
++	}
+ 	if (!src) {
+ 		wlr_log(WLR_ERROR, "wallpaper %s: %s", path, error ? error->message : "unreadable");
+ 		g_clear_error(&error);
+@@ -4237,8 +4257,10 @@ static void walls_load(struct zt_server *server) {
+ 		cairo_surface_destroy(server->lock_wall);
+ 		server->lock_wall = NULL;
+ 	}
+-	if (server->lock_wall_path[0]) {
+-		server->lock_wall = image_cover(server->lock_wall_path,
++	/* ztOS 0027: "same": Start's photo, at the screen's size */
++	const char *lock_path = server->lock_wall_same ? server->start_wall_path : server->lock_wall_path;
++	if (lock_path[0]) {
++		server->lock_wall = image_cover(lock_path,
+ 			(int)ceil(server->width * server->scale), (int)ceil(server->height * server->scale));
+ 	}
+ 	server->wall_h = 0;
+@@ -9921,7 +9943,7 @@ struct hyper_hit {
+ #define HYPER_BEST_H	68
+ 
+ static const struct { const char *page, *title, *words; } HYPER_SETTINGS[] = {
+-	{ "theme", "theme", "accent colour color background wallpaper photo start columns" },
++	{ "theme", "theme", "accent colour color background wallpaper photo start lock columns" },
+ 	{ "display", "display", "brightness screen timeout scale sleep" },
+ 	{ "wifi", "Wi-Fi", "wireless network internet hotspot" },
+ 	{ "bluetooth", "Bluetooth", "headset headphones speaker pair audio earbuds" },
+@@ -12761,7 +12783,8 @@ static int idle_fired(void *data) {
+  * the menu; the power key again puts it away. A short press still sleeps and
+  * wakes the screen.
+  * ztOS (Galaxy S10), 0024, as on Windows Phone: a curtain in the accent
+- * colour comes down from the top, "slide down to power off"; let go past half
++ * colour (0027: the lock screen's photo, darkened, when there is one) comes
++ * down from the top, "slide down to power off"; let go past half
+  * the way down, the phone powers off, short of it the curtain goes back up.
+  * Under it, three round buttons: "restart" (ztOS), "restart to…" and
+  * "cancel". "restart to…" puts up a list in their place: system, recovery,
+@@ -12773,6 +12796,8 @@ static int idle_fired(void *data) {
+ #define PM_CURTAIN_H	176.0	/* the curtain's height, pulled up */
+ #define PM_BTN		64.0	/* a round button's diameter */
+ #define PM_ROW		56.0	/* a line of the "restart to…" list */
++#define PM_WALL_SHADE	0.35	/* ztOS 0027: black over the curtain's photo */
++#define PM_WALL_SHADE_TEXT 0.6	/* and over its caption and arrow, for white text */
+ 
+ /* what a touch on the power menu lands on */
+ enum { PMH_NONE, PMH_RESTART, PMH_RESTART_TO, PMH_CANCEL, PMH_SYSTEM, PMH_RECOVERY,
+@@ -12895,6 +12920,23 @@ static void draw_pm_curtain(struct zt_server *server) {
+ 	struct zt_buffer *buffer = zt_buffer_create(server, (int)w, (int)h, &cr);
+ 	set_rgb(cr, server->accent);
+ 	cairo_paint(cr);
++	if (server->lock_wall) {
++		/* ztOS 0027: the lock screen's photo (the accent without one),
++		 * darkened all over, and more where the caption and arrow are */
++		cairo_save(cr);
++		cairo_scale(cr, 1.0 / server->scale, 1.0 / server->scale);
++		cairo_set_source_surface(cr, server->lock_wall, 0, 0);
++		cairo_paint(cr);
++		cairo_restore(cr);
++		cairo_pattern_t *shade = cairo_pattern_create_linear(0, 0, 0, h);
++		cairo_pattern_add_color_stop_rgba(shade, 0.0, 0, 0, 0, PM_WALL_SHADE);
++		cairo_pattern_add_color_stop_rgba(shade, (h - PM_CURTAIN_H - 64.0) / h, 0, 0, 0, PM_WALL_SHADE);
++		cairo_pattern_add_color_stop_rgba(shade, (h - PM_CURTAIN_H + 16.0) / h, 0, 0, 0, PM_WALL_SHADE_TEXT);
++		cairo_pattern_add_color_stop_rgba(shade, 1.0, 0, 0, 0, PM_WALL_SHADE_TEXT);
++		cairo_set_source(cr, shade);
++		cairo_paint(cr);
++		cairo_pattern_destroy(shade);
++	}
+ 	cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+ 	power_glyph(cr, w / 2.0, h - PM_CURTAIN_H + 34.0, 10.0);
+ 	draw_text(cr, "slide down to power off", FONT_SEMILIGHT, 22.0,
+@@ -18227,11 +18269,13 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 	prepare_compiling(server);
+ 	g_dump_name = "status";
+ 	draw_status(server);
+-	/* ZTMETRO_WALL=photo: the lock screen and Start's photo with it */
+-	const char *wall = getenv("ZTMETRO_WALL");
+-	if (wall) {
+-		snprintf(server->start_wall_path, sizeof(server->start_wall_path), "%s", wall);
+-		snprintf(server->lock_wall_path, sizeof(server->lock_wall_path), "%s", wall);
++	/* ZTMETRO_WALL=photo: the lock screen and Start's photo with it;
++	 * ztOS 0027: ZTMETRO_LOCK_WALL=photo, the lock screen's own ("" none) */
++	const char *wall = getenv("ZTMETRO_WALL"), *lock_wall = getenv("ZTMETRO_LOCK_WALL");
++	if (wall || lock_wall) {
++		snprintf(server->start_wall_path, sizeof(server->start_wall_path), "%s", wall ? wall : "");
++		server->lock_wall_same = !lock_wall;
++		snprintf(server->lock_wall_path, sizeof(server->lock_wall_path), "%s", lock_wall ? lock_wall : "");
+ 		walls_load(server);
+ 	}
+ 	g_dump_name = "lock";

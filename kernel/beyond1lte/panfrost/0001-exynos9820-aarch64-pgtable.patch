@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# panfrost: "samsung,exynos9820-mali" with AArch64 4K page tables
+# (GPU_QUIRK_FORCE_AARCH64_PGTABLE), for the Exynos 9820 Mali-G76 r0p0.
+#
+# Provenance : butztill/s10-linux (https://github.com/butztill/s10-linux),
+# commit d8135b2, patches/panfrost-exynos9820-aarch64-pgtable.patch
+# (GPL-2.0-only). The same fix was found first on the Exynos 9820 by
+# omonullos-beyondx (commit b05e159, kernel/patch-panfrost-zb.py), and is in
+# pulpoff/linux-beyond0lte (e4852ec) and omnipha/linux-exynos9820-upstream
+# (20f4947). The quirk itself is mainline's (Ariel D'Alessandro, Collabora,
+# 2025, for MediaTek).
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-24, ztOS 0.4:
+# against Linux 7.1; comment reworded, "optional" on num_pm_domains as in
+# default_data. Applied by scripts/build-boot-b1lte.sh.
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ -1078,6 +1078,18 @@
+ 	.pm_domain_names = NULL,
+ };
+ 
++/*
++ * Exynos 9820 Mali-G76 r0p0: with the legacy Mali LPAE page tables every
++ * client faulted (DATA_INVALID_FAULT, IMPRECISE_FAULT); Samsung's kbase
++ * drives it with AArch64 4K tables, and so does this.
++ */
++static const struct panfrost_compatible exynos9820_data = {
++	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
++	.supply_names = default_supplies,
++	.num_pm_domains = 1, /* optional */
++	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
++};
++
+ static const struct panfrost_compatible default_pm_rt_data = {
+ 	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
+ 	.supply_names = default_supplies,
+@@ -1154,6 +1166,7 @@
+ 
+ static const struct of_device_id dt_match[] = {
+ 	/* Set first to probe before the generic compatibles */
++	{ .compatible = "samsung,exynos9820-mali", .data = &exynos9820_data },
+ 	{ .compatible = "amlogic,meson-gxm-mali",
+ 	  .data = &amlogic_data, },
+ 	{ .compatible = "amlogic,meson-g12a-mali",

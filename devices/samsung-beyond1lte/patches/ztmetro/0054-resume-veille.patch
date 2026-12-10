@@ -1,0 +1,65 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0054 de ztMETRO (le résumé
+« Écran » dit la vraie veille).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0053 (0020, 0043 et 0048 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-051, version corrective de la 0.5), d'après la décision de
+x13alx (points 6 et 8 de l'étude des écarts).
+- Paramètres (settings/ztsettings.c) : la liste de la page « écran » et le
+  résumé de la page principale lisent le même tableau, TIMEOUT_NAMES (« 30
+  seconds », « 1 minute », « 3 minutes », « 5 minutes », « Never », dans
+  l'ordre de timeout_idx et du timeouts[] de config_save). Le résumé disait
+  « 1 min » quelle que soit la veille (« Never » seulement à « jamais »).
+  Aucune clé de traduction nouvelle : celles de la liste servent.
+- La veille à 1 minute par défaut n'est pas ici : c'est déjà le défaut du
+  shell et de Paramètres ; layer.sh écrit « timeout = 60 » dans la config du
+  skel (celle de beyondx porte 120, hors de la liste), avec controle_veille.
+
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index b2b9516..1564a65 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -84,6 +84,9 @@
+  *   nor for the same values written again.
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0053): back from a category of photos turns
+  *   the page back to the categories only once no page is turning any more.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0054): the main page's display summary says
++ *   the screen's timeout from the display page's own list (TIMEOUT_NAMES), not "1 min"
++ *   whatever it was.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -1912,6 +1915,10 @@ static void soc_line(char *out, size_t size) {
+ }
+ static int brightness_now(void);
+ 
++/* ztOS 0054: the screen's timeouts, in timeout_idx's order (config_save's
++ * timeouts[]), for the display page's list and the main page's summary */
++static const char *const TIMEOUT_NAMES[] = { "30 seconds", "1 minute", "3 minutes", "5 minutes", "Never" };
++
+ static double draw_main(cairo_t *cr) {
+ 	double y = zmc_pivot_next(cr, "system", "applications", ACT_OPEN_PAGE, PAGE_APPS);
+ 	char detail[128], wifi[96];
+@@ -1925,7 +1932,7 @@ static double draw_main(cairo_t *cr) {
+ 	 * and auto brightness moves on from it */
+ 	int bright_now = brightness_now();
+ 	snprintf(detail, sizeof(detail), ZT_("%d%% brightness, %s timeout"),
+-		bright_now > 0 ? bright_now : app.brightness, ZT_(app.timeout_idx == 4 ? "Never" : "1 min"));
++		bright_now > 0 ? bright_now : app.brightness, ZT_(TIMEOUT_NAMES[app.timeout_idx % 5]));	/* ztOS 0054 */
+ 	y = zmc_entry(cr, y, "display", detail, ACT_OPEN_PAGE, PAGE_DISPLAY);
+ 
+ 	y = zmc_entry(cr, y, "language", zt_lang_name(zt_lang()),	/* ztOS 0045: its own name */
+@@ -3528,8 +3535,7 @@ static double draw_display(cairo_t *cr) {
+ 		y += 66;
+ 	}
+ 
+-	static const char *const timeouts[] = { "30 seconds", "1 minute", "3 minutes", "5 minutes", "Never" };
+-	y = picker(cr, y, "Screen times out after", timeouts, 5, app.timeout_idx, ACT_TIMEOUT_CYCLE);
++	y = picker(cr, y, "Screen times out after", TIMEOUT_NAMES, 5, app.timeout_idx, ACT_TIMEOUT_CYCLE);	/* ztOS 0054 */
+ 	/* the shell sizes itself to the panel (360 points across); this is a step either side */
+ 	static const char *const scales[] = { "Compact", "Standard", "Large" };
+ 	y = picker(cr, y, "Display scaling", scales, 3, app.scale_idx, ACT_SCALE_CYCLE);

@@ -1,0 +1,154 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0004 de ztMETRO, l'état de la
+batterie et la charge du système.
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/ (settings/ztsettings.c, devtest/zrndevtest.c),
+lui-même tiré de ztOS (https://github.com/Zerone-Laboratories/ztOS).
+S'applique après 0001, 0002 et 0003.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés) ;
+le dépôt omonullos-beyondx est sous GPL-3.0.
+Constaté sur le téléphone le 2026-11-23 (image 7117d24d, lots D + E) :
+zbatt-pub publie /run/zbatt (capacity, voltage_now, current_now, online,
+status), mais Settings n'en lit que capacity : « status unknown, voltage
+unknown » sur la page batterie, « discharging » écrit en dur sur la page
+principale (ztsettings.c l.1631 de b05e159), même en charge ; la page
+processeur montre toute la ligne de /proc/loadavg.
+But :
+- Settings, battery saver : l'état et la tension (µV -> V, 2 décimales) lus
+  dans power_supply d'abord, sinon dans /run/zbatt/status et voltage_now ;
+  « unknown » quand aucun des deux ne les a ; jamais de valeur inventée ;
+- Settings, page principale : l'état lu, en minuscules (« charging »,
+  « full », « not charging », « discharging »), ou « unknown » ; « battery
+  saver on » quand l'économiseur est actif, comme avant ;
+- Settings, processor : les trois moyennes de /proc/loadavg seulement ;
+- ZrnDevTest, sensors : l'état lu dans /run/zbatt/status, s'il existe.
+Aucune écriture nouvelle : seulement des lectures (fichiers sysfs, procfs,
+/run). ZT_HW_ROOT préfixe les lectures, /proc/loadavg compris (vide sur le
+téléphone ; faux /proc et /run de scripts/test-ztmetro-patches.sh). Les
+nouvelles chaînes passent par ztlang (ZT_) ; la table ouzbèke ne les exige
+pas (la clé anglaise est affichée sans traduction).
+Appliqué par scripts/build-b1lte-image.sh : patch -p1 --forward --fuzz=0, dans ztmetro/.
+
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -26,6 +26,9 @@
+  *   has them; "no driver" or "unknown" where it has nothing (no made-up 51 %, 3.80 V,
+  *   260 MHz, schedutil or simple_ondemand); a governor without its sysfs file is
+  *   shown faint and its row does nothing.
++ * Modified for ztOS (Galaxy S10), 2026-11-23: the battery's state and voltage from /run/zbatt
++ *   when power_supply has none, the state read on the main page (no "discharging" written
++ *   in), the three load averages only on the processor page.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -872,6 +875,24 @@
+ 	return end != cap && v >= 0 && v <= 100 ? (int)v : -1;
+ }
+ 
++/* ztOS (Galaxy S10), 0004: the battery's state (power_supply's words:
++ * "Charging", "Full", "Not charging", "Discharging") from the gauge's driver,
++ * else from zbatt (/run/zbatt/status); "" when neither has it */
++static void battery_status(char *out, size_t size) {
++	read_sys_file(hw_file(hw_battery(), "status"), out, size);
++	if (!out[0]) read_sys_file(ZT_HW_ROOT "/run/zbatt/status", out, size);
++}
++
++/* the battery's voltage in µV, the same way; -1 when neither has a plausible one */
++static long battery_microvolts(void) {
++	char volt[32];
++	read_sys_file(hw_file(hw_battery(), "voltage_now"), volt, sizeof(volt));
++	if (!volt[0]) read_sys_file(ZT_HW_ROOT "/run/zbatt/voltage_now", volt, sizeof(volt));
++	char *end;
++	long v = strtol(volt, &end, 10);
++	return volt[0] && end != volt && v > 0 ? v : -1;
++}
++
+ /* The whole UI's animation speed, percent of what was measured on the Lumia */
+ static const int menu_speeds[] = { 50, 75, 100, 125, 150, 200 };
+ #define N_MENU_SPEEDS 6
+@@ -1625,10 +1646,15 @@
+ 		ZT_(QUICK_NAMES[app.quick[1]]), ZT_(QUICK_NAMES[app.quick[2]]), ZT_(QUICK_NAMES[app.quick[3]]));
+ 	y = zmc_entry(cr, y, "notifications + actions", detail, ACT_OPEN_PAGE, PAGE_QUICK);
+ 
+-	/* ztOS (Galaxy S10): no gauge and nothing from zbatt: "level unknown" */
++	/* ztOS (Galaxy S10): no gauge and nothing from zbatt: "level unknown";
++	 * 0004: the state read (lower case), not "discharging" written in */
+ 	int bat = battery_level();
+ 	if (bat >= 0) {
+-		snprintf(detail, sizeof(detail), "%d%%, %s", bat, ZT_(app.battery_saver ? "battery saver on" : "discharging"));
++		char st[32];
++		battery_status(st, sizeof(st));
++		for (char *p = st; *p; p++) *p = (char)tolower((unsigned char)*p);
++		snprintf(detail, sizeof(detail), "%d%%, %s", bat,
++			app.battery_saver ? ZT_("battery saver on") : st[0] ? ZT_(st) : ZT_("unknown"));
+ 	} else {
+ 		snprintf(detail, sizeof(detail), "%s, %s", ZT_("level unknown"),
+ 			ZT_(app.battery_saver ? "battery saver on" : "battery saver off"));
+@@ -3616,9 +3642,10 @@
+ 	double y = zmc_header(cr, "battery saver");
+ 
+ 	/* ztOS (Galaxy S10): what is not read is "unknown", never 51 % or 3.80 V */
+-	char stat[32], volt[32];
+-	read_sys_file(hw_file(hw_battery(), "status"), stat, sizeof(stat));
+-	read_sys_file(hw_file(hw_battery(), "voltage_now"), volt, sizeof(volt));
++	/* 0004: power_supply first, else /run/zbatt (status, voltage_now) */
++	char stat[32];
++	battery_status(stat, sizeof(stat));
++	long uv = battery_microvolts();
+ 	int pct = battery_level();
+ 
+ 	char big_str[32];
+@@ -3630,7 +3657,7 @@
+ 
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	char est[96], v_str[32];
+-	if (volt[0]) snprintf(v_str, sizeof(v_str), "%.2f V", atoi(volt) / 1000000.0);
++	if (uv > 0) snprintf(v_str, sizeof(v_str), "%.2f V", uv / 1000000.0);
+ 	else snprintf(v_str, sizeof(v_str), "%s", ZT_("voltage unknown"));
+ 	snprintf(est, sizeof(est), "%s, %s, %s", stat[0] ? ZT_(stat) : ZT_("status unknown"), v_str,
+ 		dev()->gauge ? dev()->gauge : "Maxim MAX17055");
+@@ -3657,7 +3684,7 @@
+ 	double y = zmc_header(cr, "processor");
+ 
+ 	char load[64];
+-	read_sys_file("/proc/loadavg", load, sizeof(load));
++	read_sys_file(ZT_HW_ROOT "/proc/loadavg", load, sizeof(load));
+ 
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, "SoC Architecture", FONT_REGULAR, 13, MARGIN, y, 0);
+@@ -3706,6 +3733,12 @@
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, "System Load Average", FONT_REGULAR, 13, MARGIN, y, 0);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
++	/* 0004: the three averages only (1, 5 and 15 min), not the task counts and last pid */
++	char avg[3][16];
++	if (sscanf(load, "%15s %15s %15s", avg[0], avg[1], avg[2]) == 3)
++		snprintf(load, sizeof(load), "%s %s %s", avg[0], avg[1], avg[2]);
++	else
++		load[0] = 0;
+ 	zmc_text(cr, load[0] ? load : ZT_("unknown"), FONT_REGULAR, 14, MARGIN, y + 20, 0);
+ 
+ 	return y + 60;
+--- a/devtest/zrndevtest.c
++++ b/devtest/zrndevtest.c
+@@ -8,6 +8,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-11-22: a reading whose file is missing
+  * shows "unknown" or "no driver" instead of 0; the Exynos 9820's GPU named
+  * Mali-G76; a connected DRM connector counts as the display.
++ * Modified for ztOS (Galaxy S10), 2026-11-23: the battery's state from
++ * /run/zbatt/status when power_supply has none.
+  */
+ #define _GNU_SOURCE
+ #include <dirent.h>
+@@ -238,7 +240,10 @@
+ 		zmc_read_file(hw_file(hw_battery(), "status"), a, sizeof(a));
+ 		snprintf(value, sizeof(value), "%ld %%, %s", read_long(hw_file(hw_battery(), "capacity")), a[0] ? a : "status unknown");
+ 	} else if (has_file(ZT_HW_ROOT "/run/zbatt/capacity")) {	/* zbatt (lot E) */
+-		snprintf(value, sizeof(value), "%ld %% (zbatt), status unknown", read_long(ZT_HW_ROOT "/run/zbatt/capacity"));
++		zmc_read_file(ZT_HW_ROOT "/run/zbatt/status", a, sizeof(a));	/* 0004 */
++		a[strcspn(a, "\r\n")] = 0;
++		snprintf(value, sizeof(value), "%ld %% (zbatt), %s", read_long(ZT_HW_ROOT "/run/zbatt/capacity"),
++			a[0] ? a : "status unknown");
+ 	} else {
+ 		snprintf(value, sizeof(value), "unknown");
+ 	}

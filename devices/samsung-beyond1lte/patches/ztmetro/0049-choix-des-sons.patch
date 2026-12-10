@@ -1,0 +1,640 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0049 de ztMETRO (le choix des sons :
+câble, notification, démarrage).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047 (0020, 0043 et 0048 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-05, ztOS 0.5), à la demande de x13alx.
+- Fichiers des choix : /usr/local/share/sounds/ztos/choix/son02.wav à son05.wav
+  (WAV PCM 16 bits, 44 100 ou 48 000 Hz, préparés par la branche sons-05).
+  Aucun son ni aucune fonction existants n'est retiré.
+- Paramètres (settings/ztsettings.c) :
+  - sonneries + sons, nouvelle section « sons » : « son de notification »
+    (par défaut celui d'avant, system/notify.wav ; son02, son04) et « son du
+    câble » (son02 par défaut, son04), en listes déroulantes comme la
+    sonnerie ;
+  - thème : « son de démarrage » (son03 par défaut, son05, aucun) ;
+  - chaque choix gardé dans la config de ztMETRO (notify_sound, cable_sound,
+    boot_sound), entendu une fois à son choix (pw-play, au volume de la
+    sonnerie, en entier, comme une sonnerie choisie ; rien si le fichier
+    n'est pas là), puis « reload » envoyé à ztos-sounds.
+- Sons (sounds/ztos-sounds.c) :
+  - les trois choix lus dans ~/.config/ztmetro/config au lancement, et de
+    nouveau à « reload » sur sa prise (un datagramme de 6 octets) ; seules
+    les valeurs écrites par Paramètres sont prises, le reste vaut le défaut ;
+    une voix qui joue un son rechargé s'arrête d'abord ;
+  - son 5 (notification) : le choix, sinon notify.wav ; son 23 (câble) : le
+    choix, sinon system/charger.wav, sinon pip.wav (comme 0044) ; son 24
+    (démarrage, nouveau) : le choix, aucun à « none », le carillon si le
+    fichier ne se lit pas ; son 25 (carillon de fin de démarrage, nouveau) :
+    system/notify.wav, quel que soit le son de notification ;
+  - « sounds-ready » écrit sur ztmetro.ctl quand son flux peut jouer (avant,
+    un son demandé est perdu), et de nouveau à un datagramme vide si le flux
+    est prêt (le shell relancé trouve le ztos-sounds d'avant).
+- Shell (ztmetro.c) :
+  - au premier « sounds-ready » : le son de démarrage joué si le logo est
+    encore là ou parti depuis 5 s au plus (BOOT_SOUND_LATE_MS) ; au-delà,
+    rien ; une seule fois par shell (décision de x13alx, 1) ;
+  - un son de démarrage choisi remplace le carillon de fin de démarrage ;
+    avec « aucun », le carillon reste, toujours system/notify.wav (son 25)
+    (décision de x13alx, 2) ;
+  - le pavé du code de l'écran verrouillé ne sonne qu'avec « Sons du
+    clavier » (key_sound), comme le clavier (décision de x13alx, 3) ;
+  - --render : dans le journal, le son de démarrage pas à pas.
+- Traductions : clés nouvelles en français et en allemand ; l'anglais du
+  Royaume-Uni n'en a pas besoin (rien n'y diffère de l'anglais).
+Recalé le 2026-12-06 à la fusion dans lot-05 (ztOS 0.5) : régénéré après 0047
+(ses clés à la fin de ztlang-fr.h et de ztlang-de.h, après celles de
+l'Enregistreur), sans autre changement.
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index 04a247f..d58d738 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1677,3 +1677,14 @@
+ { "Could not rename it.", "Umbenennen nicht möglich." },
+ { "Could not delete it.", "Löschen nicht möglich." },
+ { "%a %d %b, %H:%M", "%a, %d. %b, %H:%M" },
++/* ---- ztOS (Galaxy S10), 2026-12-06 (0049): the sounds chosen (ringtones + sounds, theme) ---- */
++{ "sounds", "Töne" },
++{ "Notification sound", "Benachrichtigungston" },
++{ "Cable sound", "Kabelton" },
++{ "Boot sound", "Startton" },
++{ "Default", "Standard" },
++{ "Sound 2", "Ton 2" },
++{ "Sound 3", "Ton 3" },
++{ "Sound 4", "Ton 4" },
++{ "Sound 5", "Ton 5" },
++{ "No sound", "Kein Ton" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 792f8b1..3e19211 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1698,3 +1698,14 @@
+ { "Could not rename it.", "Impossible de le renommer." },
+ { "Could not delete it.", "Impossible de le supprimer." },
+ { "%a %d %b, %H:%M", "%a %d %b à %H:%M" },
++/* ---- ztOS (Galaxy S10), 2026-12-06 (0049): the sounds chosen (ringtones + sounds, theme) ---- */
++{ "sounds", "sons" },
++{ "Notification sound", "Son de notification" },
++{ "Cable sound", "Son du câble" },
++{ "Boot sound", "Son de démarrage" },
++{ "Default", "Par défaut" },
++{ "Sound 2", "Son 2" },
++{ "Sound 3", "Son 3" },
++{ "Sound 4", "Son 4" },
++{ "Sound 5", "Son 5" },
++{ "No sound", "Aucun" },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 9927fd0..c980c58 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -75,6 +75,10 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0045): German and English (United Kingdom) in the
+  *   display languages, Uzbek gone (and Uzbekistan from the regions); under date + region, the
+  *   time format (12 or 24 hours, AM/PM) and the date format, kept in the config for ztlang.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0049): the cable's sound and the notification
++ *   sound (ringtones + sounds) and the boot sound (theme) chosen in lists, each heard as it
++ *   is picked; kept in the config (cable_sound, notify_sound, boot_sound), and ztos-sounds
++ *   told to read them again ("reload").
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -90,7 +94,9 @@
+ #include <string.h>
+ #include <strings.h>
+ #include <sys/mman.h>
++#include <sys/socket.h>	/* ztOS 0049: "reload" to ztos-sounds */
+ #include <sys/stat.h>
++#include <sys/un.h>
+ #include <sys/wait.h>
+ #include "ztos-hw.h"
+ #include "zrnvibe.h"
+@@ -215,6 +221,9 @@ enum action {
+ 	ACT_NAV_INK,	/* OmonullOS: the line's colour: arg 0 auto, 1 white, 2 black, 3 accent */
+ 	ACT_PILL_STYLE,	/* OmonullOS: the camera hole's pill: arg an index in PILL_KEYS */
+ 	ACT_BIXBY,	/* ztOS 0032: the Bixby key: arg an index in BIXBY_KEYS */
++	ACT_CABLE_SOUND,	/* ztOS 0049: arg an index in CABLE_SOUNDS */
++	ACT_NOTIFY_SOUND,	/* ztOS 0049: arg an index in NOTIFY_SOUNDS */
++	ACT_BOOT_SOUND,		/* ztOS 0049: arg an index in BOOT_SOUNDS */
+ 	ACT_KEY_HEIGHT,
+ 	ACT_KB_LAYOUT,		/* ztOS 0007: arg 0 AZERTY, 1 QWERTY */
+ 	ACT_KEY_SOUND,
+@@ -343,6 +352,8 @@ static struct {
+ 	int clock_mode, date_order;
+ 	bool ampm_off;
+ 	int bixby;		/* ztOS 0032: index in BIXBY_KEYS (0, the action centre, by default) */
++	/* ztOS 0049: indexes in CABLE_SOUNDS, NOTIFY_SOUNDS and BOOT_SOUNDS (0 by default) */
++	int cable_sound, notify_sound, boot_sound;
+ 	int scale_idx;
+ 
+ 	bool wifi_on, wifi_loading;
+@@ -1034,6 +1045,35 @@ static int key_index(const char *const *keys, int n, const char *val, int fallba
+ static const char *const BIXBY_KEYS[N_BIXBY] = { "shade", "start", "screenshot", "foot", "ztfiles" };
+ static const char *const BIXBY_NAMES[N_BIXBY] = { "Action centre", "Start", "Screenshot", "Terminal", "Files" };
+ 
++/* ztOS 0049: the sounds that can be chosen, as ztos-sounds reads their keys;
++ * the first of each is the default. Files in ZT_CHOICE_DIR (from the branch
++ * sons-05), the notification's own (notify.wav) where it always was; "none"
++ * has no file. */
++#define ZT_CHOICE_DIR	"/usr/local/share/sounds/ztos/choix"
++struct sound_choice { const char *key, *name, *file; };
++static const struct sound_choice CABLE_SOUNDS[] = {
++	{ "son02", "Sound 2", ZT_CHOICE_DIR "/son02.wav" },
++	{ "son04", "Sound 4", ZT_CHOICE_DIR "/son04.wav" },
++};
++static const struct sound_choice NOTIFY_SOUNDS[] = {
++	{ "notify", "Default", "/usr/local/share/sounds/ztos/system/notify.wav" },
++	{ "son02", "Sound 2", ZT_CHOICE_DIR "/son02.wav" },
++	{ "son04", "Sound 4", ZT_CHOICE_DIR "/son04.wav" },
++};
++static const struct sound_choice BOOT_SOUNDS[] = {
++	{ "son03", "Sound 3", ZT_CHOICE_DIR "/son03.wav" },
++	{ "son05", "Sound 5", ZT_CHOICE_DIR "/son05.wav" },
++	{ "none", "No sound", NULL },
++};
++#define N_CHOICES(a)	((int)(sizeof(a) / sizeof((a)[0])))
++
++static int choice_index(const struct sound_choice *c, int n, const char *val) {
++	for (int i = 0; i < n; i++) {
++		if (strcmp(c[i].key, val) == 0) return i;
++	}
++	return 0;
++}
++
+ /* ztOS 0032: bixby_key alone into the config (its line replaced, or added;
+  * the rest kept as it is, as config_save does), then the shell told */
+ static void bixby_keep(void) {
+@@ -1094,6 +1134,12 @@ static void config_load(void) {
+ 			app.nav_ink = key_index(NAV_INK_KEYS, 4, val, 0);
+ 		} else if (strcmp(key, "bixby_key") == 0) {
+ 			app.bixby = key_index(BIXBY_KEYS, N_BIXBY, val, 0);	/* ztOS 0032 */
++		} else if (strcmp(key, "cable_sound") == 0) {	/* ztOS 0049 */
++			app.cable_sound = choice_index(CABLE_SOUNDS, N_CHOICES(CABLE_SOUNDS), val);
++		} else if (strcmp(key, "notify_sound") == 0) {
++			app.notify_sound = choice_index(NOTIFY_SOUNDS, N_CHOICES(NOTIFY_SOUNDS), val);
++		} else if (strcmp(key, "boot_sound") == 0) {
++			app.boot_sound = choice_index(BOOT_SOUNDS, N_CHOICES(BOOT_SOUNDS), val);
+ 		} else if (strcmp(key, "dotmatrix_palette") == 0) {
+ 			int n = isdigit((unsigned char)val[0]) ? atoi(val) : dm_palette_index(val);
+ 			app.palette = n < 0 || n >= DM_PALETTES ? 0 : n;
+@@ -1301,7 +1347,8 @@ static int language_picked = -1;
+ 
+ static void config_save(void) {
+ 	static const int timeouts[] = { 30, 60, 180, 300, 0 };
+-	enum { N_KEYS = 31 + N_HAPTIC_GROUPS };	/* ztOS 0045: + clock, clock_ampm, date_order */
++	/* ztOS 0045: + clock, clock_ampm, date_order; 0049: + cable_sound, notify_sound, boot_sound */
++	enum { N_KEYS = 34 + N_HAPTIC_GROUPS };
+ 	struct { const char *key; char value[300]; bool written; } keys[N_KEYS] = {
+ 		{ .key = "accent" }, { .key = "columns" }, { .key = "haptics" },
+ 		{ .key = "brightness" }, { .key = "timeout" },
+@@ -1355,6 +1402,15 @@ static void config_save(void) {
+ 	snprintf(keys[28 + N_HAPTIC_GROUPS].value, 32, "%s", CLOCK_KEYS[app.clock_mode % 3]);
+ 	keys[29 + N_HAPTIC_GROUPS].key = "clock_ampm";
+ 	snprintf(keys[29 + N_HAPTIC_GROUPS].value, 32, "%s", app.ampm_off ? "no" : "yes");
++	keys[31 + N_HAPTIC_GROUPS].key = "cable_sound";	/* ztOS 0049 */
++	snprintf(keys[31 + N_HAPTIC_GROUPS].value, 32, "%s",
++		CABLE_SOUNDS[app.cable_sound % N_CHOICES(CABLE_SOUNDS)].key);
++	keys[32 + N_HAPTIC_GROUPS].key = "notify_sound";
++	snprintf(keys[32 + N_HAPTIC_GROUPS].value, 32, "%s",
++		NOTIFY_SOUNDS[app.notify_sound % N_CHOICES(NOTIFY_SOUNDS)].key);
++	keys[33 + N_HAPTIC_GROUPS].key = "boot_sound";
++	snprintf(keys[33 + N_HAPTIC_GROUPS].value, 32, "%s",
++		BOOT_SOUNDS[app.boot_sound % N_CHOICES(BOOT_SOUNDS)].key);
+ 	keys[30 + N_HAPTIC_GROUPS].key = "date_order";
+ 	snprintf(keys[30 + N_HAPTIC_GROUPS].value, 32, "%s", DATE_ORDER_KEYS[app.date_order % 4]);
+ 	snprintf(keys[0].value, 32, "%s", ACCENTS[app.accent].name);
+@@ -3245,6 +3301,13 @@ static double draw_theme(cairo_t *cr) {
+ 	/* OmonullOS: the app in front, drawn in the camera hole (screenshots only) */
+ 	static const char *const pills[] = { "Outline with icon", "Icon only", "Dot and name", "Off" };
+ 	y = picker(cr, y, "App name at the camera", pills, 4, app.pill_style, ACT_PILL_STYLE);
++	{
++		/* ztOS 0049: the boot sound (instead of the end-of-boot chime) */
++		const char *names[3];
++		for (int i = 0; i < N_CHOICES(BOOT_SOUNDS); i++) names[i] = BOOT_SOUNDS[i].name;
++		y = picker(cr, y, "Boot sound", names, N_CHOICES(BOOT_SOUNDS),
++			app.boot_sound % N_CHOICES(BOOT_SOUNDS), ACT_BOOT_SOUND);
++	}
+ 	y = draw_wall_row(cr, y);
+ 
+ 	/* OmonullOS: the rest of the Commons wallpapers, downloaded on request
+@@ -4422,6 +4485,46 @@ static void ringtone_choose(int index) {
+ 	if (!strcmp(vibe_pattern, "match")) vibe_preview = vibe_start("match", ringtone_files[index], true);
+ }
+ 
++/* ztOS (Galaxy S10), 2026-12-06 (0049): ztos-sounds loads its sounds once;
++ * "reload" on its socket has it read the choices (and their files) again */
++static void sounds_reload(void) {
++	struct sockaddr_un addr = { .sun_family = AF_UNIX };
++	runtime_file(addr.sun_path, sizeof(addr.sun_path), "ztos-sounds.sock");
++	int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++	if (fd < 0) return;
++	if (sendto(fd, "reload", 6, MSG_DONTWAIT, (struct sockaddr *)&addr, sizeof(addr)) != 6) {}
++	close(fd);
++}
++
++/* ztOS 0049: the cable's sound, the notification sound or the boot sound
++ * picked in its list: kept (config_save; the shell reads boot_sound on
++ * SIGHUP), ztos-sounds told, and heard once as the ringtone is, at the
++ * ringer's volume (the system sounds' own), whole; "No sound" stops what
++ * played. A file not there yet (sons-05): nothing heard, the choice kept. */
++static void sound_choose(int action, int index) {
++	const struct sound_choice *list = action == ACT_CABLE_SOUND ? CABLE_SOUNDS :
++		action == ACT_NOTIFY_SOUND ? NOTIFY_SOUNDS : BOOT_SOUNDS;
++	int n = action == ACT_CABLE_SOUND ? N_CHOICES(CABLE_SOUNDS) :
++		action == ACT_NOTIFY_SOUND ? N_CHOICES(NOTIFY_SOUNDS) : N_CHOICES(BOOT_SOUNDS);
++	if (index < 0 || index >= n) return;
++	if (action == ACT_CABLE_SOUND) app.cable_sound = index;
++	else if (action == ACT_NOTIFY_SOUND) app.notify_sound = index;
++	else app.boot_sound = index;
++	config_save();
++	sounds_reload();
++	ringtone_stop();
++	vibe_stop(&vibe_preview);
++	const char *file = list[index].file;
++	if (!file || access(file, R_OK) != 0) return;
++	ringtone_preview = fork();
++	if (ringtone_preview == 0) {
++		char volume[24];
++		snprintf(volume, sizeof(volume), "%.2f", app.ring_vol / 100.0);
++		execlp("pw-play", "pw-play", "--volume", volume, file, (char *)NULL);
++		_exit(127);
++	}
++}
++
+ /* ztOS (Galaxy S10), 2026-12-06 (0035): a volume slider let go plays what it
+  * is the volume of, at its new level, as a ringtone chosen in the list is:
+  * "Ringer + Notifications" the ringtone chosen (at ring_vol, as above);
+@@ -4570,6 +4673,20 @@ static double draw_audio(cairo_t *cr) {
+ 	}
+ 	y += 14;
+ 
++	/* ztOS 0049: the notification's and the cable's sounds, lists as the
++	 * ringtone's (the boot sound is under the theme) */
++	y = audio_section(cr, y, "sounds");
++	{
++		const char *names[3];
++		for (int i = 0; i < N_CHOICES(NOTIFY_SOUNDS); i++) names[i] = NOTIFY_SOUNDS[i].name;
++		y = picker(cr, y, "Notification sound", names, N_CHOICES(NOTIFY_SOUNDS),
++			app.notify_sound % N_CHOICES(NOTIFY_SOUNDS), ACT_NOTIFY_SOUND);
++		for (int i = 0; i < N_CHOICES(CABLE_SOUNDS); i++) names[i] = CABLE_SOUNDS[i].name;
++		y = picker(cr, y, "Cable sound", names, N_CHOICES(CABLE_SOUNDS),
++			app.cable_sound % N_CHOICES(CABLE_SOUNDS), ACT_CABLE_SOUND);
++	}
++	y += 14;
++
+ 	/* the vibration: when, which pattern, and a way to feel it */
+ 	y = audio_section(cr, y, "vibration");
+ 	y = zmc_switch(cr, y, "Vibrate when ringing", app.vibrate_ring, ACT_VIBRATE_RING);
+@@ -5680,6 +5797,7 @@ static bool is_picker(int action) {
+ 	case ACT_CLOCK_FORMAT: case ACT_DATE_ORDER:	/* ztOS 0045 */
+ 	case ACT_EMOJI: case ACT_NAV_STYLE: case ACT_NAV_HIDE: case ACT_NAV_INK: case ACT_PILL_STYLE:
+ 	case ACT_KB_LAYOUT: case ACT_BIXBY:
++	case ACT_CABLE_SOUND: case ACT_NOTIFY_SOUND: case ACT_BOOT_SOUND:	/* ztOS 0049 */
+ 		return true;
+ 	}
+ 	return action >= ACT_QUICK_SLOT && action <= ACT_QUICK_LAST;
+@@ -6327,6 +6445,9 @@ static void activate(int action, int arg) {
+ 	case ACT_RINGTONE:
+ 		ringtone_choose(arg);
+ 		break;
++	case ACT_CABLE_SOUND: case ACT_NOTIFY_SOUND: case ACT_BOOT_SOUND:	/* ztOS 0049 */
++		sound_choose(action, arg);
++		break;
+ 	case ACT_VIBE_PATTERN:
+ 		if (arg >= 0 && arg < VIBE_N_KINDS) {
+ 			snprintf(vibe_pattern, sizeof(vibe_pattern), "%s", VIBE_KINDS[arg].id);
+diff --git a/sounds/ztos-sounds.c b/sounds/ztos-sounds.c
+index 2df774d..e41fa1c 100644
+--- a/sounds/ztos-sounds.c
++++ b/sounds/ztos-sounds.c
+@@ -4,6 +4,11 @@
+ //   pulled out: system/charger.wav, or pip.wav while there is none (or it cannot be read);
+ //   played whole, as a system sound is, whatever its length: not one of the keypad's tones
+ //   (cut at 150 ms, one stopping another), which stay 10..22 as before (KEY_TONE).
++// Modified for ztOS (Galaxy S10), 2026-12-06 (0049): the sounds chosen in Settings
++//   (~/.config/ztmetro/config: notify_sound, cable_sound, boot_sound; files in choix/),
++//   read at the start and again at "reload" on the socket; sound 24, the boot sound, and
++//   25, the end-of-boot chime (system/notify.wav, whatever the notification sound is);
++//   "sounds-ready" to the shell (ztmetro.ctl) once the stream can play.
+ #define _GNU_SOURCE
+ #include <pulse/pulseaudio.h>
+ #include <errno.h>
+@@ -25,9 +30,12 @@
+ #define IDLE_MS 500
+ struct sound { int16_t *pcm; size_t frames; };
+ struct voice { int sound; size_t position; double gain; uint64_t age; bool active; };
+-#define SOUNDS 24
++#define SOUNDS 26
++#define SOUND_NOTIFY 5	/* ztOS 0049: the one chosen (notify_sound) */
+ #define SOUND_PIP 9
+-#define SOUND_CHARGER 23	/* ztOS 0044 */
++#define SOUND_CHARGER 23	/* ztOS 0044; 0049: the one chosen (cable_sound) */
++#define SOUND_BOOT 24	/* ztOS 0049: the one chosen (boot_sound), none at "none" */
++#define SOUND_CHIME 25	/* ztOS 0049: the end-of-boot chime, system/notify.wav */
+ #define SOUND_DTMF 10	/* the keypad's twelve, cut short: a press is a blip, one at a time */
+ /* ztOS 0044: those cut short are 10..22, the keypad's twelve and the shutter
+  * (22), as upstream; the cable's sound (23) and any after it play whole */
+@@ -56,6 +64,8 @@ static const char *const files[SOUNDS] = {
+  "phone/dtmfast.wav", "phone/dtmfpd.wav",
+  "system/shutter.wav",
+  "system/charger.wav",	// ztOS 0044: x13alx's, later; pip.wav meanwhile
++ "choix/son03.wav",	// ztOS 0049: the boot sound as it comes (load_choices: the one chosen)
++ "system/notify.wav",	// ztOS 0049: the end-of-boot chime, as before 0049
+ };
+ 
+ static uint64_t now_ms(void) {
+@@ -73,8 +83,9 @@ static uint32_t le32(const unsigned char *p) {
+ }
+ // ztOS 0044: where the sounds are (scripts/test-ztos-sounds-charger.c sets its own)
+ static const char *sounds_dir = "/usr/local/share/sounds/ztos";
+-static void load_sound(int index) {
+- char path[256]; snprintf(path, sizeof(path), "%s/%s", sounds_dir, files[index]);
++// ztOS 0049: a sound's samples from the file given (load_sound: its own in files[])
++static void load_sound_from(int index, const char *file) {
++ char path[256]; snprintf(path, sizeof(path), "%s/%s", sounds_dir, file);
+  FILE *f = fopen(path, "rb"); if (!f) return;
+  unsigned char header[12], chunk[8], *raw = NULL;
+  uint32_t rate = 0, size = 0; unsigned channels = 0;
+@@ -119,6 +130,9 @@ static void load_sound(int index) {
+ done:
+  free(raw); fclose(f);
+ }
++static void load_sound(int index) {
++ load_sound_from(index, files[index]);
++}
+ static void trigger_voice(int sound, unsigned volume) {
+  int pick=-1;
+  // A new key replaces the key before it: tones never pile up.
+@@ -173,8 +187,18 @@ static void idle(pa_mainloop_api *a,pa_time_event *event,const struct timeval *t
+   if(op)pa_operation_unref(op);
+  }
+ }
++// ztOS 0049: "sounds-ready" to the shell, as the stream can play (and again
++// when it asks, at an empty datagram): it then plays the boot sound, or not
++static void tell_ready(void) {
++ int out=open(ctl_path,O_WRONLY|O_NONBLOCK|O_CLOEXEC);
++ if(out>=0) {
++  if(write(out,"sounds-ready\n",13)!=13) {}
++  close(out);
++ }
++}
+ static void stream_state(pa_stream *s,void *data) {
+  pa_stream_state_t state=pa_stream_get_state(s);
++ if(state==PA_STREAM_READY && s==stream)tell_ready();
+  if(state==PA_STREAM_FAILED || state==PA_STREAM_TERMINATED) {
+   pa_stream_set_state_callback(s,NULL,NULL);pa_stream_set_write_callback(s,NULL,NULL);
+   if(stream==s)stream=NULL;
+@@ -258,13 +282,21 @@ static void connect_audio(void) {
+ static void reconnect(pa_mainloop_api *a,pa_time_event *event,const struct timeval *tv,void *data) {
+  a->time_free(event);connect_audio();
+ }
++static void load_choices(void);	/* ztOS 0049 */
+ static void tap(pa_mainloop_api *a,pa_io_event *event,int socket_fd,pa_io_event_flags_t flags,void *data) {
+- unsigned char packet[2];ssize_t received;
++ unsigned char packet[8];ssize_t received;	/* ztOS 0049: room for "reload" */
+  // Keep the newest four pending taps if the socket accumulated a burst while
+  // busy. Never replay an old backlog after the user has finished typing.
+  unsigned char recent[VOICES][2];int count=0;
+  while((received=recv(socket_fd,packet,sizeof(packet),0))>=0) {
+-  if(!received){reported=-1;if(pa_context_get_state(context)==PA_CONTEXT_READY)scan();continue;}
++  if(!received){
++   reported=-1;if(pa_context_get_state(context)==PA_CONTEXT_READY)scan();
++   // ztOS 0049: a shell started again (its ztos-sounds found us here) hears we are ready
++   if(stream && pa_stream_get_state(stream)==PA_STREAM_READY)tell_ready();
++   continue;
++  }
++  // ztOS 0049: Settings changed a choice: read them again, the files with them
++  if(received==6 && !memcmp(packet,"reload",6)){load_choices();continue;}
+   if(received!=2 || packet[0]>=SOUNDS || packet[1]>100 || !packet[1] || !sounds[packet[0]].pcm)continue;
+   memcpy(recent[count%VOICES],packet,2);count++;
+  }
+@@ -285,14 +317,66 @@ static void tap(pa_mainloop_api *a,pa_io_event *event,int socket_fd,pa_io_event_
+ }
+ // ztOS 0044: every sound, and the pip for charger.wav while there is none (or
+ // it is not a WAV this reads): the same samples, loaded once and never freed
++// ztOS 0049: the chosen three (notification, cable, boot) come from load_choices
++#define CHOSEN(i) ((i)==SOUND_NOTIFY || (i)==SOUND_CHARGER || (i)==SOUND_BOOT)
+ static void load_sounds(void) {
+- for(int i=0;i<SOUNDS;i++)load_sound(i);
++ for(int i=0;i<SOUNDS;i++)if(!CHOSEN(i))load_sound(i);
++ load_choices();
++}
++// ztOS 0049: the choices of Settings, in the shell's config (main gives the
++// path; with none, the defaults: so scripts/test-ztos-sounds-charger.c reads them)
++static char choices_path[512];
++static void choice_value(const char *key, char *out, size_t size) {
++ out[0]=0;
++ FILE *f=choices_path[0]?fopen(choices_path,"r"):NULL; if(!f)return;
++ char line[256]; size_t n=strlen(key);
++ while(fgets(line,sizeof(line),f)) {
++  char *p=line+strspn(line," \t");
++  if(strncmp(p,key,n))continue;
++  p+=n; p+=strspn(p," \t"); if(*p!='=')continue;
++  p++; p+=strspn(p," \t"); p[strcspn(p," \t\r\n")]=0;
++  snprintf(out,size,"%s",p);
++ }
++ fclose(f);
++}
++// samples that another sound owns (the pip, the chime): not freed with this one
++static bool borrowed(int index) {
++ const int16_t *pcm=sounds[index].pcm;
++ return pcm && ((index!=SOUND_PIP && pcm==sounds[SOUND_PIP].pcm) || (index!=SOUND_CHIME && pcm==sounds[SOUND_CHIME].pcm));
++}
++// Only the names Settings writes are taken; anything else is the default.
++//   notification: system/notify.wav (as before 0049), son02, son04;
++//   cable: son02 (by default), son04; one that cannot be read: charger.wav, else the pip (0044);
++//   boot: son03 (by default), son05, "none" (no sound); one that cannot be read: the chime.
++// A voice playing one of them stops first: its samples go.
++static void load_choices(void) {
++ static const int chosen[]={SOUND_NOTIFY,SOUND_CHARGER,SOUND_BOOT};
++ char notify[16],cable[16],boot[16];
++ choice_value("notify_sound",notify,sizeof(notify));
++ choice_value("cable_sound",cable,sizeof(cable));
++ choice_value("boot_sound",boot,sizeof(boot));
++ for(int i=0;i<VOICES;i++)for(int k=0;k<3;k++)if(voices[i].active && voices[i].sound==chosen[k])voices[i].active=false;
++ for(int k=0;k<3;k++) {
++  if(!borrowed(chosen[k]))free(sounds[chosen[k]].pcm);
++  sounds[chosen[k]]=(struct sound){NULL,0};
++ }
++ if(!strcmp(notify,"son02"))load_sound_from(SOUND_NOTIFY,"choix/son02.wav");
++ else if(!strcmp(notify,"son04"))load_sound_from(SOUND_NOTIFY,"choix/son04.wav");
++ if(!sounds[SOUND_NOTIFY].pcm)load_sound(SOUND_NOTIFY);
++ load_sound_from(SOUND_CHARGER,!strcmp(cable,"son04")?"choix/son04.wav":"choix/son02.wav");
++ if(!sounds[SOUND_CHARGER].pcm)load_sound(SOUND_CHARGER);
+  if(!sounds[SOUND_CHARGER].pcm)sounds[SOUND_CHARGER]=sounds[SOUND_PIP];
++ if(strcmp(boot,"none")) {
++  load_sound_from(SOUND_BOOT,!strcmp(boot,"son05")?"choix/son05.wav":"choix/son03.wav");
++  if(!sounds[SOUND_BOOT].pcm)sounds[SOUND_BOOT]=sounds[SOUND_CHIME];
++ }
+ }
+ int main(void) {
+  const char *runtime=getenv("XDG_RUNTIME_DIR");if(!runtime)return 1;
+  snprintf(socket_path,sizeof(socket_path),"%s/ztos-sounds.sock",runtime);
+  snprintf(ctl_path,sizeof(ctl_path),"%s/ztmetro.ctl",runtime);
++ const char *home=getenv("HOME");	// ztOS 0049: Settings' choices
++ if(home && home[0])snprintf(choices_path,sizeof(choices_path),"%s/.config/ztmetro/config",home);
+  fd=socket(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);if(fd<0)return 1;
+  struct sockaddr_un addr={.sun_family=AF_UNIX};snprintf(addr.sun_path,sizeof(addr.sun_path),"%s",socket_path);
+  umask(0077);
+diff --git a/ztmetro.c b/ztmetro.c
+index 8348447..1014bac 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -127,6 +127,11 @@
+  *   reports it) in the action centre, under its links, and on the lock screen, at its top:
+  *   the title, who it is by, back, play or pause, on; nothing with no player. The buttons
+  *   work the player shown (playerctl -p PLAYER), the volume banner's too.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0049): the boot sound chosen in Settings
++ *   (boot_sound) plays as ztos-sounds says it is ready ("sounds-ready"), while the logo is
++ *   up or within 5 s of its end, not later; it takes the place of the end-of-boot chime,
++ *   which stays (system/notify.wav) with "none". The passcode pad's keys sound only with
++ *   the keyboard's sounds on (key_sound).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -846,6 +851,9 @@ struct zt_server {
+ 	 * sounded and woke the screen; cable_known: seen once (the start is silent) */
+ 	bool cable, cable_known;
+ 	uint32_t cable_ms;
++	/* ztOS 0049: "boot_sound = none" (the chime instead), and the boot
++	 * sound's moment come and gone (the first "sounds-ready") */
++	bool boot_sound_off, boot_sound_done;
+ 	float st_plug;			/* the plug in the battery while it charges: it comes and goes */
+ 	/* ...as a small picture of its own laid over the status bar, so that its
+ 	 * coming and going costs a quad and not the whole row drawn again */
+@@ -3795,6 +3803,7 @@ static void load_config(struct zt_server *server) {
+ 	server->menu_speed = 75;
+ 	server->key_height = DEFAULT_KEY_HEIGHT;
+ 	server->key_sound = true;
++	server->boot_sound_off = false;	/* ztOS 0049: son03 by default */
+ 	server->kb_layout = 0;
+ 	server->ring_volume = 21;
+ 	server->screen_timeout = SCREEN_TIMEOUT_S;
+@@ -3859,6 +3868,8 @@ static void load_config(struct zt_server *server) {
+             server->key_height = n < 42 ? 42 : n > 72 ? 72 : n;
+         } else if (strcmp(key, "key_sound") == 0) {
+             server->key_sound = strcmp(value, "off") != 0 && strcmp(value, "0") != 0;
++		} else if (strcmp(key, "boot_sound") == 0) {
++			server->boot_sound_off = strcmp(value, "none") == 0;	/* ztOS 0049 */
+ 		} else if (strcmp(key, "keyboard_layout") == 0) {
+ 			/* ztOS 0007: azerty, qwerty, or auto (by the language) */
+ 			server->kb_layout = !strcmp(value, "azerty") ? 1 : !strcmp(value, "qwerty") ? 2 : 0;
+@@ -7498,7 +7509,9 @@ static void draw_lock(struct zt_server *server) {
+  * files[]): Windows Phone's own, from its sound kit. */
+ enum ui_sound { UIS_KEY, UIS_SPACE, UIS_FUNCTION, UIS_LOCK, UIS_UNLOCK, UIS_NOTIFY,
+ 	UIS_COPY, UIS_MENU, UIS_BATTERY_LOW, UIS_PIP, UIS_SHUTTER = 22,
+-	UIS_CHARGER = 23 };	/* ztOS 0044: system/charger.wav, else pip.wav */
++	UIS_CHARGER = 23,	/* ztOS 0044: system/charger.wav, else pip.wav; 0049: the one chosen */
++	UIS_BOOT = 24,		/* ztOS 0049: the boot sound chosen (none at "none") */
++	UIS_CHIME = 25 };	/* ztOS 0049: the end-of-boot chime, system/notify.wav */
+ 
+ /* Played at the ring volume, and not at all with it at zero. */
+ static void ui_sound(struct zt_server *server, enum ui_sound sound) {
+@@ -13373,6 +13386,36 @@ static void cable_check(struct zt_server *server) {
+ 	cable_update(server, on_charger(), now_ms());
+ }
+ 
++/*
++ * ztOS (Galaxy S10), 2026-12-06 (0049): the boot sound, at the first
++ * "sounds-ready" from ztos-sounds (its stream can play: before, a sound is
++ * dropped): played if the logo is still up, or went less than
++ * BOOT_SOUND_LATE_MS ago; later, nothing. Once per shell, whatever the
++ * answer (ztos-sounds says it again after PipeWire comes back: not a boot).
++ * With "boot_sound = none" nothing here: the chime plays as the logo goes,
++ * as before 0049 (and only then).
++ */
++#define BOOT_SOUND_LATE_MS	5000
++
++enum boot_did { BOOT_PLAYED, BOOT_NONE_CHOSEN, BOOT_TOO_LATE, BOOT_ALREADY };
++
++static enum boot_did boot_sound_ready(struct zt_server *server, uint32_t now) {
++	if (server->boot_sound_done) {
++		return BOOT_ALREADY;
++	}
++	server->boot_sound_done = true;
++	if (server->boot_sound_off) {
++		return BOOT_NONE_CHOSEN;
++	}
++	if (server->boot_done_ms && now - server->boot_done_ms > BOOT_SOUND_LATE_MS) {
++		wlr_log(WLR_INFO, "boot sound: sounds ready %u ms after the logo: none", now - server->boot_done_ms);
++		return BOOT_TOO_LATE;
++	}
++	wlr_log(WLR_INFO, "boot sound: played (%s)", server->boot_done_ms ? "logo gone" : "logo up");
++	ui_sound(server, UIS_BOOT);
++	return BOOT_PLAYED;
++}
++
+ /* Something was touched or pressed: put the sleep timer back to the start.
+  * Re-armed at most once a second, however many events a drag produces. */
+ static void activity(struct zt_server *server) {
+@@ -14753,7 +14796,9 @@ static void pc_touch_down(struct zt_server *server, struct touch_point *p, doubl
+ 	p->index = k >= 0 && !off ? 100 + k : -1;
+ 	if (p->index >= 0) {
+ 		server->pc_pressed = k;
+-		ui_sound(server, UIS_KEY);
++		if (server->key_sound) {
++			ui_sound(server, UIS_KEY);	/* ztOS 0049: as the keyboard's */
++		}
+ 		hap(server, HAP_TAP, HG_KEYS);
+ 		draw_pc(server);
+ 	}
+@@ -16711,6 +16756,8 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 		screen_set(server, false);
+ 	} else if (!strcmp(line, "charger")) {
+ 		cable_check(server);	/* ztOS 0044: the cable read again */
++	} else if (!strcmp(line, "sounds-ready")) {
++		boot_sound_ready(server, now_ms());	/* ztOS 0049: ztos-sounds can play */
+ 	} else if (strncmp(line, "screen on", 9) == 0) {
+ 		screen_set(server, true);
+ 		activity(server);
+@@ -18996,7 +19043,12 @@ static void render_frame(struct zt_server *server) {
+ 		server->splash = false;
+ 		server->boot_done_ms = now_ms();
+ 		wlr_log(WLR_INFO, "boot: transition complete, splash removed");
+-		ui_sound(server, UIS_NOTIFY);	/* a chime as the phone finishes starting */
++		/* a chime as the phone finishes starting; ztOS 0049: only with
++		 * "boot_sound = none" (a boot sound chosen takes its place), and
++		 * system/notify.wav whatever the notification sound is */
++		if (server->boot_sound_off) {
++			ui_sound(server, UIS_CHIME);
++		}
+ 	}
+ 	if (server->volume_y > 1.0f - (float)banner_h(server) && server->volume_layer.tex) {
+ 		layer_draw(server, &server->volume_layer, 0, server->volume_y, 1.0f);
+@@ -19919,6 +19971,32 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 		server->cable = was;
+ 		server->cable_ms = was_ms;
+ 	}
++	{
++		/* ztOS 0049: the boot sound, step by step: ready with the logo up,
++		 * ready again, 5 s after the logo, 5 s and 1 ms after, "none" */
++		static const char *const did[] = { "played", "none chosen", "too late", "already" };
++		bool was_off = server->boot_sound_off, was_done = server->boot_sound_done;
++		uint32_t was_ms = server->boot_done_ms;
++		enum boot_did r[5];
++		server->boot_sound_off = false;
++		server->boot_sound_done = false;
++		server->boot_done_ms = 0;
++		r[0] = boot_sound_ready(server, 1000);
++		r[1] = boot_sound_ready(server, 2000);
++		server->boot_sound_done = false;
++		server->boot_done_ms = 10000;
++		r[2] = boot_sound_ready(server, 10000 + BOOT_SOUND_LATE_MS);
++		server->boot_sound_done = false;
++		r[3] = boot_sound_ready(server, 10000 + BOOT_SOUND_LATE_MS + 1);
++		server->boot_sound_done = false;
++		server->boot_sound_off = true;
++		r[4] = boot_sound_ready(server, 10000);
++		wlr_log(WLR_INFO, "render: boot sound: logo up %s, again %s, 5 s after %s, 5 s 1 ms after %s, none %s",
++			did[r[0]], did[r[1]], did[r[2]], did[r[3]], did[r[4]]);
++		server->boot_sound_off = was_off;
++		server->boot_sound_done = was_done;
++		server->boot_done_ms = was_ms;
++	}
+ 	{
+ 		/* ztOS 0045: 14:05 and 9:05 on 6 December 2026, as the config has
+ 		 * them (the render's language and its clock lines) */

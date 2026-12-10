@@ -1,0 +1,1080 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0047 de ztMETRO (l'Enregistreur,
+ztrecorder : la première application système qui se sert du micro, pour
+juger de sa qualité réelle ; demande de x13alx, version 0.5).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0046
+(0020 et 0043 : aucun correctif de ce numéro ici). Fichiers nouveaux, plus quatre endroits du Makefile et
+la fin de core/ztlang-fr.h.
+Licence : GPL-2.0-or-later (en-tête SPDX de recorder/ztrecorder.c, comme
+le reste de ztMETRO ; les lignes ajoutées au Makefile et à ztlang-fr.h
+suivent la licence de ces fichiers).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06.
+Inspiré, sans en reprendre de code, de :
+  - GNOME Sound Recorder (gitlab.gnome.org/World/vocalis), GPL-2.0-or-later :
+    Ogg Vorbis, Opus, FLAC, MP3, MOV ; un grand bouton, la liste des
+    enregistrements, chacun lu, renommé, supprimé ;
+  - Recorder de KDE (krecorder, Plasma Mobile), GPL-3.0-or-later : le
+    niveau en direct pendant l'enregistrement, la pause ;
+  - Audio Recorder (launchpad.net/audio-recorder), GPL-3 : le vu-mètre.
+  Aucun enregistreur d'Ubuntu Touch n'a été trouvé dans les listes lues
+  (linuxphoneapps.org, en partie).
+- recorder/ztrecorder.c, sur ZrnMetroCore, dans le style de ztfiles et de
+  ztcontacts :
+  - page principale : la durée en grand, « prêt / enregistrement / en
+    pause », un vu-mètre (RMS de -60 à 0 dBFS, repères à -40, -20 et
+    -6 dBFS), « enregistrer », puis « pause / reprendre » et « arrêter » ;
+    le format (FLAC par défaut, Opus au choix, gardé dans
+    ~/.config/ztos/recorder.conf) ; la liste des enregistrements, les plus
+    récents d'abord (100 au plus), avec la durée (lue par libsndfile) et
+    la date (celle du fichier) ;
+  - page d'un enregistrement : durée, date, taille, format ; « écouter /
+    arrêter » (pw-play), « renommer » (zone de texte et clavier ; jamais
+    par-dessus un autre fichier : link puis unlink), « ouvrir dans
+    Fichiers » (ztfiles CHEMIN, son menu « ouvrir avec » sert au partage),
+    « supprimer » (avec un menu de confirmation) ;
+  - capture : pw-record --raw --rate 48000 --channels 1 --format s16
+    --media-role Production - (PipeWire 1.6, dans l'image) sur un tube ;
+    ztrecorder mesure le niveau et écrit le fichier par libsndfile (1.2,
+    dans l'image) : FLAC 16 bits mono 48 kHz, ou Ogg Opus. D'abord un
+    « .NOM.part » caché, renommé en « AAAA-MM-JJ HH-MM-SS.flac » à
+    l'arrêt (un nom court, qui tient à l'écran en entier et se trie dans
+    l'ordre) ; rien de gardé s'il n'y a rien. Pause :
+    PipeWire continue, ce qui arrive est jeté (le niveau reste affiché).
+    Le micro qui disparaît en cours de route : arrêt, ce qui a été pris
+    est gardé, une ligne le dit. Fermer l'application garde
+    l'enregistrement en cours ;
+  - pourquoi FLAC par défaut : sans perte, pour juger le micro tel qu'il
+    est (une compression avec perte cacherait ou ajouterait des défauts) ;
+    de l'ordre de 2 à 3,5 Mo la minute en mono (5,8 Mo en brut) ; Opus en
+    option pour la place ;
+  - aucun micro : le paramètre mic_mode du pilote du S10
+    (/sys/module/snd_zrn_abox_b1lte/parameters/mic_mode) à 0 (coupé), à
+    1 (simulation, la valeur d'aujourd'hui) ou à 2 (sonde seule), ou pas de nœud
+    « Audio/Source » dans pw-dump, ou PipeWire muet : « Aucun micro
+    disponible », la raison, « Rien n'est enregistré, rien n'est écrit ».
+    Aucun bouton d'enregistrement, aucun pw-record lancé, ni
+    ~/Recordings ni fichier créé. Vérifié de nouveau toutes les 5 s sur la
+    page principale, et au moment d'enregistrer ;
+  - ~/Recordings n'est créé qu'au premier enregistrement ;
+  - --render PAGE IMAGE (main, detail, delete, rename, recording, paused,
+    stopped) pour les essais à vide (scripts/test-ztrecorder-b1lte.sh).
+- recorder/ztrecorder.desktop et recorder/ztrecorder.svg (un micro, blanc) :
+  l'entrée dans la liste des applications et l'icône de la tuile.
+- Makefile : la cible (avec pkg-config sndfile) dans all, clean et install.
+- core/ztlang-fr.h : les textes de l'Enregistreur en français.
+- core/ztlang-de.h : les mêmes textes en allemand (ajoutés à la fusion).
+Recalé le 2026-12-06 à la fusion dans lot-05 (ztOS 0.5) : régénéré après 0033
+et 0045 (ses clés à la fin de ztlang-fr.h, après celles de 0033 et de 0045) ;
+ses 45 clés traduites dans ztlang-de.h, la table allemande de 0045 (traduction
+de Claude, pas encore relue par un germanophone).
+
+--- a/Makefile
++++ b/Makefile
+@@ -19,7 +19,7 @@
+ endif
+ 
+ all: auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps settings/ztsettings devtest/zrndevtest devices/ztdevices perfd/zrnperfd touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd \
+-	csf/ztoscsf notifyd/ztnotifyd phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles splash/ztos-splash \
++	csf/ztoscsf notifyd/ztnotifyd phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles recorder/ztrecorder splash/ztos-splash \
+ 	store/ztstore power/ztpower camera/ztcamera sound/ztsound osial/ztosial settings/ztos-passwd
+ 
+ # OmonullOS: core/ztlang.c, the language (see core/ztlang.h)
+@@ -94,6 +94,10 @@
+ files/ztfiles: files/ztfiles.c $(CORE_DEPS)
+ 	$(APP_BUILD) $(shell pkg-config --cflags gio-2.0) -o $@ files/ztfiles.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs gio-2.0)
+ 
++# ztOS 0047: the Recorder (pw-record in, libsndfile out: FLAC, or Ogg Opus)
++recorder/ztrecorder: recorder/ztrecorder.c $(CORE_DEPS)
++	$(APP_BUILD) $(shell pkg-config --cflags sndfile) -o $@ recorder/ztrecorder.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs sndfile)
++
+ # OSIAL Management: ztOSIAL's interfaces, whether they answer, and the device's capabilities
+ osial/ztosial: osial/ztosial.c $(CORE_DEPS)
+ 	$(APP_BUILD) $(shell pkg-config --cflags json-c) -o $@ osial/ztosial.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs json-c)
+@@ -221,6 +225,9 @@
+ 	install -Dm755 files/ztfiles /usr/local/bin/ztfiles
+ 	install -Dm644 files/ztfiles.desktop /usr/local/share/applications/ztfiles.desktop
+ 	install -Dm644 files/ztfiles.svg /usr/local/share/icons/hicolor/scalable/apps/ztfiles.svg
++	install -Dm755 recorder/ztrecorder /usr/local/bin/ztrecorder
++	install -Dm644 recorder/ztrecorder.desktop /usr/local/share/applications/ztrecorder.desktop
++	install -Dm644 recorder/ztrecorder.svg /usr/local/share/icons/hicolor/scalable/apps/ztrecorder.svg
+ 	install -Dm755 sound/ztsound /usr/local/bin/ztsound
+ 	install -Dm644 sound/ztsound.desktop /usr/local/share/applications/ztsound.desktop
+ 	install -Dm644 sound/ztsound.svg /usr/local/share/icons/hicolor/scalable/apps/ztsound.svg
+@@ -263,7 +270,7 @@
+ 
+ clean:
+ 	rm -f sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings settings/ztos-passwd devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd csf/ztoscsf notifyd/ztnotifyd splash/ztos-splash \
+-		phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles store/ztstore camera/ztcamera core/viewporter-protocol.c core/viewporter-client-protocol.h \
++		phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles recorder/ztrecorder store/ztstore camera/ztcamera core/viewporter-protocol.c core/viewporter-client-protocol.h \
+ 		core/xdg-shell-client-protocol.h core/xdg-shell-protocol.c
+ 
+ # Uses a private Wayland seat; does not touch the running compositor or display.
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1630,3 +1630,50 @@
+ { "Day, month, year (%s)", "Tag, Monat, Jahr (%s)" },
+ { "Month, day, year (%s)", "Monat, Tag, Jahr (%s)" },
+ { "Year, month, day (%s)", "Jahr, Monat, Tag (%s)" },
++/* ---- ztOS (Galaxy S10), 2026-12-06 (0047): the Recorder (German added at the merge
++ * into lot-05) ---- */
++{ "Recorder", "Rekorder" },
++{ "RECORDER", "REKORDER" },
++{ "recorder", "Rekorder" },
++{ "No microphone available", "Kein Mikrofon verfügbar" },
++{ "The microphone is switched off in the sound driver.", "Das Mikrofon ist im Tontreiber ausgeschaltet." },
++{ "The microphone is only simulated for now (sound driver in test mode).", "Das Mikrofon wird vorerst nur simuliert (Tontreiber im Testmodus)." },
++{ "The microphone is only being probed for now (sound driver in test mode).", "Das Mikrofon wird vorerst nur geprüft (Tontreiber im Testmodus)." },
++{ "PipeWire does not answer.", "PipeWire antwortet nicht." },
++{ "PipeWire has no sound input.", "PipeWire hat keinen Toneingang." },
++{ "Nothing is recorded and nothing is written.", "Es wird nichts aufgenommen und nichts geschrieben." },
++{ "paused", "pausiert" },
++{ "recording", "Aufnahme läuft" },
++{ "record", "aufnehmen" },
++{ "pause", "Pause" },
++{ "resume", "fortsetzen" },
++{ "stop", "stoppen" },
++{ "play", "abspielen" },
++{ "rename", "umbenennen" },
++{ "open in Files", "in Dateien öffnen" },
++{ "delete this recording", "diese Aufnahme löschen" },
++{ "name", "Name" },
++{ "format", "Format" },
++{ "length", "Dauer" },
++{ "recorded", "aufgenommen am" },
++{ "size", "Größe" },
++{ "Opus (smaller files)", "Opus (kleinere Dateien)" },
++{ "FLAC (lossless)", "FLAC (verlustfrei)" },
++{ "RECORDINGS", "AUFNAHMEN" },
++{ "No recordings yet. They go in the Recordings folder.", "Noch keine Aufnahmen. Sie kommen in den Ordner Recordings." },
++{ "playing · ", "Wiedergabe · " },
++{ "and %d more, in Files", "und %d weitere, in Dateien" },
++{ "unknown length", "Dauer unbekannt" },
++{ "%.0f KB", "%.0f KB" },
++{ "%.1f MB", "%.1f MB" },
++{ "Could not play it.", "Abspielen nicht möglich." },
++{ "The recording stopped: the microphone went away. What was recorded is kept.", "Die Aufnahme wurde beendet: Das Mikrofon ist verschwunden. Das Aufgenommene bleibt erhalten." },
++{ "The recording could not start.", "Die Aufnahme konnte nicht starten." },
++{ "Could not make the Recordings folder.", "Der Ordner Recordings konnte nicht angelegt werden." },
++{ "Could not write the recording.", "Die Aufnahme konnte nicht geschrieben werden." },
++{ "Nothing was recorded.", "Es wurde nichts aufgenommen." },
++{ "Not a name: it may not be empty, start with a dot or hold a slash.", "Kein gültiger Name: Er darf nicht leer sein, nicht mit einem Punkt beginnen und keinen Schrägstrich enthalten." },
++{ "A recording already has that name.", "Eine Aufnahme hat schon diesen Namen." },
++{ "Could not rename it.", "Umbenennen nicht möglich." },
++{ "Could not delete it.", "Löschen nicht möglich." },
++{ "%a %d %b, %H:%M", "%a, %d. %b, %H:%M" },
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1652,3 +1652,49 @@
+ { "Day, month, year (%s)", "Jour, mois, année (%s)" },
+ { "Month, day, year (%s)", "Mois, jour, année (%s)" },
+ { "Year, month, day (%s)", "Année, mois, jour (%s)" },
++/* ---- ztOS (Galaxy S10), 2026-12-06 (0047): the Recorder ---- */
++{ "Recorder", "Enregistreur" },
++{ "RECORDER", "ENREGISTREUR" },
++{ "recorder", "enregistreur" },
++{ "No microphone available", "Aucun micro disponible" },
++{ "The microphone is switched off in the sound driver.", "Le micro est coupé dans le pilote du son." },
++{ "The microphone is only simulated for now (sound driver in test mode).", "Le micro n'est pour l'instant que simulé (pilote du son en mode d'essai)." },
++{ "The microphone is only being probed for now (sound driver in test mode).", "Le micro n'est pour l'instant que sondé (pilote du son en mode d'essai)." },
++{ "PipeWire does not answer.", "PipeWire ne répond pas." },
++{ "PipeWire has no sound input.", "PipeWire n'a aucune entrée de son." },
++{ "Nothing is recorded and nothing is written.", "Rien n'est enregistré, rien n'est écrit." },
++{ "paused", "en pause" },
++{ "recording", "enregistrement" },
++{ "record", "enregistrer" },
++{ "pause", "pause" },
++{ "resume", "reprendre" },
++{ "stop", "arrêter" },
++{ "play", "écouter" },
++{ "rename", "renommer" },
++{ "open in Files", "ouvrir dans Fichiers" },
++{ "delete this recording", "supprimer cet enregistrement" },
++{ "name", "nom" },
++{ "format", "format" },
++{ "length", "durée" },
++{ "recorded", "enregistré le" },
++{ "size", "taille" },
++{ "Opus (smaller files)", "Opus (fichiers plus petits)" },
++{ "FLAC (lossless)", "FLAC (sans perte)" },
++{ "RECORDINGS", "ENREGISTREMENTS" },
++{ "No recordings yet. They go in the Recordings folder.", "Aucun enregistrement pour l'instant. Ils vont dans le dossier Recordings." },
++{ "playing · ", "lecture · " },
++{ "and %d more, in Files", "et %d autres, dans Fichiers" },
++{ "unknown length", "durée inconnue" },
++{ "%.0f KB", "%.0f Ko" },
++{ "%.1f MB", "%.1f Mo" },
++{ "Could not play it.", "Lecture impossible." },
++{ "The recording stopped: the microphone went away. What was recorded is kept.", "L'enregistrement s'est arrêté : le micro a disparu. Ce qui a été enregistré est gardé." },
++{ "The recording could not start.", "L'enregistrement n'a pas pu démarrer." },
++{ "Could not make the Recordings folder.", "Impossible de créer le dossier Recordings." },
++{ "Could not write the recording.", "Impossible d'écrire l'enregistrement." },
++{ "Nothing was recorded.", "Rien n'a été enregistré." },
++{ "Not a name: it may not be empty, start with a dot or hold a slash.", "Nom refusé : il ne peut être vide, commencer par un point ni contenir de barre oblique." },
++{ "A recording already has that name.", "Un enregistrement porte déjà ce nom." },
++{ "Could not rename it.", "Impossible de le renommer." },
++{ "Could not delete it.", "Impossible de le supprimer." },
++{ "%a %d %b, %H:%M", "%a %d %b à %H:%M" },
+--- /dev/null
++++ b/recorder/ztrecorder.c
+@@ -0,0 +1,841 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * ztrecorder: the Recorder, ztMETRO's sound recorder, on ZrnMetroCore.
++ *
++ * Written for ztOS (Galaxy S10, beyond1lte) by x13alx, with Claude
++ * (Anthropic), 2026-12-06 (correctif ztMETRO 0047, version 0.5): the first
++ * system app that uses the microphone, to judge how it really sounds. Ideas
++ * (not code) from GNOME Sound Recorder (GPL-2.0-or-later), KDE's Recorder
++ * (GPL-3.0-or-later) and Audio Recorder (GPL-3): one big button, the time
++ * and a level meter while recording, the recordings listed newest first,
++ * each one played, renamed, deleted or handed to Files.
++ *
++ * Sound in: `pw-record --raw` writes 16-bit mono at 48 kHz to a pipe; this
++ * app measures its level for the meter and writes the file itself with
++ * libsndfile (FLAC by default, Opus as a choice), first as a hidden
++ * ".NAME.part", renamed to NAME when the recording stops. Pause keeps
++ * PipeWire running and drops what comes in. Sound out: `pw-play FILE`.
++ *
++ * With no microphone (no Audio/Source node in `pw-dump`, or the S10's
++ * driver with mic_mode in simulation) it says so, offers nothing to record,
++ * starts no pw-record and writes nothing: not even ~/Recordings.
++ *
++ *	ztrecorder                       the app
++ *	ztrecorder --render PAGE OUT.png pictures, no display: main, detail,
++ *	                                 rename, recording, paused, stopped
++ *	                                 (the last three record for real, through
++ *	                                 whatever pw-record is on the PATH)
++ */
++#define _GNU_SOURCE
++#include "zrnmetrocore.h"
++
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <math.h>
++#include <poll.h>
++#include <signal.h>
++#include <sndfile.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++#ifndef ZT_HW_ROOT
++#define ZT_HW_ROOT ""	/* the tests point it at a made-up /sys */
++#endif
++#define MIC_MODE_PATH	ZT_HW_ROOT "/sys/module/snd_zrn_abox_b1lte/parameters/mic_mode"
++
++#define RATE		48000
++#define CHANNELS	1
++#define MAX_REC		100	/* listed, newest first (each row is a tap target) */
++#define NAME_MAX_LEN	120	/* bytes, without the extension */
++#define PATH_SIZE	4096
++#define MIC_CHECK_MS	5000
++
++enum { PAGE_MAIN, PAGE_DETAIL, PAGE_RENAME };
++enum {
++	ACT_RECORD = 1, ACT_PAUSE, ACT_STOP, ACT_OPEN, ACT_PLAY, ACT_RENAME, ACT_FILES,
++	ACT_DELETE, ACT_MENU, ACT_CANCEL, ACT_NAME_BOX, ACT_NAME_SAVE, ACT_FORMAT,
++};
++enum fmt { FMT_FLAC, FMT_OPUS };
++
++struct recording {
++	char file[NAME_MAX + 1];	/* in ~/Recordings */
++	time_t when;
++	off_t size;
++	double seconds;			/* < 0: could not be read */
++	bool opus;
++};
++
++static char home[PATH_SIZE - 64], dir[PATH_SIZE], conf[PATH_SIZE];	/* room for what follows HOME */
++static struct recording recs[MAX_REC];
++static int n_recs, more_recs, current = -1;
++static enum fmt format = FMT_FLAC;
++static char note[200];			/* a line under the buttons: what just went wrong */
++
++/* the microphone */
++static bool mic_ok;
++static const char *mic_why = "";
++static uint32_t mic_checked;
++
++/* the recording */
++static struct {
++	pid_t pid;
++	int fd;
++	SNDFILE *sf;
++	char part[PATH_SIZE], final[PATH_SIZE];
++	bool on, paused, stopping;
++	uint64_t frames;
++	double level, peak_db;		/* level: 0..1 for the meter; peak: dBFS of the loudest sample */
++	unsigned char odd;		/* half a sample left over from the last read */
++	bool has_odd;
++} rec = { .pid = -1, .fd = -1, .peak_db = -120 };
++
++/* playing */
++static pid_t play_pid = -1;
++static int play_index = -1;
++static uint32_t play_started;
++
++/* renaming */
++static char new_name[NAME_MAX_LEN + 1];
++static bool menu_open;
++static bool rendering;
++
++static void tick(void);
++
++/* ---- small things ---------------------------------------------------------- */
++
++static bool ends_with(const char *s, const char *suffix) {
++	size_t a = strlen(s), b = strlen(suffix);
++	return a >= b && strcasecmp(s + a - b, suffix) == 0;
++}
++
++/* the name without its extension, cut to `size` (a whole UTF-8 character) */
++static void base_name(const char *file, char *out, size_t size) {
++	size_t n = strnlen(file, size - 1);
++	while (n > 0 && n < strlen(file) && ((unsigned char)file[n] & 0xc0) == 0x80) n--;
++	memcpy(out, file, n);
++	out[n] = 0;
++	char *dot = strrchr(out, '.');
++	if (dot && dot != out) *dot = 0;
++}
++
++static const char *extension(const char *file) {
++	const char *dot = strrchr(file, '.');
++	return dot ? dot : "";
++}
++
++static void duration_text(double s, char *out, size_t size) {
++	if (s < 0) { snprintf(out, size, "%s", ZT_("unknown length")); return; }
++	long t = (long)(s + 0.5);
++	if (t >= 3600) snprintf(out, size, "%ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60);
++	else snprintf(out, size, "%ld:%02ld", t / 60, t % 60);
++}
++
++static void date_text(time_t when, char *out, size_t size) {
++	struct tm tm;
++	localtime_r(&when, &tm);
++	zt_strftime(out, size, ZT_("%a %d %b, %H:%M"), &tm);
++}
++
++static void size_text(off_t bytes, char *out, size_t size) {
++	if (bytes < 1024 * 1024) snprintf(out, size, ZT_("%.0f KB"), bytes / 1024.0);
++	else snprintf(out, size, ZT_("%.1f MB"), bytes / (1024.0 * 1024.0));
++}
++
++/* a child with its output to /dev/null (or to `out_fd`), detached from our stdin */
++static pid_t spawn(const char *const argv[], int out_fd) {
++	pid_t pid = fork();
++	if (pid == 0) {
++		int null = open("/dev/null", O_RDWR | O_CLOEXEC);
++		if (null >= 0) {
++			dup2(null, STDIN_FILENO);
++			dup2(out_fd >= 0 ? out_fd : null, STDOUT_FILENO);
++			dup2(null, STDERR_FILENO);
++		}
++		signal(SIGPIPE, SIG_DFL);
++		execvp(argv[0], (char *const *)argv);
++		_exit(127);
++	}
++	return pid;
++}
++
++/* stop a child: politely, then for good after a second */
++static void reap(pid_t pid, int sig) {
++	if (pid <= 0) return;
++	kill(pid, sig);
++	for (int i = 0; i < 100; i++) {
++		if (waitpid(pid, NULL, WNOHANG) == pid) return;
++		usleep(10000);
++	}
++	kill(pid, SIGKILL);
++	waitpid(pid, NULL, 0);
++}
++
++/* ---- the format, the one thing remembered (~/.config/ztos/recorder.conf) ---- */
++
++static void conf_read(void) {
++	FILE *f = fopen(conf, "r");
++	if (!f) return;
++	char line[128], value[32];
++	while (fgets(line, sizeof(line), f)) {
++		if (sscanf(line, " format = %31s", value) == 1) format = strcmp(value, "opus") ? FMT_FLAC : FMT_OPUS;
++	}
++	fclose(f);
++}
++
++static void conf_write(void) {
++	char d[PATH_SIZE], tmp[PATH_SIZE + 16];
++	snprintf(d, sizeof(d), "%s/.config/ztos", home);
++	mkdir(d, 0700);
++	snprintf(tmp, sizeof(tmp), "%s.tmp", conf);
++	unlink(tmp);
++	FILE *f = fopen(tmp, "wx");
++	if (!f) return;
++	fprintf(f, "# ztrecorder (ztOS): the format of new recordings, flac or opus\nformat = %s\n",
++		format == FMT_OPUS ? "opus" : "flac");
++	if (fclose(f) == 0) rename(tmp, conf);
++	else unlink(tmp);
++}
++
++/* ---- is there a microphone? ------------------------------------------------- */
++
++/* pw-dump's whole answer, read for at most 1.5 s; NULL when it did not run */
++static char *pw_dump(void) {
++	int fds[2];
++	if (pipe2(fds, O_CLOEXEC) < 0) return NULL;
++	const char *argv[] = { "pw-dump", NULL };
++	pid_t pid = spawn(argv, fds[1]);
++	close(fds[1]);
++	if (pid < 0) { close(fds[0]); return NULL; }
++	size_t cap = 1 << 16, len = 0;
++	char *out = malloc(cap);
++	uint32_t until = zmc_now_ms() + 1500;
++	while (out) {
++		int left = (int)(until - zmc_now_ms());
++		struct pollfd p = { .fd = fds[0], .events = POLLIN };
++		if (left <= 0 || poll(&p, 1, left) <= 0) break;
++		if (len + 4096 > cap) {
++			if (cap >= (8u << 20)) break;
++			char *bigger = realloc(out, cap *= 2);
++			if (!bigger) { free(out); out = NULL; break; }
++			out = bigger;
++		}
++		ssize_t n = read(fds[0], out + len, cap - len - 1);
++		if (n <= 0) break;
++		len += (size_t)n;
++	}
++	close(fds[0]);
++	int status = 0;
++	kill(pid, SIGTERM);
++	waitpid(pid, &status, 0);
++	if (!out) return NULL;
++	out[len] = 0;
++	if (!len) { free(out); return NULL; }
++	return out;
++}
++
++static void mic_check(void) {
++	mic_checked = zmc_now_ms();
++	char mode[16] = "";
++	zmc_read_file(MIC_MODE_PATH, mode, sizeof(mode));
++	if (!strcmp(mode, "0")) {
++		mic_ok = false;
++		mic_why = "The microphone is switched off in the sound driver.";
++		return;
++	}
++	if (!strcmp(mode, "1")) {
++		mic_ok = false;
++		mic_why = "The microphone is only simulated for now (sound driver in test mode).";
++		return;
++	}
++	if (!strcmp(mode, "2")) {	/* mic_probe only: the codec answers, nothing is captured */
++		mic_ok = false;
++		mic_why = "The microphone is only being probed for now (sound driver in test mode).";
++		return;
++	}
++	char *dump = pw_dump();
++	if (!dump) {
++		mic_ok = false;
++		mic_why = "PipeWire does not answer.";
++		return;
++	}
++	/* a node that gives sound: "media.class": "Audio/Source" (monitors of
++	 * outputs stay Audio/Sink, so they do not count) */
++	mic_ok = strstr(dump, "\"media.class\": \"Audio/Source\"") != NULL;
++	mic_why = mic_ok ? "" : "PipeWire has no sound input.";
++	free(dump);
++}
++
++/* ---- the list ----------------------------------------------------------------- */
++
++static int newest_first(const void *a, const void *b) {
++	const struct recording *x = a, *y = b;
++	if (x->when != y->when) return x->when < y->when ? 1 : -1;
++	return strcmp(x->file, y->file);
++}
++
++static void scan(void) {
++	n_recs = more_recs = 0;
++	DIR *d = opendir(dir);
++	if (!d) return;
++	static struct recording all[1024];
++	int n = 0;
++	struct dirent *e;
++	while ((e = readdir(d))) {
++		if (e->d_name[0] == '.') continue;	/* our .part files too */
++		bool opus = ends_with(e->d_name, ".opus") || ends_with(e->d_name, ".ogg");
++		if (!opus && !ends_with(e->d_name, ".flac") && !ends_with(e->d_name, ".wav")) continue;
++		char path[PATH_SIZE];
++		struct stat st;
++		if (snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >= (int)sizeof(path)) continue;
++		if (lstat(path, &st) < 0 || !S_ISREG(st.st_mode)) continue;
++		if (n == (int)(sizeof(all) / sizeof(all[0]))) { more_recs++; continue; }
++		struct recording *r = &all[n++];
++		snprintf(r->file, sizeof(r->file), "%s", e->d_name);
++		r->when = st.st_mtime;
++		r->size = st.st_size;
++		r->opus = opus;
++		SF_INFO info = { 0 };
++		SNDFILE *sf = sf_open(path, SFM_READ, &info);
++		r->seconds = sf && info.samplerate > 0 ? (double)info.frames / info.samplerate : -1;
++		if (sf) sf_close(sf);
++	}
++	closedir(d);
++	qsort(all, (size_t)n, sizeof(all[0]), newest_first);
++	n_recs = n < MAX_REC ? n : MAX_REC;
++	more_recs += n - n_recs;
++	memcpy(recs, all, (size_t)n_recs * sizeof(recs[0]));
++}
++
++static bool rec_path(int i, char *out) {
++	return i >= 0 && i < n_recs && snprintf(out, PATH_SIZE, "%s/%s", dir, recs[i].file) < PATH_SIZE;
++}
++
++/* ---- playing ----------------------------------------------------------------- */
++
++static void play_stop(void) {
++	if (play_pid > 0) reap(play_pid, SIGTERM);
++	play_pid = -1;
++	play_index = -1;
++}
++
++static void play_start(int i) {
++	char path[PATH_SIZE];
++	play_stop();
++	if (!rec_path(i, path)) return;
++	const char *argv[] = { "pw-play", "--media-role", "Music", path, NULL };
++	play_pid = spawn(argv, -1);
++	if (play_pid < 0) {
++		snprintf(note, sizeof(note), "%s", ZT_("Could not play it."));
++		return;
++	}
++	play_index = i;
++	play_started = zmc_now_ms();
++	zmc_every(250, tick);
++}
++
++/* ---- recording --------------------------------------------------------------- */
++
++static void rec_take(const unsigned char *buf, size_t n) {
++	short samples[4096];
++	size_t count = 0;
++	double sum = 0, peak = 0;
++	size_t i = 0;
++	if (rec.has_odd && n > 0) {
++		unsigned char two[2] = { rec.odd, buf[0] };
++		memcpy(&samples[count++], two, 2);
++		rec.has_odd = false;
++		i = 1;
++	}
++	for (; i + 1 < n; i += 2) {
++		memcpy(&samples[count++], buf + i, 2);
++		if (count == sizeof(samples) / sizeof(samples[0])) break;
++	}
++	if (i < n && i + 1 >= n) { rec.odd = buf[i]; rec.has_odd = true; }
++	for (size_t k = 0; k < count; k++) {
++		double v = fabs(samples[k] / 32768.0);
++		sum += v * v;
++		if (v > peak) peak = v;
++	}
++	if (count) {
++		double rms = sqrt(sum / count);
++		double db = rms > 1e-6 ? 20 * log10(rms) : -120;
++		double shown = db <= -60 ? 0 : (db + 60) / 60;	/* -60 dBFS .. 0 */
++		rec.level = shown > rec.level ? shown : rec.level * 0.85 + shown * 0.15;
++		double pdb = peak > 1e-6 ? 20 * log10(peak) : -120;
++		if (pdb > rec.peak_db) rec.peak_db = pdb;
++	}
++	if (!rec.paused && count && rec.sf) {
++		sf_write_short(rec.sf, samples, (sf_count_t)count);
++		rec.frames += count;
++	}
++}
++
++static void rec_finish(bool keep);
++
++/* what pw-record sends; buffers of at most 8 KiB, the remainder at the next call */
++static void rec_ready(int fd, void *data) {
++	unsigned char buf[8192];
++	for (;;) {
++		ssize_t n = read(fd, buf, sizeof(buf));
++		if (n > 0) { rec_take(buf, (size_t)n); continue; }
++		if (n < 0 && (errno == EAGAIN || errno == EINTR)) break;
++		/* the end: pw-record went away by itself */
++		if (!rec.stopping) {
++			snprintf(note, sizeof(note), "%s", rec.frames ?
++				ZT_("The recording stopped: the microphone went away. What was recorded is kept.") :
++				ZT_("The recording could not start."));
++			rec_finish(rec.frames > 0);
++		}
++		return;
++	}
++	if (!rendering) zmc_redraw();
++}
++
++static bool unique_name(char *final, size_t size, const char *ext) {
++	time_t now = time(NULL);
++	struct tm tm;
++	localtime_r(&now, &tm);
++	char stamp[64];
++	strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &tm);
++	for (int i = 0; i < 100; i++) {
++		char suffix[8] = "";
++		if (i) snprintf(suffix, sizeof(suffix), " (%d)", i + 1);
++		if (snprintf(final, size, "%s/%s%s%s", dir, stamp, suffix, ext) >= (int)size) return false;
++		if (access(final, F_OK) != 0) return true;
++	}
++	return false;
++}
++
++static void rec_start(void) {
++	note[0] = 0;
++	if (rec.on) return;
++	if (!mic_ok) return;	/* nothing is started, nothing written */
++	play_stop();
++	if (mkdir(dir, 0755) < 0 && errno != EEXIST) {
++		snprintf(note, sizeof(note), "%s", ZT_("Could not make the Recordings folder."));
++		return;
++	}
++	const char *ext = format == FMT_OPUS ? ".opus" : ".flac";
++	if (!unique_name(rec.final, sizeof(rec.final), ext)) return;
++	const char *slash = strrchr(rec.final, '/');
++	snprintf(rec.part, sizeof(rec.part), "%.*s/.%s.part", (int)(slash - rec.final), rec.final, slash + 1);
++	SF_INFO info = { .samplerate = RATE, .channels = CHANNELS,
++		.format = format == FMT_OPUS ? SF_FORMAT_OGG | SF_FORMAT_OPUS : SF_FORMAT_FLAC | SF_FORMAT_PCM_16 };
++	unlink(rec.part);
++	rec.sf = sf_open(rec.part, SFM_WRITE, &info);
++	if (!rec.sf) {
++		snprintf(note, sizeof(note), "%s", ZT_("Could not write the recording."));
++		return;
++	}
++	int fds[2];
++	if (pipe2(fds, O_CLOEXEC) < 0) { sf_close(rec.sf); rec.sf = NULL; unlink(rec.part); return; }
++	char rate[16], channels[8];
++	snprintf(rate, sizeof(rate), "%d", RATE);
++	snprintf(channels, sizeof(channels), "%d", CHANNELS);
++	const char *argv[] = { "pw-record", "--raw", "--rate", rate, "--channels", channels,
++		"--format", "s16", "--media-role", "Production", "-", NULL };
++	rec.pid = spawn(argv, fds[1]);
++	close(fds[1]);
++	if (rec.pid < 0) {
++		close(fds[0]);
++		sf_close(rec.sf);
++		rec.sf = NULL;
++		unlink(rec.part);
++		snprintf(note, sizeof(note), "%s", ZT_("The recording could not start."));
++		return;
++	}
++	rec.fd = fds[0];
++	fcntl(rec.fd, F_SETFL, O_NONBLOCK);
++	rec.on = true;
++	rec.paused = rec.stopping = rec.has_odd = false;
++	rec.frames = 0;
++	rec.level = 0;
++	rec.peak_db = -120;
++	if (!rendering) {
++		zmc_watch_fd(rec.fd, rec_ready, NULL);
++		zmc_every(50, tick);
++	}
++}
++
++static void rec_finish(bool keep) {
++	if (!rec.on) return;
++	rec.stopping = true;
++	if (rec.fd >= 0) {
++		if (!rendering) zmc_watch_fd(rec.fd, NULL, NULL);
++		close(rec.fd);
++		rec.fd = -1;
++	}
++	if (rec.pid > 0) reap(rec.pid, SIGINT);
++	rec.pid = -1;
++	if (rec.sf) sf_close(rec.sf);
++	rec.sf = NULL;
++	rec.on = rec.paused = false;
++	if (keep && rec.frames > 0 && rename(rec.part, rec.final) == 0) {
++		scan();
++	} else {
++		unlink(rec.part);
++		if (keep && !note[0]) snprintf(note, sizeof(note), "%s", ZT_("Nothing was recorded."));
++	}
++	rec.level = 0;
++}
++
++/* ---- drawing ----------------------------------------------------------------- */
++
++static void grey(cairo_t *cr) { cairo_set_source_rgb(cr, 0.6, 0.6, 0.6); }
++static void white(cairo_t *cr) { cairo_set_source_rgb(cr, 1, 1, 1); }
++
++static double meter(cairo_t *cr, double y) {
++	double x = ZMC_MARGIN, w = zmc.width - 2 * ZMC_MARGIN, h = 14;
++	cairo_set_source_rgb(cr, 0.2, 0.2, 0.2);
++	cairo_rectangle(cr, x, y, w, h);
++	cairo_fill(cr);
++	if (rec.level > 0) {
++		zmc_accent(cr);
++		cairo_rectangle(cr, x, y, w * (rec.level > 1 ? 1 : rec.level), h);
++		cairo_fill(cr);
++	}
++	/* marks at -40, -20 and -6 dBFS */
++	cairo_set_source_rgb(cr, 0, 0, 0);
++	for (int i = 0; i < 3; i++) {
++		static const double db[] = { -40, -20, -6 };
++		cairo_rectangle(cr, x + w * (db[i] + 60) / 60, y, 1.5, h);
++		cairo_fill(cr);
++	}
++	return y + h + 8;
++}
++
++static double render_main(cairo_t *cr) {
++	double y = zmc_header(cr, "recorder");
++	if (!mic_ok && !rec.on) {
++		white(cr);
++		y += zmc_text(cr, "No microphone available", FONT_SEMILIGHT, 26, ZMC_MARGIN, y, zmc.width - 2 * ZMC_MARGIN) + 6;
++		grey(cr);
++		y += zmc_text(cr, mic_why, FONT_REGULAR, 15, ZMC_MARGIN, y, zmc.width - 2 * ZMC_MARGIN) + 4;
++		y += zmc_text(cr, "Nothing is recorded and nothing is written.", FONT_REGULAR, 15, ZMC_MARGIN, y,
++			zmc.width - 2 * ZMC_MARGIN) + 18;
++	} else {
++		char t[32];
++		duration_text(rec.on ? (double)rec.frames / RATE : 0, t, sizeof(t));
++		white(cr);
++		zmc_text(cr, t, FONT_LIGHT, 64, ZMC_MARGIN, y, 0);
++		y += 84;
++		grey(cr);
++		zmc_text(cr, rec.on ? (rec.paused ? "paused" : "recording") : "ready",
++			FONT_REGULAR, 15, ZMC_MARGIN, y, 0);
++		y = meter(cr, y + 24);
++		double w = (zmc.width - 2 * ZMC_MARGIN - 12) / 2;
++		if (!rec.on) {
++			y = zmc_button(cr, ZMC_MARGIN, y + 8, zmc.width - 2 * ZMC_MARGIN, "record", ACT_RECORD, 0);
++		} else {
++			zmc_button(cr, ZMC_MARGIN, y + 8, w, rec.paused ? "resume" : "pause", ACT_PAUSE, 0);
++			y = zmc_button(cr, ZMC_MARGIN + w + 12, y + 8, w, "stop", ACT_STOP, 0);
++		}
++		y += 8;
++	}
++	if (note[0]) {
++		cairo_set_source_rgb(cr, 1, 0.55, 0.3);
++		y += zmc_text(cr, note, FONT_REGULAR, 15, ZMC_MARGIN, y, zmc.width - 2 * ZMC_MARGIN) + 10;
++	}
++	y = zmc_choice(cr, y, "format", format == FMT_OPUS ? "Opus (smaller files)" : "FLAC (lossless)", ACT_FORMAT);
++	grey(cr);
++	zmc_text(cr, "RECORDINGS", FONT_SEMIBOLD, 13, ZMC_MARGIN, y + 10, 0);
++	y += 36;
++	if (!n_recs) {
++		grey(cr);
++		y += zmc_text(cr, "No recordings yet. They go in the Recordings folder.", FONT_REGULAR, 15, ZMC_MARGIN, y,
++			zmc.width - 2 * ZMC_MARGIN) + 12;
++	}
++	for (int i = 0; i < n_recs; i++) {
++		char title[NAME_MAX + 1], len[32], when[64], detail[128];
++		base_name(recs[i].file, title, sizeof(title));
++		duration_text(recs[i].seconds, len, sizeof(len));
++		date_text(recs[i].when, when, sizeof(when));
++		snprintf(detail, sizeof(detail), "%s%s · %s", play_index == i ? ZT_("playing · ") : "", len, when);
++		/* zmc_entry, but on one line cut with "…": a name is often wider than the screen */
++		white(cr);
++		zmc_text_line(cr, title, FONT_SEMILIGHT, 25.5, ZMC_MARGIN, y, zmc.width - 2 * ZMC_MARGIN);
++		grey(cr);
++		zmc_text_line(cr, detail, FONT_REGULAR, 12, ZMC_MARGIN, y + 31, zmc.width - 2 * ZMC_MARGIN);
++		zmc_add_hit(0, y - 2, zmc.width, 57, ACT_OPEN, i);
++		y += 59;
++	}
++	if (more_recs) {
++		char m[96];
++		snprintf(m, sizeof(m), ZT_("and %d more, in Files"), more_recs);
++		grey(cr);
++		y += zmc_text(cr, m, FONT_REGULAR, 15, ZMC_MARGIN, y, 0) + 12;
++	}
++	return y + 24;
++}
++
++static double render_detail(cairo_t *cr) {
++	if (current < 0 || current >= n_recs) return zmc_header(cr, "recording");
++	struct recording *r = &recs[current];
++	char title[NAME_MAX + 1], v[96];
++	base_name(r->file, title, sizeof(title));
++	/* the page's title is "recording"; the name under it, on one line cut with "…" */
++	double y = zmc_header(cr, "recording");
++	white(cr);
++	zmc_text_line(cr, title, FONT_SEMILIGHT, 25.5, ZMC_MARGIN, y, zmc.width - 2 * ZMC_MARGIN);
++	y += 44;
++	duration_text(r->seconds, v, sizeof(v));
++	y = zmc_field(cr, y, "length", v);
++	date_text(r->when, v, sizeof(v));
++	y = zmc_field(cr, y, "recorded", v);
++	size_text(r->size, v, sizeof(v));
++	y = zmc_field(cr, y, "size", v);
++	y = zmc_field(cr, y, "format", r->opus ? "Opus" : ends_with(r->file, ".wav") ? "WAV" : "FLAC");
++	double w = zmc.width - 2 * ZMC_MARGIN;
++	y = zmc_button(cr, ZMC_MARGIN, y + 8, w, play_index == current ? "stop" : "play", ACT_PLAY, 0);
++	y = zmc_button(cr, ZMC_MARGIN, y + 4, w, "rename", ACT_RENAME, 0);
++	y = zmc_button(cr, ZMC_MARGIN, y + 4, w, "open in Files", ACT_FILES, 0);
++	y = zmc_button(cr, ZMC_MARGIN, y + 4, w, "delete", ACT_DELETE, 0);
++	if (note[0]) {
++		cairo_set_source_rgb(cr, 1, 0.55, 0.3);
++		y += zmc_text(cr, note, FONT_REGULAR, 15, ZMC_MARGIN, y + 8, w) + 16;
++	}
++	if (menu_open) {
++		static const char *items[] = { "delete this recording", "cancel" };
++		zmc_menu(cr, 0, items, 2, ACT_MENU, ACT_CANCEL);
++	}
++	return y + 24;
++}
++
++static double render_rename(cairo_t *cr) {
++	double y = zmc_header(cr, "rename");
++	y = zmc_textbox(cr, y, "name", new_name, true, ACT_NAME_BOX, 0);
++	y = zmc_button(cr, ZMC_MARGIN, y + 8, zmc.width - 2 * ZMC_MARGIN, "rename", ACT_NAME_SAVE, 0);
++	if (note[0]) {
++		cairo_set_source_rgb(cr, 1, 0.55, 0.3);
++		y += zmc_text(cr, note, FONT_REGULAR, 15, ZMC_MARGIN, y + 8, zmc.width - 2 * ZMC_MARGIN) + 16;
++	}
++	return y + 24;
++}
++
++static double render(cairo_t *cr, int page) {
++	if (page == PAGE_DETAIL) return render_detail(cr);
++	if (page == PAGE_RENAME) return render_rename(cr);
++	return render_main(cr);
++}
++
++/* ---- actions ----------------------------------------------------------------- */
++
++static void rename_save(void) {
++	char from[PATH_SIZE], to[PATH_SIZE];
++	note[0] = 0;
++	size_t n = strlen(new_name);
++	if (!n || new_name[0] == '.' || strchr(new_name, '/') || n > NAME_MAX_LEN) {
++		snprintf(note, sizeof(note), "%s", ZT_("Not a name: it may not be empty, start with a dot or hold a slash."));
++		return;
++	}
++	if (!rec_path(current, from)) return;
++	if (snprintf(to, sizeof(to), "%s/%s%s", dir, new_name, extension(recs[current].file)) >= (int)sizeof(to)) return;
++	if (!strcmp(from, to)) { zmc_keyboard(false); zmc_go(PAGE_DETAIL, -1); return; }
++	/* never over another file: link fails if `to` exists, then the old name goes */
++	if (link(from, to) < 0) {
++		snprintf(note, sizeof(note), "%s", errno == EEXIST ? ZT_("A recording already has that name.") : ZT_("Could not rename it."));
++		return;
++	}
++	unlink(from);
++	char keep[NAME_MAX + 1];
++	snprintf(keep, sizeof(keep), "%s%s", new_name, extension(recs[current].file));
++	play_stop();
++	scan();
++	current = -1;
++	for (int i = 0; i < n_recs; i++) if (!strcmp(recs[i].file, keep)) current = i;
++	zmc_keyboard(false);
++	zmc_go(current >= 0 ? PAGE_DETAIL : PAGE_MAIN, -1);
++}
++
++static void open_in_files(void) {
++	char path[PATH_SIZE];
++	if (!rec_path(current, path)) return;
++	const char *argv[] = { "ztfiles", path, NULL };
++	pid_t pid = fork();
++	if (pid == 0) {
++		setsid();
++		if (fork() == 0) { execvp(argv[0], (char *const *)argv); _exit(127); }
++		_exit(0);
++	}
++	if (pid > 0) waitpid(pid, NULL, 0);
++}
++
++static void activate(int action, int arg) {
++	if (action != ACT_NAME_BOX) note[0] = 0;
++	switch (action) {
++	case ACT_RECORD:
++		mic_check();
++		rec_start();
++		break;
++	case ACT_PAUSE:
++		if (rec.on) rec.paused = !rec.paused;
++		break;
++	case ACT_STOP:
++		rec_finish(true);
++		break;
++	case ACT_FORMAT:
++		if (!rec.on) { format = format == FMT_FLAC ? FMT_OPUS : FMT_FLAC; conf_write(); }
++		break;
++	case ACT_OPEN:
++		if (arg >= 0 && arg < n_recs) { current = arg; menu_open = false; zmc_go(PAGE_DETAIL, 1); }
++		return;
++	case ACT_PLAY:
++		if (play_index == current) play_stop();
++		else play_start(current);
++		break;
++	case ACT_RENAME:
++		if (current < 0) break;
++		play_stop();
++		base_name(recs[current].file, new_name, sizeof(new_name));
++		zmc_go(PAGE_RENAME, 1);
++		zmc_keyboard(true);
++		return;
++	case ACT_FILES:
++		open_in_files();
++		break;
++	case ACT_DELETE:
++		menu_open = true;
++		break;
++	case ACT_CANCEL:
++		menu_open = false;
++		break;
++	case ACT_MENU: {
++		menu_open = false;
++		char path[PATH_SIZE];
++		if (arg != 0 || !rec_path(current, path)) break;
++		play_stop();
++		if (unlink(path) < 0) { snprintf(note, sizeof(note), "%s", ZT_("Could not delete it.")); break; }
++		scan();
++		current = -1;
++		zmc_go(PAGE_MAIN, -1);
++		return;
++	}
++	case ACT_NAME_BOX:
++		zmc_keyboard(true);
++		break;
++	case ACT_NAME_SAVE:
++		rename_save();
++		return;
++	}
++	zmc_redraw();
++}
++
++static void typed(const char *text) {
++	if (zmc.page != PAGE_RENAME) return;
++	size_t len = strlen(new_name);
++	note[0] = 0;
++	if (text[0] == '\b') {
++		while (len > 0 && ((unsigned char)new_name[len - 1] & 0xc0) == 0x80) len--;
++		new_name[len > 0 ? len - 1 : 0] = 0;
++	} else if (text[0] == '\n') {
++		rename_save();
++	} else if (len + strlen(text) <= NAME_MAX_LEN && text[0] != '/') {
++		strcat(new_name, text);
++	}
++}
++
++static bool back(void) {
++	note[0] = 0;
++	if (menu_open) { menu_open = false; zmc_redraw(); return true; }
++	if (zmc.page == PAGE_RENAME) { zmc_keyboard(false); zmc_go(PAGE_DETAIL, -1); return true; }
++	if (zmc.page == PAGE_DETAIL) { zmc_go(PAGE_MAIN, -1); return true; }
++	/* closing the app: a recording in progress is kept, a sound stops */
++	rec_finish(true);
++	play_stop();
++	return false;
++}
++
++static void tick(void) {
++	if (play_pid > 0 && waitpid(play_pid, NULL, WNOHANG) == play_pid) {
++		play_pid = -1;
++		play_index = -1;
++		zmc_redraw();
++	}
++	if (!rec.on && zmc.page == PAGE_MAIN && zmc_now_ms() - mic_checked > MIC_CHECK_MS) {
++		bool was = mic_ok;
++		mic_check();
++		if (was != mic_ok) zmc_redraw();
++	}
++	if (rec.on) {
++		if (rec.paused) rec.level *= 0.85;
++		zmc_redraw();
++	}
++	zmc_every(rec.on ? 50 : play_pid > 0 ? 250 : 1000, tick);
++}
++
++static void arrived(int page) {
++	if (page == PAGE_MAIN && !rec.on) { scan(); mic_check(); zmc_redraw(); }
++}
++
++static const struct zmc_app app = {
++	.app_id = "ztrecorder", .title = "Recorder", .caps = "RECORDER",
++	.render = render, .activate = activate, .back = back, .arrived = arrived,
++	.text = typed, .safe_area = true,
++};
++
++/* ---- --render: pictures for the tests, no display -------------------------- */
++
++static void pump(int ms) {
++	uint32_t until = zmc_now_ms() + (uint32_t)ms;
++	while (rec.on && rec.fd >= 0) {
++		int left = (int)(until - zmc_now_ms());
++		if (left <= 0) break;
++		struct pollfd p = { .fd = rec.fd, .events = POLLIN };
++		if (poll(&p, 1, left) > 0) rec_ready(rec.fd, NULL);
++	}
++}
++
++static int render_page(const char *name, const char *out) {
++	rendering = true;
++	const char *h = getenv("ZT_RENDER_HEIGHT");
++	int height = h && atoi(h) > 0 ? atoi(h) : 664;
++	const char *ms = getenv("ZTREC_RENDER_MS");
++	int record_ms = ms && atoi(ms) > 0 ? atoi(ms) : 1500;
++	int page = PAGE_MAIN;
++	if (!strcmp(name, "detail") || !strcmp(name, "delete")) {
++		current = n_recs ? 0 : -1;
++		menu_open = !strcmp(name, "delete");
++		page = PAGE_DETAIL;
++	} else if (!strcmp(name, "rename")) {
++		current = n_recs ? 0 : -1;
++		if (current >= 0) base_name(recs[0].file, new_name, sizeof(new_name));
++		page = PAGE_RENAME;
++	} else if (!strcmp(name, "recording") || !strcmp(name, "paused") || !strcmp(name, "stopped")) {
++		rec_start();
++		pump(record_ms);
++		if (!strcmp(name, "paused")) { rec.paused = true; pump(record_ms / 2); }
++		if (!strcmp(name, "stopped")) rec_finish(true);
++	} else if (strcmp(name, "main")) {
++		fprintf(stderr, "ztrecorder: no page called %s\n", name);
++		return 2;
++	}
++	int status = zmc_render_png(&app, page, height, out);
++	fprintf(stderr, "ztrecorder: render %s mic=%d frames=%llu peak=%.1f dBFS recordings=%d pw-record=%s\n",
++		name, mic_ok, (unsigned long long)rec.frames, rec.peak_db, n_recs, rec.on ? "running" : "stopped");
++	rec_finish(true);
++	return status;
++}
++
++int main(int argc, char **argv) {
++	const char *h = getenv("HOME");
++	snprintf(home, sizeof(home), "%s", h && h[0] ? h : "/nonexistent");
++	snprintf(dir, sizeof(dir), "%s/Recordings", home);
++	snprintf(conf, sizeof(conf), "%s/.config/ztos/recorder.conf", home);
++	signal(SIGPIPE, SIG_IGN);
++	conf_read();
++	scan();
++	mic_check();
++	if (argc == 4 && !strcmp(argv[1], "--render")) return render_page(argv[2], argv[3]);
++	zmc_every(1000, tick);
++	int status = zmc_run(&app, PAGE_MAIN);
++	rec_finish(true);
++	play_stop();
++	return status;
++}
+--- /dev/null
++++ b/recorder/ztrecorder.desktop
+@@ -0,0 +1,8 @@
++[Desktop Entry]
++Name=Recorder
++Comment=Record sound with the microphone
++Exec=ztrecorder
++Terminal=false
++Type=Application
++Icon=ztrecorder
++Categories=AudioVideo;Audio;Recorder;
+--- /dev/null
++++ b/recorder/ztrecorder.svg
+@@ -0,0 +1,4 @@
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
++  <rect x="18" y="5" width="12" height="23" rx="6" fill="#fff"/>
++  <path fill="none" stroke="#fff" stroke-width="3" d="M12 21a12 12 0 0 0 24 0M24 33v8M16 42.5h16"/>
++</svg>

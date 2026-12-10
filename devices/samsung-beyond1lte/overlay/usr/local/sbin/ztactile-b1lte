@@ -1,0 +1,112 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-06, ztOS 0.5.1
+# (branche ecran-eteint-051, docs/etudes/etude-ecran-eteint.md section 7, voie T1,
+# décision de x13alx du 2026-12-06).
+#
+# ztactile-b1lte : le tactile au repos écran éteint. Le drapeau « inhibited »
+# de l'entrée du tactile (S6SY761, 1-0048) : à 1, le cœur d'entrée ferme le
+# périphérique et le pilote s6sy761 envoie SENSE_OFF (0x11) à la puce
+# (drivers/input/input.c, input_inhibit_device ; s6sy761.c,
+# s6sy761_input_close) ; à 0, SENSE_ON (0x10). Les rails restent allumés, le
+# pilote reste lié, libinput garde le périphérique.
+#
+#   ztactile-b1lte off   écran éteint : inhibited à 1, SEULEMENT si l'écran
+#                        est encore éteint (un « off » qui arrive après un
+#                        « on » ne laisse pas la vitre morte)
+#   ztactile-b1lte on    inhibited à 0, toujours (rallumage, départ de ztMETRO)
+#
+# Lancé par ztMETRO (correctif 0061) : systemctl start
+# ztactile-b1lte@off.service ou @on.service, par polkit
+# (/etc/polkit-1/rules.d/50-ztactile-b1lte.rules : ce démarrage seulement).
+#
+# Modes (règle 11) :
+#   SIMULATION par défaut : rien n'est écrit, « ecrirait inhibited=N » au
+#     journal ;
+#   écritures réelles avec « zboot.tactile=on » sur la ligne de commande du
+#     noyau, ou /etc/ztos/tactile.on.
+# Il n'écrit QUE le fichier inhibited de l'entrée de 1-0048 : ni zacpm-b1lte,
+# ni bind/unbind, ni rien d'autre.
+#
+# Variables de TEST seulement (scripts/test-ztactile-b1lte.sh) : ZTACTILE_SYS,
+# ZTACTILE_CMDLINE, ZTACTILE_CONF, ZTACTILE_RUN, ZTACTILE_KMSG. Elles
+# n'existent pas sur le téléphone.
+set -u
+SYS=${ZTACTILE_SYS:-/sys}
+CMDLINE_F=${ZTACTILE_CMDLINE:-/proc/cmdline}
+CONF=${ZTACTILE_CONF:-/etc/ztos}
+RUN=${ZTACTILE_RUN:-/run/ztactile-b1lte}
+KMSG=${ZTACTILE_KMSG:-/dev/kmsg}
+DEV=1-0048
+
+case "${1:-}" in
+on) VAL=0 ;;
+off) VAL=1 ;;
+*) echo "usage : ztactile-b1lte on|off" >&2; exit 2 ;;
+esac
+[ $# -eq 1 ] || { echo "usage : ztactile-b1lte on|off" >&2; exit 2; }
+
+MODE=simulation
+case " $(cat "$CMDLINE_F" 2>/dev/null) " in *" zboot.tactile=on "*) MODE=reel ;; esac
+[ -e "$CONF/tactile.on" ] && MODE=reel
+
+say() {
+	echo "ztactile[$MODE]: $*"
+	[ -w "$KMSG" ] && echo "zboot| ztactile[$MODE]: $*" > "$KMSG"
+	return 0
+}
+
+# l'entrée du tactile : une seule, sous 1-0048 (pilote lié)
+F=
+for f in "$SYS"/bus/i2c/devices/$DEV/input/input*/inhibited; do
+	[ -f "$f" ] || continue
+	[ -z "$F" ] || { say "plusieurs entrees sous $DEV : rien n'est fait"; exit 1; }
+	F=$f
+done
+[ -n "$F" ] || { say "$DEV sans entree (pilote non lie) : rien n'est fait"; exit 1; }
+
+# un appel à la fois, le suivant attend (2 s au plus) : un « on » qui suit de
+# près un « off » passe après lui
+mkdir -p "$RUN" 2>/dev/null
+exec 9>"$RUN/verrou" || { say "verrou impossible : rien n'est fait"; exit 1; }
+flock -w 2 9 || { say "verrou occupe : rien n'est fait"; exit 1; }
+
+# off : seulement si l'écran est éteint (DRM : enabled, sinon dpms) ;
+# illisible : on éteint quand même (le prochain « on » rattrape)
+ecran_allume() {
+	local e d v
+	for e in "$SYS"/class/drm/card*-DSI-*/enabled; do
+		[ -r "$e" ] || continue
+		v=$(cat "$e" 2>/dev/null)
+		[ "$v" = enabled ] && return 0
+		[ "$v" = disabled ] && return 1
+	done
+	for d in "$SYS"/class/drm/card*-DSI-*/dpms; do
+		[ -r "$d" ] || continue
+		v=$(cat "$d" 2>/dev/null)
+		[ "$v" = On ] && return 0
+		[ "$v" = Off ] && return 1
+	done
+	return 1
+}
+if [ "$VAL" = 1 ] && ecran_allume; then
+	say "off demande, mais l'ecran est allume : rien n'est fait"
+	exit 0
+fi
+
+AVANT=$(cat "$F" 2>/dev/null)
+if [ "$AVANT" = "$VAL" ]; then
+	say "inhibited deja a $VAL"
+	exit 0
+fi
+if [ "$MODE" != reel ]; then
+	say "ecrirait inhibited=$VAL (etait ${AVANT:-?})"
+	exit 0
+fi
+if ! echo "$VAL" > "$F" 2>/dev/null; then
+	say "ecriture de inhibited=$VAL refusee"
+	exit 1
+fi
+APRES=$(cat "$F" 2>/dev/null)
+say "inhibited ${AVANT:-?}, maintenant ${APRES:-?}"
+[ "$APRES" = "$VAL" ]

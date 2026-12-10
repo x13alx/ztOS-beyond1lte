@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte): restart through PMU SWRESET (the "restart" node of
+ * exynos9820-beyond1lte.dts, disabled there). Included by
+ * scripts/build-boot-b1lte.sh only with SWRESET=1 (step R5 of
+ * docs/procedures/procedure-redemarrage.md). Without it, a restart ends with uniLoader's
+ * watchdog, as before, to the mode reboot-mode wrote.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-03.
+ */
+
+&restart {
+	status = "okay";
+};

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-07, ztOS 0.5.1
+# Galaxy S10 (beyond1lte) : le pilote de la lampe (flash arrière) pour la tuile
+# lampe de ztMETRO. Réel (dry=0) avec /etc/ztos/lampe.on (posé dans l'image par
+# layer.sh) ; sans lui, dry=1. Coupure : /etc/ztos/lampe.off ou zboot.lampe=off
+# (rien n'est chargé), zboot.lampe=dry (simulation). Activé par layer.sh (lien
+# dans multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zlampe-b1lte (Galaxy S10) : pilote de la lampe
+ConditionPathExists=!/etc/ztos/lampe.off
+After=systemd-udevd.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zlampe-b1lte charger
+TimeoutStartSec=60

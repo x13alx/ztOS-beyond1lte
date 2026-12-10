@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-06, ztOS 0.5.1
+# Galaxy S10 (beyond1lte) : le tactile au repos écran éteint
+# (docs/etudes/etude-ecran-eteint.md section 7, voie T1). %i = on ou off. Lancé par
+# ztMETRO (correctif 0061) à l'extinction (@off), au rallumage et à son départ
+# (@on), au travers de polkit (/etc/polkit-1/rules.d/50-ztactile-b1lte.rules :
+# ce démarrage seulement) : pas de sudo. Simulation tant que zboot.tactile=on
+# ou /etc/ztos/tactile.on n'est pas posé. Jamais lancé au démarrage : aucun
+# lien, pas de [Install].
+[Unit]
+Description=ztactile-b1lte (Galaxy S10) : tactile au repos écran éteint (%i)
+After=ztouch.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ztactile-b1lte %i
+RuntimeDirectory=ztactile-b1lte
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+TimeoutStartSec=10

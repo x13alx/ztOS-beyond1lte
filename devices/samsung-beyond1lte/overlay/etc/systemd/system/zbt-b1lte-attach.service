@@ -1,0 +1,13 @@
+# Galaxy S10 (beyond1lte) : le lien série du BCM4375 (ztOS 0.5). btattach
+# pose la discipline de ligne hci_uart, protocole bcm (btbcm charge
+# brcm/BCM.hcd), à 115 200 bauds, sur UART_BT (/dev/ttySAC1). Jamais activé :
+# seul zbt-b1lte le démarre, en mode réel, après BT_EN. Écrit pour ztOS
+# beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06.
+[Unit]
+Description=zbt-b1lte (Galaxy S10) : btattach sur UART_BT
+After=zbt-b1lte.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/btattach -B /dev/ttySAC1 -P bcm -S 115200
+Restart=no

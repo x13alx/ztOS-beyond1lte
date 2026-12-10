@@ -1,0 +1,71 @@
+#!/bin/bash
+# zwifi-signal : les barres Wi-Fi de la barre d'état, d'après NetworkManager
+# (ztOS 0.3, 2026-11-24, demande de x13alx).
+#
+# Sans ztoscorenetworkingd (le démon du modem, pas lancé sur le S10), le
+# shell allumait 3 barres dès que le lien était monté. Toutes les 15 s, ceci
+# lit le signal du point d'accès en usage (la ligne marquée « * » de
+# « nmcli device wifi list --rescan no » : la liste déjà connue de
+# NetworkManager, aucune recherche lancée) et écrit dans
+# /run/zwifi-signal/status :
+#   wifi_bars=N   (0 à 3 ; -1 sans lien Wi-Fi)
+#   signal=P      (en %, absent sans lien)
+# Le shell (correctif ztMETRO 0007, wifi_nm_bars) lit ce fichier quand il
+# dessine la barre d'état ; plus vieux que 45 s, il l'ignore. Seuils : ceux de
+# ztoscorenetworkingd (75, 50, 25 %).
+#
+# Lecture seule : ni écriture matérielle, ni réglage de NetworkManager.
+# Variables d'essai : ZS_NMCLI, ZS_SYS (/sys), ZS_RUN (/run/zwifi-signal),
+# ZS_PERIODE (15), ZS_UNE_FOIS (1 : un seul passage).
+set -u
+export LC_ALL=C
+NMCLI=${ZS_NMCLI:-nmcli}
+SYS=${ZS_SYS:-/sys}
+RUN=${ZS_RUN:-/run/zwifi-signal}
+PERIODE=${ZS_PERIODE:-15}
+
+# un lien Wi-Fi monté : une interface w* avec carrier à 1
+lien() {
+	local d c
+	for d in "$SYS"/class/net/w*; do
+		[ -e "$d/carrier" ] || continue
+		c=$(cat "$d/carrier" 2>/dev/null) || continue
+		[ "$c" = 1 ] && return 0
+	done
+	return 1
+}
+
+barres() {	# barres POURCENT
+	if [ "$1" -ge 75 ]; then echo 3
+	elif [ "$1" -ge 50 ]; then echo 2
+	elif [ "$1" -ge 25 ]; then echo 1
+	else echo 0
+	fi
+}
+
+passage() {
+	local sig="" b=-1 l
+	if lien; then
+		# « *:62 » : le point d'accès en usage ; une seule ligne marquée
+		while IFS= read -r l; do
+			case $l in
+			'*:'*) sig=${l#*:}; break ;;
+			esac
+		done < <("$NMCLI" -t -f IN-USE,SIGNAL device wifi list --rescan no 2>/dev/null)
+		case $sig in
+		''|*[!0-9]*) b=3 ;;	# lien monté, signal inconnu : comme avant
+		*) b=$(barres "$sig") ;;
+		esac
+	fi
+	mkdir -p "$RUN" && chmod 755 "$RUN"
+	{
+		echo "wifi_bars=$b"
+		case $sig in ''|*[!0-9]*) ;; *) echo "signal=$sig" ;; esac
+	} > "$RUN/status.new" && chmod 644 "$RUN/status.new" && mv -f "$RUN/status.new" "$RUN/status"
+}
+
+while :; do
+	passage
+	[ "${ZS_UNE_FOIS:-0}" = 1 ] && exit 0
+	sleep "$PERIODE"
+done

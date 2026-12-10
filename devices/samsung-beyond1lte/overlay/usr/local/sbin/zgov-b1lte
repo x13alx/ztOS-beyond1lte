@@ -1,0 +1,419 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-03
+# Logique reprise de zgov (omonullos-beyondx b05e159, kernel/beyondx/zgov.py,
+# GPL-3.0 : choix du niveau, montée immédiate, descente après 4 passes,
+# chaleur), réécrite en bash, sans le coup de pouce au toucher, la SICD, la
+# CPD ni l'inhibition du tactile (docs/etudes/etude-dvfs.md 6, voie A).
+# Dans l'image : /usr/local/sbin/zgov-b1lte (surcouche), zgov-b1lte.service
+# lié dans multi-user.target.wants par layer.sh (controle_gov). Le service est
+# COUPÉ tant que /etc/ztos/gov.on ET /etc/ztos/dvfs.on ne sont pas posés
+# (ConditionPathExists) ; aucun des deux n'est dans l'image.
+#
+# zgov-b1lte : gouverneur de fréquence en espace utilisateur du Galaxy S10
+# (beyond1lte, Exynos 9820), pour les trois grappes de cœurs et le G3D. Il ne
+# parle JAMAIS lui-même à l'APM : chaque requête est un appel à
+#   zacpm-b1lte dvfs set <grappe> <MHz>
+# qui garde la liste blanche (niveaux de la fvmap, planchers, plafonds), le
+# protocole et le verrou (docs/etudes/etude-dvfs.md 5.3, 5.4).
+#
+#   zgov-b1lte run     la boucle (zgov-b1lte.service, ou à la main)
+#   zgov-b1lte mode    affiche le mode (off, simulation, on)
+#
+# Modes (« eg:N » = docs/etudes/etude-dvfs.md, section N), du plus fort au plus faible :
+#   off        « zboot.gov=off » sur la ligne de commande du noyau, ou
+#              $ZV_CONF/gov.off (vérifié aussi à chaque passe) : rien ;
+#   on         « zboot.gov=on », ou $ZV_CONF/gov.on (marche D4, accord de
+#              x13alx) : requêtes par zacpm-b1lte, QUI DOIT AUSSI être en mode
+#              DVFS « on » (zboot.dvfs=on ou /etc/ztos/dvfs.on : double clé).
+#              Sinon zgov-b1lte reste en simulation et le dit ;
+#   simulation (défaut) : mêmes décisions, notées ; chaque requête part vers
+#              zacpm-b1lte avec ZACPM_DVFS_DRY=1 (aucun accès matériel : fvmap
+#              et PLL simulés, la commande est seulement affichée).
+#
+# Une passe toutes les ZV_PAUSE s (1 : shell, eg 6) :
+#   charge : /proc/stat, par cœur ; le cœur le plus chargé de la grappe
+#     (little 0-3, mid 4-5, big 6-7 ; zgov:92-103, 337-343) ;
+#   niveau (zgov:223-232) : cœur à 90 % ou plus -> plafond ; sinon le plus
+#     petit niveau permis >= 1,25 x fréquence actuelle x charge ;
+#   montée immédiate ; descente après DESCENTE (4) passes calmes de suite
+#     (zgov:354-363) ;
+#   chaleur : $ZV_RUN/zthermal.hot (niveau HARD de zthermal) -> mid, big et
+#     g3d au plancher, sans délai (eg 7 ; zgov:345-349) ; little inchangé ;
+#   G3D : zgpu-b1lte publie la fréquence qu'il veut dans
+#     $ZV_RUN/zgpu-b1lte.g3d (palier de chaleur du G3D : 156 MHz dès 65 °C,
+#     décision 15) ; zgov-b1lte la demande (plus haut niveau permis qui ne la
+#     dépasse pas). Sans ce fichier, aucune requête pour le G3D ;
+#   publie $ZV_RUN/zgov-b1lte (mode, mode d'énergie et dernières fréquences
+#     demandées, pour Paramètres > mode d'énergie et zmesure-b1lte, eg 8.2) ;
+#   temps par niveau (ajout du 2026-12-06, branche dvfs-051 : il n'y a pas
+#     de cpufreq, donc pas de time_in_state) : le temps entre deux passes
+#     revient au niveau demandé à la passe précédente ; publié dans
+#     $ZV_RUN/zgov-b1lte.temps, une ligne « grappe MHz ms » par niveau atteint,
+#     cumulé depuis le départ (horloge : /proc/uptime). En simulation, ce sont
+#     les niveaux qui auraient été demandés.
+# ZV_G3D=0 : aucune requête pour le G3D, même si zgpu-b1lte publie (marche D4
+# de docs/procedures/procedure-dvfs.md, scripts/telephone/dvfs.sh : les grappes seules ;
+# le G3D reste aux marches G9 et G10). Défaut 1.
+# Niveaux permis : lignes « PERMIS » de « zacpm-b1lte dvfs table » (fvmap
+# entre plancher et plafond). Planchers et plafonds ne sont PAS ici : un seul
+# code les tient (zacpm-b1lte).
+#
+# Mode d'énergie (lot 4, 2026-12-04, marche E3 ; docs/etudes/etude-amont-integration.md
+# 5.2, tableau) : lu à CHAQUE passe dans $ZV_RUN/zenergie-b1lte (publié par
+# zenergie-b1lte ; absent ou illisible : standard). Il ne fait que resserrer
+# les bornes À L'INTÉRIEUR des niveaux permis par zacpm-b1lte (aucun nouveau
+# plafond matériel ; une borne tombe sur le plus proche niveau permis) :
+#                 économie              standard          performance
+#   plafonds      niveaux de S-Boot     ceux de zacpm     ceux de zacpm
+#                 1053/1222/1378 MHz
+#   planchers     ceux de zacpm         ceux de zacpm     little 1053 MHz
+#   plafond (pour mille) 950            900               900
+#   marge         1,00 x f x charge     1,25              1,25
+#   descente      après 2 passes        4                 8
+#   animation     ignorée               little >= 1053    toutes les grappes
+#   (« motion »)                        MHz               au plafond
+#   G3D           156 MHz au plus       572 au plus       celui de zacpm (702
+#                                                         au plus)
+# Un mode qui resserre les bornes est suivi tout de suite (sans attendre les
+# passes calmes). La chaleur l'emporte toujours (mid, big, g3d au plancher).
+# La cadence de 30 images/s en Économie est l'affaire du shell (0023).
+# Échecs : une requête refusée (code 2) est notée une fois et la grappe garde
+# sa fréquence ; pas de réponse de l'APM (1) ou PLL qui ne confirme pas (3) :
+# ARRÊT du gouverneur, $ZV_RUN/zgov-b1lte.arret, plus aucune requête.
+#
+# Variables de test (scripts/test-zgov-b1lte.sh) : ZV_CMDLINE (/proc/cmdline),
+# ZV_CONF (/etc/ztos), ZV_RUN (/run), ZV_STAT (/proc/stat ; un DOSSIER =
+# relevés rejoués 0, 1, 2… puis fin), ZV_ZACPM (/usr/bin/zacpm-b1lte),
+# ZV_KMSG (/dev/kmsg), ZV_PAUSE (1), ZV_TOURS (0 : sans fin), ZV_UPTIME
+# (/proc/uptime : la fin d'une animation publiée par zenergie-b1lte, et
+# l'horloge du temps par niveau ; un DOSSIER = une valeur par passe, 0, 1,
+# 2…), ZV_G3D (1).
+# Messages en ASCII (console sans UTF-8).
+set -u
+ZV_CMDLINE=${ZV_CMDLINE:-/proc/cmdline}
+ZV_CONF=${ZV_CONF:-/etc/ztos}
+ZV_RUN=${ZV_RUN:-/run}
+ZV_STAT=${ZV_STAT:-/proc/stat}
+ZV_ZACPM=${ZV_ZACPM:-/usr/bin/zacpm-b1lte}
+ZV_KMSG=${ZV_KMSG:-/dev/kmsg}
+ZV_PAUSE=${ZV_PAUSE:-1}
+ZV_TOURS=${ZV_TOURS:-0}
+ZV_UPTIME=${ZV_UPTIME:-/proc/uptime}
+ZV_G3D=${ZV_G3D:-1}
+SAUT=900		# pour mille : un cœur aussi chargé -> plafond (JUMP, zgov:61) ; selon le mode
+DESCENTE=4		# passes calmes avant une descente (DOWN_HOLD, zgov:60) ; selon le mode
+MARGE=125		# pour cent : 1,25 x f x charge (zgov:228) ; selon le mode
+GRAPPES="little mid big"
+declare -A CPUS=([little]="0 1 2 3" [mid]="4 5" [big]="6 7")
+declare -A NIV CUR CALME REFUS PREV_B PREV_T
+# bornes du mode d'énergie, en MHz (5.2 ; vide : celles de zacpm-b1lte)
+declare -A ECO_HAUT=([little]=1053 [mid]=1222 [big]=1378 [g3d]=156)
+declare -A STD_HAUT=([g3d]=572)
+declare -A PERF_BAS=([little]=1053)
+SBOOT_LITTLE=1053	# little pendant une animation, en Standard (niveau de S-Boot)
+declare -A HAUT BAS	# bornes de la passe, ramenées aux niveaux permis
+declare -A TEMPS	# « grappe MHz » -> ms passées à ce niveau
+EMODE= EMOUV=0 PASSE=0 T_DERNIER=
+
+dit() {
+	echo "zgov-b1lte[$MODE]: $*"
+	{ echo "zgov-b1lte[$MODE]: $*" > "$ZV_KMSG"; } 2>/dev/null || true
+}
+
+mode() {
+	local c
+	c=$(cat "$ZV_CMDLINE" 2>/dev/null) || c=
+	if grep -qw 'zboot\.gov=off' <<<"$c" || [ -e "$ZV_CONF/gov.off" ]; then echo off
+	elif grep -qw 'zboot\.gov=on' <<<"$c" || [ -e "$ZV_CONF/gov.on" ]; then echo on
+	else echo simulation
+	fi
+}
+
+# zacpm ARGS : zacpm-b1lte, forcé en simulation sauf en mode on
+zacpm() {
+	if [ "$MODE" = on ]; then "$ZV_ZACPM" "$@"; else ZACPM_DVFS_DRY=1 "$ZV_ZACPM" "$@"; fi
+}
+
+# niveaux permis, par « dvfs table »
+niveaux() {
+	local out l g
+	out=$(zacpm dvfs table) || { dit "zacpm-b1lte dvfs table a echoue :"; sed 's/^/  /' <<<"$out"; return 1; }
+	while read -r l g rest; do
+		[ "$l" = PERMIS ] || continue
+		NIV[$g]=$rest
+	done <<<"$out"
+	for g in $GRAPPES g3d; do
+		[ -n "${NIV[$g]:-}" ] || { dit "pas de niveau permis pour $g"; return 1; }
+		dit "$g : niveaux permis ${NIV[$g]} MHz"
+	done
+}
+
+# lire_stat N : le relevé de la passe N (ZV_STAT, ou ZV_STAT/N)
+lire_stat() {
+	if [ -d "$ZV_STAT" ]; then cat "$ZV_STAT/$1" 2>/dev/null; else cat "$ZV_STAT"; fi
+}
+
+# charge : CHARGE[grappe] en pour mille (cœur le plus chargé) depuis la passe
+# précédente ; 1 si le relevé manque
+declare -A CHARGE
+charge() {
+	local n=$1 s cpu u ni sy id io irq sirq st b t db dt c g p
+	s=$(lire_stat "$n") && [ -n "$s" ] || return 1
+	declare -A B T
+	while read -r cpu u ni sy id io irq sirq st _; do
+		[[ $cpu =~ ^cpu([0-9]+)$ ]] || continue
+		c=${BASH_REMATCH[1]}
+		T[$c]=$((u + ni + sy + id + io + irq + sirq + st))
+		B[$c]=$((T[$c] - id - io))
+	done <<<"$s"
+	for g in $GRAPPES; do
+		CHARGE[$g]=0
+		for c in ${CPUS[$g]}; do
+			[ -n "${T[$c]:-}" ] || continue
+			if [ -n "${PREV_T[$c]:-}" ]; then
+				db=$((B[$c] - PREV_B[$c])) dt=$((T[$c] - PREV_T[$c]))
+				if [ "$dt" -gt 0 ]; then
+					p=$((db * 1000 / dt))
+					[ "$p" -gt "${CHARGE[$g]}" ] && CHARGE[$g]=$p
+				fi
+			fi
+			PREV_B[$c]=${B[$c]} PREV_T[$c]=${T[$c]}
+		done
+	done
+}
+
+# maintenant : ms depuis le démarrage (comme zenergie-b1lte)
+maintenant() {
+	local u f=$ZV_UPTIME
+	[ -d "$f" ] && f=$f/$PASSE
+	read -r u _ < "$f" 2>/dev/null || u=0
+	[[ $u =~ ^([0-9]+)\.([0-9]{2}) ]] || { echo 0; return; }
+	echo $((10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} * 10))
+}
+
+# energie : le mode d'énergie publié par zenergie-b1lte (EMODE, EMOUV), puis
+# les réglages de la passe ; un changement est noté
+energie() {
+	local m=standard t=0 k v
+	if [ -f "$ZV_RUN/zenergie-b1lte" ]; then
+		while IFS='=' read -r k v; do
+			case $k in
+			mode) case $v in economie|standard|performance) m=$v ;; esac ;;
+			mouvement) [[ $v =~ ^[0-9]{1,12}$ ]] && t=$((10#$v)) ;;
+			esac
+		done < "$ZV_RUN/zenergie-b1lte"
+	fi
+	EMOUV=$t
+	[ "$m" = "$EMODE" ] && return 0
+	if [ -z "$EMODE" ] && [ ! -f "$ZV_RUN/zenergie-b1lte" ]; then
+		dit "pas de $ZV_RUN/zenergie-b1lte : mode d'energie standard"
+	else
+		dit "mode d'energie ${EMODE:-?} -> $m"
+	fi
+	EMODE=$m
+	case $m in
+	economie) SAUT=950 MARGE=100 DESCENTE=2 ;;
+	performance) SAUT=900 MARGE=125 DESCENTE=8 ;;
+	*) SAUT=900 MARGE=125 DESCENTE=4 ;;
+	esac
+}
+
+# niveau_sous GRAPPE MHZ : le plus haut niveau permis <= MHZ (le plus bas s'il
+# n'y en a pas) ; niveau_sur : le plus bas >= MHZ (le plus haut sinon)
+niveau_sous() {
+	local f r=
+	for f in ${NIV[$1]}; do [ "$f" -le "$2" ] && r=$f; done
+	echo "${r:-${NIV[$1]%% *}}"
+}
+niveau_sur() {
+	local f
+	for f in ${NIV[$1]}; do [ "$f" -ge "$2" ] && { echo "$f"; return; }; done
+	echo "${NIV[$1]##* }"
+}
+
+# bornes : HAUT et BAS de chaque grappe et du g3d pour cette passe (mode
+# d'énergie et animation), toujours parmi les niveaux permis
+bornes() {
+	local g h b anim=
+	[ "$EMOUV" -gt "$(maintenant)" ] && anim=1
+	for g in $GRAPPES g3d; do
+		h=${NIV[$g]##* } b=${NIV[$g]%% *}
+		case $EMODE in
+		economie) [ -z "${ECO_HAUT[$g]:-}" ] || h=$(niveau_sous "$g" "${ECO_HAUT[$g]}") ;;
+		standard)
+			[ -z "${STD_HAUT[$g]:-}" ] || h=$(niveau_sous "$g" "${STD_HAUT[$g]}")
+			[ -z "$anim" ] || [ "$g" != little ] || b=$(niveau_sur "$g" $SBOOT_LITTLE) ;;
+		performance)
+			[ -z "${PERF_BAS[$g]:-}" ] || b=$(niveau_sur "$g" "${PERF_BAS[$g]}")
+			[ -z "$anim" ] || [ "$g" = g3d ] || b=$h ;;
+		esac
+		[ "$b" -le "$h" ] || b=$h
+		HAUT[$g]=$h BAS[$g]=$b
+	done
+}
+
+# choix GRAPPE : le niveau pour CHARGE[grappe] (Cluster.pick, zgov:223-232),
+# entre BAS et HAUT
+choix() {
+	local g=$1 lv haut cur want f
+	lv=${NIV[$g]}; haut=${HAUT[$g]}
+	cur=${CUR[$g]:-$haut}
+	if [ "${CHARGE[$g]}" -ge $SAUT ]; then echo "$haut"; return; fi
+	want=$((cur * CHARGE[$g] * MARGE / 100000))
+	[ "$want" -ge "${BAS[$g]}" ] || want=${BAS[$g]}
+	for f in $lv; do
+		[ "$f" -ge "$want" ] && [ "$f" -le "$haut" ] && { echo "$f"; return; }
+	done
+	echo "$haut"
+}
+
+# temps : le temps écoulé depuis la passe précédente revient au niveau de
+# chaque grappe demandé jusque-là (avant les requêtes de cette passe)
+temps() {
+	local t d g k
+	t=$(maintenant)
+	if [ -n "$T_DERNIER" ]; then
+		d=$((t - T_DERNIER))
+		[ "$d" -ge 0 ] || d=0
+		for g in $GRAPPES g3d; do
+			[ -n "${CUR[$g]:-}" ] || continue
+			k="$g ${CUR[$g]}"
+			TEMPS[$k]=$((${TEMPS[$k]:-0} + d))
+		done
+	fi
+	T_DERNIER=$t
+}
+
+publie() {
+	local k
+	{
+		echo "mode=$MODE"
+		echo "energie=$EMODE"
+		for g in $GRAPPES g3d; do echo "$g=${CUR[$g]:-}"; done
+	} > "$ZV_RUN/zgov-b1lte.tmp" && mv -f "$ZV_RUN/zgov-b1lte.tmp" "$ZV_RUN/zgov-b1lte"
+	for k in "${!TEMPS[@]}"; do echo "$k ${TEMPS[$k]}"; done | sort -k1,1 -k2,2n > "$ZV_RUN/zgov-b1lte.temps.tmp" &&
+		mv -f "$ZV_RUN/zgov-b1lte.temps.tmp" "$ZV_RUN/zgov-b1lte.temps"
+}
+
+arret() {
+	echo "$(date '+%F %T') $*" > "$ZV_RUN/zgov-b1lte.arret"
+	dit "ARRET : $* ; plus aucune requete (fichier $ZV_RUN/zgov-b1lte.arret)"
+	exit 1
+}
+
+# demande GRAPPE MHZ RAISON
+demande() {
+	local g=$1 f=$2 out rc
+	[ "${REFUS[$g]:-}" = "$f" ] && return 0
+	out=$(zacpm dvfs set "$g" "$f" 2>&1); rc=$?
+	case $rc in
+	0)
+		if [ "$MODE" = on ]; then dit "$g ${CUR[$g]:-?} -> $f MHz ($3)"
+		else dit "$g ${CUR[$g]:-?} -> $f MHz ($3) ; SIMULATION, rien envoye a l'APM"; fi
+		CUR[$g]=$f REFUS[$g]= ;;
+	2)
+		dit "$g $f MHz ($3) : REFUSE par zacpm-b1lte, frequence gardee :"
+		sed 's/^/  /' <<<"$out"
+		REFUS[$g]=$f ;;
+	*)
+		sed 's/^/  /' <<<"$out"
+		arret "$g $f MHz : zacpm-b1lte rend $rc (1 : pas de reponse de l'APM ; 3 : PLL non conforme)" ;;
+	esac
+}
+
+# g3d_voulu : la fréquence publiée par zgpu-b1lte, ramenée au plus haut niveau
+# permis qui ne la dépasse pas ; vide sans publication
+g3d_voulu() {
+	local v f r=
+	[ -f "$ZV_RUN/zgpu-b1lte.g3d" ] || return 0
+	read -r v < "$ZV_RUN/zgpu-b1lte.g3d" || return 0
+	[[ $v =~ ^[0-9]+$ ]] || { dit "zgpu-b1lte.g3d illisible ($v) : ignore"; return 0; }
+	for f in ${NIV[g3d]}; do [ "$f" -le "$v" ] && r=$f; done
+	echo "${r:-${NIV[g3d]%% *}}"
+}
+
+passe() {
+	local n=$1 g f bas chaud= raison
+	PASSE=$n
+	[ -e "$ZV_RUN/zthermal.hot" ] && chaud=1
+	if [ "${CHAUD:-}" != "$chaud" ]; then
+		if [ -n "$chaud" ]; then dit "zthermal HARD ($ZV_RUN/zthermal.hot) : mid, big et g3d au plancher"
+		elif [ -n "${CHAUD+x}" ]; then dit "zthermal.hot retire : mid, big et g3d libres"; fi
+		CHAUD=$chaud
+	fi
+	charge "$n" || return 1
+	[ "$n" -eq 0 ] && return 0	# première passe : seulement le relevé de départ
+	temps
+	energie
+	bornes
+	for g in $GRAPPES; do
+		bas=${NIV[$g]%% *}
+		if [ -n "$chaud" ] && [ "$g" != little ]; then
+			CALME[$g]=0
+			[ "${CUR[$g]:-}" = "$bas" ] || demande "$g" "$bas" "chaleur"
+			continue
+		fi
+		f=$(choix "$g")
+		raison="charge $((CHARGE[$g] / 10)) %"
+		if [ -n "${CUR[$g]:-}" ] && { [ "${CUR[$g]}" -gt "${HAUT[$g]}" ] || [ "${CUR[$g]}" -lt "${BAS[$g]}" ]; }; then
+			# hors des bornes du mode (changement de mode, fin d'une animation) : tout de suite
+			CALME[$g]=0
+			demande "$g" "$f" "$raison, mode $EMODE"
+		elif [ -z "${CUR[$g]:-}" ] || [ "$f" -gt "${CUR[$g]}" ]; then
+			CALME[$g]=0
+			demande "$g" "$f" "$raison"
+		elif [ "$f" -lt "${CUR[$g]}" ]; then
+			CALME[$g]=$((${CALME[$g]:-0} + 1))
+			if [ "${CALME[$g]}" -ge $DESCENTE ]; then
+				CALME[$g]=0
+				demande "$g" "$f" "$raison, $DESCENTE passes calmes"
+			fi
+		else
+			CALME[$g]=0
+		fi
+	done
+	if [ "$ZV_G3D" = 0 ]; then f=
+	elif [ -n "$chaud" ]; then f=${NIV[g3d]%% *}; raison=chaleur
+	else
+		f=$(g3d_voulu); raison="zgpu-b1lte"
+		# le mode d'énergie borne ce que veut zgpu-b1lte (jamais au-dessus)
+		if [ -n "$f" ] && [ "$f" -gt "${HAUT[g3d]}" ]; then f=${HAUT[g3d]}; raison="zgpu-b1lte, mode $EMODE"; fi
+	fi
+	[ -z "$f" ] || [ "${CUR[g3d]:-}" = "$f" ] || demande g3d "$f" "$raison"
+	publie
+}
+
+run() {
+	local n=0 dm
+	MODE=$(mode)
+	case $MODE in
+	off) dit "desactive : zboot.gov=off ou $ZV_CONF/gov.off"; exit 0 ;;
+	on)
+		dm=$("$ZV_ZACPM" dvfs mode 2>/dev/null) || dm=?
+		if [ "$dm" = off ]; then
+			dit "DVFS coupee (zboot.dvfs=off ou /etc/ztos/dvfs.off) : rien a faire"; exit 0
+		elif [ "$dm" != on ]; then
+			MODE=simulation
+			dit "gov.on, mais zacpm-b1lte est en mode DVFS « $dm » (il faut aussi zboot.dvfs=on ou /etc/ztos/dvfs.on) : SIMULATION"
+		fi ;;
+	esac
+	rm -f "$ZV_RUN/zgov-b1lte.arret"
+	dit "depart : une passe toutes les $ZV_PAUSE s ; descente, plafond et bornes selon le mode d'energie ($ZV_RUN/zenergie-b1lte, lu a chaque passe)"
+	niveaux || arret "niveaux permis illisibles"
+	[ "$ZV_G3D" = 1 ] || dit "ZV_G3D=$ZV_G3D : aucune requete pour le G3D (les grappes seules)"
+	rm -f "$ZV_RUN/zgov-b1lte.temps"
+	while :; do
+		if [ "$(mode)" = off ]; then dit "gov.off ou zboot.gov=off : arret (frequences laissees en l'etat)"; exit 0; fi
+		passe "$n" || { dit "fin des releves de charge ($ZV_STAT)"; exit 0; }
+		n=$((n + 1))
+		[ "$ZV_TOURS" -gt 0 ] && [ "$n" -ge "$ZV_TOURS" ] && exit 0
+		sleep "$ZV_PAUSE"
+	done
+}
+
+case ${1:-} in
+run) run ;;
+mode) mode ;;
+*) echo "usage : zgov-b1lte run | mode" >&2; exit 2 ;;
+esac

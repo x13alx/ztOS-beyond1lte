@@ -1,0 +1,398 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-24, ztOS 0.4
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-26, ztOS 0.4.1: garde levée seulement si l'interface tourne vraiment ; gpu.on dans l'image
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-03: fréquence voulue du G3D publiée pour zgov-b1lte (DVFS, voie A)
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-04: GPU bloqué par la garde : alerte au démarrage et notification dans ztMETRO, avec la commande pour lever le blocage
+#
+# zgpu-b1lte : le GPU du Galaxy S10 (beyond1lte, Mali-G76 MP12, panfrost) au
+# démarrage de ztOS, et la surveillance de sa chaleur. Sur le modèle de zgpu
+# (omonullos-beyondx b05e159, kernel/beyondx/zgpu.sh, GPL-3.0 : chargement
+# avant greetd, capteurs du G3D toutes les 2 s, descente sous la chaleur) et
+# de zwlan-b1lte (interrupteur, garde anti-boucle). Seuils : 65 °C (décision
+# 15 de x13alx, seuil passif de butztill/s10-linux d8135b2), retour sous 60 °C ;
+# 80 °C = arrêt des essais (docs/etudes/gpu-etude.md 5.3), seulement signalé ici.
+#
+# Modes (docs/etudes/gpu-etude.md 3.3), du plus fort au plus faible :
+#   arrêt      « zboot.gpu=off » sur la ligne de commande du noyau, ou
+#              /etc/ztos/gpu.off : rien du tout ;
+#   réel       « zboot.gpu=on », ou /etc/ztos/gpu.on : modprobe panfrost
+#              dry=0 (marche G6, accord exprès de x13alx) ;
+#   lecture    « zboot.gpu=read », ou /etc/ztos/gpu.read : modprobe panfrost
+#              dry=1 (marche G3 : registres d'identité lus, aucun écrit) ;
+#   simulation (aucun des précédents) : AUCUN module chargé.
+# Depuis ztOS 0.4.1 (décision de x13alx, 2026-11-26), l'image porte
+# /etc/ztos/gpu.on (layer.sh) : le GPU est actif d'office ; une BOOT de
+# secours avec zboot.gpu=off (build-boot-b1lte.sh) ou /etc/ztos/gpu.off le
+# coupent.
+# Dans tous les modes sauf arrêt, « veille » lit les capteurs du G3D et note
+# ses décisions. AUCUNE requête à l'APM : depuis le 2026-12-03 (voie A de
+# docs/etudes/etude-dvfs.md), la fréquence voulue du G3D est publiée dans
+# $ZG_RUN/zgpu-b1lte.g3d, et seul zgov-b1lte la demande (zacpm-b1lte dvfs,
+# liste blanche). Sans zgov-b1lte, elle reste celle de S-Boot (156 MHz,
+# décision 2). Seules lectures matérielles : devmem à deux arguments
+# (lecture), dans lit() seulement.
+#
+#   zgpu-b1lte charger            (ExecStartPre de zgpu-b1lte.service, avant greetd)
+#     1. interrupteur et mode ; simulation : rien à charger ;
+#     2. modules de CE noyau présents (gpu-sched, panfrost), panfrost pas déjà
+#        chargé (pas de rmmod possible) ;
+#     3. garde anti-boucle : rien si un démarrage précédent n'est pas allé
+#        jusqu'à l'interface graphique pendant le chargement (marque
+#        « en-cours » restée, devenue « bloque ») ;
+#     4. marque « en-cours » écrite et synchronisée ;
+#     5. réel : runtime PM du GPU coupé (power/control = on, comme butztill,
+#        enable-s10-panfrost) ; puis modprobe panfrost dry=1 ou dry=0 ;
+#     6. /run/zgpu-b1lte.charge, et ce qu'en dit le noyau (lié ou non).
+#   zgpu-b1lte veille [NIVEAU CHAUD RETOUR]   (ExecStart, en continu)
+#     température du G3D toutes les 2 s (capteurs 1-4 et 9 du bloc TMU SUB
+#     0x100A0000, calibration lue une fois, comme ztemp et zthermal) ; à
+#     CHAUD (65) : 156 MHz demandés, retour à NIVEAU (156) sous RETOUR (60).
+#   zgpu-b1lte interface-atteinte (zgpu-b1lte-ok.service, après greetd) :
+#     la garde n'est levée que si ztMETRO tourne vraiment (même PID 20 s ;
+#     sur le nœud de rendu de panfrost en mode réel) ; sinon « bloque » et
+#     une alerte (ztOS 0.4.1, voir la fonction). Depuis le 2026-12-04 : GPU
+#     bloqué (ce démarrage-ci ou le suivant), une notification dans ztMETRO
+#     dit comment lever le blocage (voir avertir).
+#   zgpu-b1lte etat              (à la main, marche G2) : lectures L1 à L4.
+#
+# Variables de test (scripts/test-zgpu-b1lte.sh) : ZG_CMDLINE (/proc/cmdline),
+# ZG_CONF (/etc/ztos), ZG_ETAT (/var/lib/zgpu-b1lte), ZG_RUN (/run), ZG_SYS
+# (/sys), ZG_KREL (uname -r), ZG_MODULES (/usr/lib/modules), ZG_MODPROBE
+# (modprobe), ZG_SYNC (sync), ZG_KMSG (/dev/kmsg), ZG_DEVMEM (devmem),
+# ZG_PAUSE (2, secondes entre deux lectures), ZG_TOURS (0 : sans fin) ;
+# interface-atteinte (0.4.1) : ZG_PROC (/proc), ZG_DEV (/dev), ZG_ZTMETRO
+# (/usr/local/bin/ztmetro), ZG_ATTENTE_UI (120 tours), ZG_STABLE (20 tours),
+# ZG_PAS_UI (1, secondes par tour) ; avertissement (2026-12-04) : ZG_CTL (les
+# files de commandes de ztMETRO, $ZG_RUN/user/*/ztmetro.ctl) ; 0.5 : ZG_LIB
+# (/usr/local/lib/ztos/zgarde-b1lte), et ZGARDE_* de cette bibliothèque.
+#
+# ztOS 0.5 (2026-12-06, branche systeme-05, décision de x13alx après la 0.4.5) :
+# la garde est celle de zgarde-b1lte, commune avec zwlan-b1lte et zson-b1lte :
+# « en-cours » porte aussi la batterie lue au chargement ; une marque restée
+# avec une batterie presque vide est une coupure d'alimentation, pas un échec ;
+# « bloque » seulement au 2e échec de suite (chargement interrompu ou
+# interface non validée). GPU retenu à ce démarrage : /run/zgpu-b1lte.bloque,
+# et c'est zgardes-avertir-b1lte.service qui le dit dans ztMETRO. Reprise :
+# menu marche/arrêt, volet tenu 3 s puis tiré (correctif ztMETRO 0033).
+set -u
+ZG_CMDLINE=${ZG_CMDLINE:-/proc/cmdline}
+ZG_CONF=${ZG_CONF:-/etc/ztos}
+ZG_ETAT=${ZG_ETAT:-/var/lib/zgpu-b1lte}
+ZG_RUN=${ZG_RUN:-/run}
+ZG_SYS=${ZG_SYS:-/sys}
+ZG_KREL=${ZG_KREL:-$(uname -r)}
+ZG_MODULES=${ZG_MODULES:-/usr/lib/modules}
+ZG_MODPROBE=${ZG_MODPROBE:-modprobe}
+ZG_SYNC=${ZG_SYNC:-sync}
+ZG_KMSG=${ZG_KMSG:-/dev/kmsg}
+ZG_DEVMEM=${ZG_DEVMEM:-devmem}
+ZG_PAUSE=${ZG_PAUSE:-2}
+ZG_TOURS=${ZG_TOURS:-0}
+ZG_PROC=${ZG_PROC:-/proc}
+ZG_DEV=${ZG_DEV:-/dev}
+ZG_ZTMETRO=${ZG_ZTMETRO:-/usr/local/bin/ztmetro}
+ZG_ATTENTE_UI=${ZG_ATTENTE_UI:-120}
+ZG_STABLE=${ZG_STABLE:-20}
+ZG_PAS_UI=${ZG_PAS_UI:-1}
+ZG_CTL=${ZG_CTL:-$ZG_RUN/user/*/ztmetro.ctl}
+ZG_LIB=${ZG_LIB:-/usr/local/lib/ztos/zgarde-b1lte}
+ZGARDE_SYNC=$ZG_SYNC ZGARDE_KMSG=$ZG_KMSG ZGARDE_CTL=$ZG_CTL ZGARDE_PAS=$ZG_PAS_UI
+# shellcheck source=/dev/null
+. "$ZG_LIB" || { echo "zgpu-b1lte: $ZG_LIB illisible : rien fait" >&2; exit 0; }
+REPRISE="pour réessayer : menu marche/arrêt, volet tenu 3 s puis tiré vers le bas (ou sudo rm $ZG_ETAT/bloque, puis redémarrer)"
+GPU_DEV=18500000.gpu		# gpu@18500000 du DT
+PMU_G3D=0x15862104		# statut du domaine G3D, bit 0 (DT gpu_pmu_status_reg_offset)
+PLL_G3D=0x1a240140		# PLL_CON0_PLL_G3D (lecture seule, jamais écrit)
+GPU=0x18500000			# GPU_ID ; +0x100 SHADER_PRESENT_LO
+SUB=0x100A0000			# bloc TMU du G3D et de l'ISP (docs/etudes/gpu-etude.md 3.4)
+PERIS=0x10020000		# CMU_PERIS : portes des blocs TMU (+0x2048 SUB, +0x204c TOP)
+G3D_CAPTEURS="1 2 3 4 9"
+IDLE=156			# MHz, niveau de S-Boot (et de l'APM au démarrage)
+
+dit() {	# dans le journal de l'unité, et dans celui du noyau
+	echo "zgpu-b1lte: $*"
+	{ echo "zgpu-b1lte: $*" > "$ZG_KMSG"; } 2>/dev/null || true
+}
+marque() {	# marque NOM : écrite puis synchronisée
+	mkdir -p "$ZG_ETAT" && date '+%F %T' > "$ZG_ETAT/$1" && $ZG_SYNC
+}
+fin_propre() {	# un échec net (pas un blocage) : la garde n'a pas lieu d'être
+	rm -f "$ZG_ETAT/en-cours"
+	$ZG_SYNC
+	dit "$*"
+	exit 0
+}
+lit() {	# lit ADRESSE : un mot de 32 bits, en LECTURE (deux arguments, jamais trois)
+	$ZG_DEVMEM "$1" 32
+}
+
+# mode : arret, reel, lecture ou simulation
+mode() {
+	local c
+	c=$(cat "$ZG_CMDLINE" 2>/dev/null) || c=
+	if grep -qw 'zboot\.gpu=off' <<<"$c" || [ -e "$ZG_CONF/gpu.off" ]; then echo arret
+	elif grep -qw 'zboot\.gpu=on' <<<"$c" || [ -e "$ZG_CONF/gpu.on" ]; then echo reel
+	elif grep -qw 'zboot\.gpu=read' <<<"$c" || [ -e "$ZG_CONF/gpu.read" ]; then echo lecture
+	else echo simulation
+	fi
+}
+
+charger() {
+	local m dry
+	# 1. interrupteur et mode
+	m=$(mode)
+	case $m in
+	arret) dit "désactivé : zboot.gpu=off ou $ZG_CONF/gpu.off"; exit 0 ;;
+	simulation) dit "simulation : panfrost non chargé (zboot.gpu=read ou on, ou $ZG_CONF/gpu.read ou gpu.on, pour le charger)"; exit 0 ;;
+	lecture) dry=1 ;;
+	reel) dry=0 ;;
+	esac
+	# 2. les modules de CE noyau ; panfrost pas déjà là
+	if [ ! -e "$ZG_MODULES/$ZG_KREL/extra/panfrost.ko" ] || [ ! -e "$ZG_MODULES/$ZG_KREL/extra/gpu-sched.ko" ]; then
+		dit "rien à charger : pas de module du GPU pour le noyau $ZG_KREL"; exit 0
+	fi
+	if [ -e "$ZG_SYS/module/panfrost" ]; then
+		dit "rien fait : panfrost déjà chargé (dry=$(cat "$ZG_SYS/module/panfrost/parameters/dry" 2>/dev/null))"
+		exit 0
+	fi
+	# 3. garde anti-boucle ; depuis le 2026-12-04, en alerte (<3>) : la
+	# ligne reste visible sur la console du démarrage, avant l'interface, et
+	# zgardes-avertir-b1lte la redit dans ztMETRO (0.5 ; avant, interface-atteinte)
+	# 0.5 : /run/zgpu-b1lte.bloque dit à zgardes-avertir-b1lte que le GPU est
+	# retenu à CE démarrage ; coupure d'alimentation et 1er échec : nouvel essai
+	if [ -e "$ZG_ETAT/bloque" ]; then
+		: > "$ZG_RUN/zgpu-b1lte.bloque"
+		alerte "NON chargé : bloqué depuis $(head -n 1 "$ZG_ETAT/bloque" 2>/dev/null) : interface en rendu logiciel ; $REPRISE"
+		exit 0
+	fi
+	if [ -e "$ZG_ETAT/en-cours" ]; then
+		local avant
+		avant=$(paste -sd ' ' "$ZG_ETAT/en-cours" 2>/dev/null)
+		case $(zgarde_reste "$ZG_ETAT" "chargement du GPU interrompu") in
+		alim)
+			dit "le démarrage précédent s'est arrêté pendant le chargement, batterie presque vide ($avant) : coupure d'alimentation, pas un échec ; nouvel essai" ;;
+		essai)
+			alerte "le démarrage précédent n'est pas allé jusqu'à l'interface graphique pendant que le GPU se chargeait ($avant) : 1er échec, nouvel essai ; au 2e de suite, le GPU sera retenu" ;;
+		*)
+			: > "$ZG_RUN/zgpu-b1lte.bloque"
+			alerte "NON chargé : 2e démarrage de suite qui n'est pas allé jusqu'à l'interface graphique pendant que le GPU se chargeait ($avant) : interface en rendu logiciel ; $REPRISE"
+			exit 0 ;;
+		esac
+	fi
+	# 4. la marque (date et batterie), sur le disque avant le modprobe
+	zgarde_marque "$ZG_ETAT" || { dit "marque impossible dans $ZG_ETAT : rien chargé"; exit 0; }
+	# 5. réel : pas de runtime PM (le domaine G3D ne doit jamais s'éteindre)
+	if [ "$dry" = 0 ]; then
+		echo on > "$ZG_SYS/bus/platform/devices/$GPU_DEV/power/control" ||
+			fin_propre "power/control de $GPU_DEV impossible : panfrost non chargé"
+	fi
+	dit "modprobe panfrost dry=$dry ($m)"
+	$ZG_MODPROBE panfrost dry=$dry || fin_propre "échec de modprobe panfrost dry=$dry"
+	# 6. fait
+	: > "$ZG_RUN/zgpu-b1lte.charge"
+	if [ -e "$ZG_SYS/bus/platform/drivers/panfrost/$GPU_DEV" ]; then
+		dit "panfrost lié à $GPU_DEV (dry=$dry)"
+	else
+		dit "panfrost chargé, non lié (dry=$dry : attendu en lecture ; voir dmesg)"
+	fi
+}
+
+# --- l'interface tourne-t-elle vraiment ? (ztOS 0.4.1) Lectures de /proc et
+# /sys seulement ; à ztMETRO, seul l'avertissement d'un GPU bloqué. ---
+alerte() {	# niveau « erreur » (<3>) dans le journal de l'unité et celui du noyau
+	echo "<3>zgpu-b1lte: ALERTE : $*"
+	{ echo "<3>zgpu-b1lte: ALERTE : $*" > "$ZG_KMSG"; } 2>/dev/null || true
+}
+# La notification d'une interface non validée au 2e échec de suite (0.5), en
+# anglais : ztMETRO la passe par sa table de langue (correctif 0033). Au plus
+# 47 octets pour le titre, 199 pour le texte (notes[].title[48], text[200] de
+# ztmetro.c) : au-delà, tronqué et non traduit. Un GPU retenu au chargement
+# est dit par zgardes-avertir-b1lte.service (zgardes-b1lte), plus ici.
+NOTE_TITRE="GPU not loaded"
+NOTE_SUIVANT="The interface was not confirmed on the GPU twice in a row: it stays off from the next start. To try again: power menu, hold the curtain 3 s, then slide it down."
+# ztmetro_pid : le PID du processus $ZG_ZTMETRO d'un utilisateur (pas root),
+# vide s'il n'y en a pas
+ztmetro_pid() {
+	local d u
+	for d in "$ZG_PROC"/[0-9]*; do
+		[ "$(readlink "$d/exe" 2>/dev/null)" = "$ZG_ZTMETRO" ] || continue
+		u=$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "$d/status" 2>/dev/null)
+		[ -n "$u" ] && [ "$u" != 0 ] || continue
+		echo "${d##*/}"
+		return 0
+	done
+	return 1
+}
+# rendu_gpu PID : le processus a ouvert un nœud de rendu (renderD*) dont le
+# pilote est panfrost ; écrit ce nœud
+rendu_gpu() {
+	local n f
+	for n in "$ZG_SYS"/class/drm/renderD*; do
+		[ "$(basename "$(readlink "$n/device/driver" 2>/dev/null)")" = panfrost ] || continue
+		for f in "$ZG_PROC/$1"/fd/*; do
+			if [ "$(readlink "$f" 2>/dev/null)" = "$ZG_DEV/dri/${n##*/}" ]; then
+				echo "${n##*/}"
+				return 0
+			fi
+		done
+	done
+	return 1
+}
+# interface-atteinte (zgpu-b1lte-ok.service, après greetd), décision de x13alx
+# du 2026-11-26 : la garde n'est levée que si l'interface tourne VRAIMENT :
+#   1. toutes les ZG_PAS_UI s (1), pendant ZG_ATTENTE_UI tours au plus (120) :
+#      le processus $ZG_ZTMETRO d'un utilisateur (greetd s'y connecte seul) ;
+#   2. le MÊME PID vu sans interruption pendant ZG_STABLE tours (20) : un
+#      ztMETRO qui plante et repart change de PID et ne compte pas ;
+#   3. mode réel avec panfrost lié : ce processus a aussi ouvert le nœud de
+#      rendu de panfrost (renderD128). Stable SANS lui (rendu logiciel) : la
+#      garde n'est pas levée ;
+#   4. tout bon : « en-cours » et « echecs » retirés (zgarde_leve). Sinon,
+#      depuis la 0.5, un échec compté (zgarde_echec) : au 1er, nouvel essai au
+#      démarrage suivant ; au 2e de suite, « bloque », avec sa raison, une
+#      alerte au journal et NOTE_SUIVANT dans ztMETRO si une session tourne :
+#      au démarrage suivant, le GPU n'est pas chargé (rendu logiciel).
+# Si ce service ne tourne jamais (blocage), « en-cours » reste et compte au
+# démarrage suivant (zgarde_reste), sauf coupure d'alimentation.
+# GPU retenu à CE démarrage (/run/zgpu-b1lte.bloque) : rien ici ;
+# zgardes-avertir-b1lte.service le dit dans ztMETRO.
+interface_atteinte() {
+	local m exige= t=0 vu=0 pid= p n= raison
+	[ -e "$ZG_RUN/zgpu-b1lte.charge" ] && [ -e "$ZG_ETAT/en-cours" ] || exit 0
+	m=$(mode)
+	if [ "$m" = reel ] && [ -e "$ZG_SYS/bus/platform/drivers/panfrost/$GPU_DEV" ]; then
+		exige=1
+	fi
+	raison="aucun processus $ZG_ZTMETRO"
+	while [ "$t" -lt "$ZG_ATTENTE_UI" ]; do
+		t=$((t + 1))
+		p=$(ztmetro_pid) || p=
+		if [ -z "$p" ]; then
+			[ -n "$pid" ] && raison="$ZG_ZTMETRO (PID $pid) arrêté"
+			pid= vu=0
+		elif [ -n "$exige" ] && ! n=$(rendu_gpu "$p"); then
+			raison="$ZG_ZTMETRO (PID $p) sans le nœud de rendu de panfrost (rendu logiciel)"
+			pid=$p vu=0
+		else
+			if [ "$p" = "$pid" ]; then
+				vu=$((vu + 1))
+			else
+				[ -n "$pid" ] && raison="$ZG_ZTMETRO a changé de PID ($pid puis $p)"
+				pid=$p vu=1
+			fi
+			if [ "$vu" -ge "$ZG_STABLE" ]; then
+				zgarde_leve "$ZG_ETAT"
+				if [ -n "$exige" ]; then
+					dit "interface sur le GPU ($ZG_ZTMETRO, PID $p, $n, stable $vu s) : garde levée"
+				else
+					dit "interface atteinte ($ZG_ZTMETRO, PID $p, stable $vu s ; mode $m) : garde levée"
+				fi
+				exit 0
+			fi
+		fi
+		sleep "$ZG_PAS_UI"
+	done
+	if [ "$(zgarde_echec "$ZG_ETAT" "interface : $raison (après $t s)")" = essai ]; then
+		alerte "interface non validée après $t s : $raison ; 1er échec, nouvel essai au prochain démarrage ; au 2e de suite, le GPU sera retenu"
+		exit 0
+	fi
+	alerte "interface non validée après $t s, 2e échec de suite : $raison ; GPU NON chargé au prochain démarrage (rendu logiciel) ; $REPRISE"
+	# la file de ztMETRO, s'il tourne, est déjà là : un seul tour
+	zgarde_avertir zgpu-b1lte "$NOTE_TITRE" "$NOTE_SUIVANT" 1 || true
+	exit 0
+}
+
+# --- température du G3D (bloc SUB), comme ztemp et zthermal ---
+SUB_OK=
+calib() {	# porte du bloc SUB égale à celle du TOP, puis calibration
+	local t s
+	[ "$(lit $((PERIS + 0x2048)))" = "$(lit $((PERIS + 0x204c)))" ] || return 1
+	two=$((($(lit $SUB) >> 23) & 1))
+	for s in $G3D_CAPTEURS; do
+		t=$(lit $((SUB + 4 * s)))
+		eval "a_$s=$((t & 0x1ff)) b_$s=$(((t >> 9) & 0x1ff))"
+	done
+	SUB_OK=1
+}
+g3d() {	# degrés entiers, le plus chaud des capteurs du G3D
+	local max=-100 s w code a b v
+	for s in $G3D_CAPTEURS; do
+		w=$(lit $((SUB + 0x84 + 4 * (s / 2))))
+		code=$(((w >> (16 * (s % 2))) & 0x1ff))
+		eval "a=\$a_$s b=\$b_$s"
+		if [ "$two" -eq 1 ] && [ "$b" -gt "$a" ]; then
+			v=$(((code - a) * 60 / (b - a) + 25))
+		else
+			v=$((code - a + 25))
+		fi
+		[ $v -gt $max ] && max=$v
+	done
+	echo $max
+}
+
+# demande_g3d MHZ RAISON : AUCUNE requête à l'APM ici. La fréquence voulue est
+# publiée dans $ZG_RUN/zgpu-b1lte.g3d ; seul zgov-b1lte (docs/etudes/etude-dvfs.md,
+# voie A, 2026-12-03) la demande, s'il tourne, par la liste blanche de la DVFS.
+publie_g3d() {
+	{ echo "$1" > "$ZG_RUN/zgpu-b1lte.g3d.tmp" && mv -f "$ZG_RUN/zgpu-b1lte.g3d.tmp" "$ZG_RUN/zgpu-b1lte.g3d"; } 2>/dev/null ||
+		dit "publication de g3d $1 MHz impossible dans $ZG_RUN"
+}
+demande_g3d() {
+	publie_g3d "$1"
+	dit "$2 : g3d $1 MHz demandé ; publié pour zgov-b1lte, aucune requête à l'APM d'ici"
+}
+
+veille() {
+	local niveau=${1:-$IDLE} chaud=${2:-65} retour=${3:-60} m palier=normal T n=0 alerte=
+	m=$(mode)
+	[ "$m" != arret ] || { dit "désactivé : pas de veille"; exit 0; }
+	[[ $niveau =~ ^[0-9]+$ && $chaud =~ ^[0-9]+$ && $retour =~ ^[0-9]+$ ]] && [ "$retour" -lt "$chaud" ] ||
+		{ dit "veille : seuils illisibles ($niveau $chaud $retour)"; exit 2; }
+	calib || { dit "porte du bloc TMU SUB différente du TOP : G3D non surveillé"; exit 0; }
+	dit "veille ($m) : g3d $niveau MHz ; $IDLE MHz à $chaud C, retour sous $retour C ; maintenant $(g3d) C"
+	publie_g3d "$niveau"
+	while :; do
+		T=$(g3d)
+		if [ "$T" -ge 80 ] && [ -z "$alerte" ]; then
+			dit "G3D $T C >= 80 : seuil d'arrêt des essais (docs/etudes/gpu-etude.md 5.3)"; alerte=1
+		elif [ "$T" -lt 75 ]; then
+			alerte=
+		fi
+		if [ "$palier" = normal ] && [ "$T" -ge "$chaud" ]; then
+			palier=chaud; demande_g3d $IDLE "G3D $T C >= $chaud"
+		elif [ "$palier" = chaud ] && [ "$T" -lt "$retour" ]; then
+			palier=normal; demande_g3d "$niveau" "G3D $T C < $retour"
+		fi
+		n=$((n + 1))
+		[ "$ZG_TOURS" -gt 0 ] && [ "$n" -ge "$ZG_TOURS" ] && exit 0
+		sleep "$ZG_PAUSE"
+	done
+}
+
+etat() {	# marche G2 : lectures seules (L1, L2, L3 si L1 = 1, L4)
+	local p pll m pd s
+	p=$(lit $PMU_G3D) || exit 1
+	echo "L1 PMU G3D ($PMU_G3D) = $p : domaine $([ $((p & 1)) = 1 ] && echo allumé || echo ÉTEINT)"
+	pll=$(lit $PLL_G3D) || exit 1
+	m=$(((pll >> 16) & 0x3ff)) pd=$(((pll >> 8) & 0x3f)) s=$((pll & 0x7))
+	if [ "$pd" -gt 0 ]; then
+		echo "L2 PLL_G3D ($PLL_G3D) = $pll : M=$m P=$pd S=$s, $((26 * m / (pd << s))) MHz"
+	else
+		echo "L2 PLL_G3D ($PLL_G3D) = $pll : P=0, illisible"
+	fi
+	if [ $((p & 1)) = 1 ]; then
+		echo "L3 GPU_ID = $(lit $GPU) ; SHADER_PRESENT_LO = $(lit $((GPU + 0x100)))"
+	else
+		echo "L3 sautée : domaine G3D éteint (tout accès au GPU figerait le SoC)"
+	fi
+	if calib; then echo "L4 G3D (bloc $SUB) : $(g3d) C"; else echo "L4 sautée : porte du bloc TMU SUB différente du TOP"; fi
+}
+
+case ${1:-} in
+charger) charger ;;
+veille) shift; veille "$@" ;;
+interface-atteinte) interface_atteinte ;;
+etat) etat ;;
+*) echo "usage : zgpu-b1lte charger | veille [NIVEAU CHAUD RETOUR] | interface-atteinte | etat" >&2; exit 2 ;;
+esac

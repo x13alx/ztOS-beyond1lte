@@ -1,0 +1,46 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0050 de ztMETRO (notification
+« Charging stopped » de zchg, traduite).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047 et 0049 (0020, 0043 et 0048 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06,
+d'après la décision de x13alx (0.5, branche systeme-05, charge réelle) : quand
+zchg arrête la charge, zgardes-b1lte avertir l'annonce dans ztMETRO, traduite
+comme les autres textes des garde-fous.
+- Table française (core/ztlang-fr.h) : le titre « Charging stopped » et ses
+  deux textes (arrêt de condition : santé, froid, gonflement, reprise au
+  rebranchement ; arrêt définitif jusqu'au prochain démarrage).
+- Allemand (core/ztlang-de.h, la table posée par 0045) : les mêmes trois
+  textes, ajoutés à la fusion dans lot-05 (textes du journal de systeme-05).
+  Anglais britannique : textes identiques à l'anglais, aucune ligne dans
+  ztlang-gb.h (elle ne tient que les écarts).
+Recalé le 2026-12-06 à la fusion dans lot-05 (ztOS 0.5) : régénéré après 0049
+(ses lignes à la fin de ztlang-fr.h et de ztlang-de.h, après celles de 0049).
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index d58d738..a0caf4a 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1688,3 +1688,7 @@
+ { "Sound 4", "Ton 4" },
+ { "Sound 5", "Ton 5" },
+ { "No sound", "Kein Ton" },
++/* ---- ztOS (Galaxy S10), 2026-12-06 (0050): zchg stopped the charge (zgardes-b1lte) ---- */
++{ "Charging stopped", "Laden gestoppt" },
++{ "The battery was too hot, too cold or not in good health. Unplug the cable, then plug it back in: charging starts again once the battery is fine.", "Der Akku war zu heiß, zu kalt oder nicht in gutem Zustand. Kabel abziehen und wieder einstecken: Das Laden beginnt erneut, sobald der Akku in Ordnung ist." },
++{ "Charging stays off until the next start (journalctl -u zchg-b1lte). Unplug the cable.", "Das Laden bleibt bis zum nächsten Start aus (journalctl -u zchg-b1lte). Kabel abziehen." },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 3e19211..5b6273f 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1709,3 +1709,7 @@
+ { "Sound 4", "Son 4" },
+ { "Sound 5", "Son 5" },
+ { "No sound", "Aucun" },
++/* ---- ztOS (Galaxy S10), 2026-12-06 (0050): zchg stopped the charge (zgardes-b1lte) ---- */
++{ "Charging stopped", "Charge arrêtée" },
++{ "The battery was too hot, too cold or not in good health. Unplug the cable, then plug it back in: charging starts again once the battery is fine.", "La batterie était trop chaude, trop froide ou en mauvais état. Débranchez le câble, puis rebranchez-le : la charge reprend dès que la batterie va bien." },
++{ "Charging stays off until the next start (journalctl -u zchg-b1lte). Unplug the cable.", "La charge reste coupée jusqu'au prochain démarrage (journalctl -u zchg-b1lte). Débranchez le câble." },

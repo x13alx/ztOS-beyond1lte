@@ -1,0 +1,451 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0068 de ztMETRO (Paramètres, page
+« réseau cellulaire + SIM » : sélection du réseau, automatique ou manuelle).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0060, 0062 à 0066 (0020, 0043, 0048, 0061 et 0067 : aucun
+correctif de ce numéro ici ; 0061 est pris par la branche ecran-eteint-051,
+0067 par la branche demarrage-051).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-07
+(branche reseau-051), à la demande de x13alx du 2026-12-07.
+CONTRAT PROVISOIRE : le côté modem (commande et fichier d'état) n'est pas
+encore écrit ; l'écran a été préparé sur des données simulées. Tout ce qui
+en dépend tient dans un seul bloc de settings/ztsettings.c (« ztOS 0068:
+choosing the network by hand ») : la clé « selection=auto|manual » de l'état,
+le fichier CELL_NETS (« scan=idle|running|done|failed », puis une ligne
+« net=PLMN<TAB>NOM<TAB>TECHNO<TAB>available|current|forbidden » par réseau)
+et les commandes « plmn scan », « plmn auto », « plmn manual PLMN » sur le
+tube. À aligner sur le contrat dès qu'il est dans docs/.
+- Page (draw_cell_selection, appelée par draw_mobile avant « point d'accès ») :
+  liste déroulante « Sélection du réseau » (Automatique, Manuelle), montrée
+  seulement si l'état porte « selection= ». En manuel : une phrase
+  d'explication, « rechercher les réseaux », puis la liste (nom ; technologie
+  et « disponible », « réseau courant » en couleur d'accent, ou « interdit » en
+  gris) et « rechercher à nouveau ». Un toucher sur un réseau le demande
+  (« enregistrement… », puis « refusé par ce réseau » si l'état dit
+  « registered=denied ») ; un réseau interdit peut être demandé aussi.
+  « Automatique » rend le choix au téléphone (« plmn auto »).
+- Choisir « Manuelle » ne demande rien au modem : seul le choix d'un réseau le
+  fait. Quitter la page sans avoir choisi referme le mode manuel.
+- Pendant la recherche (elle peut durer une minute) : « Recherche des
+  réseaux… N s », une barre dont un morceau va et vient, « Cela peut durer
+  jusqu'à une minute. » ; la page est redessinée quatre fois par seconde
+  pendant ce temps (cell_pace), toutes les trois secondes sinon, comme avant.
+  Sans réponse après 180 s : « La recherche n'a pas abouti. Réessayez. »
+- Une recherche demandée ici est tenue pour en cours tant que le fichier des
+  réseaux n'a pas été réécrit (date du fichier) ; « Automatique » demandé ici
+  est affiché sans attendre l'état (10 s au plus).
+- Le PLMN lu dans le fichier retourne au modem dans une commande : 5 ou 6
+  chiffres, rien d'autre ; 24 réseaux au plus.
+- Actions ACT_CELL_SELECT, ACT_CELL_SCAN, ACT_CELL_NET à la fin de
+  l'énumération (les numéros des autres, connus dehors par ZT_OPEN_PICKER, ne
+  bougent pas).
+- Rendus et essais : ZT_CELL_STATUS, ZT_CELL_NETS et ZT_CELL_CTL nomment
+  d'autres fichiers ; ZT_RENDER_CELL_ACT (« manual », « auto », « scan »,
+  « net N ») fait un toucher avant « --render mobile ».
+- Tables (core/ztlang-fr.h, core/ztlang-de.h) : les quatorze textes nouveaux.
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index b83135d..d8e5f42 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1699,3 +1699,18 @@
+ { "Bixby button, held", "Bixby-Taste, gedrückt halten" },
+ { "Nothing", "Nichts" },
+ { "Open an app", "App öffnen" },
++/* ---- ztOS (Galaxy S10), 2026-12-07 (0068): cellular, the network chosen by hand ---- */
++{ "Network selection", "Netzauswahl" },
++{ "Automatic", "Automatisch" },
++{ "Manual", "Manuell" },
++{ "The phone stays on the network you choose, even where it has no signal. Automatic lets it choose again.", "Das Telefon bleibt im gewählten Netz, auch dort, wo es keinen Empfang hat. „Automatisch“ lässt es wieder selbst wählen." },
++{ "search for networks", "Netze suchen" },
++{ "Searching for networks… %d s", "Netzsuche… %d s" },
++{ "This can take up to a minute.", "Das kann bis zu einer Minute dauern." },
++{ "available", "verfügbar" },
++{ "current network", "aktuelles Netz" },
++{ "forbidden", "gesperrt" },
++{ "registering…", "Anmeldung…" },
++{ "refused by this network", "von diesem Netz abgelehnt" },
++{ "No network found.", "Kein Netz gefunden." },
++{ "The search did not finish. Try again.", "Die Suche wurde nicht abgeschlossen. Erneut versuchen." },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 6085ec9..c96b89f 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1720,3 +1720,18 @@
+ { "Bixby button, held", "Bouton Bixby, appui long" },
+ { "Nothing", "Rien" },
+ { "Open an app", "Ouvrir une application" },
++/* ---- ztOS (Galaxy S10), 2026-12-07 (0068): cellular, the network chosen by hand ---- */
++{ "Network selection", "Sélection du réseau" },
++{ "Automatic", "Automatique" },
++{ "Manual", "Manuelle" },
++{ "The phone stays on the network you choose, even where it has no signal. Automatic lets it choose again.", "Le téléphone reste sur le réseau choisi, même là où il n'a pas de signal. « Automatique » le laisse choisir à nouveau." },
++{ "search for networks", "rechercher les réseaux" },
++{ "Searching for networks… %d s", "Recherche des réseaux… %d s" },
++{ "This can take up to a minute.", "Cela peut durer jusqu'à une minute." },
++{ "available", "disponible" },
++{ "current network", "réseau courant" },
++{ "forbidden", "interdit" },
++{ "registering…", "enregistrement…" },
++{ "refused by this network", "refusé par ce réseau" },
++{ "No network found.", "Aucun réseau trouvé." },
++{ "The search did not finish. Try again.", "La recherche n'a pas abouti. Réessayez." },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 4fcb783..723f1f2 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -302,6 +302,10 @@ enum action {
+ 	ACT_PC_KEY_SAVE,
+ 	ACT_QUICK_SLOT,		/* then one for each of the eight places */
+ 	ACT_QUICK_LAST = ACT_QUICK_SLOT + 7,
++	/* ztOS 0068, after the others: their numbers are known outside (ZT_OPEN_PICKER) */
++	ACT_CELL_SELECT,	/* arg: 0 automatic, 1 manual */
++	ACT_CELL_SCAN,
++	ACT_CELL_NET,		/* arg: which network of the list */
+ };
+ 
+ /* The kinds of touch that can be felt, each with a switch of its own; the
+@@ -1814,15 +1818,140 @@ static void wifi_summary(char *out, size_t size) {
+ 
+ static struct {
+ 	char sim[16], operator[48], registered[16], tech[8], net_mode[8];
++	char selection[8];	/* ztOS 0068: "auto" or "manual"; none from a daemon that cannot choose */
+ 	bool data, data_on, known;
+ } cell;
+ static char apn_field[3][102] = { "dialogbb", "", "" };	/* apn, user, password */
+ static int apn_auth, apn_focus = -1;
+ static char apn_note[96];
+ 
++/* ---- ztOS 0068: choosing the network by hand (Settings > cellular + SIM) ----
++ * PROVISIONAL contract: the modem's side is not written yet, and the page was
++ * drawn on made-up data. Everything that depends on it is in this block:
++ *   the status file   selection=auto|manual
++ *   CELL_NETS         scan=idle|running|done|failed, then a line per network,
++ *                     net=PLMN<TAB>NAME<TAB>TECH<TAB>available|current|forbidden
++ *   to the pipe       CELL_CMD_SCAN, CELL_CMD_AUTO, CELL_CMD_MANUAL (a PLMN)
++ * ZT_CELL_STATUS, ZT_CELL_NETS and ZT_CELL_CTL name other files (--render). */
++#define CELL_STATUS "/run/ztoscorenetworking/status"
++#define CELL_CTL "/run/ztoscorenetworking.ctl"
++#define CELL_NETS "/run/ztoscorenetworking/networks"
++#define CELL_CMD_SCAN "plmn scan\n"
++#define CELL_CMD_AUTO "plmn auto\n"
++#define CELL_CMD_MANUAL "plmn manual %s\n"
++#define CELL_NETS_MAX 24
++#define CELL_SCAN_PATIENCE 180000	/* ms: a search takes up to a minute; after this, no answer */
++#define CELL_AUTO_GRACE 10000		/* ms for the status to say "auto" after it was asked */
++enum { CELL_SCAN_IDLE, CELL_SCAN_RUNNING, CELL_SCAN_DONE, CELL_SCAN_FAILED };
++enum { CELL_NET_AVAILABLE, CELL_NET_CURRENT, CELL_NET_FORBIDDEN };
++static struct cell_net {
++	char plmn[8], name[40], tech[8];
++	int state;
++} cell_nets[CELL_NETS_MAX];
++static int cell_n_nets, cell_scan;
++static int cell_scan_file;	/* what the list's file said last */
++static bool cell_manual_open;	/* "Manual" chosen here: nothing is asked of the modem before a network is */
++static bool cell_scan_asked;	/* a search asked here, that the file does not show yet */
++static struct timespec cell_nets_stamp;	/* the file's time when it was asked */
++static uint32_t cell_scan_since, cell_auto_since;
++static bool cell_auto_asked;	/* "Automatic" chosen here, that the status does not show yet */
++static char cell_asked[8];	/* the PLMN chosen here, until the list says it is the current one */
++static char cell_asked_tech[8];	/* and its line of the list (a network is there once per technology) */
++static int cell_tick_ms;
++static void cell_tick(void);
++
++static const char *cell_path(const char *env, const char *path) {
++	const char *named = getenv(env);
++	return named && named[0] ? named : path;
++}
++
++static void cell_tell(const char *command) {
++	pipe_tell(cell_path("ZT_CELL_CTL", CELL_CTL), command);
++}
++
++/* Manual: said by the modem, or chosen here a moment ago. */
++static bool cell_manual(void) {
++	if (cell_auto_asked && (strcmp(cell.selection, "manual") != 0 ||
++			zmc_now_ms() - cell_auto_since > CELL_AUTO_GRACE)) {
++		cell_auto_asked = false;
++	}
++	return cell_manual_open || (!cell_auto_asked && !strcmp(cell.selection, "manual"));
++}
++
++/* The page is redrawn four times a second while the modem searches (the bar
++ * moves, the seconds count), every three seconds otherwise. */
++static void cell_pace(void) {
++	int ms = zmc.page == PAGE_MOBILE && cell_scan == CELL_SCAN_RUNNING ? 250 : 3000;
++	if (ms != cell_tick_ms) {
++		cell_tick_ms = ms;
++		zmc_every(ms, cell_tick);
++	}
++}
++
++static void cell_nets_load(void) {
++	char line[160];
++	struct stat st;
++	const char *path = cell_path("ZT_CELL_NETS", CELL_NETS);
++	bool there = stat(path, &st) == 0;
++	if (cell_scan_asked && (!there || (st.st_mtim.tv_sec == cell_nets_stamp.tv_sec &&
++			st.st_mtim.tv_nsec == cell_nets_stamp.tv_nsec))) {
++		/* asked, and the modem's side has not written since: searching, for a while */
++		cell_scan = zmc_now_ms() - cell_scan_since > CELL_SCAN_PATIENCE ? CELL_SCAN_FAILED : CELL_SCAN_RUNNING;
++		cell_n_nets = 0;
++		return;
++	}
++	cell_scan_asked = false;
++	int scan = CELL_SCAN_IDLE, n = 0;
++	FILE *f = there ? fopen(path, "r") : NULL;
++	while (f && fgets(line, sizeof(line), f)) {
++		line[strcspn(line, "\n")] = 0;
++		if (!strncmp(line, "scan=", 5)) {
++			const char *v = line + 5;
++			scan = !strcmp(v, "running") ? CELL_SCAN_RUNNING : !strcmp(v, "done") ? CELL_SCAN_DONE :
++				!strcmp(v, "failed") ? CELL_SCAN_FAILED : CELL_SCAN_IDLE;
++		} else if (!strncmp(line, "net=", 4) && n < CELL_NETS_MAX) {
++			char *field[4] = { line + 4 };
++			int k = 1;
++			for (char *p = line + 4; *p && k < 4; p++) {
++				if (*p == '\t') {
++					*p = 0;
++					field[k++] = p + 1;
++				}
++			}
++			/* the PLMN goes back to the modem's side in a command: digits only */
++			size_t digits = strspn(field[0], "0123456789");
++			if (k < 4 || digits < 5 || digits > 6 || field[0][digits]) continue;
++			struct cell_net *c = &cell_nets[n++];
++			snprintf(c->plmn, sizeof(c->plmn), "%.6s", field[0]);
++			snprintf(c->name, sizeof(c->name), "%.39s", field[1][0] ? field[1] : field[0]);
++			snprintf(c->tech, sizeof(c->tech), "%.7s", field[2]);
++			c->state = !strcmp(field[3], "current") ? CELL_NET_CURRENT :
++				!strcmp(field[3], "forbidden") ? CELL_NET_FORBIDDEN : CELL_NET_AVAILABLE;
++		}
++	}
++	if (f) fclose(f);
++	if (scan == CELL_SCAN_RUNNING) {
++		if (cell_scan_file != CELL_SCAN_RUNNING && cell_scan != CELL_SCAN_RUNNING) {
++			cell_scan_since = zmc_now_ms();	/* started elsewhere, or before the page opened */
++		}
++		n = 0;	/* the list of the search before is not this one's */
++	}
++	cell_scan_file = scan;
++	if (scan == CELL_SCAN_RUNNING && zmc_now_ms() - cell_scan_since > CELL_SCAN_PATIENCE) {
++		scan = CELL_SCAN_FAILED;
++	}
++	cell_scan = scan;
++	cell_n_nets = n;
++	for (int i = 0; i < n && cell_asked[0]; i++) {
++		if (cell_nets[i].state == CELL_NET_CURRENT && !strcmp(cell_nets[i].plmn, cell_asked)) {
++			cell_asked[0] = 0;	/* registered on it */
++		}
++	}
++}
++
+ static void cell_load(void) {
+ 	char line[128];
+-	FILE *f = fopen("/run/ztoscorenetworking/status", "r");
++	FILE *f = fopen(cell_path("ZT_CELL_STATUS", CELL_STATUS), "r");
+ 	if (!f) f = fopen("/run/zrn-modem/status", "r");
+ 	memset(&cell, 0, sizeof(cell));
+ 	cell.known = f != NULL;
+@@ -1839,9 +1968,11 @@ static void cell_load(void) {
+ 		else if (!strcmp(line, "net_mode")) snprintf(cell.net_mode, sizeof(cell.net_mode), "%s", v);
+ 		else if (!strcmp(line, "data")) cell.data = atoi(v) > 0;
+ 		else if (!strcmp(line, "data_on")) cell.data_on = atoi(v) > 0;
++		else if (!strcmp(line, "selection")) snprintf(cell.selection, sizeof(cell.selection), "%s", v);
+ 	}
+ 	if (f) fclose(f);
+ 	app.mobile_data = cell.data_on;
++	cell_nets_load();	/* ztOS 0068 */
+ }
+ 
+ static bool about_beyondx(void);
+@@ -4229,6 +4360,81 @@ static void apn_save(void) {
+ 	snprintf(apn_note, sizeof(apn_note), "%s", ZT_("saved; reconnecting with it"));
+ }
+ 
++/* ztOS 0068: the network, chosen by the phone or by hand. By hand: a search
++ * (up to a minute: the seconds count and a bar moves meanwhile), the networks
++ * it found, and a touch on one to register on it. "Automatic" takes it back. */
++static double draw_cell_selection(cairo_t *cr, double y) {
++	static const char *const modes[] = { "Automatic", "Manual" };
++	double w = zmc.width - 2 * MARGIN;
++	char text[128];
++	if (!cell.selection[0]) {
++		return y;	/* a daemon that cannot choose says nothing of it */
++	}
++	bool manual = cell_manual();
++	y = picker(cr, y, "Network selection", modes, 2, manual, ACT_CELL_SELECT);
++	if (!manual) {
++		return y;
++	}
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "The phone stays on the network you choose, even where it has no signal. Automatic lets it choose again.", FONT_REGULAR, 13.5, MARGIN, y, w) + 16;
++
++	if (cell_scan == CELL_SCAN_RUNNING) {
++		uint32_t ms = zmc_now_ms() - cell_scan_since;
++		double seg = w / 4, turn = fmod(ms / 2000.0, 2.0);
++		zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		snprintf(text, sizeof(text), ZT_("Searching for networks… %d s"), (int)(ms / 1000));
++		zmc_text(cr, text, FONT_SEMILIGHT, 19, MARGIN, y + 8, 0);
++		y += 46;
++		/* a piece of the bar goes from one end to the other and back, in four seconds */
++		cairo_set_source_rgb(cr, 0.25, 0.25, 0.25);
++		cairo_rectangle(cr, MARGIN, y, w, 3);
++		cairo_fill(cr);
++		zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		cairo_rectangle(cr, MARGIN + (turn < 1 ? turn : 2 - turn) * (w - seg), y, seg, 3);
++		cairo_fill(cr);
++		y += 17;
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		return y + zmc_text(cr, "This can take up to a minute.", FONT_REGULAR, 13.5, MARGIN, y, w) + 24;
++	}
++
++	for (int i = 0; i < cell_n_nets; i++) {
++		const struct cell_net *n = &cell_nets[i];
++		bool current = n->state == CELL_NET_CURRENT;
++		bool asked = !current && cell_asked[0] && !strcmp(cell_asked, n->plmn) && !strcmp(cell_asked_tech, n->tech);
++		const char *state = current ? "current network" :
++			asked ? (!strcmp(cell.registered, "denied") ? "refused by this network" : "registering…") :
++			n->state == CELL_NET_FORBIDDEN ? "forbidden" : "available";
++		snprintf(text, sizeof(text), "%s%s%s", n->tech, n->tech[0] ? ", " : "", ZT_(state));
++		if (current) {
++			zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		} else if (n->state == CELL_NET_FORBIDDEN) {
++			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		} else {
++			cairo_set_source_rgb(cr, 1, 1, 1);
++		}
++		zmc_text_line(cr, n->name, FONT_SEMILIGHT, 22, MARGIN, y, w);
++		if (current || asked) {
++			zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		} else {
++			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		}
++		zmc_text(cr, text, FONT_REGULAR, 12.5, MARGIN, y + 29, 0);
++		/* a forbidden one too: asking for it by hand is how the SIM's list is corrected */
++		zmc_add_hit(0, y - 4, zmc.width, 56, ACT_CELL_NET, i);
++		y += 60;
++	}
++	if (cell_scan == CELL_SCAN_FAILED || (cell_scan == CELL_SCAN_DONE && cell_n_nets == 0)) {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		y += zmc_text(cr, cell_scan == CELL_SCAN_FAILED ? "The search did not finish. Try again." :
++			"No network found.", FONT_REGULAR, 13.5, MARGIN, y, w) + 10;
++	}
++	zmc_set_rgb(cr, ACCENTS[app.accent].color);
++	zmc_text(cr, cell_scan == CELL_SCAN_IDLE ? "search for networks" : "search again",
++		FONT_SEMILIGHT, 19, MARGIN, y + 8, 0);
++	zmc_add_hit(0, y, zmc.width, 46, ACT_CELL_SCAN, 0);
++	return y + 64;
++}
++
+ static double draw_mobile(cairo_t *cr) {
+ 	cell_load();
+ 	double y = zmc_header(cr, "cellular + SIM");
+@@ -4260,6 +4466,7 @@ static double draw_mobile(cairo_t *cr) {
+ 		y += zmc_text(cr, "If calls do not reach you on 4G, choose 3G.", FONT_REGULAR, 13.5, MARGIN, y,
+ 			zmc.width - 2 * MARGIN) + 20;
+ 	}
++	y = draw_cell_selection(cr, y);	/* ztOS 0068 */
+ 
+ 	snprintf(value, sizeof(value), "%s%s", apn_field[0], apn_field[1][0] ? ZT_(", with a user name") : "");
+ 	y = zmc_entry(cr, y, "access point", value, ACT_OPEN_PAGE, PAGE_APN);
+@@ -5955,6 +6162,7 @@ static double render_page_content(cairo_t *cr, int p) {
+ static bool is_picker(int action) {
+ 	switch (action) {
+ 	case ACT_TIMEOUT_CYCLE: case ACT_SCALE_CYCLE: case ACT_NAV_SIZE_CYCLE:
++	case ACT_CELL_SELECT:	/* ztOS 0068 */
+ 	case ACT_NETWORK_MODE: case ACT_COMP_ALGO_CYCLE: case ACT_PERF_PROFILE: case ACT_IB_MODE: case ACT_IB_ENGINE:
+ 	case ACT_VIBE_PATTERN:	/* (ztOS 0065: the ringtone, on its page) */
+ 	case ACT_TICKLE_BATTERY: case ACT_TICKLE_CHARGING: case ACT_TICKLE_SAVER:
+@@ -6610,6 +6818,50 @@ static void activate(int action, int arg) {
+ 		snprintf(cell.net_mode, sizeof(cell.net_mode), "%s", arg ? "3g" : "lte");
+ 		pipe_tell("/run/ztoscorenetworking.ctl", arg ? "net 3g\n" : "net lte\n");
+ 		break;
++	/* ztOS 0068: the network selection */
++	case ACT_CELL_SELECT:
++		if (arg == 1) {
++			cell_manual_open = true;	/* the list opens; the modem is told when a network is chosen */
++			break;
++		}
++		if (cell_asked[0] || !strcmp(cell.selection, "manual")) {
++			cell_tell(CELL_CMD_AUTO);
++			cell_auto_asked = true;
++			cell_auto_since = zmc_now_ms();
++		}
++		cell_manual_open = false;
++		cell_asked[0] = 0;
++		break;
++	case ACT_CELL_SCAN: {
++		struct stat st;
++		if (cell_scan == CELL_SCAN_RUNNING) {
++			break;
++		}
++		memset(&cell_nets_stamp, 0, sizeof(cell_nets_stamp));
++		if (stat(cell_path("ZT_CELL_NETS", CELL_NETS), &st) == 0) {
++			cell_nets_stamp = st.st_mtim;
++		}
++		cell_scan_asked = true;
++		cell_scan = CELL_SCAN_RUNNING;
++		cell_scan_since = zmc_now_ms();
++		cell_n_nets = 0;
++		cell_tell(CELL_CMD_SCAN);
++		cell_pace();
++		break;
++	}
++	case ACT_CELL_NET: {
++		char command[32];
++		if (arg < 0 || arg >= cell_n_nets) {
++			break;
++		}
++		snprintf(cell_asked, sizeof(cell_asked), "%s", cell_nets[arg].plmn);
++		snprintf(cell_asked_tech, sizeof(cell_asked_tech), "%s", cell_nets[arg].tech);
++		cell_manual_open = true;
++		cell_auto_asked = false;
++		snprintf(command, sizeof(command), CELL_CMD_MANUAL, cell_asked);
++		cell_tell(command);
++		break;
++	}
+ 	case ACT_MEDIA_VOL_STEP:
+ 		app.media_vol = (app.media_vol >= 100) ? 0 : app.media_vol + 20;
+ 		config_save();
+@@ -6804,6 +7056,7 @@ static void slide(int action, int value, bool done) {
+ 
+ static void cell_tick(void) {
+ 	cell_load();
++	cell_pace();	/* ztOS 0068: faster while the modem searches */
+ 	zmc_redraw();
+ }
+ 
+@@ -7024,8 +7277,12 @@ static void arrived(int page) {
+ 	}
+ 	if (page == PAGE_MOBILE) {
+ 		cell_load();
+-		zmc_every(3000, cell_tick);	/* "connecting" becomes "connected" by itself */
++		/* "connecting" becomes "connected" by itself (ztOS 0068: and the search is followed) */
++		cell_tick_ms = 0;
++		cell_pace();
++		if (!cell_asked[0]) cell_manual_open = false;	/* "Manual" opened and left: nothing was asked */
+ 	} else if (page == PAGE_APN) {
++		cell_tick_ms = 0;
+ 		zmc_every(0, NULL);
+ 		apn_load();
+ 	}
+@@ -7123,6 +7380,15 @@ static int render_to_file(const char *name, const char *path) {
+ 				wifi_net_set(s ? s : "");
+ 			}
+ 			if (pages[i].page == PAGE_MONITOR) mon_render_prepare();	/* ztOS 0031 */
++			if (pages[i].page == PAGE_MOBILE && getenv("ZT_RENDER_CELL_ACT")) {
++				/* ztOS 0068: one touch before the picture: manual, auto, scan, net N */
++				const char *touch = getenv("ZT_RENDER_CELL_ACT");
++				cell_load();
++				if (!strcmp(touch, "manual")) activate(ACT_CELL_SELECT, 1);
++				else if (!strcmp(touch, "auto")) activate(ACT_CELL_SELECT, 0);
++				else if (!strcmp(touch, "scan")) activate(ACT_CELL_SCAN, 0);
++				else if (!strncmp(touch, "net ", 4)) activate(ACT_CELL_NET, atoi(touch + 4));
++			}
+ 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
+ 			if (pages[i].page == PAGE_APP_DETAIL || pages[i].page == PAGE_APP_LOGS) {
+ 				/* ztOS 0038: the app ZT_RENDER_APP names (its .desktop's name),

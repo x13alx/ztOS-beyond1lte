@@ -1,0 +1,2 @@
+# ztOS beyond1lte : flash arrière (S2MPB02), marche K3, module hors arbre
+obj-m += s2mpb02-flash-b1lte.o

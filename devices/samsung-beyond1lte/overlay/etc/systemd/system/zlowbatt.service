@@ -1,0 +1,29 @@
+# Galaxy S10 (beyond1lte) : extinction propre sous 5 % sans chargeur, après un
+# avertissement à l'écran (zlowbatt veille). Lit /run/zbatt SEULEMENT (publié
+# par zbatt-pub) : aucun accès matériel. Écrit pour ztOS beyond1lte,
+# 2026-11-23 (lot G, demande de x13alx ; d'après zlowbatt.service de beyondx).
+[Unit]
+Description=zlowbatt (Galaxy S10) : extinction propre sur batterie presque vide
+After=zbatt-pub.service
+
+[Service]
+ExecStart=/usr/local/bin/zlowbatt veille
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+# read-only, pas yes : yes cache aussi /run/user, où est la file de commandes de
+# ztMETRO (ztmetro.ctl) ; une FIFO s'ouvre en écriture même sur un montage en
+# lecture seule.
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+DevicePolicy=closed
+DeviceAllow=/dev/kmsg w
+
+[Install]
+WantedBy=multi-user.target

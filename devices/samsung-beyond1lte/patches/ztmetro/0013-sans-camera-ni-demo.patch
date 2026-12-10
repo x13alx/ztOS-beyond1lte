@@ -1,0 +1,1491 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0013 de ztMETRO (ztCamera sans
+scène d'essai ni relecture ; plus de vignettes de démonstration ni de DemoLoop).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0012.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-11-26,
+d'après les décisions de x13alx (plus aucune source de remplacement ; voie B de
+la caméra) et l'inventaire de etude-camera-plan.md (section 5.4, branche
+etude-capteurs).
+- ztCamera (camera/ztcamera.c) : retirés la scène d'essai (SRC_SCENE : grain,
+  scene_rear, scene_front, scene_marks, scene_effects, scene_frame, les
+  surfaces scratch et prev, le repli sur la scène, ses mots dans la ligne
+  d'état, le menu et « à propos », l'aide) et la relecture de fichier
+  (SRC_REPLAY : --replay, --size, --rate, replay_open, sa branche de tick).
+  Nouvelle source SRC_NONE, prise faute de caméra (ni /dev/zrn-cam, ni
+  --device, ni /dev/video0) : écran noir, « No camera available » au
+  milieu, aucune image ne vient, rien n'est redessiné ; le déclencheur, la
+  vidéo, le passage avant/arrière (bouton et menu) et les cinq molettes sont
+  grisés et sans effet ; aucune photo IMG_ ni vidéo VID_ n'est écrite ; un
+  enregistrement en cours s'arrête si la caméra tombe. Le bouton des
+  objectifs passe d'une caméra réelle à l'autre (RAW, V4L2), s'il y en a une.
+  SRC_RAW (raw-source.h) et SRC_V4L2 inchangés. --render dessine l'écran sans
+  caméra, les commandes sur leur propre surface posée sur la page noire, comme
+  overlay() : chrome_draw() commence par effacer ce qu'il dessine, et appelé
+  directement sur l'image (b05e159) il donnait un PNG transparent (blanc à
+  l'affichage, texte blanc invisible).
+- camera/test-camera.c (essai de beyondx) : la relecture retirée ; sans
+  caméra, ni photo ni vidéo écrite, et le bouton vidéo ne fait rien ; chaque
+  photo attend la fin de son enregistrement (fil) avant la suivante : en
+  b05e159, la 2e était refusée (« still saving ») et l'essai échouait déjà
+  sur roll_count == 4.
+- Démonstrations : retirés le réglage « Demo tiles on Start » et les 13
+  vignettes de remplacement de l'accueil (ztmetro.c, settings/ztsettings.c,
+  clé demo_tiles de la config), et les entrées DemoLoop et Stop DemoLoop des
+  tests de développement avec leur code (ztmetro.c : drapeau, commandes
+  demoloop on/off, touche volume bas ; ztos-demoloop n'est pas dans l'image).
+  Les touches de volume règlent toujours le volume.
+- Traductions (core/ztlang-fr.h, core/ztlang-uz.h) : les textes de la scène,
+  de la relecture et des démonstrations retirés ; « No camera available » →
+  « Aucune caméra disponible » et les nouveaux textes de ztCamera.
+- Une ligne « Modified for ztOS (Galaxy S10), 2026-11-26 (0013) » dans
+  chaque fichier de beyondx modifié (ztlang-fr.h vient de notre 0005).
+
+diff --git a/camera/test-camera.c b/camera/test-camera.c
+index 893607a..bb76acc 100644
+--- a/camera/test-camera.c
++++ b/camera/test-camera.c
+@@ -1,4 +1,6 @@
+ /* Focused source/capture regressions; run in the phone's private build copy. */
++/* Modified for ztOS (Galaxy S10), 2026-11-26 (0013): no file replay; with no camera nothing is written;
++ * each photo's save waited for before the next. */
+ #define main camera_app_main
+ #include "ztcamera.c"
+ #undef main
+@@ -9,21 +11,6 @@ int main(void) {
+ 	char temp[] = "/tmp/ztcamera-check-XXXXXX";
+ 	assert(mkdtemp(temp));
+ 	snprintf(roll_dir, sizeof(roll_dir), "%s", temp);
+-	char replay[320];
+-	snprintf(replay, sizeof(replay), "%s/fixture.yuyv", temp);
+-	int fd = open(replay, O_WRONLY | O_CREAT | O_EXCL, 0600);
+-	assert(fd >= 0);
+-	uint8_t packed[16 * 16 * 2];
+-	memset(packed, 128, sizeof(packed));
+-	assert(write(fd, packed, sizeof(packed)) == sizeof(packed));
+-	close(fd);
+-	assert(!replay_open(replay, 17, 16, 15));
+-	assert(!replay_open(replay, 8192, 16, 15));
+-	assert(!replay_open(replay, 32, 32, 15)); /* truncated source */
+-	assert(replay_open(replay, 16, 16, 15));
+-	assert(src.frame_bytes == sizeof(packed));
+-	source_stop();
+-
+ 	frame_alloc(16, 16);
+ 	src.stride = 40; /* eight padding bytes must not become pixels */
+ 	uint8_t padded[16 * 40];
+@@ -45,7 +32,21 @@ int main(void) {
+ 			assert((row[x] & 0xffffff) == (y % 2 ? 0xfefefe : 0));
+ 		}
+ 	}
+-	for (int i = 0; i < 4; i++) capture_photo();
++	/* 0013: with no camera, neither a photo nor a video is written */
++	assert(src.kind == SRC_NONE);
++	capture_photo();
++	record_start();
++	assert(!ui.recording);
++	roll_scan();
++	assert(roll_count == 0);
++	src.kind = SRC_V4L2;	/* a camera, for what follows */
++	/* each photo is saved on a thread: wait for it, as tick() would, or the
++	 * next shot is refused as "still saving" (b05e159 failed here) */
++	for (int i = 0; i < 4; i++) {
++		capture_photo();
++		while (save.busy && !__atomic_load_n(&save.done, __ATOMIC_ACQUIRE)) usleep(1000);
++		save_finish();
++	}
+ 	roll_scan();
+ 	assert(roll_count == 4); /* repeated shots must never replace earlier ones */
+ 
+@@ -66,6 +67,13 @@ int main(void) {
+ 	}
+ 	closedir(d);
+ 	assert(rmdir(temp) == 0);
++	/* 0013: with no camera the video button does nothing */
++	src.kind = SRC_NONE;
++	ui.mode = MODE_PHOTO;
++	touch(0, 7, shutter_cx(), video_cy(), 900);
++	touch(2, 7, 0, 0, 930);
++	assert(ui.mode == MODE_PHOTO);
++	src.kind = SRC_V4L2;
+ 	/* Core forwards release with (0, 0); taps must still activate controls. */
+ 	ui.mode = MODE_PHOTO;
+ 	touch(0, 7, shutter_cx(), video_cy(), 1000);
+@@ -76,6 +84,6 @@ int main(void) {
+ 	touch(2, 7, 0, 0, 1150);
+ 	assert(ui.mode == MODE_VIDEO); /* dragging off must not activate */
+ 	puts("camera: release coordinates and drag cancellation passed");
+-	puts("camera: replay validation, padded YUYV, capture names, write failure passed");
++	puts("camera: nothing written with no camera, padded YUYV, capture names, write failure passed");
+ 	return 0;
+ }
+diff --git a/camera/ztcamera.c b/camera/ztcamera.c
+index 9288e21..5d36f23 100644
+--- a/camera/ztcamera.c
++++ b/camera/ztcamera.c
+@@ -6,14 +6,13 @@
+  * the bottom left — and see camera/CAMERA-DRIVERS.md for why there is no
+  * sensor behind any of it yet).
+  *
+- * There is no /dev/video on this phone, so the viewfinder runs against a
+- * source it can always have, and the manual controls drive it for real:
+- *   - the test scene the app draws itself: a landscape (rear) or a test card
+- *     (front) that exposure, white balance, ISO, shutter speed and focus
+- *     genuinely change, so the dials are not painted on;
+- *   - a raw YUYV file replayed in a loop (--replay FILE [--size WxH] [--rate]);
++ * The viewfinder shows a real camera, or nothing:
++ *   - /dev/zrn-cam, the raw sensor path (raw-source.h), when a driver offers it;
+  *   - any /dev/videoN that exists (--device), through the ordinary V4L2 mmap
+- *     streaming path, waiting for the day a sensor driver lands.
++ *     streaming path.
++ * With neither, the screen stays black and says "No camera available": no
++ * picture is made up, nothing moves, no photo or video is written, and the
++ * shutter, video, front/rear and the five dials are greyed out.
+  * Photos go to ~/Pictures/ztCamera as PNGs. Video records the frames the
+  * viewfinder shows, raw (bgra, s=<w>x<h>); ffmpeg -f rawvideo turns them into
+  * anything else.
+@@ -25,6 +24,8 @@
+  *
+  * Modified for OmonullOS, November 2026: the notes go through ZT_().
+  * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
++ * Modified for ztOS (Galaxy S10), 2026-11-26 (0013): no made-up scene and no file replay (--replay);
++ *   with no camera, a black screen that says so, and the controls greyed out.
+  */
+ #define _GNU_SOURCE
+ #include <dirent.h>
+@@ -53,13 +54,13 @@
+ #define DIAL_SIZE	360	/* points: the dial's square */
+ #define DIAL_SCALE	2
+ #define DIAL_R		105	/* the arc's radius, inside it */
+-#define FPS_MS		33	/* the scene is made at up to 30 fps */
++#define FPS_MS		33	/* the frame clock: up to 30 fps */
+ #define REC_FPS		15	/* what "video" writes, of the frames it is given */
+ #define REC_MAX_BYTES	(48u << 20)	/* raw video stops itself at this size */
+ #define N_CONTROLS	5
+ #define ROLL_DIR	"ztCamera"	/* ~/Pictures/ztCamera, where captures go */
+ 
+-enum source_kind { SRC_SCENE, SRC_REPLAY, SRC_V4L2, SRC_RAW };
++enum source_kind { SRC_NONE, SRC_V4L2, SRC_RAW };	/* 0013: SRC_NONE, no camera */
+ enum mode { MODE_PHOTO, MODE_VIDEO };
+ enum hit { HIT_NONE, HIT_BACK, HIT_MORE, HIT_CONTROL, HIT_SHUTTER, HIT_VIDEO,
+ 	HIT_FACING, HIT_LENSES, HIT_THUMB, HIT_DIAL, HIT_MENU, HIT_VIEW };
+@@ -87,16 +88,11 @@ static struct {
+ 	cairo_surface_t *frame;	/* what the viewfinder and the captures show */
+ 	unsigned rev;
+ 
+-	/* replay: the file mapped, stepped through frame by frame */
+-	void *map;
+-	size_t size, frame_bytes;
+-	double rate;
+-
+ 	/* a camera, if the kernel ever gives us one */
+ 	int fd;
+ 	struct { void *start; size_t len; } buf[4];
+ 	int nbuf;
+-} src = { .kind = SRC_SCENE, .w = FRAME_W, .h = FRAME_H, .rate = 15, .fd = -1 };
++} src = { .kind = SRC_NONE, .w = FRAME_W, .h = FRAME_H, .fd = -1 };
+ 
+ static struct {
+ 	enum mode mode;
+@@ -122,18 +118,17 @@ static struct {
+ 	uint32_t note_until;
+ } ui = { .mode = MODE_PHOTO, .dial = -1, .timer_left = -1, .ctl = { 0, 0, 0, 0, 6 } };
+ 
+-static cairo_surface_t *chrome, *dial_sf, *scratch, *prev, *white;
++static cairo_surface_t *chrome, *dial_sf, *white;
+ static unsigned chrome_rev, dial_rev;
+ static bool chrome_stale;
+ static cairo_surface_t *last_shot, *review_shot;
+ static char last_path[384], roll_dir[256];
+ static int roll_count;
+-static const char *replay_path;
+-static int replay_w = FRAME_W, replay_h = FRAME_H;
+-static double replay_rate = 15;
+ static const char *device_path;
++static bool ir_parked;	/* IR has no picture yet: nothing shows, the next front/rear tap is rear */
+ 
+ static void note(const char *fmt, ...);
++static void record_stop(const char *why);
+ #include "raw-source.h"
+ 
+ /* ---- where things sit, in points ----------------------------------------- */
+@@ -154,6 +149,12 @@ static double thumb_y(void) { return foot() - 92; }
+ 
+ static void chrome_redraw_mark(void) { chrome_stale = true; }
+ 
++/* 0013: what was drawn since cairo_push_group, greyed out when it does nothing */
++static void grey_end(cairo_t *cr, bool active) {
++	cairo_pop_group_to_source(cr);
++	cairo_paint_with_alpha(cr, active ? 1 : 0.3);
++}
++
+ /* a line at the bottom of the screen for a few seconds: the Lumia's toast */
+ static void note(const char *fmt, ...) {
+ 	va_list ap;
+@@ -248,11 +249,7 @@ static void thumb_load(void) {
+ 
+ static void frame_alloc(int w, int h) {
+ 	cairo_surface_destroy(src.frame);
+-	cairo_surface_destroy(scratch);
+-	cairo_surface_destroy(prev);
+ 	src.frame = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+-	scratch = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+-	prev = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+ 	src.w = w;
+ 	src.h = h;
+ 	src.rev++;
+@@ -273,11 +270,6 @@ static void source_stop(void) {
+ 		src.fd = -1;
+ 		src.nbuf = 0;
+ 	}
+-	if (src.map) {
+-		munmap(src.map, src.size);
+-		src.map = NULL;
+-	}
+-	src.frame_bytes = 0;
+ }
+ 
+ /* The V4L2 path, written the ordinary way: the one part of the app this phone
+@@ -351,32 +343,6 @@ static bool v4l2_open(const char *dev) {
+ 	return true;
+ }
+ 
+-static bool replay_open(const char *path, int w, int h, double rate) {
+-	int fd = open(path, O_RDONLY | O_CLOEXEC);
+-	if (fd < 0 || w < 16 || h < 16 || w > 4096 || h > 4096 || (w & 1)) {
+-		if (fd >= 0) close(fd);
+-		return false;
+-	}
+-	struct stat st;
+-	if (fstat(fd, &st) != 0 || st.st_size < (off_t)((size_t)w * h * 2)) {
+-		close(fd);
+-		return false;
+-	}
+-	src.map = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+-	close(fd);
+-	if (src.map == MAP_FAILED) {
+-		src.map = NULL;
+-		return false;
+-	}
+-	src.size = st.st_size;
+-	src.stride = (size_t)w * 2;
+-	src.frame_bytes = src.stride * h;
+-	src.rate = rate > 0 ? rate : 15;
+-	frame_alloc(w, h);
+-	snprintf(src.name, sizeof(src.name), ZT_("replay %dx%d"), w, h);
+-	return true;
+-}
+-
+ static void v4l2_ready(int fd, void *data);
+ 
+ static void source_start(enum source_kind want) {
+@@ -400,244 +366,19 @@ static void source_start(enum source_kind want) {
+ 			break;
+ 		}
+ 		note("no camera device (%s)", device_path ? device_path : "none given");
+-		/* fall through: a camera app without a picture is a dead end */
+-	case SRC_SCENE:
+-		src.kind = SRC_SCENE;
+-		snprintf(src.name, sizeof(src.name), "%s", ZT_("test scene 640x480"));
+-		frame_alloc(FRAME_W, FRAME_H);
+-		break;
+-	case SRC_REPLAY:
+-		if (replay_path && replay_open(replay_path, replay_w, replay_h, replay_rate)) {
+-			src.kind = SRC_REPLAY;
+-			break;
++		/* fall through: no camera, and nothing made up in its place (0013) */
++	case SRC_NONE:
++		src.kind = SRC_NONE;
++		if (ui.recording) {
++			record_stop("recording failed");
+ 		}
+-		note("no replay file");
+-		src.kind = SRC_SCENE;
+-		snprintf(src.name, sizeof(src.name), "%s", ZT_("test scene 640x480"));
+-		frame_alloc(FRAME_W, FRAME_H);
++		snprintf(src.name, sizeof(src.name), "%s", ZT_("No camera available"));
++		frame_alloc(FRAME_W, FRAME_H);	/* black, and never drawn into */
+ 		break;
+ 	}
+ 	chrome_redraw_mark();
+ }
+ 
+-/* ---- the test scene, which the manual controls really drive --------------- */
+-
+-/* ISO grain: two grey noise tiles, tiled over the frame */
+-static cairo_surface_t *grain[2];
+-static void grain_make(void) {
+-	unsigned seed = 12345;
+-	for (int k = 0; k < 2; k++) {
+-		grain[k] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 96, 96);
+-		uint32_t *p = (uint32_t *)cairo_image_surface_get_data(grain[k]);
+-		for (int i = 0; i < 96 * 96; i++) {
+-			seed = seed * 1103515245u + 12345u;
+-			int v = 96 + (int)((seed >> 16) & 63);
+-			p[i] = 0xff000000u | (uint32_t)v << 16 | (uint32_t)v << 8 | (uint32_t)v;
+-		}
+-		cairo_surface_mark_dirty(grain[k]);
+-	}
+-}
+-
+-/* the rear scene: a landscape, for white balance and exposure to work on */
+-static void scene_rear(cairo_t *cr, double t) {
+-	int w = src.w, h = src.h;
+-	cairo_pattern_t *sky = cairo_pattern_create_linear(0, 0, 0, h);
+-	cairo_pattern_add_color_stop_rgb(sky, 0, 0.45, 0.72, 0.96);
+-	cairo_pattern_add_color_stop_rgb(sky, 1, 0.88, 0.94, 0.99);
+-	cairo_set_source(cr, sky);
+-	cairo_paint(cr);
+-	cairo_pattern_destroy(sky);
+-	cairo_set_source_rgb(cr, 1.0, 0.95, 0.78);
+-	cairo_arc(cr, w * 0.72, h * 0.20, h * 0.09, 0, 2 * M_PI);
+-	cairo_fill(cr);
+-	cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
+-	for (int i = 0; i < 3; i++) {	/* clouds, drifting at their own speeds */
+-		double v = 14 + 9 * i;
+-		double x = fmod(t * v + i * 260, w + 260) - 130;
+-		double y = h * (0.16 + 0.09 * i), s = h * (0.075 - 0.012 * i);
+-		cairo_save(cr);
+-		cairo_translate(cr, x, y);
+-		for (int b = 0; b < 3; b++) {
+-			cairo_arc(cr, (b - 1) * s * 0.9, b == 1 ? -s * 0.3 : 0,
+-				s * (b == 1 ? 0.95 : 0.7), 0, 2 * M_PI);
+-		}
+-		cairo_fill(cr);
+-		cairo_restore(cr);
+-	}
+-	static const double cols[3][3] = { { 0.62, 0.80, 0.55 }, { 0.47, 0.71, 0.44 }, { 0.33, 0.60, 0.38 } };
+-	for (int i = 0; i < 3; i++) {	/* hills, nearer and darker */
+-		double base = h * (0.58 + 0.13 * i);
+-		cairo_set_source_rgb(cr, cols[i][0], cols[i][1], cols[i][2]);
+-		cairo_move_to(cr, 0, h);
+-		cairo_line_to(cr, 0, base);
+-		for (int x = 0; x <= w; x += 16) {
+-			double k = x / (double)w;
+-			double y = base - h * (0.07 - 0.02 * i) * sin(k * (2.2 + 0.9 * i) + i * 2.0 + t * 0.02);
+-			cairo_line_to(cr, x, y);
+-		}
+-		cairo_line_to(cr, w, h);
+-		cairo_close_path(cr);
+-		cairo_fill(cr);
+-	}
+-	/* a bird crossing, for the slow shutter speeds to smear */
+-	double bx = fmod(t * 90 + 100, w + 200) - 100, by = h * (0.30 + 0.04 * sin(t * 0.7));
+-	cairo_set_source_rgb(cr, 0.15, 0.15, 0.2);
+-	cairo_set_line_width(cr, 3);
+-	cairo_move_to(cr, bx - 14, by);
+-	cairo_curve_to(cr, bx - 7, by - 9, bx - 3, by - 6, bx, by);
+-	cairo_curve_to(cr, bx + 3, by - 6, bx + 7, by - 9, bx + 14, by);
+-	cairo_stroke(cr);
+-}
+-
+-/* the front "camera": a test card, so focus and shutter have something to
+- * lose — the resolution star is the first thing to go soft */
+-static void scene_front(cairo_t *cr, double t) {
+-	int w = src.w, h = src.h;
+-	cairo_set_source_rgb(cr, 0.12, 0.12, 0.13);
+-	cairo_paint(cr);
+-	double cx = w * 0.5, cy = h * 0.44, r = h * 0.30;
+-	for (int i = 0; i < 24; i++) {
+-		double a0 = 2 * M_PI * i / 24 + t * 0.05, a1 = a0 + M_PI / 24;
+-		double g = i % 2 ? 0.06 : 0.95;
+-		cairo_set_source_rgb(cr, g, g, g + (i % 2 ? 0.01 : 0));
+-		cairo_move_to(cr, cx, cy);
+-		cairo_arc(cr, cx, cy, r, a0, a1);
+-		cairo_close_path(cr);
+-		cairo_fill(cr);
+-	}
+-	cairo_set_source_rgb(cr, 0.12, 0.12, 0.13);
+-	cairo_arc(cr, cx, cy, r * 0.12, 0, 2 * M_PI);
+-	cairo_fill(cr);
+-	cairo_set_source_rgb(cr, 0.8, 0.8, 0.82);
+-	cairo_set_line_width(cr, 2);
+-	for (int i = 1; i <= 4; i++) {
+-		cairo_new_sub_path(cr);
+-		cairo_arc(cr, cx, cy, r * (0.2 + 0.19 * i), 0, 2 * M_PI);
+-	}
+-	cairo_stroke(cr);
+-	double x = fmod(t * 90, w);	/* the sweep, a moving edge to watch */
+-	cairo_set_source_rgba(cr, 1, 1, 1, 0.35);
+-	cairo_rectangle(cr, x, 0, 26, h);
+-	cairo_fill(cr);
+-}
+-
+-/* what a test pattern wears: bars, brackets, a clock */
+-static void scene_marks(cairo_t *cr, double t) {
+-	int w = src.w, h = src.h;
+-	static const uint32_t bars[8] = { 0xffffff, 0xffff00, 0x00ffff, 0x00ff00,
+-		0xff00ff, 0xff0000, 0x0000ff, 0x404040 };
+-	for (int i = 0; i < 8; i++) {
+-		zmc_set_rgb(cr, bars[i]);
+-		cairo_rectangle(cr, w * i / 8.0, h - 36, w / 8.0 + 1, 36);
+-		cairo_fill(cr);
+-	}
+-	cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
+-	cairo_set_line_width(cr, 2);
+-	for (int i = 0; i < 4; i++) {	/* corner brackets */
+-		double x = i % 2 ? w - 22 : 20, yy = i < 2 ? 16 : h - 44 - 20;
+-		cairo_move_to(cr, x + (i % 2 ? -14 : 14), yy);
+-		cairo_line_to(cr, x, yy);
+-		cairo_line_to(cr, x, yy + (i < 2 ? 14 : -14));
+-		cairo_stroke(cr);
+-	}
+-	char tc[32];
+-	snprintf(tc, sizeof(tc), "%02d:%02d:%02d:%02d", (int)(t / 3600) % 24,
+-		(int)(t / 60) % 60, (int)t % 60, (int)fmod(t * 30, 30));
+-	cairo_set_source_rgba(cr, 0.1, 0.1, 0.1, 0.7);
+-	int wide = zmc_text_width(tc, FONT_MONO, 17);
+-	cairo_rectangle(cr, 18, 46, wide + 14, 26);
+-	cairo_fill(cr);
+-	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text(cr, tc, FONT_MONO, 17, 25, 49, 0);
+-}
+-
+-/* the picture the dials make: exposure gain, a colour cast, grain, and the
+- * dimness of a fast shutter */
+-static void scene_effects(cairo_t *cr) {
+-	double ev = (ui.ctl[4] - 6) * 0.5;
+-	if (ev > 0) {
+-		cairo_set_source_rgba(cr, 1, 1, 1, fmin(0.62, ev * 0.2));
+-		cairo_paint(cr);
+-	} else if (ev < 0) {
+-		cairo_set_source_rgba(cr, 0, 0, 0, fmin(0.72, -ev * 0.24));
+-		cairo_paint(cr);
+-	}
+-	if (ui.ctl[3] == 9) {
+-		cairo_set_source_rgba(cr, 0, 0, 0, 0.45);
+-		cairo_paint(cr);
+-	} else if (ui.ctl[3] == 8) {
+-		cairo_set_source_rgba(cr, 0, 0, 0, 0.28);
+-		cairo_paint(cr);
+-	}
+-	/* a colour cast, as a soft light over everything */
+-	static const double wb[5][3] = { { 1, 1, 1 }, { 1.12, 1.0, 0.82 },
+-		{ 0.98, 1.0, 1.08 }, { 0.86, 1.08, 1.0 }, { 1.2, 1.02, 0.72 } };
+-	int c = ui.ctl[0];
+-	if (c) {
+-		cairo_set_source_rgb(cr, 0.5 + (wb[c][0] - 1) * 0.8,
+-			0.5 + (wb[c][1] - 1) * 0.8, 0.5 + (wb[c][2] - 1) * 0.8);
+-		cairo_set_operator(cr, CAIRO_OPERATOR_SOFT_LIGHT);
+-		cairo_paint(cr);
+-		cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+-	}
+-	if (ui.ctl[2] > 0) {	/* grain, in with the sensitivity */
+-		double a = fmin(0.5, 0.05 * (1 << (ui.ctl[2] - 1)));
+-		cairo_pattern_t *p = cairo_pattern_create_for_surface(grain[ui.ctl[2] / 4]);
+-		cairo_pattern_set_extend(p, CAIRO_EXTEND_REPEAT);
+-		cairo_save(cr);
+-		cairo_set_source(cr, p);
+-		cairo_paint_with_alpha(cr, a);
+-		cairo_restore(cr);
+-		cairo_pattern_destroy(p);
+-	}
+-}
+-
+-static void scene_frame(double t) {
+-	/* the slow shutter speeds leave the moving things smeared behind them */
+-	double keep = 0;
+-	switch (ui.ctl[3]) {
+-	case 1: keep = 0.86; break;
+-	case 2: keep = 0.78; break;
+-	case 3: keep = 0.60; break;
+-	default: break;
+-	}
+-	int blur = ui.ctl[1] == 0 ? 0 : ui.ctl[1] == 1 ? 8 : ui.ctl[1] == 2 ? 3 : 5;
+-	cairo_t *cr = cairo_create(src.frame);
+-	if (keep > 0) {
+-		cairo_set_source_surface(cr, prev, 0, 0);
+-		cairo_paint_with_alpha(cr, keep);
+-	} else {
+-		cairo_set_source_rgb(cr, 0, 0, 0);
+-		cairo_paint(cr);
+-	}
+-	/* Draw into scratch before compositing, so an opaque sky does not erase
+-	 * the previous frame used for a slow shutter. */
+-	cairo_t *sc = cairo_create(scratch);
+-	cairo_set_operator(sc, CAIRO_OPERATOR_SOURCE);
+-	cairo_set_source_rgba(sc, 0, 0, 0, 0);
+-	cairo_paint(sc);
+-	cairo_set_operator(sc, CAIRO_OPERATOR_OVER);
+-	if (blur) {
+-		/* soft focus: the scene drawn small, then back up again */
+-		cairo_scale(sc, 1.0 / blur, 1.0 / blur);
+-	}
+-	if (ui.front) scene_front(sc, t); else scene_rear(sc, t);
+-	cairo_destroy(sc);
+-	cairo_save(cr);
+-	if (blur) cairo_scale(cr, blur, blur);
+-	cairo_set_source_surface(cr, scratch, 0, 0);
+-	cairo_paint_with_alpha(cr, 1 - keep);
+-	cairo_restore(cr);
+-	scene_effects(cr);
+-	scene_marks(cr, t);
+-	cairo_destroy(cr);
+-	cairo_t *pc = cairo_create(prev);
+-	cairo_set_source_surface(pc, src.frame, 0, 0);
+-	cairo_paint(pc);
+-	cairo_destroy(pc);
+-	src.rev++;
+-}
+-
+ /* YUYV to the frame, with what the dials set: gains only — a real camera's
+  * picture is not redrawn, only lit. */
+ static void yuyv_frame(const uint8_t *in) {
+@@ -698,6 +439,9 @@ static void capture_photo(void) {
+ 	if (cairo_surface_status(src.frame) != CAIRO_STATUS_SUCCESS) {
+ 		return;
+ 	}
++	if (src.kind == SRC_NONE) {
++		return;	/* 0013: no camera, no photo (the shutter is greyed out) */
++	}
+ 	if (src.kind == SRC_RAW) {
+ 		if (!raw.seq) {
+ 			note("no frame yet");
+@@ -772,6 +516,9 @@ static void save_finish(void) {
+ }
+ 
+ static void record_start(void) {
++	if (src.kind == SRC_NONE) {
++		return;	/* 0013: no camera, no video */
++	}
+ 	time_t now = time(NULL);
+ 	struct tm tm;
+ 	localtime_r(&now, &tm);
+@@ -1123,6 +870,10 @@ static void chrome_draw(cairo_t *cr) {
+ 	glyph(cr, "more");
+ 	cairo_restore(cr);
+ 
++	/* 0013: with no camera the dials, front/rear, video and the shutter do
++	 * nothing, and are drawn greyed out */
++	bool live = src.kind != SRC_NONE;
++	cairo_push_group(cr);
+ 	/* the five manual controls along the top */
+ 	for (int i = 0; i < N_CONTROLS; i++) {
+ 		bool on = ui.dial == i, set = ui.ctl[i] != 0 && i != 4;
+@@ -1145,14 +896,18 @@ static void chrome_draw(cairo_t *cr) {
+ 			cairo_fill(cr);
+ 		}
+ 	}
++	grey_end(cr, live);
+ 
+ 	/* the right side: the shutter cluster */
++	cairo_push_group(cr);
+ 	chrome_button(cr, shutter_cx(), facing_cy(), 22, false);
+ 	cairo_save(cr);
+ 	cairo_translate(cr, shutter_cx(), facing_cy());
+ 	cairo_scale(cr, 0.9, 0.9);
+ 	glyph(cr, "swap");
+ 	cairo_restore(cr);
++	grey_end(cr, live || ir_parked);
++	cairo_push_group(cr);
+ 	chrome_button(cr, shutter_cx(), video_cy(), 22, ui.mode == MODE_VIDEO);
+ 	cairo_save(cr);
+ 	cairo_translate(cr, shutter_cx(), video_cy());
+@@ -1201,6 +956,7 @@ static void chrome_draw(cairo_t *cr) {
+ 			cairo_restore(cr);
+ 		}
+ 	}
++	grey_end(cr, live);
+ 
+ 	/* the bottom left: the roll and the lenses */
+ 	chrome_thumb(cr);
+@@ -1211,13 +967,17 @@ static void chrome_draw(cairo_t *cr) {
+ 	cairo_restore(cr);
+ 
+ 	/* the status line, and anything that just happened */
+-	cairo_set_source_rgba(cr, 1, 1, 1, 0.62);
+-	char line[160];
+-	const char *what = ZT_(src.kind == SRC_SCENE ? "test scene" :
+-		src.kind == SRC_REPLAY ? "file replay" : "camera");
+-	snprintf(line, sizeof(line), ZT_("%s%s · %s · %d fps"), ui.front ? ZT_("front ") : "",
+-		what, src.name, ui.fps);
+-	zmc_text(cr, line, FONT_REGULAR, 9.5, 16, thumb_y() - 18, zmc.width - 32);
++	if (live) {
++		cairo_set_source_rgba(cr, 1, 1, 1, 0.62);
++		char line[160];
++		snprintf(line, sizeof(line), ZT_("%s%s · %s · %d fps"), ui.front ? ZT_("front ") : "",
++			ZT_("camera"), src.name, ui.fps);
++		zmc_text(cr, line, FONT_REGULAR, 9.5, 16, thumb_y() - 18, zmc.width - 32);
++	} else if (!ui.reviewing) {
++		/* 0013: the black screen says why it is black */
++		cairo_set_source_rgba(cr, 1, 1, 1, 0.8);
++		zmc_text_centred(cr, "No camera available", FONT_SEMILIGHT, 20, zmc.width / 2, zmc.height / 2 - 14);
++	}
+ 	if (ui.note_until > zmc_now_ms()) {
+ 		cairo_set_source_rgba(cr, 0, 0, 0, 0.72);
+ 		int w = zmc_text_width(ui.note, FONT_REGULAR, 10.5) + 24;
+@@ -1236,14 +996,7 @@ static void chrome_draw(cairo_t *cr) {
+ 		snprintf(buf[1], 40, ZT_("framing grid: %s"), ui.grid ? ZT_("on") : ZT_("off"));
+ 		snprintf(buf[2], 40, ZT_("self-timer: %s"), ui.timer_setting == 0 ? ZT_("off") :
+ 			ui.timer_setting == 3 ? "3 s" : "10 s");
+-		const char *src_label = src.kind == SRC_SCENE ? "test scene" :
+-			src.kind == SRC_REPLAY ? "file replay" : "camera";
+-		if (src.kind == SRC_SCENE && replay_path) {
+-			src_label = "file replay";
+-		} else if (src.kind == SRC_SCENE && device_path) {
+-			src_label = "camera";
+-		}
+-		snprintf(buf[3], 40, ZT_("source: %s"), src_label);
++		snprintf(buf[3], 40, ZT_("source: %s"), ZT_(live ? "camera" : "no camera"));
+ 		snprintf(buf[4], 40, ZT_("camera roll (%d)"), roll_count);
+ 		snprintf(buf[5], 40, "about");
+ 		for (int i = 0; i < MENU_ITEMS; i++) {
+@@ -1253,8 +1006,10 @@ static void chrome_draw(cairo_t *cr) {
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+ 		cairo_rectangle(cr, x, y, w, MENU_ITEMS * row + 12);
+ 		cairo_fill(cr);
+-		cairo_set_source_rgb(cr, 0, 0, 0);
+ 		for (int i = 0; i < MENU_ITEMS; i++) {
++			/* 0013: front/rear greyed out with no camera */
++			double ink = i == 0 && !live && !ir_parked ? 0.6 : 0;
++			cairo_set_source_rgb(cr, ink, ink, ink);
+ 			zmc_text(cr, labels[i], FONT_SEMILIGHT, 15, x + 14, y + 12 + i * row + 7, w - 20);
+ 		}
+ 	}
+@@ -1272,8 +1027,8 @@ static void chrome_draw(cairo_t *cr) {
+ 			"Lumia Camera's controls, over a phone with no",
+ 			"camera driver yet — see camera/CAMERA-DRIVERS.md.",
+ 			"",
+-			"the dials drive the test scene; a real camera,",
+-			"when one arrives, is driven through V4L2.",
++			"with no camera the screen stays black, and",
++			"the shutter and the dials are greyed out.",
+ 			"",
+ 			"photos: ~/Pictures/ztCamera (PNG)",
+ 			"video: the raw frames, bgra, for ffmpeg",
+@@ -1474,18 +1229,21 @@ static enum hit hit_at(double x, double y) {
+ 	if (in_circle(x, y, zmc.width - 34, 32, 22)) {
+ 		return HIT_MORE;
+ 	}
++	/* 0013: with no camera these are greyed out, and a tap on them is a tap
++	 * on the viewfinder */
++	bool live = src.kind != SRC_NONE;
+ 	for (int i = 0; i < N_CONTROLS; i++) {
+-		if (in_circle(x, y, ctl_cx(i), 32, 20)) {
++		if (live && in_circle(x, y, ctl_cx(i), 32, 20)) {
+ 			return HIT_CONTROL;
+ 		}
+ 	}
+-	if (in_circle(x, y, shutter_cx(), facing_cy(), 26)) {
++	if ((live || ir_parked) && in_circle(x, y, shutter_cx(), facing_cy(), 26)) {
+ 		return HIT_FACING;
+ 	}
+-	if (in_circle(x, y, shutter_cx(), video_cy(), 26)) {
++	if (live && in_circle(x, y, shutter_cx(), video_cy(), 26)) {
+ 		return HIT_VIDEO;
+ 	}
+-	if (in_circle(x, y, shutter_cx(), shutter_cy(), 40)) {
++	if (live && in_circle(x, y, shutter_cx(), shutter_cy(), 40)) {
+ 		return HIT_SHUTTER;
+ 	}
+ 	if (in_circle(x, y, 146, foot() - 59, 24)) {
+@@ -1502,25 +1260,15 @@ static void source_cycle(void) {
+ 		note("stop recording before changing source");
+ 		return;
+ 	}
+-	if (src.kind == SRC_SCENE && !replay_path && !device_path && access(RAW_DEV, F_OK) == 0) {
++	/* 0013: from one real camera to the other, if there is another */
++	if (src.kind != SRC_RAW && access(RAW_DEV, F_OK) == 0) {
+ 		raw.cam = RAW_REAR;
++		ir_parked = false;
+ 		source_start(SRC_RAW);
+-	} else if (src.kind == SRC_SCENE) {
+-		if (replay_path) {
+-			source_start(SRC_REPLAY);
+-		} else if (device_path) {
+-			source_start(SRC_V4L2);
+-		} else {
+-			note("no other source (try --replay or --device)");
+-		}
+-	} else if (src.kind == SRC_REPLAY) {
+-		if (device_path) {
+-			source_start(SRC_V4L2);
+-		} else {
+-			source_start(SRC_SCENE);
+-		}
++	} else if (src.kind != SRC_V4L2 && device_path) {
++		source_start(SRC_V4L2);
+ 	} else {
+-		source_start(SRC_SCENE);
++		note(src.kind == SRC_NONE ? "No camera available" : "no other source");
+ 	}
+ 	chrome_redraw_mark();
+ }
+@@ -1541,7 +1289,6 @@ static void aperture_toggle(void) {
+ }
+ 
+ static void facing_toggle(void) {
+-	static bool ir_parked;	/* IR has no picture yet: the test scene shows, the next tap is rear */
+ 	if (src.kind == SRC_RAW || ir_parked) {
+ 		/* rear, front, IR, each from the one before */
+ 		raw.cam = ir_parked ? RAW_REAR : raw.cam == RAW_REAR ? RAW_FRONT : RAW_IR;
+@@ -1550,12 +1297,10 @@ static void facing_toggle(void) {
+ 		source_start(SRC_RAW);
+ 		return;
+ 	}
+-	if (src.kind != SRC_SCENE) {
+-		note("front/rear selection is available in test scene only");
+-		return;
++	if (src.kind == SRC_NONE) {
++		return;	/* 0013: no camera, nothing to turn round */
+ 	}
+-	ui.front = !ui.front;
+-	note("%s test scene", ui.front ? ZT_("front") : ZT_("rear"));
++	note("no front/rear selection with this camera");
+ }
+ 
+ static void dial_open(int c) {
+@@ -1800,7 +1545,7 @@ static void v4l2_ready(int fd, void *data);
+ 
+ static void tick(void) {
+ 	uint32_t now = zmc_now_ms();
+-	static uint32_t last_scene;
++	static uint32_t last_frame;
+ 	if (ui.dial >= 0 && !ui.dial_closing) {
+ 		ui.dial_anim = fmin(1, ui.dial_anim + 0.16);
+ 	} else if (ui.dial_closing) {
+@@ -1835,28 +1580,23 @@ static void tick(void) {
+ 	if (chrome_stale || ui.dial_anim > 0) {
+ 		zmc_present();
+ 	}
+-	if (now - last_scene >= FPS_MS) {
+-		last_scene = now;
++	if (now - last_frame >= FPS_MS) {
++		last_frame = now;
+ 		save_finish();
+ 		if (src.kind == SRC_RAW) {
+ 			uint32_t was = raw.seq;
+ 			const char *why = raw_poll();
+ 			if (why) {
+ 				note("camera: %s", why);
+-				source_start(SRC_SCENE);
++				source_start(SRC_NONE);
+ 			} else if (raw.seq != was) {
+ 				frame_arrived();
+ 			}
+-		} else if (src.kind == SRC_SCENE) {
+-			scene_frame(now / 1000.0);
+-			frame_arrived();
+-		} else if (src.kind == SRC_REPLAY && src.map) {
+-			size_t n = src.size / src.frame_bytes;
+-			size_t i = (size_t)(now / 1000.0 * src.rate) % n;
+-			yuyv_frame((const uint8_t *)src.map + i * src.frame_bytes);
+-			frame_arrived();
+ 		}
+-		zmc_present();
++		/* 0013: with no camera no picture arrives, and nothing is redrawn */
++		if (src.kind != SRC_NONE) {
++			zmc_present();
++		}
+ 	}
+ }
+ 
+@@ -1906,15 +1646,10 @@ static bool back(void) {
+ 
+ static void arrived(int page) {
+ 	(void)page;
+-	grain_make();
+ 	white_make();
+ 	roll_scan();
+ 	thumb_load();
+-	source_start(device_path ? SRC_V4L2 : replay_path ? SRC_REPLAY :
+-		access(RAW_DEV, F_OK) == 0 ? SRC_RAW : SRC_SCENE);
+-	if (src.kind == SRC_SCENE) {
+-		snprintf(src.name, sizeof(src.name), "%s", ZT_("test scene 640x480"));
+-	}
++	source_start(device_path ? SRC_V4L2 : access(RAW_DEV, F_OK) == 0 ? SRC_RAW : SRC_NONE);
+ 	zmc_every(FPS_MS, tick);
+ }
+ 
+@@ -1933,32 +1668,37 @@ static int render_png(const char *path, int dial) {
+ 	zmc.height = 740;
+ 	zmc.scale = 2;
+ 	zmc.accent = zmc_config_accent();
+-	/* what arrived() would have: a scene, its grain, the roll */
+-	grain_make();
++	/* what arrived() would have with no camera (0013): the black screen, the roll */
+ 	white_make();
+ 	roll_scan();
+ 	thumb_load();
+-	source_start(SRC_SCENE);
++	source_start(SRC_NONE);
+ 	int scale = 2;
+ 	cairo_surface_t *out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+ 		zmc.width * scale, zmc.height * scale);
+ 	cairo_t *cr = cairo_create(out);
+ 	cairo_scale(cr, scale, scale);
+-	if (src.kind == SRC_SCENE) {
+-		scene_frame(9.75);
+-	}
+-	int fw = cairo_image_surface_get_width(src.frame), fh = cairo_image_surface_get_height(src.frame);
+-	double k = fmax((double)zmc.width / fw, (double)zmc.height / fh);
+-	double cw = zmc.width / k, ch = zmc.height / k;
+-	cairo_save(cr);
+-	cairo_scale(cr, k, k);
+-	cairo_translate(cr, -(fw - cw) / 2, -(fh - ch) / 2);
+-	cairo_set_source_surface(cr, src.frame, 0, 0);
++	cairo_set_source_rgb(cr, 0, 0, 0);	/* the page, as render() paints it */
+ 	cairo_paint(cr);
+-	cairo_restore(cr);
+ 	ui.dial = dial;
+ 	ui.dial_anim = 1;
+-	if (dial >= 0) {
++	/* 0013: the controls on a surface of their own, laid over the page, as
++	 * overlay() does: chrome_draw() starts by clearing what it draws on, and
++	 * drawn straight onto the picture (b05e159) it wiped it, leaving a
++	 * transparent PNG with white text on nothing */
++	cairo_surface_t *ctl = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
++		zmc.width * scale, zmc.height * scale);
++	cairo_t *cc = cairo_create(ctl);
++	cairo_scale(cc, scale, scale);
++	chrome_draw(cc);
++	cairo_destroy(cc);
++	cairo_save(cr);
++	cairo_identity_matrix(cr);
++	cairo_set_source_surface(cr, ctl, 0, 0);
++	cairo_paint(cr);
++	cairo_restore(cr);
++	cairo_surface_destroy(ctl);
++	if (dial >= 0) {	/* over the controls, as overlay() draws it */
+ 		dial_draw();
+ 		cairo_save(cr);
+ 		cairo_translate(cr, 0, dial_cy() - DIAL_SIZE / 2);
+@@ -1968,7 +1708,6 @@ static int render_png(const char *path, int dial) {
+ 		cairo_paint(cr);
+ 		cairo_restore(cr);
+ 	}
+-	chrome_draw(cr);
+ 	cairo_destroy(cr);
+ 	int r = cairo_surface_write_to_png(out, path) == CAIRO_STATUS_SUCCESS ? 0 : 1;
+ 	cairo_surface_destroy(out);
+@@ -1979,11 +1718,11 @@ static void usage(void) {
+ 	fprintf(stderr,
+ 		"ztcamera: the camera, in the Lumia Camera look\n"
+ 		"\n"
+-		"  ztcamera [--device /dev/videoN] [--replay FILE [--size WxH] [--rate R]]\n"
++		"  ztcamera [--device /dev/videoN]\n"
+ 		"  ztcamera --render OUT.png [dial 0-4]\n"
+ 		"\n"
+-		"Without --device or --replay it draws its own test scene, which the\n"
+-		"manual controls (exposure, white balance, ISO, shutter, focus) drive.\n");
++		"With no camera (/dev/zrn-cam, --device or /dev/video0) the screen stays\n"
++		"black and says so; --render draws that screen.\n");
+ }
+ 
+ int main(int argc, char **argv) {
+@@ -1998,12 +1737,6 @@ int main(int argc, char **argv) {
+ 	for (int i = 1; i < argc; i++) {
+ 		if (!strcmp(argv[i], "--device") && i + 1 < argc) {
+ 			device_path = argv[++i];
+-		} else if (!strcmp(argv[i], "--replay") && i + 1 < argc) {
+-			replay_path = argv[++i];
+-		} else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
+-			sscanf(argv[++i], "%dx%d", &replay_w, &replay_h);
+-		} else if (!strcmp(argv[i], "--rate") && i + 1 < argc) {
+-			replay_rate = atof(argv[++i]);
+ 		} else if (!strcmp(argv[i], "--render") && i + 1 < argc) {
+ 			out_png = argv[++i];
+ 		} else if (!strcmp(argv[i], "dial") && i + 1 < argc) {
+@@ -2020,7 +1753,7 @@ int main(int argc, char **argv) {
+ 		if (dial_arg < -1 || dial_arg >= N_CONTROLS) return 2;
+ 		return render_png(out_png, dial_arg);
+ 	}
+-	if (!device_path && !replay_path && access("/dev/video0", R_OK | W_OK) == 0) {
++	if (!device_path && access("/dev/video0", R_OK | W_OK) == 0) {
+ 		device_path = "/dev/video0";
+ 	}
+ 	int status = zmc_run(&camera, 0);
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index cfe6ee7..1239db2 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -130,7 +130,7 @@
+ { "%s, low power when off: %s", "%s, économie écran éteint : %s" },
+ { "performance", "performances" },
+ { "developer tests", "tests pour les développeurs" },
+-{ "demo tiles, slow motion, ZrnDevTest", "vignettes de démo, ralenti, ZrnDevTest" },
++{ "slow motion, ZrnDevTest", "ralenti, ZrnDevTest" },
+ { "logs, sensors and system state", "journaux, capteurs et état du système" },
+ { "date + region", "date + région" },
+ { "date, time zone and regional formats", "date, fuseau horaire et formats régionaux" },
+@@ -651,12 +651,6 @@
+ { "Slow motion (5x)", "Ralenti (×5)" },
+ { "Show touches", "Afficher les appuis" },
+ { "Lock screen on wake", "Écran de verrouillage au réveil" },
+-{ "Demo tiles on Start", "Vignettes de démo sur l'accueil" },
+-{ "running: tap to stop", "en cours : touchez pour arrêter" },
+-{ "start the repeating demo", "lancer la démo en boucle" },
+-{ "Stop DemoLoop", "Arrêter DemoLoop" },
+-{ "stop and restore normal policies", "arrêter et rétablir les réglages normaux" },
+-{ "stop a running demo", "arrêter une démo en cours" },
+ { "Power profile", "Profil d'énergie" },
+ { "Low power, screen off", "Basse consommation, écran éteint" },
+ { "Moderate", "Modéré" },
+@@ -788,15 +782,11 @@
+ { "only the rear camera has an aperture", "seule la caméra arrière a une ouverture" },
+ { "the aperture did not move", "l'ouverture n'a pas bougé" },
+ { "drag round the arc", "faites glisser le long de l'arc" },
+-{ "test scene", "scène d'essai" },
+-{ "%s test scene", "scène d'essai %s" },
+-{ "test scene 640x480", "scène d'essai 640x480" },
+-{ "file replay", "relecture de fichier" },
+-{ "replay %dx%d", "relecture %dx%d" },
+-{ "no replay file", "aucun fichier à relire" },
++{ "No camera available", "Aucune caméra disponible" },
++{ "no camera", "aucune caméra" },
+ { "no frame yet", "aucune image pour l'instant" },
+-{ "no other source (try --replay or --device)", "aucune autre source (essayez --replay ou --device)" },
+-{ "front/rear selection is available in test scene only", "le choix avant/arrière n'existe que dans la scène d'essai" },
++{ "no other source", "aucune autre source" },
++{ "no front/rear selection with this camera", "pas de choix avant/arrière avec cette caméra" },
+ { "stop recording before changing source", "arrêtez l'enregistrement avant de changer de source" },
+ { "IR camera: the sensor does not answer yet", "caméra IR : le capteur ne répond pas encore" },
+ { "%s raw, no ISP", "%s brut, sans ISP" },
+@@ -814,8 +804,8 @@
+ { "video: the raw frames, bgra, for ffmpeg", "vidéo : les images brutes, bgra, pour ffmpeg" },
+ { "Lumia Camera's controls, over a phone with no", "Les commandes de Lumia Camera, sur un téléphone sans" },
+ { "camera driver yet — see camera/CAMERA-DRIVERS.md.", "pilote de caméra pour l'instant (voir camera/CAMERA-DRIVERS.md)." },
+-{ "the dials drive the test scene; a real camera,", "les molettes pilotent la scène d'essai ; une vraie caméra," },
+-{ "when one arrives, is driven through V4L2.", "quand il y en aura une, passera par V4L2." },
++{ "with no camera the screen stays black, and", "sans caméra, l'écran reste noir, et" },
++{ "the shutter and the dials are greyed out.", "le déclencheur et les molettes sont grisés." },
+ 
+ /* ---- Store (store/) ---- */
+ { "APP STORE", "STORE" },
+diff --git a/core/ztlang-uz.h b/core/ztlang-uz.h
+index ef0ad77..fe0cfae 100644
+--- a/core/ztlang-uz.h
++++ b/core/ztlang-uz.h
+@@ -10,6 +10,9 @@
+  *   and the about page's two new credits (at the end; not checked by a speaker).
+  * Modified for ztOS (Galaxy S10), 2026-11-23: the selection bar's four labels, which
+  *   ztmetro.c wrote in Uzbek, as keys (at the end; the Uzbek is ztmetro.c's own).
++ * Modified for ztOS (Galaxy S10), 2026-11-26 (0013): the camera's made-up scene and file replay,
++ *   the demo tiles and the demo loop removed; "no camera" and "no other source" from the words
++ *   already here (not checked by a speaker).
+  */
+ 
+ /* ---- shell: Start, the app list, the action centre, the lock screen ---- */
+@@ -107,7 +110,7 @@
+ { "%s, low power when off: %s", "%s, ekran öçganda tejaş: %s" },
+ { "performance", "unumdorlik" },
+ { "developer tests", "dasturçi sinovlari" },
+-{ "demo tiles, slow motion, ZrnDevTest", "demo plitkalar, sekin harakat, ZrnDevTest" },
++{ "slow motion, ZrnDevTest", "sekin harakat, ZrnDevTest" },
+ { "logs, sensors and system state", "loglar, sensorlar va tizim holati" },
+ 
+ /* language */
+@@ -354,7 +357,6 @@
+ { "little %d MHz, big %d MHz, cores %s online", "little %d MHz, big %d MHz, yoqiq yadrolar: %s" },
+ 
+ /* developer tests */
+-{ "Demo tiles on Start", "Startda demo plitkalar" },
+ { "Slow motion (5x)", "Sekin harakat (5x)" },
+ { "50 % (slow)", "50 % (sekin)" },
+ { "100 % (as on a Lumia)", "100 % (Lumiadagidek)" },
+@@ -636,11 +638,6 @@
+ { "five pulses, getting stronger", "beşta zarba, kuçayib boradi" },
+ { "follows the notes of the ringtone", "ohang notalariga ergaşadi" },
+ { "no vibration", "tebranişsiz" },
+-{ "running: tap to stop", "işlamoqda: töxtatiş uçun bosing" },
+-{ "start the repeating demo", "takrorlanuvçi namoyişni boşlaş" },
+-{ "Stop DemoLoop", "DemoLoopʼni töxtatiş" },
+-{ "stop and restore normal policies", "töxtatiş va odatiy sozlamalarni tiklaş" },
+-{ "stop a running demo", "işlayotgan namoyişni töxtatiş" },
+ /* settings > dynamic boost */
+ { "Dynamic Boost System", "Dinamik tezlaştiriş tizimi" },
+ { "RapidBoost and IntelligentBoost: what they do, live", "RapidBoost va IntelligentBoost: nima qilayotgani, jonli" },
+@@ -828,20 +825,15 @@
+ { "iso", "iso" },
+ { "shutter speed", "zatvor tezligi" },
+ { "exposure", "ekspozitsiya" },
+-{ "test scene", "sinov sahnasi" },
+-{ "file replay", "fayldan ijro" },
++{ "no camera", "kamera yöq" },
+ { "nothing in the roll yet", "albomda hali heç narsa yöq" },
+ { "too many captures this second", "bu soniyada juda köp suratga olindi" },
+ { "stop recording before changing source", "manbani almaştirişdan oldin yozişni töxtating" },
+-{ "front/rear selection is available in test scene only", "old/orqa kamera tanlovi faqat sinov sahnasida bor" },
+-{ "no replay file", "ijro uçun fayl yöq" },
+-{ "no other source (try --replay or --device)", "boşqa manba yöq (--replay yoki --device bilan sinang)" },
++{ "no other source", "boşqa manba yöq" },
+ { "recording failed", "yozib bölmadi" },
+ { "cap reached", "çegaraga yetdi" },
+ { "Lumia Camera's controls, over a phone with no", "Lumia Camera boşqaruvlari, hali kamera" },
+ { "camera driver yet — see camera/CAMERA-DRIVERS.md.", "drayveri yöq telefonda — camera/CAMERA-DRIVERS.md" },
+-{ "the dials drive the test scene; a real camera,", "regulyatorlar sinov sahnasini boşqaradi; haqiqiy" },
+-{ "when one arrives, is driven through V4L2.", "kamera paydo bölganda V4L2 orqali işlaydi." },
+ { "photos: ~/Pictures/ztCamera (PNG)", "suratlar: ~/Pictures/ztCamera (PNG)" },
+ { "video: the raw frames, bgra, for ffmpeg", "video: xom kadrlar, bgra, ffmpeg uçun" },
+ 
+@@ -1188,7 +1180,6 @@
+ /* camera: its notes */
+ { "front", "old" },
+ { "rear", "orqa" },
+-{ "%s test scene", "%s kamera sinov sahnasi" },
+ { "IR camera: the sensor does not answer yet", "IQ kamera: sensor hali javob bermayapti" },
+ { "no camera driver (/dev/zrn-cam)", "kamera drayveri yöq (/dev/zrn-cam)" },
+ { "no frame yet", "hali kadr yöq" },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 07a7347..a04d578 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -46,6 +46,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-11-24 (0011): the password set at install is to be changed:
+  *   while ~/.config/ztos/mot-de-passe-a-changer exists, the password page says so, and the
+  *   file is removed once ztos-passwd has changed the password.
++ * Modified for ztOS (Galaxy S10), 2026-11-26 (0013): no switch for demo tiles on Start and no
++ *   demo loop entries in the developer tests (ztos-demoloop is not in the image).
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -199,13 +201,10 @@ enum action {
+ 	ACT_TICKLE_BATTERY,	/* then _CHARGING, _SAVER, in that order */
+ 	ACT_TICKLE_CHARGING,
+ 	ACT_TICKLE_SAVER,
+-	ACT_DEV_DEMO_TILES,
+ 	ACT_DEV_SLOW,
+ 	ACT_DEV_MENU_SPEED,
+ 	ACT_DEV_TOUCHES,
+ 	ACT_DEV_LOCK,
+-	ACT_DEV_DEMOLOOP,
+-	ACT_DEV_DEMOLOOP_STOP,
+ 	ACT_DEV_OPEN_TEST,
+ 	ACT_HAPTIC_STRENGTH,
+ 	ACT_HAPTIC_GROUP,	/* a slider each: this + 1000 * its index into HAPTIC_GROUPS */
+@@ -321,7 +320,7 @@ static struct {
+ 	bool perf_deepsleep;
+ 	int tickle[3];		/* mode on battery, plugged in, power saver: 0 none .. 3 high */
+ 	char tickle_now[96];	/* what zrnperfd says it is doing */
+-	bool dev_demo_tiles, dev_slow, dev_touches, dev_lock;
++	bool dev_slow, dev_touches, dev_lock;
+ 	bool about_show_repo;
+ 	int menu_speed_idx;	/* the UI's animation speed: an index into menu_speeds */
+ 	int haptic_strength;	/* percent */
+@@ -1049,8 +1048,6 @@ static void config_load(void) {
+ 			app.scale_idx = strcmp(val, "compact") == 0 ? 0 : strcmp(val, "large") == 0 ? 2 : 1;
+ 		} else if (strcmp(key, "brightness") == 0) {
+ 			app.brightness = atoi(val);
+-		} else if (strcmp(key, "demo_tiles") == 0) {
+-			app.dev_demo_tiles = strcmp(val, "on") == 0;
+ 		} else if (strcmp(key, "slow_motion") == 0) {
+ 			app.dev_slow = strcmp(val, "on") == 0;
+ 		} else if (strcmp(key, "menu_speed") == 0) {
+@@ -1204,10 +1201,10 @@ static int language_picked = -1;
+ 
+ static void config_save(void) {
+ 	static const int timeouts[] = { 30, 60, 180, 300, 0 };
+-	enum { N_KEYS = 29 + N_HAPTIC_GROUPS };
++	enum { N_KEYS = 28 + N_HAPTIC_GROUPS };
+ 	struct { const char *key; char value[300]; bool written; } keys[N_KEYS] = {
+ 		{ .key = "accent" }, { .key = "columns" }, { .key = "haptics" },
+-		{ .key = "brightness" }, { .key = "timeout" }, { .key = "demo_tiles" },
++		{ .key = "brightness" }, { .key = "timeout" },
+ 		{ .key = "slow_motion" }, { .key = "show_touches" }, { .key = "lock" },
+ 		{ .key = "menu_speed" }, { .key = "haptic_strength" }, { .key = "quick" },
+ 		{ .key = "wifi_suspend" },
+@@ -1215,55 +1212,54 @@ static void config_save(void) {
+ 		{ .key = "ring_volume" }, { .key = "media_volume" },
+ 		{ .key = "language" },
+ 	};
+-	snprintf(keys[13].value, 32, "%d", app.key_height);
+-    snprintf(keys[14].value, 32, "%s", app.key_sound ? "on" : "off");
+-    snprintf(keys[15].value, 32, "%d", app.ring_vol);
+-    snprintf(keys[16].value, 32, "%d", app.media_vol);
+-    snprintf(keys[10].value, 32, "%d", app.haptic_strength);
++	snprintf(keys[12].value, 32, "%d", app.key_height);
++    snprintf(keys[13].value, 32, "%s", app.key_sound ? "on" : "off");
++    snprintf(keys[14].value, 32, "%d", app.ring_vol);
++    snprintf(keys[15].value, 32, "%d", app.media_vol);
++    snprintf(keys[9].value, 32, "%d", app.haptic_strength);
+ 	for (int i = 0; i < 8; i++) {
+-		size_t at = strlen(keys[11].value);
+-		snprintf(keys[11].value + at, sizeof(keys[11].value) - at, "%s%s", i ? "," : "", QUICK_IDS[app.quick[i]]);
++		size_t at = strlen(keys[10].value);
++		snprintf(keys[10].value + at, sizeof(keys[10].value) - at, "%s%s", i ? "," : "", QUICK_IDS[app.quick[i]]);
+ 	}
+-	snprintf(keys[12].value, 32, "%s", app.wifi_suspend ? "on" : "off");
+-	snprintf(keys[17].value, 32, "%s", zt_lang_code(language_picked >= 0 ? (enum zt_lang)language_picked : zt_lang()));
++	snprintf(keys[11].value, 32, "%s", app.wifi_suspend ? "on" : "off");
++	snprintf(keys[16].value, 32, "%s", zt_lang_code(language_picked >= 0 ? (enum zt_lang)language_picked : zt_lang()));
+ 	for (int g = 0; g < N_HAPTIC_GROUPS; g++) {
+-		keys[18 + g].key = HAPTIC_GROUPS[g].key;
+-		snprintf(keys[18 + g].value, 32, "%d", app.haptic_group[g]);
+-	}
+-	keys[18 + N_HAPTIC_GROUPS].key = "start_wallpaper";
+-	snprintf(keys[18 + N_HAPTIC_GROUPS].value, sizeof(keys[0].value), "%s", app.start_wall);
+-	keys[19 + N_HAPTIC_GROUPS].key = "lock_wallpaper";
+-	snprintf(keys[19 + N_HAPTIC_GROUPS].value, sizeof(keys[0].value), "%s", app.lock_wall);
+-	keys[20 + N_HAPTIC_GROUPS].key = "nav_center_icon";
+-	snprintf(keys[20 + N_HAPTIC_GROUPS].value, 32, "%d", app.nav_icon_idx);
++		keys[17 + g].key = HAPTIC_GROUPS[g].key;
++		snprintf(keys[17 + g].value, 32, "%d", app.haptic_group[g]);
++	}
++	keys[17 + N_HAPTIC_GROUPS].key = "start_wallpaper";
++	snprintf(keys[17 + N_HAPTIC_GROUPS].value, sizeof(keys[0].value), "%s", app.start_wall);
++	keys[18 + N_HAPTIC_GROUPS].key = "lock_wallpaper";
++	snprintf(keys[18 + N_HAPTIC_GROUPS].value, sizeof(keys[0].value), "%s", app.lock_wall);
++	keys[19 + N_HAPTIC_GROUPS].key = "nav_center_icon";
++	snprintf(keys[19 + N_HAPTIC_GROUPS].value, 32, "%d", app.nav_icon_idx);
+ 	static const char *const sizes[] = { "compact", "standard", "large" };
+-	keys[21 + N_HAPTIC_GROUPS].key = "display_size";
+-	snprintf(keys[21 + N_HAPTIC_GROUPS].value, 32, "%s", sizes[app.scale_idx]);
+-	keys[22 + N_HAPTIC_GROUPS].key = "style";
+-	snprintf(keys[22 + N_HAPTIC_GROUPS].value, 32, "%s", app.style ? "dotmatrix" : "metro");
+-	keys[23 + N_HAPTIC_GROUPS].key = "dotmatrix_palette";
+-	snprintf(keys[23 + N_HAPTIC_GROUPS].value, 32, "%s", dm_palette_names[app.palette]);
+-	keys[24 + N_HAPTIC_GROUPS].key = "nav_style";
+-	snprintf(keys[24 + N_HAPTIC_GROUPS].value, 32, "%s", app.nav_style ? "line" : "buttons");
+-	keys[25 + N_HAPTIC_GROUPS].key = "nav_line_hide";
+-	snprintf(keys[25 + N_HAPTIC_GROUPS].value, 32, "%s", NAV_HIDE_KEYS[app.nav_hide & 3]);
+-	keys[26 + N_HAPTIC_GROUPS].key = "nav_line_color";
+-	snprintf(keys[26 + N_HAPTIC_GROUPS].value, 32, "%s", NAV_INK_KEYS[app.nav_ink & 3]);
+-	keys[27 + N_HAPTIC_GROUPS].key = "cutout_pill";
+-	snprintf(keys[27 + N_HAPTIC_GROUPS].value, 32, "%s", PILL_KEYS[app.pill_style & 3]);
++	keys[20 + N_HAPTIC_GROUPS].key = "display_size";
++	snprintf(keys[20 + N_HAPTIC_GROUPS].value, 32, "%s", sizes[app.scale_idx]);
++	keys[21 + N_HAPTIC_GROUPS].key = "style";
++	snprintf(keys[21 + N_HAPTIC_GROUPS].value, 32, "%s", app.style ? "dotmatrix" : "metro");
++	keys[22 + N_HAPTIC_GROUPS].key = "dotmatrix_palette";
++	snprintf(keys[22 + N_HAPTIC_GROUPS].value, 32, "%s", dm_palette_names[app.palette]);
++	keys[23 + N_HAPTIC_GROUPS].key = "nav_style";
++	snprintf(keys[23 + N_HAPTIC_GROUPS].value, 32, "%s", app.nav_style ? "line" : "buttons");
++	keys[24 + N_HAPTIC_GROUPS].key = "nav_line_hide";
++	snprintf(keys[24 + N_HAPTIC_GROUPS].value, 32, "%s", NAV_HIDE_KEYS[app.nav_hide & 3]);
++	keys[25 + N_HAPTIC_GROUPS].key = "nav_line_color";
++	snprintf(keys[25 + N_HAPTIC_GROUPS].value, 32, "%s", NAV_INK_KEYS[app.nav_ink & 3]);
++	keys[26 + N_HAPTIC_GROUPS].key = "cutout_pill";
++	snprintf(keys[26 + N_HAPTIC_GROUPS].value, 32, "%s", PILL_KEYS[app.pill_style & 3]);
+ 	static const char *const layouts[] = { "auto", "azerty", "qwerty" };	/* ztOS 0007 */
+-	keys[28 + N_HAPTIC_GROUPS].key = "keyboard_layout";
+-	snprintf(keys[28 + N_HAPTIC_GROUPS].value, 32, "%s", layouts[app.kb_layout % 3]);
++	keys[27 + N_HAPTIC_GROUPS].key = "keyboard_layout";
++	snprintf(keys[27 + N_HAPTIC_GROUPS].value, 32, "%s", layouts[app.kb_layout % 3]);
+ 	snprintf(keys[0].value, 32, "%s", ACCENTS[app.accent].name);
+ 	snprintf(keys[1].value, 32, "%d", app.columns);
+ 	snprintf(keys[2].value, 32, "%s", app.haptics ? "on" : "off");
+ 	snprintf(keys[3].value, 32, "%d", app.brightness);
+ 	snprintf(keys[4].value, 32, "%d", timeouts[app.timeout_idx]);
+-	snprintf(keys[5].value, 32, "%s", app.dev_demo_tiles ? "on" : "off");
+-	snprintf(keys[6].value, 32, "%s", app.dev_slow ? "on" : "off");
+-	snprintf(keys[7].value, 32, "%s", app.dev_touches ? "on" : "off");
+-	snprintf(keys[8].value, 32, "%s", app.dev_lock ? "on" : "off");
+-	snprintf(keys[9].value, 32, "%d", menu_speeds[app.menu_speed_idx]);
++	snprintf(keys[5].value, 32, "%s", app.dev_slow ? "on" : "off");
++	snprintf(keys[6].value, 32, "%s", app.dev_touches ? "on" : "off");
++	snprintf(keys[7].value, 32, "%s", app.dev_lock ? "on" : "off");
++	snprintf(keys[8].value, 32, "%d", menu_speeds[app.menu_speed_idx]);
+ 	zmc.accent = ACCENTS[app.accent].color;
+ 
+ 	char path[512], tmp[512], line[256];
+@@ -1969,7 +1965,7 @@ static double draw_apps(cairo_t *cr) {
+ 	y = zmc_entry(cr, y, "Dynamic Boost System", "RapidBoost and IntelligentBoost: what they do, live",
+ 		ACT_OPEN_PAGE, PAGE_BOOST);
+ 
+-	y = zmc_entry(cr, y, "developer tests", "demo tiles, slow motion, ZrnDevTest", ACT_OPEN_PAGE, PAGE_DEV);
++	y = zmc_entry(cr, y, "developer tests", "slow motion, ZrnDevTest", ACT_OPEN_PAGE, PAGE_DEV);
+ 
+ 	y = zmc_entry(cr, y, "ZrnDevTest", "logs, sensors and system state", ACT_DEV_OPEN_TEST, 0);
+ 	return y + 20;
+@@ -4506,17 +4502,12 @@ static double draw_perf(cairo_t *cr) {
+ 
+ static double draw_dev(cairo_t *cr) {
+ 	double y = zmc_header(cr, "developer tests");
+-	y = zmc_switch(cr, y, "Demo tiles on Start", app.dev_demo_tiles, ACT_DEV_DEMO_TILES);
+ 	y = zmc_switch(cr, y, "Slow motion (5x)", app.dev_slow, ACT_DEV_SLOW);
+ 	static const char *const speeds[] = { "50 % (slow)", "75 %", "100 % (as on a Lumia)", "125 %",
+ 		"150 %", "200 % (fast)" };
+ 	y = picker(cr, y, "Animation speed", speeds, N_MENU_SPEEDS, app.menu_speed_idx, ACT_DEV_MENU_SPEED);
+ 	y = zmc_switch(cr, y, "Show touches", app.dev_touches, ACT_DEV_TOUCHES);
+ 	y = zmc_switch(cr, y, "Lock screen on wake", app.dev_lock, ACT_DEV_LOCK);
+-	char demo_flag[256];
+-	bool demoloop = access(runtime_file(demo_flag, sizeof(demo_flag), "ztos-demoloop.active"), F_OK) == 0;
+-	y = zmc_entry(cr, y, "DemoLoop", demoloop ? "running: tap to stop" : "start the repeating demo", ACT_DEV_DEMOLOOP, 0);
+-	y = zmc_entry(cr, y, "Stop DemoLoop", demoloop ? "stop and restore normal policies" : "stop a running demo", ACT_DEV_DEMOLOOP_STOP, 0);
+ 	y = zmc_entry(cr, y, "ZrnDevTest", "logs, sensors and system state", ACT_DEV_OPEN_TEST, 0);
+ 	return y + 20;
+ }
+@@ -5108,10 +5099,6 @@ static void activate(int action, int arg) {
+ 		perf_tell(command);
+ 		break;
+ 	}
+-	case ACT_DEV_DEMO_TILES:
+-		app.dev_demo_tiles = !app.dev_demo_tiles;
+-		config_save();
+-		break;
+ 	case ACT_DEV_MENU_SPEED:
+ 		app.menu_speed_idx = arg;
+ 		config_save();
+@@ -5128,17 +5115,6 @@ static void activate(int action, int arg) {
+ 		app.dev_lock = !app.dev_lock;
+ 		config_save();
+ 		break;
+-	case ACT_DEV_DEMOLOOP: {
+-		char demo_flag[256];
+-		if (access(runtime_file(demo_flag, sizeof(demo_flag), "ztos-demoloop.active"), F_OK) == 0)
+-			system("systemctl --user stop ztos-demoloop.service >/dev/null 2>&1");
+-		else
+-			system("systemctl --user start ztos-demoloop.service >/dev/null 2>&1");
+-		break;
+-	}
+-	case ACT_DEV_DEMOLOOP_STOP:
+-		system("systemctl --user stop ztos-demoloop.service >/dev/null 2>&1");
+-		break;
+ 	case ACT_DEV_OPEN_TEST:
+ 		if (system("zrndevtest >/dev/null 2>&1 &") != 0) {}
+ 		break;
+diff --git a/ztmetro.c b/ztmetro.c
+index f7ea66e..ee0bd8e 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -84,6 +84,8 @@
+  *   when the language is French), the keys still sent as on a US keymap.
+  * Modified for ztOS (Galaxy S10), 2026-11-24 (0008): the sound driver's "Earpiece Only" follows
+  *   the default output (on for "Écouteur", off otherwise), each time the outputs are read.
++ * Modified for ztOS (Galaxy S10), 2026-11-26 (0013): no stand-in tiles on Start (demo_tiles) and no
++ *   demo loop (ztos-demoloop is not in the image): the volume keys are always the volume's.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -93,7 +95,6 @@
+ #include "background-apps.h"
+ #include "retro/dm-launcher.h"
+ #include "retro/dm-chrome.h"
+-#include "demoloop/stop-key.h"
+ #include <dirent.h>
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -186,12 +187,6 @@ static const char *runtime_file(char *out, size_t size, const char *name) {
+ 	return out;
+ }
+ 
+-/* ztos-demoloop is running (its flag file is there) */
+-static bool demoloop_active(void) {
+-	char flag[256];
+-	return access(runtime_file(flag, sizeof(flag), "ztos-demoloop.active"), F_OK) == 0;
+-}
+-
+ /* All layout below is in logical points; the output scale turns them into pixels. */
+ #define STATUS_H	status_h	/* status bar: 28, or the camera hole's height */
+ /* the nav bar: none on phones with their own back, Start and search keys */
+@@ -839,12 +834,10 @@ struct zt_server {
+ 	struct zt_layer peek_layer;
+ 	struct wl_event_source *peek_timer;
+ 	/* developer switches, from the config */
+-	bool demo_tiles;		/* stand-in tiles on Start, for trying its motion */
+ 	bool slow_motion;		/* every animation five times as long */
+ 	int menu_speed;			/* the whole UI's motion, percent of normal speed */
+ 	bool show_touches;
+ 	bool lock_enabled;
+-	int demo_saved_timeout;
+ 	/* the volume keys' banner */
+ 	int volume;			/* 0..30, as the phone counts it */
+ 	float volume_y;			/* 0 shown, minus its height out of sight */
+@@ -1152,8 +1145,6 @@ struct zt_server {
+ 	uint32_t haptic_scan_ms;
+ 	struct timespec haptic_dir_mtime;	/* /dev/input as it was when no device was found */
+ 
+-	uint32_t demo_volume_first_ms;
+-	unsigned demo_volume_count;
+ 	int ctl_fd;
+ 	struct wl_event_source *ctl_source;
+ 	char ctl_buf[256];
+@@ -3600,8 +3591,6 @@ static void load_config(struct zt_server *server) {
+ 		} else if (strcmp(key, "timeout") == 0) {
+ 			/* seconds without input before the screen sleeps; 0: never */
+ 			server->screen_timeout = atoi(value);
+-		} else if (strcmp(key, "demo_tiles") == 0) {
+-			server->demo_tiles = strcmp(value, "on") == 0;
+ 		} else if (strcmp(key, "slow_motion") == 0) {
+ 			server->slow_motion = strcmp(value, "on") == 0;
+ 		} else if (strcmp(key, "menu_speed") == 0) {
+@@ -3644,10 +3633,6 @@ static void load_config(struct zt_server *server) {
+ 	/* (the DotMatrix style keeps the buttons: it draws its own) */
+ 	nav_h = !nav_bar_on ? 0 : nav_style == 1 && server->style_config != STYLE_DOTMATRIX ? 0 : NAV_BAR_H;
+ 	safe_tell();
+-	if (demoloop_active()) {
+-		server->demo_saved_timeout = server->screen_timeout;
+-		server->screen_timeout = 0;
+-	}
+ 	if (bl.mode == BL_TABLE && ramp.automatic) {
+ 		/* the light sensor has it: a saved manual level must not jump in */
+ 		server->shade_brightness = (int)lround(ramp.goal);
+@@ -3729,27 +3714,6 @@ static void load_tiles(struct zt_server *server) {
+ 	if (server->n_tiles == 0) {
+ 		load_builtin_tiles(server);
+ 	}
+-	if (server->demo_tiles) {
+-		/* Stand-ins for the phone's own apps, in its sizes: nothing behind
+-		 * them, they are there to try Start's layout and motion on. */
+-		static const struct {
+-			enum tile_size size;
+-			const char *color, *label, *icon;
+-		} demo[] = {
+-			{ TILE_MEDIUM, "accent", "Phone", "phone" }, { TILE_MEDIUM, "accent", "People", "people" },
+-			{ TILE_SMALL, "accent", "Messaging", "message" }, { TILE_SMALL, "accent", "Mail", "mail" },
+-			{ TILE_SMALL, "accent", "Maps", "map" }, { TILE_SMALL, "accent", "Camera", "camera" },
+-			{ TILE_WIDE, "accent", "Calendar", "calendar" },
+-			{ TILE_MEDIUM, "teal", "Photos", "photo" }, { TILE_MEDIUM, "orange", "Music", "music" },
+-			{ TILE_MEDIUM, "emerald", "Store", "store" }, { TILE_WIDE, "violet", "Games", "chart" },
+-			{ TILE_SMALL, "crimson", "Notes", "pencil" }, { TILE_SMALL, "steel", "Files", "folder" },
+-		};
+-		for (size_t i = 0; i < sizeof(demo) / sizeof(demo[0]); i++) {
+-			char command[32];
+-			snprintf(command, sizeof(command), "demo:%zu", i);
+-			add_tile(server, demo[i].size, demo[i].color, demo[i].label, demo[i].icon, command);
+-		}
+-	}
+ }
+ 
+ static void load_builtin_tiles(struct zt_server *server) {
+@@ -3878,10 +3842,8 @@ static void save_tiles(struct zt_server *server) {
+ 	fprintf(f, "# ztMETRO Start: size | colour | label | icon | command\n");
+ 	for (int i = 0; i < server->n_tiles; i++) {
+ 		struct tile *t = &server->tiles[i];
+-		if (strncmp(t->command, "demo:", 5) != 0) {
+-			fprintf(f, "%s | %s | %s | %s | %s\n", sizes[t->size], t->color_name, t->label,
+-				t->icon, t->command);
+-		}
++		fprintf(f, "%s | %s | %s | %s | %s\n", sizes[t->size], t->color_name, t->label,
++			t->icon, t->command);
+ 	}
+ 	if (fclose(f) == 0) {
+ 		rename(tmp, path);
+@@ -8652,7 +8614,6 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
+ 	waydroid_rewaking = false;
+ 	const char *runtime_app_id = toplevel && toplevel->xdg_toplevel ?
+ 		toplevel->xdg_toplevel->app_id : NULL;
+-	bool demoloop = demoloop_active();
+ 	if (waydroid_window(runtime_app_id)) {
+ 		/* in front only where it is seen: not under the lock screen or with
+ 		 * the screen off (screen_set and unlocking wake Android then) */
+@@ -8660,7 +8621,7 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
+ 		if (runtime_app_id[8] == '.')
+ 			waydroid_visible(runtime_app_id);
+ 	} else {
+-		waydroid_power_request(demoloop ? "active" : "idle");
++		waydroid_power_request("idle");
+ 	}
+ 	server->pending_command[0] = 0;
+ 	server->pending_pid = 0;
+@@ -8848,12 +8809,6 @@ static void launch(struct zt_server *server, const char *command) {
+             return; /* wait for the existing launch, without another process */
+         }
+ 	}
+-	if (strncmp(command, "demo:", 5) == 0) {
+-		/* nothing to start: Start leaves as it would, and comes back */
+-		start_turn(server, true, 0);
+-		wl_event_source_timer_update(server->launch_timer, server->slow_motion ? 3500 : 900);
+-		return;
+-	}
+ 	/* Waydroid's full UI only gets a window while Android's display is on, and
+ 	 * no window is in front yet to ask for that (ztos-android does it for apps) */
+ 	if (!strcmp(command, "waydroid")) {
+@@ -8948,7 +8903,7 @@ static int launch_timed_out(void *data) {
+ 		wlr_log(WLR_INFO, "launch: no window, back to Start");
+ 		start_turn(server, false, 0);
+ 		/* (Android may have been kept awake for a window: waydroid_rewake) */
+-		waydroid_power_request(demoloop_active() ? "active" : "idle");
++		waydroid_power_request("idle");
+ 	}
+ 	return 0;
+ }
+@@ -12108,7 +12063,6 @@ static void screen_set_how(struct zt_server *server, bool on, bool ear) {
+ 		return;
+ 	}
+ 	if (!on && server->auth_active) auth_finish(server);
+-	bool demoloop = demoloop_active();
+ 	if (ear) {
+ 		/* nothing below the output itself */
+ 	} else {
+@@ -12116,7 +12070,6 @@ static void screen_set_how(struct zt_server *server, bool on, bool ear) {
+ 		 * is in the image): nothing to freeze or sync, and the helper is never
+ 		 * called (its screen-off call failed with 127 and held the shell up
+ 		 * at every screen-off) */
+-		(void)demoloop;
+ 	}
+ 	if (on && !ear) {
+ 		perf_tell("screen on\n");	/* clocks back up before the first frame */
+@@ -12131,11 +12084,6 @@ static void screen_set_how(struct zt_server *server, bool on, bool ear) {
+ 	}
+ 	wlr_output_state_finish(&state);
+ 	server->screen_on = on;
+-	if (demoloop_active()) {
+-		char path[256];
+-		FILE *state = fopen(runtime_file(path, sizeof(path), "ztos-demoloop.screen"), "w");
+-		if (state) { fputs(on ? "on\n" : "off\n", state); fclose(state); }
+-	}
+ 	if (on) {
+ 		/* the panel comes back at its boot level otherwise: a flash */
+ 		if (bl.mode == BL_TABLE && ramp.goal > 0.0) {
+@@ -14422,17 +14370,6 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 			if (!front->waydroid_boot && toplevel_pid(front) > 1) kill(toplevel_pid(front), SIGTERM);
+ 			show_toplevel(server, NULL);
+ 		}
+-	} else if (strcmp(line, "demoloop on") == 0) {
+-		server->demo_saved_timeout = server->screen_timeout;
+-		server->screen_timeout = 0;
+-		activity(server);
+-	} else if (strncmp(line, "demoloop off", 12) == 0) {
+-		int timeout = 0;
+-		if (sscanf(line + 12, "%d", &timeout) == 1 && timeout >= 0 && timeout <= 86400)
+-			server->screen_timeout = timeout;
+-		else
+-			server->screen_timeout = server->demo_saved_timeout > 0 ? server->demo_saved_timeout : SCREEN_TIMEOUT_S;
+-		activity(server);
+ 	} else if (strncmp(line, "osk ", 4) == 0) {
+ 		/* an app of ours has a box to type into, or is done with it */
+ 		if (server->shown) {
+@@ -14994,18 +14931,6 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
+ 			return;
+ 		}
+ 	}
+-	if (event->keycode == KEY_VOLUMEDOWN &&
+-	    event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+-		uint32_t now = now_ms();
+-		bool active = demoloop_active();
+-		bool stop = demoloop_volume_down(active, now, &server->demo_volume_first_ms,
+-			&server->demo_volume_count);
+-		if (active) {
+-			if (stop)
+-			run_detached("systemctl", "--user", "stop", "ztos-demoloop.service");
+-			return;
+-		}
+-	}
+ 	int nav = hwkey_nav(event->keycode);
+ 	if (nav == NAV_START && !server->screen_on &&
+ 	    event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+@@ -15044,22 +14969,17 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
+ 		return;
+ 	}
+ 	if (event->keycode == KEY_VOLUMEUP || event->keycode == KEY_VOLUMEDOWN) {
+-		/* DemoLoop owns volume down; three presses stop it, touches never do. */
+ 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+-			if (demoloop_active()) {
+-				/* Volume down is handled above; volume up is suppressed too. */
++			server->volume_repeat_by = 0;
++			if (event->keycode == KEY_VOLUMEUP) {
++				/* power may follow: a screenshot, and no volume */
++				server->volup_first = true;
++				server->volume_repeat_by = 1;
++				wl_event_source_timer_update(server->volume_repeat_timer, VOLUP_CHORD_MS);
+ 			} else {
+-				server->volume_repeat_by = 0;
+-				if (event->keycode == KEY_VOLUMEUP) {
+-					/* power may follow: a screenshot, and no volume */
+-					server->volup_first = true;
+-					server->volume_repeat_by = 1;
+-					wl_event_source_timer_update(server->volume_repeat_timer, VOLUP_CHORD_MS);
+-				} else {
+-					volume_step(server, -1);
+-					server->volume_repeat_by = -1;
+-					wl_event_source_timer_update(server->volume_repeat_timer, 400);
+-				}
++				volume_step(server, -1);
++				server->volume_repeat_by = -1;
++				wl_event_source_timer_update(server->volume_repeat_timer, 400);
+ 			}
+ 		} else {
+ 			if (server->volup_first && server->volume_repeat_by == 1) {

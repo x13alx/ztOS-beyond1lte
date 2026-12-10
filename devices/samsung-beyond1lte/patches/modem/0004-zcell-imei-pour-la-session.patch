@@ -1,0 +1,189 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0004 du modem (zcell : commande
+« imei », réponse remise à la seule session).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier modem/ril/ (s'applique dans ce dossier, patch -p1),
+après 0001 à 0003.
+Licence : celle du dépôt d'origine pour ces fichiers, GPL-3.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après docs/etude-modem.md (section 12.3, points 2, 4 et 5 ; marche M8).
+Rien n'est activé dans l'image. L'IMEI n'est jamais lu dans EFS.
+- « imei » sur le tube (ztphone, *#06#, correctif ztMETRO 0026) :
+  DEVICE_IDENTITY (98) demandé à rild-lite ; s'il est refusé ou sans IMEI,
+  GET_IMEI (38) et GET_IMEISV (39). Une seule question à la fois. rild-lite
+  (0001) ne donne ces réponses qu'au client qui les a demandées, ici zcell,
+  et les masque dans le journal.
+- Réponse : /run/user/<ZTOS_UID>/ztphone-imei (ZTOS_UID et ZTOS_GID de
+  /etc/ztos/user.conf, sinon 1000), deux lignes « imei= » et « imeisv= »,
+  0600, à l'utilisateur de la session. Fichier neuf (O_EXCL, O_NOFOLLOW),
+  puis renommé : aucun lien suivi ; seulement si le dossier est bien celui
+  de la session. Valeurs admises : lettres, chiffres, tiret, 32 au plus.
+  ztphone le lit et l'efface ; sinon zcell l'efface après 60 s, et à
+  l'arrêt. Sans réponse en 10 s : « imei= » vide.
+- Jamais dans l'état (/run/ztoscorenetworking/status), ni le journal (zcell
+  n'écrit que « imei: given to the session (an answer|none) », ou le type
+  d'une erreur, jamais une valeur), ni les journaux de terrain.
+
+--- a/zcell.py
++++ b/zcell.py
+@@ -34,7 +34,14 @@
+ # is root's and the session's group's only, 0620 (ctl_make), no longer 0666:
+ # no other local process may call or text; "call" takes digits only (a +
+ # first), never a service code such as *#06# (dialable).
+-import glob, os, re, signal, socket, struct, subprocess, sys, time, traceback
++# Modified for ztOS (Galaxy S10), 2026-12-04 (modem 0004, etude-modem.md M8):
++# "imei" on the control pipe (ztphone's *#06#) asks the RIL for DEVICE_IDENTITY
++# (98), else GET_IMEI and GET_IMEISV (38, 39); rild-lite gives those answers
++# to us alone. The IMEI goes to the session's /run/user/UID/ztphone-imei only
++# (0600, the session's), removed after 60 s if ztphone has not taken it: never
++# to the status, the journal (nothing of it is printed) or the field logs;
++# never read from EFS. Without an answer in 10 s the file says so (imei=).
++import glob, os, re, signal, socket, stat, struct, subprocess, sys, time, traceback
+ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ from zsend import tpdu
+ 
+@@ -948,6 +955,109 @@
+ 	os.chown(path, -1, gid)
+ 	os.chmod(path, 0o620)
+ 
++# ztOS (Galaxy S10), modem 0004: the IMEI for ztphone's *#06#
++USER_CONF = '/etc/ztos/user.conf'
++RUN_USER = '/run/user'
++IMEI_FILE = 'ztphone-imei'	# in RUN_USER/<ZTOS_UID>, for ztphone, which reads and removes it
++IMEI_WAIT = 10	# s for the RIL's answers
++IMEI_KEEP = 60	# s at most for the file, if ztphone has not taken it
++IMEI_VALUE = re.compile(r'[0-9A-Za-z-]{1,32}')	# nothing else goes into the file
++imei = {'asked': 0, 'want': set(), 'got': {}, 'path': '', 'given': 0}
++
++def session_ids(conf):
++	"""ZTOS_UID and ZTOS_GID of the image's user.conf, else 1000."""
++	ids = {'ZTOS_UID': 1000, 'ZTOS_GID': 1000}
++	try:
++		for line in open(conf):
++			key, _, value = line.strip().partition('=')
++			if key in ids and value.isdigit():
++				ids[key] = int(value)
++	except OSError:
++		pass
++	return ids['ZTOS_UID'], ids['ZTOS_GID']
++
++def imei_ask(send, t):
++	"""'imei' on the pipe: DEVICE_IDENTITY (98); one question at a time."""
++	if imei['asked']:
++		return
++	imei.update(asked=t, want={98}, got={})
++	send(b'raw0 98\n')
++
++def imei_answer(send, req, ok, rest, t):
++	"""An answer to 98, 38 or 39 (rild-lite sends them to the client that
++	asked only: here, ours). 98 refused or without an IMEI: 38 and 39."""
++	if not imei['asked'] or req not in imei['want']:
++		return
++	imei['want'].discard(req)
++	if req == 98:
++		v = re.findall(r'\[([^\]]*)\]', rest) if ok else []
++		for i, key in enumerate(('imei', 'imeisv')):
++			if i < len(v) and IMEI_VALUE.fullmatch(v[i]):
++				imei['got'][key] = v[i]
++		if 'imei' not in imei['got']:
++			imei['want'] = {38, 39}
++			send(b'raw0 38\nraw0 39\n')
++			return
++	else:
++		m = re.fullmatch(r'"(.*)"', rest) if ok else None
++		if m and IMEI_VALUE.fullmatch(m.group(1)):
++			imei['got']['imei' if req == 38 else 'imeisv'] = m.group(1)
++	if not imei['want']:
++		imei_give(t)
++
++def imei_give(t):
++	"""To the session only: RUN_USER/<uid>/ztphone-imei, 0600, the session's
++	(a new file, renamed in: no link followed), 'imei=' empty if none came."""
++	got = imei['got']
++	imei.update(asked=0, want=set(), got={})
++	imei_drop()
++	uid, gid = session_ids(USER_CONF)
++	d = os.path.join(RUN_USER, str(uid))
++	try:
++		st = os.lstat(d)
++		if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
++			raise OSError('not the session\'s')
++		tmp = os.path.join(d, '.%s.%d' % (IMEI_FILE, os.getpid()))
++		try:
++			os.unlink(tmp)
++		except OSError:
++			pass
++		fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
++		try:
++			os.fchown(fd, uid, gid)
++			os.fchmod(fd, 0o600)
++			os.write(fd, ('imei=%s\nimeisv=%s\n' % (got.get('imei', ''), got.get('imeisv', ''))).encode())
++		finally:
++			os.close(fd)
++		os.rename(tmp, os.path.join(d, IMEI_FILE))
++	except OSError:
++		print('imei: no session to give it to', flush=True)
++		return
++	imei.update(path=os.path.join(d, IMEI_FILE), given=t)
++	print('imei: given to the session (%s)' % ('an answer' if 'imei' in got else 'none'), flush=True)
++
++def imei_drop():
++	"""The file, if ztphone has not taken it."""
++	if imei['path']:
++		try:
++			os.unlink(imei['path'])
++		except OSError:
++			pass
++	imei.update(path='', given=0)
++
++def imei_tick(t):
++	if imei['asked'] and t - imei['asked'] >= IMEI_WAIT:
++		imei_give(t)	# what came, if anything
++	if imei['given'] and t - imei['given'] >= IMEI_KEEP:
++		imei_drop()
++
++def imei_safe(f, *args):
++	"""Never a value in the journal: an error is told by its kind only."""
++	try:
++		f(*args)
++	except Exception as e:
++		print('imei: %s' % type(e).__name__, flush=True)
++
+ def command(cmd):
+ 	global poll, call_vol
+ 	if cmd in ('data on', 'data off'):
+@@ -967,6 +1077,8 @@
+ 			call_set('dialing', number)
+ 			s.sendall(('dial %s\n' % number).encode())
+ 			poll = time.time() + 1.5
++	elif cmd == 'imei':	# ztOS (modem 0004): ztphone's *#06#
++		imei_safe(imei_ask, s.sendall, time.time())
+ 	elif cmd == 'answer':
+ 		s.sendall(b'raw0 40\n'); poll = time.time() + 0.5
+ 	elif cmd in ('speaker on', 'speaker off'):
+@@ -1136,6 +1248,7 @@
+ 		ear_say(False)
+ 		ear_mode(0)
+ 	stop(keeper)
++	imei_drop()	# ztOS (modem 0004)
+ 	for f in (STATUS, CTL):
+ 		try:
+ 			os.unlink(f)
+@@ -1165,6 +1278,7 @@
+ 			cmd, cbuf = cbuf.split(b'\n', 1)
+ 			command(cmd.decode(errors='replace').strip())
+ 		ear_tick()
++		imei_safe(imei_tick, time.time())	# ztOS (modem 0004)
+ 		data_safe(data_tick)
+ 		if not call['state'] and not os.path.exists(VSS_STARTED) and uptime() > VSS_AT:
+ 			start_vss()
+@@ -1207,6 +1321,9 @@
+ 			if not m:
+ 				continue
+ 			req, ok, rest = int(m.group(1)), m.group(2) == '0', m.group(3)
++			if req in (38, 39, 98):	# ztOS (modem 0004): the IMEI, for ztphone only
++				imei_safe(imei_answer, s.sendall, req, ok, rest, time.time())
++				continue
+ 			if req in (27, 57):
+ 				data_safe(data_answer, req, ok, rest)
+ 			if req == 111:

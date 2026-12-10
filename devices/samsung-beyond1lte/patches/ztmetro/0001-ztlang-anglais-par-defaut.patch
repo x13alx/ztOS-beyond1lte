@@ -1,0 +1,67 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0001 de ztMETRO, l'anglais par défaut.
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/ (core/ztlang.c, core/ztlang.h), lui-même tiré
+de ztOS (https://github.com/Zerone-Laboratories/ztOS).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés) ;
+le dépôt omonullos-beyondx est sous GPL-3.0.
+But : sans ligne « language » dans ~/.config/ztmetro/config, ztMETRO parlait
+ouzbek (ZT_UZ aux deux endroits de ztlang.c). Il parle désormais anglais par
+défaut ; l'ouzbek reste au choix (« language = uz »). Décision de x13alx du 2026-11-22.
+Appliqué par scripts/build-b1lte-image.sh : patch -p1 --forward --fuzz=0, dans ztmetro/.
+Modified for ztOS (Galaxy S10), 2026-11-22.
+
+--- a/core/ztlang.c
++++ b/core/ztlang.c
+@@ -3,6 +3,8 @@
+  * ztlang: see ztlang.h.
+  *
+  * Added for OmonullOS, October 2026.
++ * Modified for ztOS (Galaxy S10), 2026-11-22: English when the config names
++ * no language (or one this table does not know); Uzbek only on "uz".
+  */
+ #define _GNU_SOURCE
+ #include <stdio.h>
+@@ -25,7 +27,7 @@
+ static const char *const UZ_MONTHS_SHORT[] = { "yan", "fev", "mar", "apr", "may", "iyn",
+ 	"iyl", "avg", "sen", "okt", "noy", "dek" };
+ 
+-static enum zt_lang current = ZT_UZ;
++static enum zt_lang current = ZT_EN;
+ static int loaded;
+ static int log_missing;	/* ZTLANG_MISSING=1: each English with no Uzbek goes to stderr */
+ 
+@@ -39,12 +41,12 @@
+ static enum zt_lang read_config(void) {
+ 	char path[512], line[256], value[32];
+ 	const char *home = getenv("HOME");
+-	enum zt_lang lang = ZT_UZ;
++	enum zt_lang lang = ZT_EN;
+ 	snprintf(path, sizeof(path), "%s/.config/ztmetro/config", home ? home : "");
+ 	FILE *f = fopen(path, "r");
+ 	while (f && fgets(line, sizeof(line), f)) {
+ 		if (sscanf(line, " language = %31s", value) == 1) {
+-			lang = strcmp(value, "en") == 0 ? ZT_EN : ZT_UZ;
++			lang = strcmp(value, "uz") == 0 ? ZT_UZ : ZT_EN;
+ 		}
+ 	}
+ 	if (f) {
+--- a/core/ztlang.h
++++ b/core/ztlang.h
+@@ -3,6 +3,7 @@
+  * ztlang: the language the shell and our own apps speak.
+  *
+  * Added for OmonullOS, October 2026: Uzbek (Latin) beside English.
++ * Modified for ztOS (Galaxy S10), 2026-11-22: English by default.
+  *
+  * The English text is the key: ZT_("settings") is "sozlamalar" when the
+  * language is Uzbek, and "settings" otherwise, or when there is no
+@@ -12,7 +13,7 @@
+  * passes its format through ZT_() where it is made.
+  *
+  * The language is "language = uz | en" in ~/.config/ztmetro/config; when
+- * the line is not there it is Uzbek.
++ * the line is not there (or names another language) it is English.
+  *
+  * ZTLANG_MISSING=1 in the environment: each English that has no Uzbek is
+  * written to stderr as it is drawn, to find what the table lacks (a page

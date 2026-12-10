@@ -1,0 +1,289 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0001 du modem (rild-lite : aucun
+identifiant, numéro ni SMS dans le journal ; « dial » refuse les codes de
+service).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier modem/ril/ (s'applique dans ce dossier, patch -p1).
+Licence : celle du dépôt d'origine pour ces fichiers, GPL-3.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après docs/etude-modem.md (sections 10, 12.2, 12.3 et garde-fou G2).
+Rien n'est activé dans l'image : ces fichiers ne sont ni construits ni
+installés (marches M1 et M12).
+- La sortie standard de rild-lite est le journal (systemd-run). Avant :
+  chaque réponse et chaque message non sollicité y étaient décodés : IMSI
+  (11), IMEI (38), IMEISV (39), DEVICE_IDENTITY (98), numéros des appels
+  (9), PDU des SMS (1003), USSD (1006), écrans du mode service (59, 1028),
+  et l'hexadécimal des réponses internes de la RIL.
+- Maintenant (secrecy()) : seuls les réponses et messages connus pour n'en
+  contenir aucun sont décodés sur la sortie standard (liste fermée : SIM,
+  signal, enregistrement, opérateur, données, heure du réseau…). Tout le
+  reste y est écrit « < REQ #N e=E n=LEN [masqué] » ou
+  « ! UNSOL n=LEN [masqué] » (le numéro et la longueur restent : zsleepd
+  de beyondx lit encore « ! UNSOL » dans le journal).
+- Décodé seulement pour les clients de la prise (0660, groupe radio) :
+  11, 38, 39, 98, 105 et 125 (authentification SIM) au client qui a posé la
+  question et à aucun autre (numéro de client gardé dans le jeton ; client
+  parti : à personne ; demande de rild-lite lui-même : à personne) ; le
+  reste à tous les clients, comme avant (zcell lit la liste des appels,
+  zsms les SMS).
+- Réponses internes de la RIL : leur longueur seulement.
+- « dial » : chiffres seulement, un + en tête permis, 30 au plus ; sinon
+  « ? dial: refused » et rien ne part au CP (*#06# n'est jamais un appel).
+  « ? unknown command » ne répète plus le mot reçu.
+- LIB et SOCK peuvent être donnés à la compilation (#ifndef) : essai sur le
+  PC avec une fausse libsec-ril.so (scripts/test-modem-b1lte.sh).
+
+--- a/rild-lite.c
++++ b/rild-lite.c
+@@ -18,6 +18,19 @@
+  *
+  * Built with the NDK for bionic (scripts/bx-ril-build.sh). Added for
+  * OmonullOS, October 2026; data call answers decoded since November 2026.
++ *
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (modem 0001): stdout is the
++ * journal, so no identifier, number or message goes there (ztOS rule 3,
++ * etude-modem.md G2). Only the answers and unsolicited messages known to
++ * hold none are decoded on stdout (secrecy() below); any other is written
++ *   < REQ token error n=LEN [masqué]   or   ! UNSOL n=LEN [masqué]
++ * there, and decoded to the clients only: IMSI, IMEI, IMEISV, device
++ * identity and SIM authentication (11, 38, 39, 98, 105, 125) to the client
++ * that asked and to no other; the rest (the calls' numbers of 9, SMS,
++ * USSD, service mode screens, Samsung's own messages...) to every client,
++ * as before. The RIL's internal answers: their length only. "dial" takes
++ * digits only (a leading + allowed): no service code (*#06#...) goes to the
++ * CP as a call. LIB and SOCK can be given at build time (tests on a PC).
+  */
+ #include <dlfcn.h>
+ #include <errno.h>
+@@ -35,8 +48,12 @@
+ #include <sys/un.h>
+ #include <unistd.h>
+ 
++#ifndef LIB
+ #define LIB	"/vendor/lib64/libsec-ril.so"
++#endif
++#ifndef SOCK
+ #define SOCK	"/dev/socket/zril"
++#endif
+ 
+ /* AOSP hardware/ril/include/telephony/ril.h (multi-SIM build: socket id) */
+ typedef void *RIL_Token;
+@@ -89,30 +106,105 @@
+ } RIL_Call;
+ 
+ #define TOK_MAGIC 0x7a72696cu
+-struct tok { unsigned magic; int req, serial; };
++/* ztOS: who: the client that asked (its cids[] number), 0 = rild-lite itself */
++struct tok { unsigned magic; int req, serial; unsigned who; };
+ 
+ static const RIL_RadioFunctions *funcs;
+ static void *(*timed_cb)(void (*)(void *), void *, const struct timeval *);
+ static int clients[8], nclients;
++static unsigned cids[8], next_cid;	/* ztOS: a number for each client, never reused */
++static __thread unsigned asking;	/* ztOS: the client whose command runs (0: none) */
+ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+ static int serial;
+ 
++/* ztOS: what may be decoded on stdout (the journal) */
++enum { OPEN, CLIENTS, ASKER };
++static int secrecy(int req, int unsol)
++{
++	if (unsol) {
++		switch (req) {
++		case 1000:	/* RADIO_STATE_CHANGED */
++		case 1001:	/* CALL_STATE_CHANGED (no data) */
++		case 1002:	/* VOICE_NETWORK_STATE_CHANGED */
++		case 1008:	/* NITZ_TIME_RECEIVED: the network's time */
++		case 1009:	/* SIGNAL_STRENGTH */
++		case 1010:	/* DATA_CALL_LIST_CHANGED */
++		case 1035:	/* VOICE_RADIO_TECH_CHANGED */
++		case 1037:	/* IMS_NETWORK_STATE_CHANGED */
++			return OPEN;
++		}
++		return CLIENTS;	/* SMS (1003-1005), USSD (1006), CDMA info, SIM toolkit, Samsung's... */
++	}
++	switch (req) {
++	case 11:	/* GET_IMSI */
++	case 38:	/* GET_IMEI */
++	case 39:	/* GET_IMEISV */
++	case 98:	/* DEVICE_IDENTITY: IMEI, IMEISV, ESN, MEID */
++	case 105:	/* ISIM_AUTHENTICATION */
++	case 125:	/* SIM_AUTHENTICATION */
++		return ASKER;
++	/* ints, or structs of ints and pointers (no string decoded): */
++	case 1:		/* GET_SIM_STATUS */
++	case 10:	/* DIAL */
++	case 12:	/* HANGUP */
++	case 13: case 14: case 15: case 16:	/* HANGUP_*, SWITCH_*, CONFERENCE */
++	case 18:	/* LAST_CALL_FAIL_CAUSE */
++	case 19:	/* SIGNAL_STRENGTH */
++	case 20: case 21:	/* VOICE/DATA_REGISTRATION_STATE */
++	case 22:	/* OPERATOR: names and PLMN */
++	case 23:	/* RADIO_POWER */
++	case 24:	/* DTMF */
++	case 25:	/* SEND_SMS: message reference, error */
++	case 27:	/* SETUP_DATA_CALL */
++	case 37:	/* SMS_ACKNOWLEDGE */
++	case 40:	/* ANSWER */
++	case 41:	/* DEACTIVATE_DATA_CALL */
++	case 51:	/* BASEBAND_VERSION */
++	case 53:	/* SET_MUTE */
++	case 57:	/* DATA_CALL_LIST */
++	case 61:	/* SCREEN_STATE */
++	case 73: case 74:	/* SET/GET_PREFERRED_NETWORK_TYPE */
++	case 111:	/* SET_INITIAL_ATTACH_APN */
++		return OPEN;
++	}
++	return CLIENTS;	/* calls with numbers (9), OEM_HOOK_RAW (59), USSD (29), the rest */
++}
++
++/* ztOS: JOURNAL to stdout; FULL (JOURNAL if NULL) to every client (TO_ALL),
++ * to none (TO_NONE) or to client number TO only (none if it has gone) */
++#define TO_ALL	0u
++#define TO_NONE	(~0u)
++static void tell(unsigned to, const char *journal, const char *full)
++{
++	char buf[8192];
++	int n;
++	pthread_mutex_lock(&lock);
++	for (int pass = 0; pass < 2; pass++) {
++		const char *s = pass ? (full ? full : journal) : journal;
++		n = snprintf(buf, sizeof(buf) - 1, "%s", s);
++		if (n > (int)sizeof(buf) - 2)
++			n = sizeof(buf) - 2;
++		buf[n++] = '\n';
++		if (!pass) {
++			fwrite(buf, 1, n, stdout);
++			fflush(stdout);
++			continue;
++		}
++		for (int i = 0; i < nclients; i++)
++			if (to == TO_ALL || cids[i] == to)
++				send(clients[i], buf, n, MSG_NOSIGNAL | MSG_DONTWAIT);
++	}
++	pthread_mutex_unlock(&lock);
++}
++
+ static void say(const char *fmt, ...)
+ {
+ 	char buf[8192];
+ 	va_list ap;
+ 	va_start(ap, fmt);
+-	int n = vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
++	vsnprintf(buf, sizeof(buf), fmt, ap);
+ 	va_end(ap);
+-	if (n > (int)sizeof(buf) - 2)
+-		n = sizeof(buf) - 2;
+-	buf[n++] = '\n';
+-	pthread_mutex_lock(&lock);
+-	fwrite(buf, 1, n, stdout);
+-	fflush(stdout);
+-	for (int i = 0; i < nclients; i++)
+-		send(clients[i], buf, n, MSG_NOSIGNAL | MSG_DONTWAIT);
+-	pthread_mutex_unlock(&lock);
++	tell(TO_ALL, buf, NULL);
+ }
+ 
+ static void hex(char *out, size_t size, const void *p, size_t len)
+@@ -212,15 +304,22 @@
+ static void on_complete(RIL_Token t, int e, void *resp, size_t len)
+ {
+ 	struct tok *k = t;
+-	char d[4096];
++	char d[4096], full[4200], masked[96];
+ 	if (!k || k->magic != TOK_MAGIC) {	/* the RIL's own internal requests */
+-		hex(d, sizeof(d), resp, resp ? len : 0);
+-		say("< internal e=%d n=%zu %s", e, len, d);
++		/* ztOS: their length only (an internal GET_IMEI is a string) */
++		say("< internal e=%d n=%zu", e, resp ? len : 0);
+ 		return;
+ 	}
+ 	k->magic = 0;
+ 	decode(d, sizeof(d), k->req, resp, len, 0);
+-	say("< %d #%d e=%d n=%zu%s", k->req, k->serial, e, len, d);
++	snprintf(full, sizeof(full), "< %d #%d e=%d n=%zu%s", k->req, k->serial, e, len, d);
++	int s = secrecy(k->req, 0);
++	if (s == OPEN) {
++		tell(TO_ALL, full, NULL);
++	} else {
++		snprintf(masked, sizeof(masked), "< %d #%d e=%d n=%zu [masqué]", k->req, k->serial, e, len);
++		tell(s == CLIENTS ? TO_ALL : k->who ? k->who : TO_NONE, masked, full);
++	}
+ 	free(k);
+ }
+ 
+@@ -228,9 +327,12 @@
+ 
+ static void on_unsol(int unsol, const void *data, size_t len, int socket_id)
+ {
+-	char d[4096];
++	char d[4096], full[4200], masked[64];
+ 	decode(d, sizeof(d), unsol, data, len, 1);
+-	say("! %d n=%zu%s", unsol, len, d);
++	snprintf(full, sizeof(full), "! %d n=%zu%s", unsol, len, d);
++	snprintf(masked, sizeof(masked), "! %d n=%zu [masqué]", unsol, len);
++	/* ztOS: (an unsolicited message has no asker: CLIENTS at most) */
++	tell(TO_ALL, secrecy(unsol, 1) == OPEN ? full : masked, full);
+ 	if (unsol == 1000 && funcs->onStateRequest)	/* RADIO_STATE_CHANGED */
+ 		say("! radio state %d", funcs->onStateRequest(0));
+ 	if (unsol == 1001)	/* CALL_STATE_CHANGED: show the calls */
+@@ -280,6 +382,7 @@
+ 	k->magic = TOK_MAGIC;
+ 	k->req = req;
+ 	k->serial = __atomic_add_fetch(&serial, 1, __ATOMIC_RELAXED);
++	k->who = asking;
+ 	say("> %d #%d n=%zu", req, k->serial, len);
+ 	funcs->onRequest(req, data, len, k, 0);
+ }
+@@ -293,6 +396,14 @@
+ 	if (argc < 1)
+ 		return;
+ 	if (!strcmp(argv[0], "dial") && argc > 1) {
++		/* ztOS: digits only, a + first allowed; never a service code
++		 * (*#06#, *100#...) as a call (etude-modem.md 12.2) */
++		const char *c = argv[1] + (argv[1][0] == '+');
++		size_t n = strspn(c, "0123456789");
++		if (!n || c[n] || n > 30) {
++			say("? dial: refused (digits only, a + first)");
++			return;
++		}
+ 		RIL_Dial d = { argv[1], 0, NULL };
+ 		request(10, &d, sizeof(d));
+ 		return;
+@@ -338,7 +449,7 @@
+ 			sscanf(argv[2] + 2 * i, "%2hhx", &v[i]);
+ 		request(req, v, l);
+ 	} else {
+-		say("? unknown command %s", argv[0]);
++		say("? unknown command");	/* ztOS: not echoed (it may be a number) */
+ 	}
+ }
+ 
+@@ -369,6 +480,9 @@
+ 			pthread_mutex_lock(&lock);
+ 			if (c >= 0) {
+ 				used[nclients] = 0;
++				if (++next_cid == TO_NONE)	/* ztOS: 0 and ~0 are not clients */
++					next_cid = 1;
++				cids[nclients] = next_cid;
+ 				clients[nclients++] = c;
+ 			}
+ 			pthread_mutex_unlock(&lock);
+@@ -380,6 +494,7 @@
+ 			if (r <= 0) {
+ 				pthread_mutex_lock(&lock);
+ 				close(clients[i]);
++				cids[i] = cids[nclients - 1];
+ 				clients[i] = clients[--nclients];
+ 				memcpy(bufs[i], bufs[nclients], used[nclients]);
+ 				used[i] = used[nclients];
+@@ -391,7 +506,9 @@
+ 			char *nl;
+ 			while ((nl = strchr(bufs[i], '\n'))) {
+ 				*nl = 0;
++				asking = cids[i];	/* ztOS: (only this thread reads it) */
+ 				command(bufs[i]);
++				asking = 0;
+ 				used[i] -= nl + 1 - bufs[i];
+ 				memmove(bufs[i], nl + 1, used[i] + 1);
+ 			}

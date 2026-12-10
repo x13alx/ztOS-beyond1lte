@@ -1,0 +1,271 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0015 de ztMETRO (« tout fermer »
+dans le sélecteur de tâches ; Contacts > Appeler : le numéro arrive dans
+Téléphone même sans modem).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0013.
+(0014 est pris par la branche ztmetro-glflush, non fusionnée ; les deux ne
+touchent pas les mêmes lignes.)
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-03,
+d'après les demandes de x13alx après l'essai du 2026-12-03 (branche ergonomie).
+- Shell (ztmetro.c) : un bouton Metro « close all » (« tout fermer ») sous
+  les cartes du sélecteur (appui long sur Accueil), au milieu du noir entre
+  leurs titres et la barre de navigation. Un appui ferme chaque application
+  comme si sa carte était jetée vers le haut (même code, mis en commun dans
+  switcher_kill : application d'arrière-plan cachée, Waydroid par
+  ztos-android close, sinon demande de fermeture puis SIGTERM), puis retour
+  à l'accueil. Un appel en cours (cell_call, fenêtre ztphone) est gardé et
+  passe devant. Retour haptique et ligne de journal « switcher: close all ».
+- Téléphone (phone/ztphone.c) : « ztphone --call NUMÉRO » jetait le numéro
+  quand le démon du modem ne répondait pas (modem_tell en échec : aucun
+  modem, ou pas de /run/zrn-modem.ctl) ; Contacts > « appeler le mobile »
+  ouvrait donc un clavier vide. Le numéro reste maintenant sur le clavier,
+  comme avec « ztphone NUMÉRO », et seuls ses caractères composables
+  (chiffres, +, *, #) sont gardés avant d'aller au tube du modem.
+- Table française (core/ztlang-fr.h) : « close all » → « tout fermer ».
+- Messages : rien à corriger. Contacts > « SMS » lance « ztmessages NUMÉRO »,
+  qui ouvre la conversation de ce numéro (open_thread) ; sans modem, l'envoi
+  garde le brouillon et dit « Modem indisponible ».
+
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 1239db2..b352e1d 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1457,3 +1457,5 @@
+ { "copy", "copier" },
+ { "paste", "coller" },
+ { "select all", "tout sélectionner" },
++/* ---- ztOS (Galaxy S10), 2026-12-03 (0015): the app switcher ---- */
++{ "close all", "tout fermer" },
+diff --git a/phone/ztphone.c b/phone/ztphone.c
+index d24ed08..d11e6b1 100644
+--- a/phone/ztphone.c
++++ b/phone/ztphone.c
+@@ -21,6 +21,9 @@
+  *	ztphone --render PAGE FILE	draw a page into a PNG (history, keypad, call, entry)
+  *
+  * Modified for OmonullOS, October 2026: the call history's words in the language.
++ * Modified for ztOS (Galaxy S10), 2026-12-03 (0015): --call NUMBER that cannot be dialled (no
++ *   modem daemon) leaves the number on the keypad instead of losing it; only dialable characters
++ *   of it are kept.
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
+@@ -1283,8 +1286,16 @@ int main(int argc, char **argv) {
+ 	}
+ 	int first = P_KEYPAD;
+ 	const char *call_now = NULL;
++	char asked[40];
+ 	if (argc == 3 && !strcmp(argv[1], "--call")) {
+-		call_now = argv[2];
++		/* ztOS (Galaxy S10) 0015: only what can be dialled, as other_app does
++		 * (nothing else may reach the modem's pipe, a line end least of all) */
++		size_t o = 0;
++		for (const char *c = argv[2]; *c && o + 1 < sizeof(asked) - 1; c++) {
++			if (number_char(*c)) asked[o++] = *c;
++		}
++		asked[o] = 0;
++		call_now = asked[0] ? asked : NULL;
+ 	} else if (argc == 2 && argv[1][0] != '-') {
+ 		snprintf(digits, sizeof(digits), "%.38s", argv[1]);
+ 		first = P_KEYPAD;
+@@ -1301,6 +1312,11 @@ int main(int argc, char **argv) {
+ 		snprintf(state, sizeof(state), "dialing");
+ 		dialled = true;
+ 		dialled_at = zmc_now_ms();
++	} else if (call_now) {
++		/* ztOS (Galaxy S10) 0015: not dialled (no modem daemon, or a call
++		 * already going on): the number waits on the keypad, as with
++		 * "ztphone NUMBER", instead of being lost */
++		snprintf(digits, sizeof(digits), "%s", call_now);
+ 	}
+ 	if (!strcmp(state, "active")) connected = true;
+ 	if (call_screen_only && !on_call()) return 0;
+diff --git a/ztmetro.c b/ztmetro.c
+index ee0bd8e..03183e5 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -88,6 +88,8 @@
+  *   demo loop (ztos-demoloop is not in the image): the volume keys are always the volume's.
+  * Modified for ztOS (Galaxy S10), 2026-12-03 (0014): on the S10's DECON ("exynos") with the GPU
+  *   (Panfrost) a frame is flushed, not finished, before the flip: the kernel waits for its fences.
++ * Modified for ztOS (Galaxy S10), 2026-12-03 (0015): "close all" in the app switcher (every card
++ *   closed as if thrown off the top; a call going on is kept).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -322,6 +324,9 @@ static int pill_style = PILL_OUTLINE;
+ #define CALL_VOLUME_START	4
+ #define CARD_SCALE	0.6f	/* a card against the app at full size */
+ #define CARD_GAP	18
++#define CLOSE_ALL_W	180	/* ztOS (Galaxy S10), 2026-12-03: the switcher's "close all" */
++#define CLOSE_ALL_H	44
++#define CLOSE_ALL_HIT	(-2)	/* touch_point.index: a finger on it */
+ #define SWITCH_MS	260
+ #define SPRING_MS	500	/* the line's motions: iOS 26's spring, as Nullgram's pages move */
+ #define MAX_KEYS	48
+@@ -740,6 +745,7 @@ struct zt_server {
+ 	bool switch_moving;
+ 	struct zt_toplevel *cards[MAX_CARDS];
+ 	struct zt_layer card_title[MAX_CARDS];
++	struct zt_layer close_all;	/* ztOS (Galaxy S10), 2026-12-03: its button */
+ 	int n_cards;
+ 	int drop_card;			/* the one being pulled down to close, or -1 */
+ 	float drop;
+@@ -8984,6 +8990,18 @@ static void switcher_open(struct zt_server *server) {
+ 		draw_text(cr, label, FONT_SEMILIGHT, 15, 0, 0, w, 24, false);
+ 		zt_buffer_show(server, &server->card_title[i], buffer, cr, w, 24);
+ 	}
++	{
++		/* ztOS (Galaxy S10), 2026-12-03: "close all", a Metro button (white
++		 * edge, the word in the middle), drawn again in the language of now */
++		cairo_t *cr;
++		struct zt_buffer *buffer = zt_buffer_create(server, CLOSE_ALL_W, CLOSE_ALL_H, &cr);
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		cairo_set_line_width(cr, 2);
++		cairo_rectangle(cr, 1, 1, CLOSE_ALL_W - 2, CLOSE_ALL_H - 2);
++		cairo_stroke(cr);
++		draw_text(cr, "close all", FONT_SEMIBOLD, 17, 6, 0, CLOSE_ALL_W - 12, CLOSE_ALL_H, true);
++		zt_buffer_show(server, &server->close_all, buffer, cr, CLOSE_ALL_W, CLOSE_ALL_H);
++	}
+ 	server->switcher = true;
+ 	server->drop_card = -1;
+ 	server->drop = 0;
+@@ -9067,6 +9085,79 @@ static int card_at(struct zt_server *server, double px, double py) {
+ 	return -1;
+ }
+ 
++/* ztOS (Galaxy S10), 2026-12-03: "close all" under the cards, in the middle
++ * of the black between their titles and the navigation bar. */
++static void close_all_place(struct zt_server *server, float *x, float *y) {
++	float h = server->height - STATUS_H - NAV_H;
++	float below = STATUS_H + h * (1.0f + CARD_SCALE) / 2 - 10.0f + 8 + 24;	/* under a card's title */
++	*x = (server->width - CLOSE_ALL_W) / 2;
++	*y = below + (STATUS_H + h - below - CLOSE_ALL_H) / 2;
++}
++
++static bool close_all_at(struct zt_server *server, double px, double py) {
++	float x, y;
++	close_all_place(server, &x, &y);
++	/* a little more than the button, for a finger */
++	return px >= x - 8 && px < x + CLOSE_ALL_W + 8 && py >= y - 10 && py < y + CLOSE_ALL_H + 10;
++}
++
++/* Close one app of the switcher: asked to close, and its process told to end,
++ * so that nothing of it is left running. True for a background app: only its
++ * card goes, at once (its live surface stays reusable). */
++static bool switcher_kill(struct zt_server *server, struct zt_toplevel *gone) {
++	pid_t pid = toplevel_pid(gone);
++	wlr_log(WLR_INFO, "switcher: kill '%s' (%d)", app_name(gone), pid);
++	if (background_app(gone)) {
++		gone->background_hidden = true;
++		if (server->shown == gone) show_toplevel(server, NULL);
++		switcher_forget(server, gone);
++		return true;
++	} else if (gone->android_runtime && gone->xdg_toplevel->app_id &&
++			!strncmp(gone->xdg_toplevel->app_id, "waydroid.", 9)) {
++		run_detached("ztos-android", "close", gone->xdg_toplevel->app_id + 9, NULL);
++	} else {
++		wlr_xdg_toplevel_send_close(gone->xdg_toplevel);
++		if (pid > 1 && pid != getpid()) {
++			kill(pid, SIGTERM);
++		}
++	}
++	return false;
++}
++
++/* ztOS (Galaxy S10), 2026-12-03: every card closed at once, as if each were
++ * thrown off the top, then back to Start. A phone call going on is kept, and
++ * comes to the front. */
++static void switcher_close_all(struct zt_server *server) {
++	struct zt_toplevel *all[MAX_CARDS], *call = NULL;
++	int n = server->n_cards;
++	memcpy(all, server->cards, (size_t)n * sizeof(all[0]));	/* switcher_forget moves them */
++	hap(server, HAP_CLICK, HG_NAV);
++	wlr_log(WLR_INFO, "switcher: close all (%d apps)", n);
++	for (int i = 0; i < n; i++) {
++		struct zt_toplevel *t = all[i];
++		const char *id = t->xdg_toplevel->app_id;
++		if (server->cell_call && id && !strcmp(id, "ztphone")) {
++			call = t;
++			continue;
++		}
++		if (t->mapped) {
++			switcher_kill(server, t);
++		}
++	}
++	if (server->shown != call) {
++		show_toplevel(server, call);
++		/* as when the app in front closes: its buffer goes, nothing to swing out */
++		server->leaving = NULL;
++	}
++	if (call) {
++		/* as when its card is tapped: no turnstile, the card is the way in */
++		snap(server, &server->start_t, 1.0f);
++		snap(server, &server->app_angle, 0.0f);
++		snap(server, &server->app_alpha, 1.0f);
++	}
++	switcher_close(server);
++}
++
+ static void launch_cmd(struct zt_server *server, const char *cmd) {
+ 	for (int i = 0; i < server->n_tiles; i++) {
+ 		if (strstr(server->tiles[i].command, cmd)) {
+@@ -13000,6 +13091,9 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+ 	if (server->switcher && y < server->height - NAV_TOUCH) {
+ 		p->role = ROLE_SWITCH;
+ 		p->index = card_at(server, x, y);
++		if (p->index < 0 && close_all_at(server, x, y)) {
++			p->index = CLOSE_ALL_HIT;
++		}
+ 		p->axis = 0;
+ 		/* a row still on its way stops under the finger */
+ 		server->switch_moving = false;
+@@ -13735,6 +13829,8 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool
+ 			}
+ 			if (p->index >= 0 && p->index < server->n_cards) {
+ 				switcher_pick(server, p->index);
++			} else if (p->index == CLOSE_ALL_HIT) {
++				switcher_close_all(server);
+ 			} else {
+ 				switcher_close(server);
+ 			}
+@@ -13758,23 +13854,9 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool
+ 				/* thrown off the top: asked to close, and its process told
+ 				 * to end, so that nothing of it is left running */
+ 				struct zt_toplevel *gone = server->cards[server->drop_card];
+-				pid_t pid = toplevel_pid(gone);
+-				wlr_log(WLR_INFO, "switcher: kill '%s' (%d)", app_name(gone), pid);
+-				if (background_app(gone)) {
+-                    gone->background_hidden = true;
+-                    if (server->shown == gone) show_toplevel(server, NULL);
+-                    /* Remove the card now; the live surface stays reusable. */
+-                    switcher_forget(server, gone);
++				if (switcher_kill(server, gone)) {
+                     hap(server, HAP_CLICK, HG_NAV);
+                     break;
+-                } else if (gone->android_runtime && gone->xdg_toplevel->app_id &&
+-						!strncmp(gone->xdg_toplevel->app_id, "waydroid.", 9)) {
+-					run_detached("ztos-android", "close", gone->xdg_toplevel->app_id + 9, NULL);
+-				} else {
+-					wlr_xdg_toplevel_send_close(gone->xdg_toplevel);
+-					if (pid > 1 && pid != getpid()) {
+-						kill(pid, SIGTERM);
+-					}
+ 				}
+ 				hap(server, HAP_CLICK, HG_NAV);
+ 				/* off the top at the speed it was thrown, not slower than a walk */
+@@ -16078,6 +16160,11 @@ static void render_frame(struct zt_server *server) {
+ 					d.y + d.scale * (server->height - STATUS_H - NAV_H) + 8, t * d.alpha);
+ 			}
+ 		}
++		if (server->close_all.tex) {
++			float x, y;
++			close_all_place(server, &x, &y);
++			layer_draw(server, &server->close_all, x, y, t);
++		}
+ 	} else if (app && app->mapped && !dm_lock) {
+ 		app_origin(app, &draw.ox, &draw.oy);
+ 		draw.fit = app_fit(server, app);

@@ -1,0 +1,224 @@
+#!/bin/sh
+# zbatt-pub : publie l'état de la batterie du Galaxy S10 (beyond1lte) dans
+# /run/zbatt, pour ztMETRO (ztmetro.c, capacity et online ; correctif 0003,
+# capacity). LECTURE SEULE : aucun registre du MAX77705 n'est écrit, et rien
+# d'autre (ni i2cset, ni devmem, ni l'ADC du SoC, ni l'USB-C 0x25).
+#
+# Écrit pour ztOS beyond1lte, 2026-11-22 (lot E), sur le modèle de zlowbatt
+# (omonullos-beyondx b05e159, kernel/beyondx/zlowbatt.sh, GPL-3.0 : sa
+# fonction status) et des lectures de zbatt (kernel/beyond1lte/zbatt.sh).
+# Lancé par zbatt-pub.service (root sans aucune capacité, /run/zbatt créé
+# par systemd : RuntimeDirectory).
+#
+# LES SEULS ACCÈS I2C (bus du contrôleur 15d60000.i2c, 06-live.dts l.10778) :
+#   jauge 0x36 (0x6C sur 8 bits, max77705-private.h:348), 16 bits petit-boutiste,
+#   « i2ctransfer -y N w1@0x36 REG r2 » (w1 = le pointeur de registre) :
+#     0x18 DesignCap (au démarrage)  0x06 RepSOC  0x09 VCELL  0x0a Current
+#   chargeur 0x69 (0xD2 sur 8 bits, max77705-private.h:347), 8 bits,
+#   « i2cget -y N 0x69 REG » :
+#     0xb3 CHG_DETAILS_00            0xb4 CHG_DETAILS_01
+# lire16 et lire8 refusent tout le reste. Jamais l'option de forçage : si un
+# pilote du noyau tient l'adresse, la lecture échoue (EBUSY) et la valeur
+# devient « unknown ».
+#
+# CONVERSIONS (« fg.c » = max77705_fuelgauge.c, « mc.c » = max77705_charger.c
+# du noyau Samsung ; unités de power_supply) :
+#   capacity    octet haut de RepSOC, en % (fg.c:450-475) ; > 100 : inconnu.
+#               RepSOC brut : pas la mise à l'échelle dynamique de Samsung
+#               (capacity_max, fg.c:1378-1397).
+#   voltage_now VCELL x 78,125 µV (fg.c:166-178), en µV ; hors 2500-4500 mV :
+#               inconnu
+#   current_now Current signé x 1,5625 µV / 5 mOhm = 312,5 µA (fg.c:589-611,
+#               fg_resistor = 2, 06-live.dts l.15951), en µA, + = en charge
+#   online      CHGIN_DTLS (0xb3, bits 6:5) = 3 : entrée valide (mc.c:143-160)
+#   status      CHG_DTLS (0xb4, bits 3:0) : 0-2 Charging, 3-4 Full, 5-7 Not
+#               charging, 8, 0xa, 0xb Discharging (mc.c:166-190) ; autres
+#               codes : inconnu. Entrée non valide (online 0) : Discharging.
+#   DesignCap   attendu 0x0cc9 = 3273 mAh (fuelgauge,capacity, l.15952) ;
+#               autre valeur : un message à chaque démarrage, sans blocage
+#               (la jauge peut revenir à ses valeurs d'usine).
+#
+# RIEN D'INVENTÉ : une lecture ratée ou une valeur hors limites EFFACE le
+# fichier (les lecteurs affichent alors « unknown »), jamais l'ancienne valeur
+# gardée. Sans bus : rien de publié, nouvel essai toutes les 60 s. Écriture
+# atomique : .NOM.tmp puis mv, dans le même tmpfs.
+#
+# LE CÂBLE (version corrective de la 0.5, 2026-12-06, décision de x13alx) : entre
+# deux tours, CHGIN_DTLS (0xb3, une des 6 lectures permises) est relu chaque
+# seconde ; s'il ne dit plus la même chose que le dernier « online » publié,
+# un tour est fait tout de suite. ztMETRO voit ce « online » par inotify sur
+# /run/zbatt (correctif 0055) : le câble est vu en 1 à 2 s, écran éteint aussi.
+#
+# Variables de TEST seulement (scripts/test-zbatt-pub.sh) : ZB_SYS (défaut
+# /sys), ZBATT_DIR (défaut /run/zbatt), ZB_PERIODE (10 s), ZB_ATTENTE (60 s),
+# ZB_CABLE (1 s, entier), ZBATT_PUB_LIB=1 (définir les fonctions sans lancer
+# la boucle). Option --once : un seul tour.
+
+ZB_SYS=${ZB_SYS:-/sys}
+ZBATT_DIR=${ZBATT_DIR:-/run/zbatt}
+ZB_PERIODE=${ZB_PERIODE:-10}
+ZB_ATTENTE=${ZB_ATTENTE:-60}
+ZB_CABLE=${ZB_CABLE:-1}
+ONLINE=
+FICHIERS="capacity voltage_now current_now online status"
+BUS=
+
+say() { echo "zbatt-pub: $*"; }	# sortie standard : le journal de systemd
+
+# trouver_bus : numéro du bus i2c-dev du contrôleur 15d60000.i2c, ou rien
+trouver_bus() {
+	BUS=''
+	for b in "$ZB_SYS"/bus/platform/devices/15d60000.i2c/i2c-*; do
+		b=${b##*/i2c-}
+		case $b in
+		'' | *[!0-9]*) ;;
+		*) BUS=$b; return 0 ;;
+		esac
+	done
+}
+
+# octet : vrai si $1 est un octet tel que busybox l'écrit (0xNN)
+octet() {
+	case $1 in
+	0x[0-9a-fA-F][0-9a-fA-F]) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# lire16 ADRESSE REGISTRE : registre 16 bits de la jauge, petit-boutiste,
+# sur la sortie ; code 1 si refusé ou illisible
+lire16() {
+	case "$1:$2" in
+	0x36:0x06 | 0x36:0x09 | 0x36:0x0a | 0x36:0x18) ;;
+	*) say "lecture 16 bits $1:$2 refusée (hors liste)" >&2; return 1 ;;
+	esac
+	[ -n "$BUS" ] || return 1
+	# shellcheck disable=SC2046 # deux mots attendus : octet bas, octet haut
+	set -- $(i2ctransfer -y "$BUS" "w1@$1" "$2" r2 2>/dev/null)
+	[ $# -eq 2 ] && octet "$1" && octet "$2" || return 1
+	echo $(( ($2 << 8) | $1 ))
+}
+
+# lire8 ADRESSE REGISTRE : registre 8 bits du chargeur sur la sortie ; code 1
+# si refusé ou illisible
+lire8() {
+	case "$1:$2" in
+	0x69:0xb3 | 0x69:0xb4) ;;
+	*) say "lecture 8 bits $1:$2 refusée (hors liste)" >&2; return 1 ;;
+	esac
+	[ -n "$BUS" ] || return 1
+	v=$(i2cget -y "$BUS" "$1" "$2" 2>/dev/null) || return 1
+	octet "$v" || return 1
+	echo $((v))
+}
+
+# publie NOM VALEUR : écrit /run/zbatt/NOM d'un coup ; VALEUR vide : efface
+publie() {
+	if [ -n "$2" ] && printf '%s\n' "$2" > "$ZBATT_DIR/.$1.tmp" &&
+		mv "$ZBATT_DIR/.$1.tmp" "$ZBATT_DIR/$1"; then
+		return 0
+	fi
+	rm "$ZBATT_DIR/.$1.tmp" "$ZBATT_DIR/$1" 2>/dev/null
+	return 0
+}
+
+efface_tout() {
+	for n in $FICHIERS; do publie "$n" ""; done
+}
+
+# controle_designcap : au démarrage, un message si DesignCap n'est pas celui
+# du S10 ; jamais bloquant
+controle_designcap() {
+	if dc=$(lire16 0x36 0x18); then
+		[ "$dc" -eq $((0x0cc9)) ] ||
+			say "DesignCap $dc mAh, attendu 3273 (0x0cc9) : jauge revenue à ses valeurs d'usine ? publication quand même"
+	else
+		say "DesignCap illisible : publication quand même"
+	fi
+}
+
+# tour : une lecture de tout, puis publication ; ce qui manque est effacé
+tour() {
+	cap='' uv='' ua='' on='' st=''
+	if s=$(lire16 0x36 0x06); then
+		p=$((s >> 8))
+		[ "$p" -le 100 ] && cap=$p
+	fi
+	if v=$(lire16 0x36 0x09); then
+		mv_=$((v * 78125 / 1000000))
+		[ "$mv_" -ge 2500 ] && [ "$mv_" -le 4500 ] && uv=$((v * 78125 / 1000))
+	fi
+	if c=$(lire16 0x36 0x0a); then
+		[ "$c" -ge 32768 ] && c=$((c - 65536))
+		ua=$((c * 3125 / 10))
+	fi
+	if d0=$(lire8 0x69 0xb3); then
+		if [ $(((d0 >> 5) & 3)) -eq 3 ]; then on=1; else on=0; fi
+	fi
+	if [ "$on" = 0 ]; then
+		st=Discharging
+	elif [ "$on" = 1 ] && d1=$(lire8 0x69 0xb4); then
+		case $((d1 & 15)) in
+		0 | 1 | 2) st=Charging ;;
+		3 | 4) st=Full ;;
+		5 | 6 | 7) st="Not charging" ;;
+		8 | 10 | 11) st=Discharging ;;
+		*) st= ;;
+		esac
+	fi
+	publie capacity "$cap"
+	publie voltage_now "$uv"
+	publie current_now "$ua"
+	publie online "$on"
+	publie status "$st"
+	ONLINE=$on	# ce que attente compare (vide : illisible)
+	# au journal, seulement quand l'ensemble des valeurs connues change
+	connu="${cap:+capacity }${uv:+voltage_now }${ua:+current_now }${on:+online }${st:+status}"
+	if [ "$connu" != "${CONNU-x}" ]; then
+		say "publié : ${connu:-rien (lectures ratées)}"
+		CONNU=$connu
+	fi
+}
+
+# attente SECONDES : jusqu'au tour suivant, CHGIN_DTLS relu toutes les
+# ZB_CABLE s ; rend la main plus tôt si l'entrée n'est plus celle publiée
+# (câble branché ou débranché ; aussi une lecture revenue après un échec)
+attente() {
+	t=0
+	while [ "$t" -lt "$1" ]; do
+		sleep "$ZB_CABLE"
+		t=$((t + ZB_CABLE))
+		if d0=$(lire8 0x69 0xb3); then
+			if [ $(((d0 >> 5) & 3)) -eq 3 ]; then o=1; else o=0; fi
+			[ "$o" = "$ONLINE" ] || return 0
+		fi
+	done
+}
+
+principal() {
+	une=
+	[ "${1:-}" = --once ] && une=1
+	mkdir -p "$ZBATT_DIR" || exit 1
+	verifie=
+	while :; do
+		trouver_bus
+		if [ -z "$BUS" ]; then
+			efface_tout
+			say "pas de bus I2C pour 15d60000.i2c : rien de publié, nouvel essai dans $ZB_ATTENTE s"
+			verifie='' CONNU=x
+			[ -n "$une" ] && exit 0
+			sleep "$ZB_ATTENTE"
+			continue
+		fi
+		if [ -z "$verifie" ]; then
+			say "bus i2c-$BUS, lecture toutes les $ZB_PERIODE s, câble toutes les $ZB_CABLE s"
+			controle_designcap
+			verifie=1
+		fi
+		tour
+		[ -n "$une" ] && exit 0
+		attente "$ZB_PERIODE"
+	done
+}
+
+[ "${ZBATT_PUB_LIB:-}" = 1 ] || principal "$@"

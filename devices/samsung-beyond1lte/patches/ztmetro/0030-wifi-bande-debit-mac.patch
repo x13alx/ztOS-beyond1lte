@@ -1,0 +1,378 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0030 de ztMETRO (Paramètres >
+Wi-Fi : bande et débit ; adresse MAC aléatoire par réseau, désactivée par
+défaut).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0025,
+avec ou sans 0026 (modem-m8) et 0027 (fonds-ecran) (vérifié dans les deux
+cas). L'en-tête de settings/ztsettings.c suit celui de 0011.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04
+(points 27 et 14 de docs/etat-du-projet.md).
+- Liste des réseaux : la ligne du réseau en usage dit sa bande
+  (« connecté, 5 GHz ») ; FREQ ajouté à la question de la liste (nmcli),
+  pris sur le point d'accès marqué « * ».
+- Page d'un réseau, pendant qu'il est la connexion :
+  - « Bande » : « 5 GHz, canal 36 » (fréquence de « iw dev D link », sinon
+    celle de la liste ; 2,4, 5 ou 6 GHz) ;
+  - « Débit » : le « tx bitrate » de iw (lecture seule) ; rien s'il n'en
+    donne pas. De la sortie de iw, seules « freq » et « tx bitrate » sont
+    lues (sa première ligne porte l'adresse du point d'accès : ignorée).
+- « Adresse MAC aléatoire » (interrupteur, page d'un réseau enregistré) :
+  - désactivé par défaut : l'image règle permanent (adresse du téléphone,
+    overlay/etc/NetworkManager/conf.d/60-zb1lte-mac.conf) ;
+  - activé : 802-11-wireless.cloned-mac-address stable-ssid pour ce réseau
+    seul ; désactivé : valeur effacée (retour au défaut de l'image) ;
+  - si le réseau est la connexion, « nmcli -w 30 connection up » le
+    reprend pour que l'adresse change aussitôt, puis la page redemande
+    (« Connexion en cours » en attendant) ;
+  - une ligne grise dit ce que le réseau voit.
+- Rendu : --render wifinet dessine le réseau en usage (ou celui de
+  ZT_RENDER_WIFI_NET), la réponse attendue sur place.
+- Table française : les textes nouveaux ; « Adresse IP », « Passerelle »,
+  « Serveur DNS », « Adresse MAC » (titres de la page, restés en anglais) ;
+  « Connect automatically » devient « Connexion automatique » (« Se
+  connecter automatiquement » passait sur deux lignes, sur « Activé »).
+
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -46,6 +46,10 @@
+  * Modified for ztOS (Galaxy S10), 2026-11-24 (0011): the password set at install is to be changed:
+  *   while ~/.config/ztos/mot-de-passe-a-changer exists, the password page says so, and the
+  *   file is removed once ztos-passwd has changed the password.
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (0030): Wi-Fi: the band (2.4, 5 or 6 GHz) of the
++ *   network in use, on its row and on its page with the channel and the link speed (iw's tx
++ *   bitrate); a "random MAC address" switch for each saved network, off by default (NetworkManager's
++ *   802-11-wireless.cloned-mac-address: stable-ssid when on, else the image's default, permanent).
+  * Modified for ztOS (Galaxy S10), 2026-12-04 (0022): the performance page is the power mode:
+  *   Saver, Standard or Performance, kept by zenergie-b1lte (through zrnperfd's pipe); no tickle,
+  *   no cpufreq limits and no "low power, screen off" (the S9's zrnperfd only); the clocks
+@@ -174,6 +178,7 @@
+ 	ACT_WIFI_AUTO,
+ 	ACT_WIFI_HIDDEN,	/* ztOS 0007: the hidden network's page */
+ 	ACT_WIFI_HIDDEN_FIELD,	/* arg: 0 the name, 1 the password */
++	ACT_WIFI_MAC,		/* ztOS 0030: the network's random MAC address, on or off */
+ 	ACT_BRIGHTNESS_STEP,
+ 	ACT_AUTOBRIGHTNESS,
+ 	ACT_OPENTONE,
+@@ -270,6 +275,7 @@
+ 	int signal;
+ 	bool secured, in_use, known;
+ 	char security[24];
++	int freq;	/* ztOS 0030: MHz of the access point in use, 0 if none */
+ };
+ 
+ static const struct { const char *name; unsigned color; } ACCENTS[] = {
+@@ -1347,7 +1353,7 @@
+  * what it prints while the loading dots run. Nothing waits on it.
+  */
+ #define WIFI_QUERY "nmcli radio wifi 2>/dev/null; echo @list; " \
+-	"nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list 2>/dev/null; echo @known; " \
++	"nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,FREQ device wifi list 2>/dev/null; echo @known; " \
+ 	"nmcli -t -f NAME connection show 2>/dev/null; echo @active; " \
+ 	"nmcli -t -f NAME,TYPE connection show --active 2>/dev/null"
+ 
+@@ -1399,6 +1405,7 @@
+ 			char *cursor = line;
+ 			char *in_use = nm_field(&cursor), *ssid = nm_field(&cursor);
+ 			char *signal = nm_field(&cursor), *security = nm_field(&cursor);
++			int freq = atoi(nm_field(&cursor));	/* ztOS 0030: "5180 MHz" */
+ 			bool seen = !ssid[0];
+ 			for (int i = 0; i < app.n_networks; i++) {
+ 				if (strcmp(app.networks[i].ssid, ssid) == 0) {
+@@ -1406,6 +1413,7 @@
+ 					 * (2.4 and 5 GHz): its mark of use and its signal count */
+ 					seen = true;
+ 					app.networks[i].in_use |= in_use[0] == '*';
++					if (in_use[0] == '*') app.networks[i].freq = freq;	/* 0030: the band in use */
+ 					if (atoi(signal) > app.networks[i].signal) app.networks[i].signal = atoi(signal);
+ 				}
+ 			}
+@@ -1416,6 +1424,7 @@
+ 			n->secured = security[0] && strcmp(security, "--") != 0;
+ 			snprintf(n->security, sizeof(n->security), "%s", n->secured ? security : "open");
+ 			n->in_use = in_use[0] == '*';
++			n->freq = n->in_use ? freq : 0;
+ 			n->known = false;
+ 		} else if (section == 2 && n_known < 48) {
+ 			char *cursor = line;
+@@ -2901,6 +2910,28 @@
+ 	return signal >= 75 ? 4 : signal >= 55 ? 3 : signal >= 35 ? 2 : signal > 0 ? 1 : 0;
+ }
+ 
++/* ztOS 0030: what the radio says of the network in use, read on its page:
++ * the frequency (iw's "freq", else the list's) and the link speed as iw
++ * gives it ("tx bitrate"), "" when it says nothing */
++static int wifi_net_freq;
++static char wifi_net_rate[32];
++/* ztOS 0030: the saved profile's MAC address is random (stable-ssid, stable or
++ * random); empty is the image's default, permanent (the phone's own address,
++ * /etc/NetworkManager/conf.d/60-zb1lte-mac.conf): off until it is turned on */
++static bool wifi_net_mac_random;
++
++/* ztOS 0030: the band of a frequency in MHz, NULL when it is none of them */
++static const char *wifi_band(int mhz) {
++	return mhz >= 2400 && mhz < 2500 ? "2.4 GHz" : mhz >= 4900 && mhz < 5925 ? "5 GHz" :
++		mhz >= 5925 && mhz <= 7125 ? "6 GHz" : NULL;
++}
++
++/* ztOS 0030: its channel (IEEE 802.11: 5 MHz apart; 14 is 2484 MHz alone) */
++static int wifi_channel(int mhz) {
++	return mhz == 2484 ? 14 : mhz >= 2400 && mhz < 2500 ? (mhz - 2407) / 5 :
++		mhz >= 4900 && mhz < 5925 ? (mhz - 5000) / 5 : mhz >= 5925 && mhz <= 7125 ? (mhz - 5950) / 5 : 0;
++}
++
+ /* What a held network offers: by what is known of it. */
+ static int wifi_menu_items(const struct network *n, const char *items[3]) {
+ 	int count = 0;
+@@ -3129,6 +3160,10 @@
+ 		snprintf(detail, sizeof(detail), "%s", n->in_use ? "connected" :
+ 			n->known ? (n->secured ? "saved, secured" : "saved, open") :
+ 			n->secured ? "secured" : "open");
++		if (n->in_use && wifi_band(n->freq)) {
++			/* ztOS 0030: "connected, 5 GHz" */
++			snprintf(detail, sizeof(detail), ZT_("connected, %s"), ZT_(wifi_band(n->freq)));
++		}
+ 		/* the fan, as many of its arcs lit as the signal has */
+ 		if (n->in_use) {
+ 			zmc_set_rgb(cr, ACCENTS[app.accent].color);
+@@ -3199,6 +3234,16 @@
+ 		y = zmc_field(cr, y, "Signal", value);
+ 		y = zmc_field(cr, y, "Security", n->security);
+ 	}
++	/* ztOS 0030: while it is the connection, its band and channel (the radio's
++	 * frequency, else the list's), and the link speed when iw gives it */
++	int mhz = wifi_net_freq ? wifi_net_freq : n && n->in_use ? n->freq : 0;
++	if (live && wifi_band(mhz)) {
++		snprintf(value, sizeof(value), ZT_("%s, channel %d"), ZT_(wifi_band(mhz)), wifi_channel(mhz));
++		y = zmc_field(cr, y, "Band", value);
++	}
++	if (live && wifi_net_rate[0]) {
++		y = zmc_field(cr, y, "Link speed", wifi_net_rate);
++	}
+ 	if (wifi_net_info[0]) {
+ 		/* "IP address|x", one to a line, as the question below returns them */
+ 		char copy[400], *save = NULL;
+@@ -3212,6 +3257,13 @@
+ 		}
+ 	}
+ 	y = zmc_switch(cr, y + 6, "Connect automatically", wifi_net_auto, ACT_WIFI_AUTO);
++	/* ztOS 0030: as Android has it, an address of its own for each network
++	 * (the same one each time), or the phone's; it takes effect at once */
++	y = zmc_switch(cr, y, "Random MAC address", wifi_net_mac_random, ACT_WIFI_MAC);
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, wifi_net_mac_random ? "This network sees an address of its own, not the phone's." :
++		"This network sees the phone's own address.", FONT_REGULAR, 13, MARGIN, y - 8,
++		zmc.width - 2 * MARGIN) + 12;
+ 	if (live || wifi_net_state == 1) {
+ 		y = zmc_entry(cr, y, "disconnect", "", ACT_WIFI_DISCONNECT, 0);
+ 	} else if (n) {
+@@ -3492,6 +3544,7 @@
+ /* A key of the keyboard, for the box that has it. */
+ static void wifi_join(void);
+ static void wifi_net_set(const char *ssid);
++static void wifi_net_query(const char *first);	/* ztOS 0030 */
+ 
+ /* Date and region jobs run off the drawing thread. */
+ static const char *const DATE_REGIONS[] = { "United States", "United Kingdom",
+@@ -5042,6 +5095,25 @@
+ 		if (system(command) != 0) {}
+ 		break;
+ 	}
++	case ACT_WIFI_MAC: {
++		/* ztOS 0030: stable-ssid (an address of its own for this network, the
++		 * same each time), or back to the image's default (permanent, the phone's); a connection in use is brought up again so
++		 * that it takes the new address at once, then the page asks again */
++		char first[640], quoted[200];
++		bool live = wifi_net_state == 2;
++		if (wifi_net_pipe) break;	/* an answer is on its way: tap again after */
++		for (int i = 0; i < app.n_networks; i++) {
++			if (strcmp(app.networks[i].ssid, wifi_net) == 0 && app.networks[i].in_use) live = true;
++		}
++		wifi_net_mac_random = !wifi_net_mac_random;
++		shell_quote(quoted, sizeof(quoted), wifi_net);
++		snprintf(first, sizeof(first), "nmcli connection modify id %s 802-11-wireless.cloned-mac-address %s "
++			">/dev/null 2>&1%s%s%s", quoted, wifi_net_mac_random ? "stable-ssid" : "''",
++			live ? " && nmcli -w 30 connection up id " : "", live ? quoted : "", live ? " >/dev/null 2>&1" : "");
++		if (live) wifi_net_state = 1;	/* "Connecting" until the answer */
++		wifi_net_query(first);
++		break;
++	}
+ 	case ACT_WIFI_CONNECT: {
+ 		if (arg < 0 || arg >= app.n_networks) {
+ 			break;
+@@ -5395,21 +5467,34 @@
+ /* What NetworkManager knows of the network on the details page: its address
+  * and the rest while it is connected, and whether it joins by itself. Asked in
+  * the background, drawn when the answer is here. */
+-static void wifi_net_ready(int fd, void *data) {
+-	static char buf[1200];
+-	ssize_t n = read(fd, buf + wifi_net_len, sizeof(buf) - 1 - wifi_net_len);
+-	if (n > 0) {
+-		wifi_net_len += (size_t)n;
+-		if (wifi_net_len < sizeof(buf) - 1) return;
+-	}
+-	zmc_watch_fd(fd, NULL, NULL);
+-	pclose(wifi_net_pipe);
+-	wifi_net_pipe = NULL;
+-	buf[wifi_net_len] = 0;
++/* ztOS 0030: the answer read (from the pipe, or at once for --render) */
++static void wifi_net_parse(char *buf) {
+ 	wifi_net_info[0] = 0;
++	wifi_net_state = 0;	/* (said again below while it is the connection) */
++	wifi_net_freq = 0;
++	wifi_net_rate[0] = 0;
+ 	char *save = NULL;
+ 	for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
++		/* ztOS 0030: iw's lines, "\tfreq: 5180.0" and "\ttx bitrate: 433.3
++		 * MBit/s VHT-MCS 9 80MHz short GI VHT-NSS 1"; nothing else of iw's
++		 * is kept (its first line has the access point's address) */
++		char *t = line + strspn(line, " \t");
++		if (t != line) {
++			double v;
++			if (sscanf(t, "freq: %lf", &v) == 1 && v > 0) {
++				wifi_net_freq = (int)(v + 0.5);
++			} else if (sscanf(t, "tx bitrate: %lf", &v) == 1 && v > 0) {
++				snprintf(wifi_net_rate, sizeof(wifi_net_rate), v < 100 ? "%.1f Mbit/s" : "%.0f Mbit/s", v);
++			}
++			continue;
++		}
+ 		char *colon = strchr(line, ':');
++		if (colon && !strncmp(line, "802-11-wireless.cloned-mac-address:", 35)) {
++			/* ztOS 0030: empty is the image's default (permanent) */
++			const char *v = colon + 1;
++			wifi_net_mac_random = !strcmp(v, "random") || !strcmp(v, "stable") || !strcmp(v, "stable-ssid");
++			continue;
++		}
+ 		if (!colon || !colon[1]) continue;
+ 		*colon = 0;
+ 		const char *name = !strncmp(line, "IP4.ADDRESS", 11) ? "IP address" :
+@@ -5433,27 +5518,64 @@
+ 			snprintf(wifi_net_info + at, sizeof(wifi_net_info) - at, "%s|%s\n", name, value);
+ 		}
+ 	}
++}
++
++static void wifi_net_ready(int fd, void *data) {
++	static char buf[2400];	/* (0030: room for iw's lines) */
++	ssize_t n = read(fd, buf + wifi_net_len, sizeof(buf) - 1 - wifi_net_len);
++	if (n > 0) {
++		wifi_net_len += (size_t)n;
++		if (wifi_net_len < sizeof(buf) - 1) return;
++	}
++	zmc_watch_fd(fd, NULL, NULL);
++	pclose(wifi_net_pipe);
++	wifi_net_pipe = NULL;
++	buf[wifi_net_len] = 0;
++	wifi_net_parse(buf);
++	zmc_busy(false);
+ 	zmc_redraw();
+ }
+ 
+-static void wifi_net_set(const char *ssid) {
+-	char command[900], quoted[200];	/* (0007: room for GENERAL.STATE) */
+-	snprintf(wifi_net, sizeof(wifi_net), "%s", ssid);
+-	wifi_net_info[0] = 0;
+-	wifi_net_auto = true;
+-	wifi_net_state = 0;
++/* ztOS 0030: ask about wifi_net, after running `first` (a shell command, or
++ * NULL); while drawing a page into a file, the answer is waited for */
++static void wifi_net_query(const char *first) {
++	char command[1400], quoted[200];	/* (0007: room for GENERAL.STATE; 0030: iw, first) */
+ 	if (wifi_net_pipe) return;
+-	shell_quote(quoted, sizeof(quoted), ssid);
+-	/* the profile's own setting; and the device's addresses if it is the one in use */
+-	snprintf(command, sizeof(command), "nmcli -t -f connection.autoconnect connection show id %s 2>/dev/null; "
++	shell_quote(quoted, sizeof(quoted), wifi_net);
++	/* the profile's own settings; and the device's addresses if it is the one
++	 * in use, with what the radio says of the link (0030: iw) */
++	snprintf(command, sizeof(command), "%s%snmcli -t -f connection.autoconnect,802-11-wireless.cloned-mac-address "
++		"connection show id %s 2>/dev/null; "
+ 		"D=$(nmcli -t -f DEVICE,TYPE device | sed -n 's/:wifi$//p' | head -1); "
+ 		"[ \"$(nmcli -t -f GENERAL.CONNECTION device show \"$D\" 2>/dev/null | cut -d: -f2-)\" = %s ] && "
+-		"nmcli -t -f GENERAL.STATE,GENERAL.HWADDR,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show \"$D\" 2>/dev/null",
+-		quoted, quoted);
++		"{ nmcli -t -f GENERAL.STATE,GENERAL.HWADDR,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show \"$D\" 2>/dev/null; "
++		"iw dev \"$D\" link 2>/dev/null; }",
++		first ? first : "", first ? "; " : "", quoted, quoted);
++	if (!zmc.configured) {
++		static char buf[2400];
++		FILE *p = popen(command, "r");
++		size_t len = p ? fread(buf, 1, sizeof(buf) - 1, p) : 0;
++		if (p) pclose(p);
++		buf[len] = 0;
++		wifi_net_parse(buf);
++		return;
++	}
+ 	wifi_net_pipe = popen(command, "r");
+ 	if (!wifi_net_pipe) return;
+ 	wifi_net_len = 0;
+ 	zmc_watch_fd(fileno(wifi_net_pipe), wifi_net_ready, NULL);
++	if (first) zmc_busy(true);
++}
++
++static void wifi_net_set(const char *ssid) {
++	snprintf(wifi_net, sizeof(wifi_net), "%s", ssid);
++	wifi_net_info[0] = 0;
++	wifi_net_auto = true;
++	wifi_net_state = 0;
++	wifi_net_freq = 0;
++	wifi_net_rate[0] = 0;
++	wifi_net_mac_random = false;
++	wifi_net_query(NULL);
+ }
+ 
+ /* Join the network on the sign-in page with what was typed, and go back to
+@@ -5620,9 +5742,17 @@
+ static int render_to_file(const char *name, const char *path) {
+ 	for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
+ 		if (strcmp(pages[i].name, name) == 0) {
+-			if (pages[i].page == PAGE_WIFI) {
++			if (pages[i].page == PAGE_WIFI || pages[i].page == PAGE_WIFI_NET) {
+ 				wifi_load();
+ 			}
++			if (pages[i].page == PAGE_WIFI_NET) {
++				/* ztOS 0030: the network ZT_RENDER_WIFI_NET names, else the one in use */
++				const char *s = getenv("ZT_RENDER_WIFI_NET");
++				for (int k = 0; !s && k < app.n_networks; k++) {
++					if (app.networks[k].in_use) s = app.networks[k].ssid;
++				}
++				wifi_net_set(s ? s : "");
++			}
+ 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
+ 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
+ 			if (pages[i].page >= PAGE_PASSCODE && pages[i].page <= PAGE_PASSCODE_KEY) pc_render_prepare(pages[i].page);
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -309,7 +309,7 @@
+ { "Not connected", "Non connecté" },
+ { "Signal", "Signal" },
+ { "Security", "Sécurité" },
+-{ "Connect automatically", "Se connecter automatiquement" },
++{ "Connect automatically", "Connexion automatique" },
+ { "sign in", "se connecter" },
+ { "Password", "Mot de passe" },
+ { "Show password", "Afficher le mot de passe" },
+@@ -319,6 +319,21 @@
+ { "connected to %.40s", "connecté à %.40s" },
+ { "could not connect to %.40s: check the password", "connexion à %.40s impossible : vérifiez le mot de passe" },
+ { "connecting to %.40s...", "connexion à %.40s..." },
++/* ztOS 0030: the band, the link speed, the random MAC address; the details' captions */
++{ "connected, %s", "connecté, %s" },
++{ "2.4 GHz", "2,4 GHz" },
++{ "5 GHz", "5 GHz" },
++{ "6 GHz", "6 GHz" },
++{ "%s, channel %d", "%s, canal %d" },
++{ "Band", "Bande" },
++{ "Link speed", "Débit" },
++{ "Random MAC address", "Adresse MAC aléatoire" },
++{ "This network sees an address of its own, not the phone's.", "Ce réseau voit une adresse qui lui est propre, pas celle du téléphone." },
++{ "This network sees the phone's own address.", "Ce réseau voit l'adresse du téléphone." },
++{ "IP address", "Adresse IP" },
++{ "Gateway", "Passerelle" },
++{ "DNS server", "Serveur DNS" },
++{ "MAC address", "Adresse MAC" },
+ /* ztOS 0007: the hidden network, the reasons a connection fails, the state */
+ { "add a hidden network", "ajouter un réseau caché" },
+ { "hidden network", "réseau caché" },

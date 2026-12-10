@@ -1,0 +1,15 @@
+# Galaxy S10 (beyond1lte) : le Wi-Fi au démarrage (ztOS 0.3). Hôte PCIe réel
+# (pcie-exynos9820 dry=0), puis brcmfmac, puis le domaine FR ; interrupteur de
+# secours (zboot.wlan=off, /etc/ztos/wlan.off) et garde anti-boucle : voir
+# /usr/local/sbin/zwlan-b1lte. Écrit pour ztOS beyond1lte, 2026-11-24, après
+# l'essai réel réussi du 2026-11-24. Activé par layer.sh (lien dans
+# multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zwlan-b1lte (Galaxy S10) : Wi-Fi au démarrage
+After=zvendor-firmware.service systemd-udevd.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zwlan-b1lte charger
+TimeoutStartSec=120

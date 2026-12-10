@@ -1,0 +1,19 @@
+# Galaxy S10 (beyond1lte), ztOS 0.4 : au début de chaque session, le son sur
+# « Haut-parleurs » (décision 2 de x13alx, 2026-11-24) : « Earpiece Only » à off.
+# La sortie par défaut, elle, n'est jamais restaurée par WirePlumber
+# (wireplumber.conf.d/52-zrn-sortie.conf). Unité UTILISATEUR, lancée avec le
+# gestionnaire de la session (greetd, pam_systemd). Écrit pour ztOS beyond1lte
+# par x13alx, avec Claude (Anthropic), 2026-11-24. Activée par layer.sh (lien
+# dans /etc/systemd/user/default.target.wants), pas par [Install].
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-26, ztOS 0.4.1:
+# puis le volume de départ, 20 graduations sur 30 de ztMETRO (wpctl 66 %),
+# une fois « Haut-parleurs » sortie par défaut (attente bornée à 15 s) ; après
+# WirePlumber, sans en dépendre (After= seulement).
+[Unit]
+Description=zson-b1lte (Galaxy S10) : Haut-parleurs et volume au début de la session
+After=pipewire.service wireplumber.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/zson-b1lte session
+TimeoutStartSec=60

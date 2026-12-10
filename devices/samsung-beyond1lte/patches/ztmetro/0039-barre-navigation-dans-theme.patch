@@ -1,0 +1,64 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0039 de ztMETRO (Paramètres : la
+barre de navigation sous « thème »).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0032,
+0034 à 0038 (0020 et 0033 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-05, ztOS 0.5), à la demande de x13alx.
+- Paramètres (settings/ztsettings.c) :
+  - la page d'accueil (système) n'a plus l'entrée « barre de navigation » ;
+  - la page « thème » l'a, sous les colonnes de l'écran d'accueil, avec
+    le style choisi dessous (« Boutons » ou « Ligne (comme l'iPhone) ») ;
+  - la page de la barre de navigation est inchangée ; le retour y mène à
+    « thème ». « ztsettings navigation » l'ouvre toujours.
+- Aucune clé de traduction nouvelle (« navigation bar », « Buttons »,
+  « Line (like iPhone) » y sont déjà).
+
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 532621f..b0f4a44 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -70,6 +70,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0038): an app's page tells its package,
+  *   version and size, its folders (the cache emptied on demand), its permissions and its
+  *   logs; "ztsettings app ID" opens it, from the shell's app list.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0039): the navigation bar's page is under the
++ *   theme (an entry with its style), no longer on the hub; back from it, the theme.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -1805,7 +1807,7 @@ static double draw_main(cairo_t *cr) {
+ 	snprintf(detail, sizeof(detail), ZT_("accent: %s, %d columns"),
+ 		ZT_(ACCENTS[app.accent].name), app.columns);
+ 	y = zmc_entry(cr, y, "theme", detail, ACT_OPEN_PAGE, PAGE_THEME);
+-	y = zmc_entry(cr, y, "navigation bar", "choose the centre icon", ACT_OPEN_PAGE, PAGE_NAVIGATION);
++	/* (ztOS 0039: "navigation bar" is under the theme now) */
+ 
+ 	/* the screen's real level: the config's is only where it last started,
+ 	 * and auto brightness moves on from it */
+@@ -3209,6 +3211,11 @@ static double draw_theme(cairo_t *cr) {
+ 	}
+ 	y += 60;
+ 
++	/* ztOS (Galaxy S10), 0039: the navigation bar, moved here from the hub
++	 * (x13alx): its page, its style shown under it */
++	y = zmc_entry(cr, y, "navigation bar", app.nav_style ? "Line (like iPhone)" : "Buttons",
++		ACT_OPEN_PAGE, PAGE_NAVIGATION) + 8;
++
+ 	/* ztOS 0006: no "Shell style" choice any more: DotMatrix removed (x13alx's
+ 	 * decision), Metro only */
+ 	/* OmonullOS: the app in front, drawn in the camera hole (screenshots only) */
+@@ -6580,6 +6587,10 @@ static bool back(void) {
+ 		zmc_go(PAGE_THEME, -1);	/* the picker is under the theme page */
+ 		return true;
+ 	}
++	if (zmc.page == PAGE_NAVIGATION) {
++		zmc_go(PAGE_THEME, -1);	/* ztOS 0039: under the theme page too */
++		return true;
++	}
+ 	if (zmc.page == PAGE_WALLS) {
+ 		if (wall_cat_open >= 0) {	/* a category: its photos swivel out, then back to the categories */
+ 			if (!wall_leave_at) {

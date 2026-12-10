@@ -1,0 +1,80 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0057 de ztMETRO (le filet du pavé
+de ztphone : tonalités DTMF fabriquées en mémoire).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0056 (0020, 0043 et 0048 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-051, version corrective de la 0.5), d'après la décision de
+x13alx (point 5 de l'étude des écarts, correction 3, gardée comme filet à côté de
+--media) : les sons 10 à 21 du pavé (phone/dtmf0.wav à dtmfpd.wav) ne viennent
+que du téléchargement « fonds et sonneries », que chaque installation efface ;
+sans eux, ztos-sounds ignorait chaque touche.
+- Sons (sounds/ztos-sounds.c, load_sounds) : après la lecture des fichiers,
+  chaque son 10 à 21 encore absent est fabriqué en mémoire (make_dtmf) : la
+  paire DTMF normalisée, lignes 697, 770, 852 et 941 Hz, colonnes 1 209,
+  1 336 et 1 477 Hz (0 à 9 : sons 10 à 19 ; * : 20 ; # : 21), DTMF_FRAMES
+  (150 ms) comme un son du paquet coupé, fondu de DTMF_FADE (10 ms) à
+  l'entrée et à la sortie, chaque fréquence à 0,3 de la pleine échelle.
+  Aucun fichier écrit, aucun droit d'auteur. Les fichiers de phone/ gardent
+  la priorité (fabriqué seulement s'il n'y a rien). Une ligne au journal dit
+  combien en ont été faits.
+
+diff --git a/sounds/ztos-sounds.c b/sounds/ztos-sounds.c
+index e41fa1c..4071dea 100644
+--- a/sounds/ztos-sounds.c
++++ b/sounds/ztos-sounds.c
+@@ -9,10 +9,15 @@
+ //   read at the start and again at "reload" on the socket; sound 24, the boot sound, and
+ //   25, the end-of-boot chime (system/notify.wav, whatever the notification sound is);
+ //   "sounds-ready" to the shell (ztmetro.ctl) once the stream can play.
++// Modified for ztOS (Galaxy S10), 2026-12-06 (0057): a keypad tone (sounds 10..21) that
++//   phone/ does not give is made in memory, the standard DTMF pair, 150 ms (no file, no
++//   rights); the files in phone/ still come first. Without the media download (erased by
++//   each installation), ztphone's keypad was silent.
+ #define _GNU_SOURCE
+ #include <pulse/pulseaudio.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <math.h>	/* ztOS 0057: the keypad's tones, made */
+ #include <stdbool.h>
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -319,8 +324,35 @@ static void tap(pa_mainloop_api *a,pa_io_event *event,int socket_fd,pa_io_event_
+ // it is not a WAV this reads): the same samples, loaded once and never freed
+ // ztOS 0049: the chosen three (notification, cable, boot) come from load_choices
+ #define CHOSEN(i) ((i)==SOUND_NOTIFY || (i)==SOUND_CHARGER || (i)==SOUND_BOOT)
++// ztOS 0057: a keypad tone that phone/ does not give (the media download is
++// not there: an installation erases it) is made here, the standard DTMF pair:
++// rows 697, 770, 852, 941 Hz, columns 1209, 1336, 1477 Hz; 0..9 are sounds
++// 10..19, * is 20 (dtmfast), # is 21 (dtmfpd). DTMF_FRAMES long (150 ms), as
++// a tone read from a file is cut, faded in and out over DTMF_FADE (10 ms).
++// No file is written; a tone in phone/ always comes first.
++static void make_dtmf(int index) {
++ static const double rows[4]={697,770,852,941}, cols[3]={1209,1336,1477};
++ static const unsigned char pad[12][2]={	// key 0..9, *, #: row, column
++  {3,1},{0,0},{0,1},{0,2},{1,0},{1,1},{1,2},{2,0},{2,1},{2,2},{3,0},{3,2}};
++ int key=index-SOUND_DTMF;
++ if(key<0 || key>11 || sounds[index].pcm)return;
++ int16_t *pcm=malloc(DTMF_FRAMES*2*sizeof(*pcm)); if(!pcm)return;
++ double low=rows[pad[key][0]], high=cols[pad[key][1]];
++ for(size_t i=0;i<DTMF_FRAMES;i++) {
++  double t=(double)i/RATE, edge=1;
++  if(i<DTMF_FADE)edge=(double)i/DTMF_FADE;
++  else if(i>=DTMF_FRAMES-DTMF_FADE)edge=(double)(DTMF_FRAMES-1-i)/DTMF_FADE;
++  // each tone at 0.3 of full scale: together at most 0.6 (-4.4 dBFS)
++  double x=0.3*edge*(sin(2*M_PI*low*t)+sin(2*M_PI*high*t));
++  pcm[i*2]=pcm[i*2+1]=(int16_t)lround(x*32767);
++ }
++ sounds[index]=(struct sound){pcm,DTMF_FRAMES};
++}
+ static void load_sounds(void) {
+  for(int i=0;i<SOUNDS;i++)if(!CHOSEN(i))load_sound(i);
++ int made=0;	// ztOS 0057: the keypad's tones missing from phone/
++ for(int i=SOUND_DTMF;i<SOUND_DTMF+12;i++)if(!sounds[i].pcm){make_dtmf(i);made+=sounds[i].pcm!=NULL;}
++ if(made)fprintf(stderr,"ztos-sounds: %d keypad tone%s made (not in %s/phone)\n",made,made>1?"s":"",sounds_dir);
+  load_choices();
+ }
+ // ztOS 0049: the choices of Settings, in the shell's config (main gives the

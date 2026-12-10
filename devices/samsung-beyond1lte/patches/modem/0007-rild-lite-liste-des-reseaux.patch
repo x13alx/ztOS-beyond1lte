@@ -1,0 +1,17 @@
+rild-lite : la liste des réseaux visibles décodée (QUERY_AVAILABLE_NETWORKS, 48)
+
+La réponse est un tableau de chaînes, quatre par réseau ; sans cela elle sort en
+octets (des adresses). Lecture seule, pour zreseau.py (séance 3, 2026-12-07).
+
+--- a/rild-lite.c
++++ b/rild-lite.c
+@@ -271,6 +271,9 @@
+ 	 * and reading them as strings crashed (2026-10-18) */
+ 	case 22: case 51: case 98:
+ 		return 1;
++	case 48:	/* QUERY_AVAILABLE_NETWORKS (ztOS, 0007): four strings a network,
++			 * long name, short name, MCC-MNC, status */
++		return 1;
+ 	}
+ 	return 0;
+ }

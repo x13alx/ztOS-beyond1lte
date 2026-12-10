@@ -1,0 +1,88 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0003 du modem (zsms : SMS lus sur
+la prise de rild-lite, plus dans le journal ; heure du réseau sans la RTC
+du PMIC).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier modem/ril/ (s'applique dans ce dossier, patch -p1),
+après 0001 et 0002.
+Licence : celle du dépôt d'origine pour ces fichiers, GPL-3.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après docs/etude-modem.md (section 13.3 point 4, section 11, règle 11).
+Rien n'est activé dans l'image.
+- zsms suivait « journalctl -u zril » pour trouver les SMS (1003) et l'heure
+  du réseau (1008). Avec 0001, les SMS n'y sont plus : zsms se connecte une
+  fois à la prise de rild-lite (comme zcell), y lit les lignes et y envoie
+  l'accusé (37) ; il s'arrête quand rild-lite ferme la prise.
+- Heure du réseau : l'horloge du système seule ; « zacpm rtc set » retiré
+  (écriture dans le PMIC : pas avant T2 et T4 de procedure-rtc.md, règle 11 ;
+  chez nous ce serait zacpm-b1lte, pas zacpm).
+
+--- a/zsms.py
++++ b/zsms.py
+@@ -1,13 +1,18 @@
+-# Incoming SMS: follow rild-lite's output (journal of zril), acknowledge each
++# Incoming SMS: follow rild-lite's output (its socket, ztOS), acknowledge each
+ # RIL_UNSOL_RESPONSE_NEW_SMS (1003) with SMS_ACKNOWLEDGE (37: 1, 0) so the
+ # network does not resend it, and append "time sender: text" to INBOX. Each
+ # one also goes to SMS_LOG for the Messaging app (as ztoscorenetworkingd
+ # writes it on the S9: "in <unix time> <number> <text, \n escaped>") and is
+ # shown as a notification.
+ # Network time (RIL_UNSOL_NITZ_TIME_RECEIVED, 1008: "yy/mm/dd,hh:mm:ss+tz",
+-# UTC) sets the system clock and the PMIC RTC (zacpm rtc set) when they are
+-# more than 2 s off.
++# UTC) sets the system clock (ztOS: not the PMIC RTC) when they are more
++# than 2 s off.
+ #   python3 zsms.py [INBOX]   (default /var/lib/zmodem/sms/inbox.txt)
++# Modified for ztOS (Galaxy S10), 2026-12-04 (modem 0003): rild-lite no
++# longer writes messages in the journal (modem 0001), so they are read on
++# its socket, as zcell does, and acknowledged on it; the network time sets
++# the system clock only, not the PMIC's RTC (a write to the PMIC: not before
++# procedure-rtc.md's T2 and T4, ztOS rule 11).
+ import glob, os, re, socket, subprocess, sys, time
+ 
+ INBOX = sys.argv[1] if len(sys.argv) > 1 else '/var/lib/zmodem/sms/inbox.txt'
+@@ -15,9 +20,10 @@
+ GSM7 = ('@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\x1bÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?'
+ 	'¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà')
+ 
+-def ril(cmd):
+-	s = socket.socket(socket.AF_UNIX); s.connect('/dev/socket/zril')
+-	s.sendall((cmd + '\n').encode()); time.sleep(0.5); s.close()
++SOCK = '/dev/socket/zril'
++
++def ril(cmd):	# ztOS: on our own connection (made below)
++	s.sendall((cmd + '\n').encode())
+ 
+ def semi(b):	# swapped BCD digits
+ 	return ''.join('%d%d' % (x & 15, x >> 4) for x in b).replace('15', '').rstrip('f')
+@@ -67,17 +73,26 @@
+ 			pass
+ 
+ os.makedirs(os.path.dirname(INBOX), exist_ok=True)
+-j = subprocess.Popen(['journalctl', '-u', 'zril', '-f', '-n', '0', '-o', 'cat'],
+-		     stdout=subprocess.PIPE, text=True)
+ def nitz(m):
+ 	import calendar
+ 	y, mo, d, h, mi, sec = (int(x) for x in m.groups())
+ 	t = calendar.timegm((2000 + y, mo, d, h, mi, sec, 0, 0, 0))
+ 	if abs(t - time.time()) > 2:
+ 		subprocess.run(['date', '-u', '-s', '@%d' % t], stdout=subprocess.DEVNULL)
+-		subprocess.run(['/usr/local/bin/zacpm', 'rtc', 'set'], stdout=subprocess.DEVNULL)
+ 
+-for line in j.stdout:
++def lines():	# ztOS: what rild-lite says to its clients, a line at a time
++	buf = b''
++	while True:
++		chunk = s.recv(65536)
++		if not chunk:	# rild-lite ended: so do we (BindsTo=zril.service)
++			return
++		buf += chunk
++		while b'\n' in buf:
++			line, buf = buf.split(b'\n', 1)
++			yield line.decode(errors='replace')
++
++s = socket.socket(socket.AF_UNIX); s.connect(SOCK)
++for line in lines():
+ 	m = re.search(r'! 1008 n=\d+ "(\d\d)/(\d\d)/(\d\d),(\d\d):(\d\d):(\d\d)', line)
+ 	if m:
+ 		nitz(m)

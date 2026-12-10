@@ -1,0 +1,86 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0062 de ztMETRO (liste déroulante
+d'abord tassée : point 62).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0060 (0020, 0043, 0048 et 0061 : aucun correctif de ce
+numéro ici ; 0061 est pris par la branche ecran-eteint-051).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-053, version corrective 0.5.1), d'après la décision de x13alx
+du 2026-12-06 (points d'interface ouverts ou « plus tard »). Point 62, vu par
+x13alx sur sa vidéo de la liste des sonneries : la liste s'affiche d'abord avec
+ses lignes empilées, puis se déroule « en escalier » ; tant qu'elle n'est pas
+dépliée, les touchers ne sont pas pris.
+- Cause (lecture du code) : l'ouverture dure 250 ms, et chaque image redessine
+  la page entière. Sur le téléphone, la page des sons de Paramètres prend
+  100 ms et plus : l'ouverture tient en deux ou trois images. La première
+  montre les lignes presque au même endroit, celui du choix ; les suivantes
+  avancent par marches. Pendant ce temps, les images s'enchaînent sans pause.
+- Cœur (core/zrnmetrocore.c) : cache_ensure retient la durée du dernier dessin
+  de la page (page_took_ms). Dans zmc_picker, si elle atteint PICKER_SLOW_MS
+  (34 ms, soit sept images ou moins pour l'ouverture), la liste s'ouvre et se
+  ferme d'un coup, sans mouvement : ses lignes sont à leur place et prises dès
+  la première image, et rien n'est redessiné ensuite pour elle.
+- Une page rapide garde le mouvement de Windows Phone, inchangé. Le rendu dans
+  un fichier (--render) dessine toujours l'état final, comme avant.
+
+diff --git a/core/zrnmetrocore.c b/core/zrnmetrocore.c
+index 3f4de8b..9b09fad 100644
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -22,6 +22,9 @@
+  *   drawn once its rows have left, as zmc_turn promises.
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0058): a switch whose title wraps (point 61)
+  *   puts "On"/"Off", its touch area and the next row under the title's last line.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0062): on a page that takes 34 ms or more to
++ *   draw, a list picker opens and closes at once, without its motion (point 62: shown
++ *   packed, then unrolled in steps, its rows not yet taken).
+  */
+ #define _GNU_SOURCE
+ #include <pthread.h>
+@@ -1303,6 +1306,8 @@ static bool vl_hit(double x, double y, double cy, struct zmc_hit *out) {
+ }
+ 
+ static void cache_ensure(int scale);
++/* ztOS 0062: how long the page last took to draw whole, in ms */
++static uint32_t page_took_ms;
+ 
+ /* The page in front as it is on the screen, at `scale`, from the full-size
+  * drawing scrolling already uses: a few milliseconds, where drawing the page
+@@ -1690,6 +1695,7 @@ static void cache_ensure(int scale) {
+ 	cache_gen++;
+ 	/* into the session log: a page drawn again that cost a frame or more */
+ 	uint32_t took = now_ms() - began;
++	page_took_ms = took;	/* ztOS 0062: for the list pickers */
+ 	if (took >= 16) {
+ 		if (zmc_perflog()) fprintf(stderr, "%s: page %d drawn in %u ms (%dx%d px)\n", zmc.app->app_id, zmc.page, took,
+ 			cairo_image_surface_get_width(zmc.cache), cairo_image_surface_get_height(zmc.cache));
+@@ -4655,6 +4661,12 @@ double zmc_choice(cairo_t *cr, double y, const char *title, const char *value, i
+ #define PICKER_OPEN_MS	250
+ #define PICKER_CLOSE_MS	200
+ #define PICKER_SPARE_FRAMES	60	/* ztOS 0052: about a second at 60 Hz */
++/* ztOS 0062: a page that takes this long to draw shows the 250 ms opening in
++ * seven frames or fewer (on the phone, Settings' sounds page: 100 ms and more,
++ * two or three): the rows first packed where the chosen one sits, then
++ * unrolled in steps, and a tap meanwhile lost behind frames drawn back to
++ * back (point 62). There the picker goes straight to where it ends. */
++#define PICKER_SLOW_MS	34
+ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const *options,
+ 		int count, int selected, bool open, int action) {
+ 	static int moving;		/* the picker that is open, opening or closing */
+@@ -4686,6 +4698,13 @@ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const
+ 	}
+ 	if (!zmc.configured) {
+ 		p = open ? 1 : 0;	/* drawn into a file: no motion, the end state */
++	} else if (page_took_ms >= PICKER_SLOW_MS && moving == action) {
++		/* ztOS 0062: a slow page, no motion: open at once, closed at once */
++		p = open ? 1 : 0;
++		if (!open) {
++			moving = 0;
++			zmc.picker_frames = 0;
++		}
+ 	}
+ 	/* ztOS 0029: drawn again until the motion has ended, however long a frame
+ 	 * takes. A frame of 100 ms or more (a Settings page on the phone) let the

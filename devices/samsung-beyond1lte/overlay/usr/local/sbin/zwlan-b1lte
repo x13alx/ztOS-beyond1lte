@@ -1,0 +1,226 @@
+#!/bin/bash
+# zwlan-b1lte : le Wi-Fi du Galaxy S10 (beyond1lte, BCM4375) au démarrage de
+# ztOS 0.3. Écrit pour ztOS beyond1lte, 2026-11-24, après l'essai réel réussi
+# du 2026-11-24 (marches W5 à W9 de docs/materiel/wifi.md, à la main, accord de x13alx) :
+# ce script refait EXACTEMENT ces marches, dans le même ordre.
+#
+#   zwlan-b1lte charger             (zwlan-b1lte.service, multi-user.target)
+#     1. interrupteur de secours : rien si « zboot.wlan=off » est sur la ligne
+#        de commande du noyau, ou si /etc/ztos/wlan.off existe ;
+#     2. garde anti-boucle : rien si un démarrage précédent n'est pas allé
+#        jusqu'à l'interface graphique pendant que le Wi-Fi se chargeait
+#        (marque « en-cours » restée) ; la marque devient « bloque », le Wi-Fi
+#        ne se charge plus jusqu'à « rm /var/lib/zwlan-b1lte/bloque » ;
+#     3. marque « en-cours » écrite et synchronisée sur le disque ;
+#     4. modprobe pcie-exynos9820 dry=0 (hôte PCIe RÉEL, W6) ; puis le
+#        périphérique 0000:01:00.0 doit être 14e4:4475 (ou 4476, 4477), sinon
+#        arrêt avant brcmfmac ;
+#     5. modprobe brcmfmac (W7) ; attente de l'interface (wlp1s0 : nom donné
+#        par systemd, à garder partout) ; sans elle (sonde ratée : $PCI non
+#        lié au bout de 3 s ; ou rien au bout du délai), UNE relance par
+#        démarrage (version corrective de la 0.5) : déliaison, retrait de
+#        0000:01:00.0, relink, nouvelle détection, nouvelle attente ;
+#        /run/zwlan-b1lte.relance la note ;
+#     6. domaine réglementaire FR (iw reg set FR) ;
+#     7. /run/zwlan-b1lte.charge : le Wi-Fi est chargé.
+#   zwlan-b1lte interface-atteinte  (zwlan-b1lte-ok.service, après greetd) :
+#     retire la marque « en-cours » si le Wi-Fi a fini de se charger.
+#
+# Les listes noires (/etc/modprobe.d/zb1lte-premier-demarrage.conf) restent :
+# udev ne charge rien d'après le DT ; seul ce script charge les deux modules,
+# par leur nom. Un échec propre (module absent, lien absent, mauvais
+# identifiant) retire la marque : seul un blocage pendant le chargement la
+# laisse. Le module de l'hôte n'a pas de remove : jamais de rmmod.
+# NetworkManager (activé dans l'image, usb0 non géré) prend wlp1s0 ensuite.
+#
+# Variables de test (scripts/test-zwlan-b1lte.sh) : ZW_CMDLINE (/proc/cmdline),
+# ZW_OFF (/etc/ztos/wlan.off), ZW_ETAT (/var/lib/zwlan-b1lte), ZW_RUN (/run),
+# ZW_SYS (/sys), ZW_KREL (uname -r), ZW_MODULES (/usr/lib/modules),
+# ZW_MODPROBE (modprobe), ZW_IW (iw), ZW_SYNC (sync), ZW_ATTENTE (30 s,
+# attente du lien puis de l'interface), ZW_KMSG (/dev/kmsg) ; 0.5 : ZW_LIB
+# (/usr/local/lib/ztos/zgarde-b1lte), et ZGARDE_* de cette bibliothèque ;
+# version corrective de la 0.5 : ZW_ECRIT (programme appelé « VALEUR
+# FICHIER » à la place de chaque écriture dans /sys de la relance).
+#
+# ztOS 0.5 (2026-12-06, branche systeme-05, décision de x13alx après la 0.4.5) :
+# la garde est celle de zgarde-b1lte, commune avec zgpu-b1lte et zson-b1lte :
+# « en-cours » porte aussi la batterie lue au chargement ; une marque restée
+# avec une batterie presque vide est une coupure d'alimentation, pas un échec ;
+# « bloque » seulement au 2e échec de suite. Wi-Fi retenu à ce démarrage :
+# /run/zwlan-b1lte.bloque, dit dans ztMETRO par zgardes-avertir-b1lte.service.
+# Reprise : menu marche/arrêt, volet tenu 3 s puis tiré (correctif 0033).
+set -u
+ZW_CMDLINE=${ZW_CMDLINE:-/proc/cmdline}
+ZW_OFF=${ZW_OFF:-/etc/ztos/wlan.off}
+ZW_ETAT=${ZW_ETAT:-/var/lib/zwlan-b1lte}
+ZW_RUN=${ZW_RUN:-/run}
+ZW_SYS=${ZW_SYS:-/sys}
+ZW_KREL=${ZW_KREL:-$(uname -r)}
+ZW_MODULES=${ZW_MODULES:-/usr/lib/modules}
+ZW_MODPROBE=${ZW_MODPROBE:-modprobe}
+ZW_IW=${ZW_IW:-iw}
+ZW_SYNC=${ZW_SYNC:-sync}
+ZW_ATTENTE=${ZW_ATTENTE:-30}
+ZW_KMSG=${ZW_KMSG:-/dev/kmsg}
+ZW_LIB=${ZW_LIB:-/usr/local/lib/ztos/zgarde-b1lte}
+ZW_ECRIT=${ZW_ECRIT:-}
+ZGARDE_SYNC=$ZW_SYNC ZGARDE_KMSG=$ZW_KMSG
+# shellcheck source=/dev/null
+. "$ZW_LIB" || { echo "zwlan-b1lte: $ZW_LIB illisible : rien fait" >&2; exit 0; }
+REPRISE="pour réessayer : menu marche/arrêt, volet tenu 3 s puis tiré vers le bas (ou sudo rm $ZW_ETAT/bloque)"
+PCI=0000:01:00.0
+
+dit() {	# dans le journal de l'unité, et dans celui du noyau
+	echo "zwlan-b1lte: $*"
+	{ echo "zwlan-b1lte: $*" > "$ZW_KMSG"; } 2>/dev/null || true
+}
+marque() {	# marque NOM : écrite puis synchronisée
+	mkdir -p "$ZW_ETAT" && date '+%F %T' > "$ZW_ETAT/$1" && $ZW_SYNC
+}
+fin_propre() {	# un échec net (pas un blocage) : la garde n'a pas lieu d'être
+	rm -f "$ZW_ETAT/en-cours"
+	$ZW_SYNC
+	dit "$*"
+	exit 0
+}
+
+ecrit() {	# ecrit VALEUR FICHIER : une écriture dans /sys (ZW_ECRIT pour les tests)
+	if [ -n "$ZW_ECRIT" ]; then "$ZW_ECRIT" "$1" "$2"; else echo "$1" > "$2"; fi
+}
+interface() {	# l'interface de $PCI (sortie : son nom), attendue ZW_ATTENTE s ;
+	# sans elle, code 1 et la raison en sortie. brcmfmac lie $PCI dès sa sonde
+	# (driver) ; une sonde ratée (« brcmf_pcie_probe: failed ») ne le lie pas :
+	# pas de lien au bout de 3 s, inutile d'attendre plus
+	local t=0 i
+	while [ "$t" -lt "$ZW_ATTENTE" ]; do
+		for i in "$ZW_SYS"/bus/pci/devices/$PCI/net/*; do
+			[ -e "$i" ] && { echo "${i##*/}"; return 0; }
+		done
+		if [ "$t" -ge 3 ] && [ ! -e "$ZW_SYS/bus/pci/devices/$PCI/driver" ]; then
+			echo "sonde de brcmfmac ratée ($PCI non lié après $t s)"; return 1
+		fi
+		sleep 1; t=$((t + 1))
+	done
+	echo "aucune interface après ${ZW_ATTENTE} s"; return 1
+}
+relance() {	# relance RAISON : UNE par démarrage (version corrective de la 0.5,
+	# « Wi-Fi absent au démarrage du #77 », journal de systeme-05), à la façon
+	# de zwlan-guard.sh de beyondx : déliaison de brcmfmac, retrait de $PCI,
+	# relink (WL_REG_ON coupé 500 ms puis remis, nouvel apprentissage du lien),
+	# nouvelle détection ; l'attente qui suit est celle de charger(). La
+	# marque « en-cours » reste : un blocage pendant la relance compte comme
+	# un échec de la garde ; une relance réussie n'en est pas un (la garde est
+	# levée par interface-atteinte, comme sans relance).
+	[ ! -e "$ZW_RUN/zwlan-b1lte.relance" ] || { dit "relance déjà faite à ce démarrage"; return 1; }
+	date '+%F %T' > "$ZW_RUN/zwlan-b1lte.relance" 2>/dev/null
+	dit "relance (une seule par démarrage) : $1"
+	if [ -e "$ZW_SYS/bus/pci/devices/$PCI/driver" ]; then
+		ecrit "$PCI" "$ZW_SYS/bus/pci/drivers/brcmfmac/unbind" || dit "relance : déliaison de brcmfmac impossible"
+	fi
+	if [ -e "$ZW_SYS/bus/pci/devices/$PCI" ]; then
+		ecrit 1 "$ZW_SYS/bus/pci/devices/$PCI/remove" || { dit "relance : retrait de $PCI impossible"; return 1; }
+	fi
+	ecrit 1 "$ZW_SYS/module/pcie_exynos9820/parameters/relink" || { dit "relance : relink refusé"; return 1; }
+	dit "relance : relink fait, lien : $(cat "$ZW_SYS/module/pcie_exynos9820/parameters/relink" 2>/dev/null)"
+	ecrit 1 "$ZW_SYS/bus/pci/rescan" || { dit "relance : nouvelle détection impossible"; return 1; }
+	return 0
+}
+
+charger() {
+	# 1. interrupteur de secours
+	if grep -qw 'zboot\.wlan=off' "$ZW_CMDLINE" 2>/dev/null; then
+		dit "désactivé : zboot.wlan=off sur la ligne de commande du noyau"; exit 0
+	fi
+	if [ -e "$ZW_OFF" ]; then
+		dit "désactivé : $ZW_OFF existe"; exit 0
+	fi
+	# les modules de CE noyau (le noyau root les a depuis la 0.4 ; rootwlan avant)
+	if [ ! -e "$ZW_MODULES/$ZW_KREL/extra/pcie-exynos9820.ko" ] ||
+		[ ! -e "$ZW_MODULES/$ZW_KREL/extra/brcmfmac.ko" ]; then
+		dit "rien à charger : pas de module Wi-Fi pour le noyau $ZW_KREL"; exit 0
+	fi
+	if [ -e "$ZW_SYS/module/pcie_exynos9820" ]; then
+		# déjà chargé dans CE démarrage (à la main, dry=1 peut-être, ou par un
+		# lancement précédent du service) : pas de rmmod possible
+		dit "rien fait : pcie_exynos9820 déjà chargé (dry=$(cat "$ZW_SYS/module/pcie_exynos9820/parameters/dry" 2>/dev/null))"
+		exit 0
+	fi
+	# 2. garde anti-boucle
+	#    (0.5 : coupure d'alimentation et 1er échec : nouvel essai ; Wi-Fi
+	#    retenu : /run/zwlan-b1lte.bloque pour zgardes-avertir-b1lte)
+	if [ -e "$ZW_ETAT/bloque" ]; then
+		: > "$ZW_RUN/zwlan-b1lte.bloque"
+		dit "NON chargé : bloqué depuis $(head -n 1 "$ZW_ETAT/bloque" 2>/dev/null) ; $REPRISE"
+		exit 0
+	fi
+	if [ -e "$ZW_ETAT/en-cours" ]; then
+		local avant
+		avant=$(paste -sd ' ' "$ZW_ETAT/en-cours" 2>/dev/null)
+		case $(zgarde_reste "$ZW_ETAT" "chargement du Wi-Fi interrompu") in
+		alim)
+			dit "le démarrage précédent s'est arrêté pendant le chargement, batterie presque vide ($avant) : coupure d'alimentation, pas un échec ; nouvel essai" ;;
+		essai)
+			dit "le démarrage précédent n'est pas allé jusqu'à l'interface graphique pendant que le Wi-Fi se chargeait ($avant) : 1er échec, nouvel essai ; au 2e de suite, le Wi-Fi sera retenu" ;;
+		*)
+			: > "$ZW_RUN/zwlan-b1lte.bloque"
+			dit "NON chargé : 2e démarrage de suite qui n'est pas allé jusqu'à l'interface graphique pendant que le Wi-Fi se chargeait ($avant) ; $REPRISE"
+			exit 0 ;;
+		esac
+	fi
+	# 3. la marque (date et batterie), sur le disque avant le premier modprobe
+	zgarde_marque "$ZW_ETAT" || { dit "marque impossible dans $ZW_ETAT : rien chargé"; exit 0; }
+	# 4. l'hôte PCIe, réel
+	dit "modprobe pcie-exynos9820 dry=0"
+	$ZW_MODPROBE pcie-exynos9820 dry=0 || fin_propre "échec de modprobe pcie-exynos9820 dry=0 : brcmfmac non chargé"
+	local t=0 v d
+	while [ ! -e "$ZW_SYS/bus/pci/devices/$PCI/device" ] && [ "$t" -lt "$ZW_ATTENTE" ]; do
+		sleep 1; t=$((t + 1))
+	done
+	v=$(cat "$ZW_SYS/bus/pci/devices/$PCI/vendor" 2>/dev/null)
+	d=$(cat "$ZW_SYS/bus/pci/devices/$PCI/device" 2>/dev/null)
+	[ -n "$d" ] || fin_propre "pas de lien PCIe ($PCI absent après ${ZW_ATTENTE} s) : brcmfmac non chargé"
+	case "$v:$d" in
+	0x14e4:0x4475|0x14e4:0x4476|0x14e4:0x4477) dit "$PCI [${v#0x}:${d#0x}]" ;;
+	*) fin_propre "$PCI est [${v#0x}:${d#0x}], pas un BCM4375 : brcmfmac non chargé" ;;
+	esac
+	# 5. brcmfmac, puis son interface ; sans elle, UNE relance (version
+	#    corrective de la 0.5)
+	dit "modprobe brcmfmac"
+	$ZW_MODPROBE brcmfmac || fin_propre "échec de modprobe brcmfmac"
+	local n
+	if ! n=$(interface); then
+		relance "$n" || fin_propre "relance impossible : Wi-Fi non chargé"
+		t=0
+		while [ ! -e "$ZW_SYS/bus/pci/devices/$PCI/device" ] && [ "$t" -lt "$ZW_ATTENTE" ]; do
+			sleep 1; t=$((t + 1))
+		done
+		v=$(cat "$ZW_SYS/bus/pci/devices/$PCI/vendor" 2>/dev/null)
+		d=$(cat "$ZW_SYS/bus/pci/devices/$PCI/device" 2>/dev/null)
+		case "$v:$d" in
+		0x14e4:0x4475|0x14e4:0x4476|0x14e4:0x4477) dit "relance : $PCI [${v#0x}:${d#0x}] revenu" ;;
+		:) fin_propre "relance : $PCI absent après ${ZW_ATTENTE} s : Wi-Fi non chargé" ;;
+		*) fin_propre "relance : $PCI est [${v#0x}:${d#0x}], pas un BCM4375 : Wi-Fi non chargé" ;;
+		esac
+		n=$(interface) || fin_propre "après la relance : $n : Wi-Fi non chargé"
+		dit "relance réussie : interface $n"
+	fi
+	# 6. domaine réglementaire
+	$ZW_IW reg set FR || dit "iw reg set FR a échoué (domaine laissé tel quel)"
+	# 7. fait
+	: > "$ZW_RUN/zwlan-b1lte.charge"
+	dit "Wi-Fi chargé : interface $n, domaine FR"
+}
+
+interface_atteinte() {
+	if [ -e "$ZW_RUN/zwlan-b1lte.charge" ] && [ -e "$ZW_ETAT/en-cours" ]; then
+		zgarde_leve "$ZW_ETAT"
+		dit "interface graphique atteinte, Wi-Fi chargé : garde levée"
+	fi
+	exit 0
+}
+
+case ${1:-} in
+charger) charger ;;
+interface-atteinte) interface_atteinte ;;
+*) echo "usage : zwlan-b1lte charger | interface-atteinte" >&2; exit 2 ;;
+esac

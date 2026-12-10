@@ -1,0 +1,129 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0023 de ztMETRO (30 images par
+seconde au plus en Économie, sous bx-decon).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0018
+et 0022. Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes
+SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après etude-amont-integration.md, section 5 (marche E5 du lot 4).
+- power_saver (nouvelle) : vrai quand /run/zenergie-b1lte (publié par
+  zenergie-b1lte) dit « mode=economie » ; relu au plus une fois par seconde.
+- output_frame : en Économie, et seulement sur le DECON (pilote DRM
+  « exynos » = bx-decon, quel que soit ZTMETRO_FINISH), une image au plus
+  toutes les FRAME_CAP_MS (34 ms) : la trame qui suit une image est sautée,
+  une minuterie ramène l'image à la suivante. Le S10 est à 60 Hz : 30 images
+  par seconde, et les rappels de trame des applications suivent (ils partent
+  avec chaque image dessinée).
+- simpledrm (secours) : pas de vrai TE, aucun plafond.
+- Exceptions (doigt posé, vidéo plein écran) : aucune pour l'instant, à juger
+  à l'usage (étude, 5.2).
+- Aucune écriture matérielle.
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -90,6 +90,8 @@
+  *   (Panfrost) a frame is flushed, not finished, before the flip: the kernel waits for its fences.
+  * Modified for ztOS (Galaxy S10), 2026-12-03 (0015): "close all" in the app switcher (every card
+  *   closed as if thrown off the top; a call going on is kept).
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (0023): in the Saver power mode (zenergie-b1lte,
++ *   /run/zenergie-b1lte), on the DECON (bx-decon) only, a frame every other vblank: 30 a second.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -680,6 +682,12 @@
+ 	/* ztOS (0014): the display is the S10's DECON ("exynos"); implicit_sync
+ 	 * is then decided in renderer_init, once the GL renderer is known */
+ 	bool exynos_display;
++	/* ztOS (0023): the display is the DECON whatever ZTMETRO_FINISH says (the
++	 * frame cap in Saver); the last frame drawn, and the timer that brings
++	 * back a frame held by the cap */
++	bool decon_display;
++	uint32_t cap_last_ms;
++	struct wl_event_source *cap_timer;
+ 	int width, height;	/* of the output, in points */
+ 	uint32_t accent;
+ 	bool haptics_enabled;
+@@ -16847,6 +16855,61 @@
+ 	return 0;
+ }
+ 
++/* ztOS (Galaxy S10), 2026-12-04 (0023): the power mode zenergie-b1lte
++ * publishes, read again at most once a second: true in Saver */
++static bool power_saver(void) {
++	static bool saver;
++	static time_t looked;
++	time_t now = time(NULL);
++	if (now != looked) {
++		char line[64];
++		looked = now;
++		saver = false;
++		FILE *f = fopen("/run/zenergie-b1lte", "r");
++		while (f && fgets(line, sizeof(line), f)) {
++			if (strcmp(line, "mode=economie\n") == 0) {
++				saver = true;
++			}
++		}
++		if (f) fclose(f);
++	}
++	return saver;
++}
++
++/* the S10's panel is at 60 Hz only: in Saver, at least two vblanks between frames */
++#define FRAME_CAP_MS 34
++
++static int frame_cap_tick(void *data) {
++	struct zt_server *server = data;
++	if (server->output && server->screen_on) {
++		wlr_output_schedule_frame(server->output->wlr_output);
++	}
++	return 0;
++}
++
++/* In Saver, on the DECON only, a frame at most every FRAME_CAP_MS: the vblank
++ * just after a frame is skipped, so 30 frames a second, and the apps' frame
++ * callbacks with them (they go out with each frame drawn). True: not now, a
++ * timer brings the frame back. simpledrm (the fallback) has no real vblank,
++ * and the cap is not applied there. */
++static bool frame_capped(struct zt_server *server) {
++	if (!server->decon_display || !power_saver()) {
++		return false;
++	}
++	uint32_t since = now_ms() - server->cap_last_ms;
++	if (since >= FRAME_CAP_MS) {
++		return false;
++	}
++	if (!server->cap_timer) {
++		server->cap_timer = wl_event_loop_add_timer(server->loop, frame_cap_tick, server);
++	}
++	if (!server->cap_timer) {
++		return false;
++	}
++	wl_event_source_timer_update(server->cap_timer, (int)(FRAME_CAP_MS - since));
++	return true;
++}
++
+ static void output_frame(struct wl_listener *listener, void *data) {
+ 	struct zt_output *output = wl_container_of(listener, output, frame);
+ 	struct zt_server *server = output->server;
+@@ -16857,6 +16920,10 @@
+ 	bool app_live = (int32_t)(server->app_live_until - now_ms()) > 0;
+ 	/* nothing damaged and nothing moving: no frame, and no further wake-ups */
+ 	if (server->dirty || server->moving || app_live || loading_active(server) || animating(server, NULL)) {
++		if (frame_capped(server)) {
++			return;	/* ztOS (0023): Saver, this vblank skipped */
++		}
++		server->cap_last_ms = now_ms();
+ 		render_frame(server);
+ 		if (server->boot_rest_pending) {
+ 			/* runs once: boot_rest clears the flag */
+@@ -17482,6 +17549,8 @@
+ 		/* ztOS (0014): the S10's DECON waits on them too (renderer_init) */
+ 		server.exynos_display = version && version->name && !strcmp(version->name, "exynos") &&
+ 			!getenv("ZTMETRO_FINISH");
++		/* ztOS (0023): the frame cap of Saver, on the DECON only */
++		server.decon_display = version && version->name && !strcmp(version->name, "exynos");
+ 		if (!server.exynos_display) {
+ 			wlr_log(WLR_INFO, "display driver %s: frames %s", version && version->name ? version->name : "?",
+ 				server.implicit_sync ? "flushed (implicit sync)" : "finished before they are shown");

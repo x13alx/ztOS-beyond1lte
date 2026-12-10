@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-03, après ztOS 0.4.2
+# Sur le modèle de zclock.service d'omonullos-beyondx
+# (https://github.com/urinbayevoff/omonullos-beyondx, GPL-3.0), commit b05e159.
+# Galaxy S10 (beyond1lte) : l'heure du système depuis la RTC du PMIC, au
+# démarrage, avant time-set.target et avant timesyncd (voie A de
+# docs/etudes/etude-rtc.md, 6.1). Mode de zacpm-b1lte rtc : simulation par défaut
+# (aucun accès matériel) ; zboot.clock=off ou /etc/ztos/clock.off coupe tout.
+# Résultat dans /run/zclock-b1lte. Activé par layer.sh (lien dans
+# sysinit.target.wants), pas par [Install].
+[Unit]
+Description=zclock-b1lte (Galaxy S10) : heure du système depuis la RTC du PMIC
+DefaultDependencies=no
+After=local-fs.target
+Before=time-set.target sysinit.target systemd-timesyncd.service shutdown.target
+Wants=time-set.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/zclock-b1lte demarrage
+TimeoutStartSec=30

@@ -1,0 +1,12 @@
+# ztOS 0.3 (2026-11-24) : les barres Wi-Fi de la barre d'état d'après
+# NetworkManager (voir /usr/local/sbin/zwifi-signal). Lecture seule.
+[Unit]
+Description=ztOS : signal Wi-Fi pour la barre d'état (NetworkManager)
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+ExecStart=/usr/local/sbin/zwifi-signal
+Restart=on-failure
+RestartSec=15
+Nice=10

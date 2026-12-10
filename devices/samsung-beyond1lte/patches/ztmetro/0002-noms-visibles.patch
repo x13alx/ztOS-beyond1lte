@@ -1,0 +1,264 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0002 de ztMETRO, les noms visibles.
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/ (settings/ztsettings.c, ztmetro.c,
+splash/ztos-splash.c, core/ztlang-uz.h), lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés ;
+ztos-splash.c n'en a pas) ; le dépôt omonullos-beyondx est sous GPL-3.0.
+But :
+- page « about » : le téléphone lu dans /proc/device-tree/model, le système
+  dans /etc/os-release (PRETTY_NAME ; /usr/lib/os-release sinon), « unknown »
+  quand ils manquent ; plus de « Galaxy S9 (SM-G960N starlte) » ni
+  d'« omonullOS » écrits en dur ;
+- les trois crédits : ztOS (Zerone Brainstorm AKA Ometh Abeyrathne, coquille
+  « Brianstorm » corrigée), le portage S10 5G / omonullOS (urinbayevoff), cette
+  version (x13alx, with Claude (Anthropic)), chacun avec son lien (au toucher) ;
+- page principale : « modèle, NAME » au lieu de « Samsung Galaxy S9, omonullOS Mobile » ;
+- écran de démarrage du shell : « built on ztOS », traduit par la table (en
+  ouzbek « ztOS asosida », comme avant) ; ztos-splash : « ztOS » ;
+- sonnerie par défaut affichée « ztOS » (le fichier omonullos-ring.wav reste).
+Les en-têtes de licence et de provenance existants sont gardés ; une ligne
+« Modified for ztOS (Galaxy S10), 2026-11-22 » est ajoutée à chaque fichier.
+Les deux nouvelles traductions ouzbèkes des crédits n'ont pas été relues par
+un locuteur.
+Appliqué par scripts/build-b1lte-image.sh : patch -p1 --forward --fuzz=0, dans ztmetro/.
+
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -18,6 +18,9 @@
+  * Modified for OmonullOS, November 2026: the navigation page picks buttons or the iPhone-like line.
+  * Modified for OmonullOS, November 2026: ztOS's wallpapers download in the background with a
+  *   progress bar in the accent colour (size, speed, time left), found again when reopened.
++ * Modified for ztOS (Galaxy S10), 2026-11-22: the phone and the system on the about page and
++ *   the main page read from /proc/device-tree/model and /etc/os-release ("unknown" when
++ *   missing), the three credits (ztOS, omonullOS, this version), the ringtone named "ztOS".
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -1359,6 +1362,8 @@
+ }
+ 
+ static bool about_beyondx(void);
++static void about_model(char *out, size_t size);
++static void about_os_release(const char *key, char *out, size_t size);
+ 
+ /* OmonullOS: what the phone is made of, by phone. The S9's lines are
+  * upstream's; on the S10 5G our kernel has no cpufreq or devfreq yet, so its
+@@ -1484,8 +1489,13 @@
+ 	y = zmc_entry(cr, y, "date + region", "date, time zone and regional formats", ACT_OPEN_PAGE, PAGE_DATE);
+ 	y = zmc_entry(cr, y, "password", "the one sudo and other system prompts ask for", ACT_OPEN_PAGE, PAGE_PASSWORD);
+ 
+-	y = zmc_entry(cr, y, "about", about_beyondx() ? "Samsung Galaxy S10 5G, omonullOS Mobile" :
+-		"Samsung Galaxy S9, omonullOS Mobile", ACT_OPEN_PAGE, PAGE_ABOUT);
++	/* ztOS (Galaxy S10): the phone and the system as they name themselves */
++	char model[64], os_name[48];	/* both fit in detail[128] */
++	about_model(model, sizeof(model));
++	about_os_release("NAME", os_name, sizeof(os_name));
++	snprintf(detail, sizeof(detail), "%s, %s", model[0] ? model : ZT_("unknown"),
++		os_name[0] ? os_name : ZT_("unknown"));
++	y = zmc_entry(cr, y, "about", detail, ACT_OPEN_PAGE, PAGE_ABOUT);
+ 
+ 	return y + 20;
+ }
+@@ -3391,7 +3401,7 @@
+ 		snprintf(label[i], 80, "%s", ringtone_files[i]);
+ 		char *dot = strrchr(label[i], '.');
+ 		if (dot) *dot = 0;
+-		if (!strcmp(label[i], "omonullos-ring")) snprintf(label[i], 80, "omonullOS");
++		if (!strcmp(label[i], "omonullos-ring")) snprintf(label[i], 80, "ztOS");
+ 		names[i] = label[i];
+ 		if (!strcmp(selected, ringtone_files[i])) current = i;
+ 	}
+@@ -3707,10 +3717,76 @@
+ 	fclose(f);
+ }
+ 
++/* ztOS (Galaxy S10), 2026-11-22: what the phone and the system call
++ * themselves, read rather than written in. The paths can be set at build time
++ * for the tests (scripts/test-ztmetro-patches.sh in the S10's repository). */
++#ifndef ZT_DT_MODEL
++#define ZT_DT_MODEL		"/proc/device-tree/model"
++#endif
++#ifndef ZT_OS_RELEASE
++#define ZT_OS_RELEASE		"/etc/os-release"
++#endif
++#ifndef ZT_OS_RELEASE_LIB
++#define ZT_OS_RELEASE_LIB	"/usr/lib/os-release"
++#endif
++
++/* the device tree's model ("Samsung Galaxy S10 (SM-G973F)"), or "" */
++static void about_model(char *out, size_t size) {
++	out[0] = 0;
++	FILE *f = fopen(ZT_DT_MODEL, "r");
++	if (!f) return;
++	size_t n = fread(out, 1, size - 1, f);
++	fclose(f);
++	out[n] = 0;	/* the property ends in a NUL of its own */
++	for (size_t i = 0; out[i]; i++) if ((unsigned char)out[i] < 0x20) out[i] = ' ';
++	for (n = strlen(out); n > 0 && out[n - 1] == ' '; n--) out[n - 1] = 0;
++}
++
++/* KEY's value in os-release(5): the first of /etc/os-release and
++ * /usr/lib/os-release that exists, quotes and backslashes taken off; "" when
++ * the file or the key is missing */
++static void about_os_release(const char *key, char *out, size_t size) {
++	static const char *const files[] = { ZT_OS_RELEASE, ZT_OS_RELEASE_LIB };
++	char line[256];
++	size_t klen = strlen(key);
++	out[0] = 0;
++	for (int i = 0; i < 2; i++) {
++		FILE *f = fopen(files[i], "r");
++		if (!f) continue;
++		while (fgets(line, sizeof(line), f)) {
++			if (strncmp(line, key, klen) || line[klen] != '=') continue;
++			const char *v = line + klen + 1;
++			char quote = (*v == '"' || *v == '\'') ? *v++ : 0;
++			size_t n = 0;
++			for (; *v && *v != '\n' && *v != quote && n + 1 < size; v++) {
++				if (*v == '\\' && v[1] && v[1] != '\n') v++;
++				out[n++] = *v;
++			}
++			out[n] = 0;
++		}
++		fclose(f);
++		return;	/* only the first file that exists counts */
++	}
++}
++
++/* a credit on the about page: what was done, who did it, where (shown on a tap) */
++static double about_credit(cairo_t *cr, double y, const char *what, const char *who, const char *url) {
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	zmc_text(cr, what, FONT_REGULAR, 13, MARGIN, y, 0);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	y += zmc_text(cr, who, FONT_SEMILIGHT, 19, MARGIN, y + 18, zmc.width - 2 * MARGIN) + 26;
++	if (app.about_show_repo) {
++		zmc_accent(cr);
++		y += zmc_text(cr, url, FONT_REGULAR, 13, MARGIN, y, zmc.width - 2 * MARGIN) + 24;
++	} else {
++		y += 4;
++	}
++	return y + 8;
++}
++
+ static double draw_about(cairo_t *cr) {
+ 	char value[256];
+ 	double y = zmc_header(cr, "about");
+-	bool bx = about_beyondx();
+ 
+ 	about_device_name(value, sizeof(value));
+ 	if (value[0]) {
+@@ -3723,12 +3799,18 @@
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, "Phone", FONT_REGULAR, 13, MARGIN, y, 0);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	y += zmc_text(cr, bx ? "Samsung S10 5G (SM-G977N)" : "Samsung Galaxy S9 (SM-G960N starlte)", FONT_SEMILIGHT, 19, MARGIN, y + 18, zmc.width - 2 * MARGIN) + 30;
++	about_model(value, sizeof(value));
++	y += zmc_text(cr, value[0] ? value : "unknown", FONT_SEMILIGHT, 19, MARGIN, y + 18, zmc.width - 2 * MARGIN) + 30;
+ 
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, "Operating System", FONT_REGULAR, 13, MARGIN, y, 0);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	y += zmc_text(cr, "omonullOS (Arch Linux ARM)", FONT_SEMILIGHT, 19, MARGIN, y + 18, zmc.width - 2 * MARGIN) + 30;
++	char os[128];
++	about_os_release("PRETTY_NAME", os, sizeof(os));
++	if (os[0]) {
++		snprintf(value, sizeof(value), "%s (Arch Linux ARM)", os);
++	}
++	y += zmc_text(cr, os[0] ? value : "unknown", FONT_SEMILIGHT, 19, MARGIN, y + 18, zmc.width - 2 * MARGIN) + 30;
+ 
+ 	struct utsname uts;
+ 	if (uname(&uts) == 0) {
+@@ -3754,21 +3836,17 @@
+ 		y += zmc_text(cr, value, FONT_SEMILIGHT, 19, MARGIN, y + 18, zmc.width - 2 * MARGIN) + 30;
+ 	}
+ 
++	/* ztOS (Galaxy S10): the three credits, a tap shows where each lives */
+ 	double start_y = y;
+-	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	zmc_text(cr, "built on ztOS, a project by", FONT_REGULAR, 13, MARGIN, y, 0);
+-	cairo_set_source_rgb(cr, 1, 1, 1);
+-	y += zmc_text(cr, "Zerone Brianstorm AKA Ometh Abeyrathne", FONT_SEMILIGHT, 19, MARGIN, y + 18, zmc.width - 2 * MARGIN) + 26;
+-
+-	if (app.about_show_repo) {
+-		zmc_accent(cr);
+-		y += zmc_text(cr, "https://github.com/Zerone-Laboratories/ztOS", FONT_REGULAR, 13, MARGIN, y, zmc.width - 2 * MARGIN) + 24;
+-	} else {
+-		y += 4;
+-	}
++	y = about_credit(cr, y, "built on ztOS, a project by", "Zerone Brainstorm AKA Ometh Abeyrathne",
++		"https://github.com/Zerone-Laboratories/ztOS");
++	y = about_credit(cr, y, "ported to the Galaxy S10 5G (omonullOS) by", "urinbayevoff",
++		"https://github.com/urinbayevoff/omonullos-beyondx");
++	y = about_credit(cr, y, "this version, for the Galaxy S10, by", "x13alx, with Claude (Anthropic)",
++		"https://github.com/x13alx/ztos-device-samsung-beyond1lte");
+ 	zmc_add_hit(0, start_y - 4, zmc.width, y - start_y + 4, ACT_ABOUT_REPO, 0);
+ 
+-	return y + 10;
++	return y + 2;
+ }
+ 
+ /* zrnperfd's settings: it runs as root and does the work; this only asks. */
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -69,6 +69,8 @@
+  *   icon, dot, off), with the app's tile icon.
+  * Modified for OmonullOS, November 2026: the app in front as a pill in its tile's colour
+  *   inside the camera hole's box (seen in screenshots only; ~/.config/ztmetro/no-cutout-pill).
++ * Modified for ztOS (Galaxy S10), 2026-11-22: the boot screen's foot says "built on ztOS",
++ *   through the language table (Uzbek: "ztOS asosida", as before).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -7559,12 +7561,12 @@
+ 		dm_screen_finish(&field);
+ 	} else {
+ 		/* OmonullOS: the boot screen's last picture (zsplash): the mark in the
+-		 * middle, "Powered by Linux" and "ztOS asosida" at the foot, as Android does */
++		 * middle, "Powered by Linux" and "built on ztOS" at the foot, as Android does */
+ 		draw_boot_mark(cr, server->width / 2.0, server->height / 2.0);
+ 		cairo_set_source_rgb(cr, 0.75, 0.75, 0.75);
+ 		draw_text(cr, "Powered by Linux", FONT_REGULAR, 14.0, 0, server->height - 80, server->width, 30, true);
+ 		cairo_set_source_rgb(cr, 0.47, 0.47, 0.47);
+-		draw_text(cr, "ztOS asosida", FONT_REGULAR, 10.0, 0, server->height - 54, server->width, 22, true);
++		draw_text(cr, "built on ztOS", FONT_REGULAR, 10.0, 0, server->height - 54, server->width, 22, true);
+ 	}
+ 
+ 	zt_buffer_show(server, &server->splash_layer, buffer, cr, server->width, server->height);
+--- a/splash/ztos-splash.c
++++ b/splash/ztos-splash.c
+@@ -1,3 +1,4 @@
++/* Modified for ztOS (Galaxy S10), 2026-11-22: the name drawn is "ztOS". */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <stdint.h>
+@@ -57,7 +58,7 @@
+ 	PangoFontDescription *desc = pango_font_description_from_string("Segoe WP Light, Selawik Light, Open Sans Light, sans-serif");
+ 	pango_font_description_set_absolute_size(desc, 56.0 * PANGO_SCALE);
+ 	pango_layout_set_font_description(layout, desc);
+-	pango_layout_set_text(layout, "omonullOS", -1);
++	pango_layout_set_text(layout, "ztOS", -1);
+ 	pango_layout_set_width(layout, (int)(360.0 * PANGO_SCALE));
+ 	pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+ 	int tw, th;
+--- a/core/ztlang-uz.h
++++ b/core/ztlang-uz.h
+@@ -6,6 +6,8 @@
+  * in the 2026 alphabet (the law of 21.10.2026): ö ğ ş ç where the 1995 one
+  * wrote oʻ gʻ sh ch; the tutuq belgisi is U+02BC.
+  * Lower case where the English is, as Windows Phone wrote its titles.
++ * Modified for ztOS (Galaxy S10), 2026-11-22: the boot screen's "built on ztOS"
++ *   and the about page's two new credits (at the end; not checked by a speaker).
+  */
+ 
+ /* ---- shell: Start, the app list, the action centre, the lock screen ---- */
+@@ -1199,3 +1201,9 @@
+ { "aperture F%s", "diafragma F%s" },
+ { "the aperture did not move", "diafragma qimirlamadi" },
+ { "camera: %s", "kamera: %s" },
++
++/* ---- ztOS (Galaxy S10), 2026-11-22: the boot screen, the about page's credits.
++ * "ztOS asosida" is what the boot screen said before, now through the table. */
++{ "built on ztOS", "ztOS asosida" },
++{ "ported to the Galaxy S10 5G (omonullOS) by", "Galaxy S10 5G uçun moslaştirgan (omonullOS)" },
++{ "this version, for the Galaxy S10, by", "bu versiya, Galaxy S10 uçun, muallifi" },

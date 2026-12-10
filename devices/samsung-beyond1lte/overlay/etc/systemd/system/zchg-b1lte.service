@@ -1,0 +1,23 @@
+# Galaxy S10 (beyond1lte) : charge réelle d'office (ztOS 0.4.5, décision de
+# x13alx du 2026-12-04, après C4 à C8 conformes). Écrit pour ztOS beyond1lte.
+# Lance zchg comme l'essai C4 (systemd-run --unit=zchg-essai), mais au
+# démarrage, et SEULEMENT avec zboot.chg=reel (BOOT normal) : avec le BOOT de
+# secours (zboot.chg=dry) ou man, l'unité ne démarre pas.
+# zchg : CNFG_09 et CNFG_02 seulement, deux paliers (valeurs de S-Boot 0x23 /
+# 0x12, valeurs de l'essai 0x3b / 0x1e), relus ; il relance lui-même le chien
+# de garde du chargeur. À l'arrêt (TERM, comme systemctl stop en C8) :
+# valeurs de S-Boot remises. Pas de relance automatique : un arrêt de zchg
+# (santé, gonflement, froid, écriture refusée) laisse la charge s'arrêter
+# d'elle-même ; l'unité reste en échec (code 2), visible dans
+# systemctl --failed. Relu par controle_charge (layer.sh).
+[Unit]
+Description=zchg (Galaxy S10) : charge réelle (zboot.chg=reel)
+ConditionKernelCommandLine=zboot.chg=reel
+After=zboot-guards.service
+
+[Service]
+ExecStart=/usr/local/bin/zchg
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,34 @@
+rild-lite : avec binder dans le noyau, l'enregistrement du service va au vrai libbinder_ndk
+
+Voie V2 du modem (docs/etude-modem.md, section 17). Le faux de V1 (0005) reste
+la réponse quand /dev/binder n'existe pas : le même binaire sert sur le BOOT
+normal (sans binder) et sur un BOOT construit avec BINDER=1. Le journal dit
+lequel a répondu (« # V1 » ou « # V2 »).
+
+--- a/rild-lite.c
++++ b/rild-lite.c
+@@ -220,6 +220,24 @@
+ __attribute__((visibility("default"), used))
+ int AServiceManager_addService(void *binder, const char *instance)
+ {
++	/* way V2 (0006, docs/etude-modem.md section 17): a kernel with binder and
++	 * a servicemanager (/dev/binder exists): the call goes to the real
++	 * libbinder_ndk, looked up by handle so that this definition is skipped.
++	 * Without /dev/binder: V1's answer, as before. */
++	if (access("/dev/binder", F_OK) == 0) {
++		void *h = dlopen("libbinder_ndk.so", RTLD_NOW);
++		int (*f)(void *, const char *) = h ?
++			(int (*)(void *, const char *))dlsym(h, "AServiceManager_addService") : NULL;
++
++		if (f) {
++			int r = f(binder, instance);
++
++			say("# V2: AServiceManager_addService(%.64s) passed to libbinder_ndk, answer %d",
++			    instance ? instance : "?", r);
++			return r;
++		}
++		say("# V2: libbinder_ndk not reachable, V1's answer instead");
++	}
+ 	(void)binder;
+ 	say("# V1: AServiceManager_addService(%.64s) answered OK, nothing registered",
+ 	    instance ? instance : "?");

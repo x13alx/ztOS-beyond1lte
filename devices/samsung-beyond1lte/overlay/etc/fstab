@@ -1,0 +1,5 @@
+# ztOS sur le Galaxy S10 (beyond1lte) : la racine est l'ext4 ZR_ARCH écrite
+# dans USERDATA. L'initramfs la trouve par son étiquette (findfs) et la monte ;
+# cette ligne ne sert qu'à systemd-remount-fs. Aucune autre partition du
+# téléphone n'est montée par fstab (règles 1 et 12 de CLAUDE.md).
+LABEL=ZR_ARCH  /  ext4  rw,relatime  0 1

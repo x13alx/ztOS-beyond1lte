@@ -1,0 +1,1261 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0007 de ztMETRO, ztOS 0.3 (Wi-Fi et
+finitions constatées sur le téléphone).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0006.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+But (demandes de x13alx, 2026-11-24, après l'essai Wi-Fi réel réussi) :
+- Paramètres > Wi-Fi : « ajouter un réseau caché » (nom exact et mot de
+  passe ; vide pour un réseau ouvert) ; profil fait avec
+  802-11-wireless.hidden yes.
+- Connexion par /usr/local/bin/zwifi-join (couche appareil) : plus de
+  « nmcli -w 25 » trop court ; zwifi-join suit NetworkManager jusqu'au bout
+  (délai de nmcli de 60 s, puis 60 s de suivi de l'état de l'interface) et
+  dit ce qu'il en est advenu. Messages distincts : connecté, réseau
+  introuvable, refus d'authentification (« vérifiez le mot de passe »,
+  seulement là), délai dépassé, aucun adaptateur Wi-Fi, autre. Le mot de
+  passe passe à zwifi-join par l'environnement (ZWIFI_PSK), plus sur la
+  ligne de commande du shell ; effacé de la mémoire après usage.
+- État juste : la marque « en cours d'utilisation » de la liste n'est que sur
+  UN des points d'accès d'un réseau (2,4 et 5 GHz) et un réseau caché peut
+  manquer à la liste : les connexions Wi-Fi actives de NetworkManager
+  (connection show --active) disent « connecté » ; la page détails lit
+  l'état de l'interface (GENERAL.STATE : connecté, connexion en cours, non
+  connecté), plus « Non connecté » avec une adresse IP affichée.
+- Barre d'état : les barres Wi-Fi d'après le signal de NetworkManager
+  (/run/zwifi-signal/status, écrit par zwifi-signal toutes les 15 s ; plus
+  vieux que 45 s, ignoré), et non plus 3 barres dès que le lien est monté.
+  L'icône avec une flèche (draw_data_arrow, inchangée) signifie « des
+  données passent en ce moment ».
+- À propos de : ligne Noyau = version et numéro de construction du noyau
+  (premier mot de uname -v, « #40 »).
+- Thème : chaque téléchargement sous son titre (fonds Wikimedia Commons,
+  fonds et sonneries Lumia) ; un seul message juste par téléchargement : le
+  « ok » du script fait foi (« Téléchargement impossible (ok) » sous
+  Segoe UI Symbol venait d'un fontconfig pas encore à jour) ; un échec donne
+  sa raison, et « vérifiez votre connexion Internet » seulement quand le
+  réseau en est la cause. Plus de série « Ouzbékistan » dans le texte des
+  fonds Commons (160 photos, 10 séries).
+- Arrière-plan : la liste des photos est relue après un téléchargement
+  (les fonds Lumia n'apparaissaient qu'après avoir relancé Paramètres).
+- Liste des applications (ztmetro.c) : triée et groupée par le nom affiché
+  (traduit), sans tenir compte des accents ni des majuscules ; la recherche
+  trouve aussi le nom affiché. Paramètres y figure (settings/ztsettings.desktop,
+  installé par build-b1lte-image.sh).
+- Clavier : disposition au choix, français AZERTY ou anglais QWERTY
+  (keyboard_layout dans ~/.config/ztmetro/config, lu par le shell ; sans
+  choix, AZERTY quand la langue est le français). Les touches envoient
+  toujours les codes de la table US du shell : seule la place des lettres
+  change. Pas encore de lettres accentuées.
+- Son et vibration : « pas encore disponible » (aucun pilote) dans
+  sonneries + sons et vibrations, au lieu de boutons qui ne font rien.
+- Pages des applis (core/zrnmetrocore.c) : la mémoire de la page, partagée
+  avec le shell, n'est plus repeinte pendant que le shell peut encore la
+  lire (avant wl_buffer.release) ; une mémoire neuve est prise. Avec le rendu
+  logiciel du S10, le shell lit cette mémoire au moment de composer : une
+  page à moitié repeinte s'affichait (liste de la sonnerie en deux morceaux,
+  bord du champ « Motif » cassé).
+- Table française : les nouveaux textes (glossaire).
+Aucune écriture matérielle.
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -7,6 +7,9 @@
+  * Modified for ztOS (Galaxy S10), 2026-11-23 (0006): ZMC_RENDER_WIDTH, the app's width in
+  *   points for --render only (pages drawn as at another shell scale); DotMatrix removed
+  *   (apps always in the Metro style, whatever the config or ZTRF_SHELL_STYLE says).
++ * Modified for ztOS (Galaxy S10), 2026-11-24 (0007): the page's memory, shared with the shell,
++ *   is never drawn into while the shell may still be reading it (until wl_buffer.release): a
++ *   fresh one is drawn instead, and each is unmapped when its last cairo surface goes.
+  * Modified for OmonullOS, November 2026: zmc_go_end, a page turn that arrives at
+  *   the page's end (a conversation opens on its newest message, not its oldest).
+  */
+@@ -119,6 +122,7 @@
+ 	struct wl_buffer *buffer;	/* the cache's memory, as the shell can take it */
+ 	void *data;
+ 	size_t size;
++	bool busy;	/* (ztOS 0007) attached, and not released by the shell yet */
+ } cache_shm;
+ static unsigned cache_gen = 1;	/* goes up each time the cache is drawn again */
+ static unsigned list_gen, root_gen;	/* which drawing the two surfaces show; 0: none */
+@@ -1528,15 +1532,45 @@
+ 	}
+ }
+ 
+-/* The cache's pixels: in memory the shell can be handed (when there is a
+- * shell), so that the list's surface can show them without a copy made here. */
+-static cairo_surface_t *cache_create(int w, int h) {
+-	if (cache_shm.buffer) {
+-		wl_buffer_destroy(cache_shm.buffer);
+-		munmap(cache_shm.data, cache_shm.size);
++/* ztOS 0007: one piece of the page's memory: its buffer and its mapping,
++ * let go when the last cairo surface on it goes (an animation may still hold
++ * the old page), never before. The shell keeps its own hold on the pool, so
++ * a buffer it still shows stays readable on its side. */
++struct cache_mem {
++	struct wl_buffer *buffer;
++	void *data;
++	size_t size;
++};
++static cairo_user_data_key_t cache_mem_key;
++
++static void cache_mem_free(void *data) {
++	struct cache_mem *m = data;
++	if (cache_shm.buffer == m->buffer) {
+ 		cache_shm.buffer = NULL;
+ 		cache_shm.data = NULL;
++		cache_shm.busy = false;
+ 	}
++	wl_buffer_destroy(m->buffer);
++	munmap(m->data, m->size);
++	free(m);
++}
++
++static void cache_release(void *data, struct wl_buffer *wl_buffer) {
++	(void)data;
++	if (wl_buffer == cache_shm.buffer) {
++		cache_shm.busy = false;
++	}
++}
++
++static const struct wl_buffer_listener cache_listener = { .release = cache_release };
++
++/* The cache's pixels: in memory the shell can be handed (when there is a
++ * shell), so that the list's surface can show them without a copy made here.
++ * (ztOS 0007: the previous memory is no longer unmapped here, see cache_mem.) */
++static cairo_surface_t *cache_create(int w, int h) {
++	cache_shm.buffer = NULL;
++	cache_shm.data = NULL;
++	cache_shm.busy = false;
+ 	if (zmc.shm && list_surface) {
+ 		size_t size = (size_t)w * 4 * h;
+ 		int fd = memfd_create("zmc-page", MFD_CLOEXEC);
+@@ -1549,7 +1583,16 @@
+ 			cache_shm.data = data;
+ 			cache_shm.size = size;
+ 			close(fd);
+-			return cairo_image_surface_create_for_data(data, CAIRO_FORMAT_RGB24, w, h, w * 4);
++			cairo_surface_t *surface = cairo_image_surface_create_for_data(data, CAIRO_FORMAT_RGB24, w, h, w * 4);
++			struct cache_mem *m = malloc(sizeof(*m));
++			if (!m || cairo_surface_set_user_data(surface, &cache_mem_key, m, cache_mem_free) != CAIRO_STATUS_SUCCESS) {
++				/* kept for good rather than freed under the shell */
++				free(m);
++			} else {
++				*m = (struct cache_mem){ cache_shm.buffer, data, size };
++			}
++			wl_buffer_add_listener(cache_shm.buffer, &cache_listener, NULL);
++			return surface;
+ 		}
+ 		if (fd >= 0) {
+ 			close(fd);
+@@ -1569,6 +1612,14 @@
+ 	uint32_t began = now_ms();
+ 	double held_at = zmc.scroll > 0 ? zmc.scroll : 0;
+ 	zmc_list_lock(true);
++	/* ztOS 0007: the shell may still be reading the page's memory (with the
++	 * software renderer, it reads it as it composes): painting it over in
++	 * place showed a page half drawn, a list's box in two pieces, an edge
++	 * missing until the next touch. A fresh piece of memory then. */
++	if (zmc.cache && cache_shm.buffer && cache_shm.busy) {
++		cairo_surface_destroy(zmc.cache);
++		zmc.cache = NULL;
++	}
+ 	for (int pass = 0; pass < 2; pass++) {
+ 		if (!zmc.cache || cairo_image_surface_get_height(zmc.cache) != h ||
+ 				cairo_image_surface_get_width(zmc.cache) != zmc.width * scale) {
+@@ -2221,6 +2272,7 @@
+ 		cairo_surface_flush(zmc.cache);
+ 		wl_surface_set_buffer_scale(list_surface, scale);
+ 		wl_surface_attach(list_surface, cache_shm.buffer, 0, 0);
++		cache_shm.busy = true;	/* (ztOS 0007) until the shell releases it */
+ 		wl_surface_damage_buffer(list_surface, 0, 0, zmc.width * scale, cache_h);
+ 		list_gen = cache_gen;
+ 		list_shown = true;
+@@ -2415,6 +2467,11 @@
+ 		cairo_surface_destroy(zmc.cache);
+ 	}
+ 	zmc.cache = bg.surface;
++	/* (ztOS 0007: not the shell's memory: the list's surface no longer
++	 * shows the previous page's) */
++	cache_shm.buffer = NULL;
++	cache_shm.data = NULL;
++	cache_shm.busy = false;
+ 	zmc.content_h = bg.content_h;
+ 	zmc.cache_stale = false;
+ 	cache_gen++;
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -215,8 +215,36 @@
+ { "download (184 MB)", "télécharger (184 Mo)" },
+ { "Downloading the wallpapers and ringtones from ztOS (184 MB)...", "Téléchargement des fonds d'écran et des sonneries depuis ztOS (184 Mo)..." },
+ { "Installed. The new wallpapers and ringtones are in the lists now.", "Installés. Les nouveaux fonds d'écran et sonneries sont maintenant dans les listes." },
+-{ "More wallpapers: 176 photos from Wikimedia Commons (Uzbekistan, mountains, lakes, space...). About 180 MB once saved, the download is larger: use Wi-Fi.",
+-  "Plus de fonds d'écran : 176 photos de Wikimedia Commons (Ouzbékistan, montagnes, lacs, espace...). Environ 180 Mo une fois enregistrées, le téléchargement est plus gros : utilisez le Wi-Fi." },
++/* ztOS 0007 : la page thème (titres, raisons d'un échec), les notifications des téléchargements */
++{ "More wallpapers: 160 photos from Wikimedia Commons (mountains, lakes, waterfalls, space...). About 165 MB once saved, the download is larger: use Wi-Fi.",
++  "Plus de fonds d'écran : 160 photos de Wikimedia Commons (montagnes, lacs, cascades, espace...). Environ 165 Mo une fois enregistrées, le téléchargement est plus gros : utilisez le Wi-Fi." },
++{ "Wikimedia Commons wallpapers", "Fonds d'écran Wikimedia Commons" },
++{ "Lumia wallpapers and ringtones", "Fonds d'écran et sonneries Lumia" },
++{ "Could not download it: %.80s.", "Téléchargement impossible : %.80s." },
++{ "the download did not answer", "le téléchargement n'a pas répondu" },
++{ "the download did not start", "le téléchargement n'a pas démarré" },
++{ "nothing could be downloaded", "rien n'a pu être téléchargé" },
++{ "the download tool is not installed", "l'outil de téléchargement n'est pas installé" },
++{ "python-pillow is missing", "python-pillow est absent" },
++{ "not enough free space (300 MB needed)", "pas assez d'espace libre (300 Mo nécessaires)" },
++{ "not enough free space (450 MB needed)", "pas assez d'espace libre (450 Mo nécessaires)" },
++{ "no temporary folder", "aucun dossier temporaire" },
++{ "could not unpack", "décompression impossible" },
++{ "Wallpapers downloaded", "Fonds d'écran téléchargés" },
++{ "The new wallpapers are in the list now.", "Les nouveaux fonds d'écran sont maintenant dans la liste." },
++{ "Wallpapers and ringtones downloaded", "Fonds d'écran et sonneries téléchargés" },
++{ "The new wallpapers and ringtones are in the lists now.", "Les nouveaux fonds d'écran et sonneries sont maintenant dans les listes." },
++{ "Download failed", "Échec du téléchargement" },
++{ "Wikimedia Commons wallpapers: see Settings > theme.", "Fonds d'écran Wikimedia Commons : voir Paramètres > thème." },
++{ "Lumia wallpapers and ringtones: see Settings > theme.", "Fonds d'écran et sonneries Lumia : voir Paramètres > thème." },
++{ "French (AZERTY)", "français (AZERTY)" },
++{ "English (QWERTY)", "anglais (QWERTY)" },
++{ "Accented letters (é, è, à, ç...) are not on the keyboard yet.", "Les lettres accentuées (é, è, à, ç...) ne sont pas encore sur le clavier." },
++{ "Sound is not available yet: the phone has no audio driver. These settings are kept for when it comes.",
++  "Le son n'est pas encore disponible : le téléphone n'a pas de pilote audio. Ces réglages sont gardés pour plus tard." },
++{ "feel it: not available yet (no vibration driver)", "essayer : pas encore disponible (aucun pilote de vibration)" },
++{ "Vibration is not available yet: the phone has no vibration driver.", "La vibration n'est pas encore disponible : le téléphone n'a pas de pilote de vibration." },
++{ "not available yet", "pas encore disponible" },
+ { "Downloading the wallpapers from Wikimedia Commons...", "Téléchargement des fonds d'écran depuis Wikimedia Commons..." },
+ { "Installed. The new wallpapers are in the list now.", "Installés. Les nouveaux fonds d'écran sont maintenant dans la liste." },
+ { "Unpacking...", "Décompression..." },
+@@ -278,6 +306,20 @@
+ { "connected to %.40s", "connecté à %.40s" },
+ { "could not connect to %.40s: check the password", "connexion à %.40s impossible : vérifiez le mot de passe" },
+ { "connecting to %.40s...", "connexion à %.40s..." },
++/* ztOS 0007: the hidden network, the reasons a connection fails, the state */
++{ "add a hidden network", "ajouter un réseau caché" },
++{ "hidden network", "réseau caché" },
++{ "A hidden network does not appear in the list: type its exact name. Leave the password empty for an open network.",
++  "Un réseau caché n'apparaît pas dans la liste : tapez son nom exact. Laissez le mot de passe vide pour un réseau ouvert." },
++{ "Network name", "Nom du réseau" },
++{ "type the network's name", "tapez le nom du réseau" },
++{ "32 characters at most for the name", "32 caractères au plus pour le nom" },
++{ "8 to 63 characters, or none for an open network", "de 8 à 63 caractères, ou aucun pour un réseau ouvert" },
++{ "Connecting", "Connexion en cours" },
++{ "%.40s was not found: check its name, and that it is in range", "%.40s introuvable : vérifiez son nom, et qu'il est à portée" },
++{ "%.40s did not answer in time: try again", "%.40s n'a pas répondu à temps : réessayez" },
++{ "could not connect to %.40s: no Wi-Fi adapter", "connexion à %.40s impossible : aucun adaptateur Wi-Fi" },
++{ "could not connect to %.40s", "connexion à %.40s impossible" },
+ { "bluetooth", "bluetooth" },
+ { "Now discoverable as \"ztOS Bluetooth Device\". Your phone is searching for Bluetooth devices.",
+   "Visible en tant que \"ztOS Bluetooth Device\". Votre téléphone recherche des appareils Bluetooth." },
+--- a/core/ztlang-uz.h
++++ b/core/ztlang-uz.h
+@@ -1028,7 +1028,6 @@
+ { "download (184 MB)", "yuklab oliş (184 MB)" },
+ { "Downloading the wallpapers and ringtones from ztOS (184 MB)...", "Fon rasmlari va ohanglar ztOSʼdan yuklanmoqda (184 MB)..." },
+ { "Installed. The new wallpapers and ringtones are in the lists now.", "Örnatildi. Yangi fon rasmlari va ohanglar endi röyxatlarda." },
+-{ "More wallpapers: 176 photos from Wikimedia Commons (Uzbekistan, mountains, lakes, space...). About 180 MB once saved, the download is larger: use Wi-Fi.", "Yana fon rasmlari: Wikimedia Commonsʼdan 176 ta surat (Özbekiston, toğlar, köllar, koinot...). Saqlangandan keyin taxminan 180 MB, yuklanadigani kattaroq: Wi-Fi orqali yuklang." },
+ { "Downloading the wallpapers from Wikimedia Commons...", "Fon rasmlari Wikimedia Commonsʼdan yuklanmoqda..." },
+ { "Installed. The new wallpapers are in the list now.", "Örnatildi. Yangi fon rasmlari endi röyxatda." },
+ { "Unpacking...", "Oçilmoqda..." },
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -33,6 +33,14 @@
+  *   together with snprintf passed through ZT_().
+  * Modified for ztOS (Galaxy S10), 2026-11-23 (0006): no "Shell style" choice (DotMatrix removed);
+  *   the updates in about: the system's (not yet), the apps' (pacman, with a network).
++ * Modified for ztOS (Galaxy S10), 2026-11-24 (0007): Wi-Fi: a hidden network can be added; joining
++ *   goes through zwifi-join, which follows NetworkManager to the end and says why it failed; the
++ *   state from NetworkManager's active connections and the device; the kernel's build number.
++ *   Theme: each download under its own title, one message each (the script's "ok" believed, a
++ *   failure with its reason, the internet named only when it is the cause); the wallpapers read
++ *   again after a download; no Uzbekistan series among the Commons wallpapers any more.
++ *   Keyboard: the layout can be chosen (French AZERTY, English QWERTY; by default AZERTY in
++ *   French). Sounds and vibration: "not available yet" while the phone has no driver for them.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -111,6 +119,7 @@
+ 	PAGE_WALLS,	/* the background photo picker: categories, then one */
+ 	PAGE_NAVIGATION,
+ 	PAGE_BOOST,	/* Dynamic Boost System: RapidBoost and IntelligentBoost */
++	PAGE_WIFI_HIDDEN,	/* ztOS 0007: a hidden network, its name and password typed */
+ };
+ 
+ enum action {
+@@ -148,6 +157,8 @@
+ 	ACT_WIFI_FORGET,
+ 	ACT_WIFI_DISCONNECT,
+ 	ACT_WIFI_AUTO,
++	ACT_WIFI_HIDDEN,	/* ztOS 0007: the hidden network's page */
++	ACT_WIFI_HIDDEN_FIELD,	/* arg: 0 the name, 1 the password */
+ 	ACT_BRIGHTNESS_STEP,
+ 	ACT_AUTOBRIGHTNESS,
+ 	ACT_OPENTONE,
+@@ -160,6 +171,7 @@
+ 	ACT_NAV_INK,	/* OmonullOS: the line's colour: arg 0 auto, 1 white, 2 black, 3 accent */
+ 	ACT_PILL_STYLE,	/* OmonullOS: the camera hole's pill: arg an index in PILL_KEYS */
+ 	ACT_KEY_HEIGHT,
++	ACT_KB_LAYOUT,		/* ztOS 0007: arg 0 AZERTY, 1 QWERTY */
+ 	ACT_KEY_SOUND,
+ 	ACT_MOBILE_DATA,
+ 	ACT_ROAMING,
+@@ -287,6 +299,7 @@
+ 
+ 	int key_height;
+ 	bool key_sound;
++	int kb_layout;		/* ztOS 0007: 0 by the language, 1 AZERTY, 2 QWERTY */
+ 	int media_vol;
+ 	int ring_vol;
+ 	bool vibrate_ring;
+@@ -438,6 +451,10 @@
+  * ztos-emoji: pinned sources, sha256 checked, into the user's own fonts;
+  * ztos-media: ztOS's wallpapers and ringtones); its last line says how it
+  * went, into NOTE, and INSTALLED says whether it is there now. */
++/* ztOS 0007: a download brought new photos: the wallpapers are read again
++ * (walls_fresh) the next time a page wants them */
++static bool walls_stale;
++
+ struct font_job {
+ 	const char *command;
+ 	bool (*installed)(void);
+@@ -449,6 +466,19 @@
+ 	size_t len;
+ };
+ 
++/* ztOS 0007: why a download failed, as its script said, translated; "check
++ * the internet" only when the network is the cause ("Could not download it
++ * (not installed)" was shown for a tool missing from the image) */
++static void dl_failed(char *note, size_t size, const char *last) {
++	const char *why = !strncmp(last, "error: ", 7) ? last + 7 : last;
++	if (!why[0]) why = "the download did not answer";
++	if (strstr(why, "download") || strstr(why, "internet")) {
++		snprintf(note, size, ZT_("Could not download it (%.80s). Check the internet and try again."), ZT_(why));
++	} else {
++		snprintf(note, size, ZT_("Could not download it: %.80s."), ZT_(why));
++	}
++}
++
+ static void font_job_ready(int fd, void *data) {
+ 	struct font_job *j = data;
+ 	ssize_t n = read(fd, j->buf + j->len, sizeof(j->buf) - 1 - j->len);
+@@ -464,11 +494,13 @@
+ 	while (end > j->buf && (end[-1] == '\n' || end[-1] == ' ')) *--end = 0;
+ 	char *last = strrchr(j->buf, '\n');
+ 	last = last ? last + 1 : j->buf;
+-	if (strcmp(last, "ok") == 0 && j->installed()) {
++	/* (ztOS 0007: the script's "ok" is believed: fontconfig may not have
++	 * seen a new font yet, and "Could not download it (ok)" was shown) */
++	if (strcmp(last, "ok") == 0) {
+ 		snprintf(j->note, j->note_size, "%s", ZT_(j->done));
++		walls_stale = true;
+ 	} else {
+-		snprintf(j->note, j->note_size, ZT_("Could not download it (%.80s). Check the internet and try again."),
+-			strncmp(last, "error: ", 7) == 0 ? last + 7 : last);
++		dl_failed(j->note, j->note_size, last);
+ 	}
+ 	zmc_busy(false);
+ 	zmc_redraw();
+@@ -647,6 +679,7 @@
+ 		if (was && !p->job->pipe && !p->job->note[0]) {
+ 			snprintf(p->job->note, p->job->note_size, "%s", p->installed() ?
+ 				ZT_(p->done_text) : ZT_("The download stopped. Check the internet and try again."));
++			if (p->installed()) walls_stale = true;	/* (ztOS 0007) */
+ 		}
+ 		p->last_ms = 0;
+ 		p->speed = 0;
+@@ -681,6 +714,13 @@
+ 	else fmt_bytes(out, size, v);
+ }
+ 
++/* ztOS 0007: a download's title, as the other headings of the page */
++static double dl_title(cairo_t *cr, double y, const char *title) {
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	zmc_text(cr, title, FONT_REGULAR, 13.5, MARGIN, y, 0);
++	return y + 24;
++}
++
+ /* the bar and its lines; returns the y below */
+ static double dl_draw(cairo_t *cr, const struct dl_progress *p, double y) {
+ 	double w = zmc.width - 2 * MARGIN;
+@@ -966,6 +1006,8 @@
+             app.key_height = n < 42 ? 42 : n > 72 ? 72 : n;
+         } else if (strcmp(key, "key_sound") == 0) {
+             app.key_sound = strcmp(val, "off") != 0 && strcmp(val, "0") != 0;
++		} else if (strcmp(key, "keyboard_layout") == 0) {
++			app.kb_layout = !strcmp(val, "azerty") ? 1 : !strcmp(val, "qwerty") ? 2 : 0;
+         } else if (strcmp(key, "ring_volume") == 0) {
+             app.ring_vol = atoi(val) < 0 ? 0 : atoi(val) > 100 ? 100 : atoi(val);
+         } else if (strcmp(key, "media_volume") == 0) {
+@@ -1157,7 +1199,7 @@
+ 
+ static void config_save(void) {
+ 	static const int timeouts[] = { 30, 60, 180, 300, 0 };
+-	enum { N_KEYS = 28 + N_HAPTIC_GROUPS };
++	enum { N_KEYS = 29 + N_HAPTIC_GROUPS };
+ 	struct { const char *key; char value[300]; bool written; } keys[N_KEYS] = {
+ 		{ .key = "accent" }, { .key = "columns" }, { .key = "haptics" },
+ 		{ .key = "brightness" }, { .key = "timeout" }, { .key = "demo_tiles" },
+@@ -1204,6 +1246,9 @@
+ 	snprintf(keys[26 + N_HAPTIC_GROUPS].value, 32, "%s", NAV_INK_KEYS[app.nav_ink & 3]);
+ 	keys[27 + N_HAPTIC_GROUPS].key = "cutout_pill";
+ 	snprintf(keys[27 + N_HAPTIC_GROUPS].value, 32, "%s", PILL_KEYS[app.pill_style & 3]);
++	static const char *const layouts[] = { "auto", "azerty", "qwerty" };	/* ztOS 0007 */
++	keys[28 + N_HAPTIC_GROUPS].key = "keyboard_layout";
++	snprintf(keys[28 + N_HAPTIC_GROUPS].value, 32, "%s", layouts[app.kb_layout % 3]);
+ 	snprintf(keys[0].value, 32, "%s", ACCENTS[app.accent].name);
+ 	snprintf(keys[1].value, 32, "%d", app.columns);
+ 	snprintf(keys[2].value, 32, "%s", app.haptics ? "on" : "off");
+@@ -1284,12 +1329,19 @@
+  */
+ #define WIFI_QUERY "nmcli radio wifi 2>/dev/null; echo @list; " \
+ 	"nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list 2>/dev/null; echo @known; " \
+-	"nmcli -t -f NAME connection show 2>/dev/null"
++	"nmcli -t -f NAME connection show 2>/dev/null; echo @active; " \
++	"nmcli -t -f NAME,TYPE connection show --active 2>/dev/null"
++
++/* ztOS 0007: joining goes through zwifi-join (the device layer's), which
++ * follows NetworkManager to the end and prints "@join <what came of it>":
++ * ok, notfound, auth, timeout, nodevice or other. */
++#define WIFI_JOIN_TOOL "/usr/local/bin/zwifi-join"
+ 
+ static void bt_summary(char *out, size_t size);	/* Bluetooth, below */
+ static FILE *wifi_pipe;
+ static char wifi_buf[16384];
+ static size_t wifi_len;
++static char wifi_join_code[16];	/* ztOS 0007: zwifi-join's answer, "" if none */
+ 
+ static void wifi_parse(char *text) {
+ 	int section = 0, n_known = 0;
+@@ -1297,8 +1349,31 @@
+ 	app.n_networks = 0;
+ 	app.wifi_on = false;
+ 	for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
+-		if (strcmp(line, "@list") == 0 || strcmp(line, "@known") == 0) {
++		if (strncmp(line, "@join ", 6) == 0) {
++			snprintf(wifi_join_code, sizeof(wifi_join_code), "%s", line + 6);
++		} else if (strcmp(line, "@list") == 0 || strcmp(line, "@known") == 0 ||
++				strcmp(line, "@active") == 0) {
+ 			section++;
++		} else if (section == 3) {
++			/* ztOS 0007: a Wi-Fi connection NetworkManager has up. The list's
++			 * IN-USE mark is only on one of a network's access points (2.4 and
++			 * 5 GHz are two), and a hidden network may not be in the list at
++			 * all: this is what says "connected". */
++			char *cursor = line;
++			char *name = nm_field(&cursor), *type = nm_field(&cursor);
++			if (!name[0] || strcmp(type, "802-11-wireless") != 0) continue;
++			struct network *n = NULL;
++			for (int i = 0; i < app.n_networks; i++) {
++				if (strcmp(app.networks[i].ssid, name) == 0) n = &app.networks[i];
++			}
++			if (!n && app.n_networks < MAX_NETWORKS) {
++				n = &app.networks[app.n_networks++];
++				memset(n, 0, sizeof(*n));
++				snprintf(n->ssid, sizeof(n->ssid), "%s", name);
++				n->secured = true;	/* not known from here */
++				snprintf(n->security, sizeof(n->security), "%s", "hidden network");
++			}
++			if (n) n->in_use = n->known = true;
+ 		} else if (section == 0) {
+ 			app.wifi_on = strncmp(line, "enabled", 7) == 0;
+ 		} else if (section == 1 && app.n_networks < MAX_NETWORKS) {
+@@ -1307,7 +1382,13 @@
+ 			char *signal = nm_field(&cursor), *security = nm_field(&cursor);
+ 			bool seen = !ssid[0];
+ 			for (int i = 0; i < app.n_networks; i++) {
+-				if (strcmp(app.networks[i].ssid, ssid) == 0) seen = true;
++				if (strcmp(app.networks[i].ssid, ssid) == 0) {
++					/* ztOS 0007: another access point of the same network
++					 * (2.4 and 5 GHz): its mark of use and its signal count */
++					seen = true;
++					app.networks[i].in_use |= in_use[0] == '*';
++					if (atoi(signal) > app.networks[i].signal) app.networks[i].signal = atoi(signal);
++				}
+ 			}
+ 			if (seen) continue;
+ 			struct network *n = &app.networks[app.n_networks++];
+@@ -1316,6 +1397,7 @@
+ 			n->secured = security[0] && strcmp(security, "--") != 0;
+ 			snprintf(n->security, sizeof(n->security), "%s", n->secured ? security : "open");
+ 			n->in_use = in_use[0] == '*';
++			n->known = false;
+ 		} else if (section == 2 && n_known < 48) {
+ 			char *cursor = line;
+ 			snprintf(known[n_known++], 64, "%s", nm_field(&cursor));
+@@ -1323,7 +1405,7 @@
+ 	}
+ 	for (int i = 0; i < app.n_networks; i++) {
+ 		struct network *n = &app.networks[i];
+-		n->known = n->in_use;
++		n->known |= n->in_use;
+ 		for (int k = 0; k < n_known; k++) {
+ 			if (strcmp(known[k], n->ssid) == 0) n->known = true;
+ 		}
+@@ -1334,6 +1416,9 @@
+ /* The network being joined with a password just typed, and that password. */
+ static char wifi_joining[64], wifi_join_ssid[64], wifi_password[80];
+ static bool wifi_show_password, wifi_typing;
++/* ztOS 0007: on the hidden network's page, the box being typed into (0 the
++ * name, in wifi_join_ssid; 1 the password); -1 none */
++static int wifi_hidden_focus = -1;
+ 
+ static void wifi_ready(int fd, void *data) {
+ 	ssize_t n = read(fd, wifi_buf + wifi_len, sizeof(wifi_buf) - 1 - wifi_len);
+@@ -1349,15 +1434,19 @@
+ 	app.wifi_loading = false;
+ 	app.wifi_status[0] = 0;
+ 	if (wifi_joining[0]) {
+-		/* a network was being joined: did it take? */
+-		bool joined = false;
+-		for (int i = 0; i < app.n_networks; i++) {
+-			joined |= app.networks[i].in_use && strcmp(app.networks[i].ssid, wifi_joining) == 0;
+-		}
+-		snprintf(app.wifi_status, sizeof(app.wifi_status), joined ? ZT_("connected to %.40s") :
+-			ZT_("could not connect to %.40s: check the password"), wifi_joining);
++		/* a network was being joined: what came of it, as zwifi-join saw it
++		 * (ztOS 0007: "check the password" only for a real refusal) */
++		const char *c = wifi_join_code;
++		const char *what = !strcmp(c, "ok") ? ZT_("connected to %.40s") :
++			!strcmp(c, "auth") ? ZT_("could not connect to %.40s: check the password") :
++			!strcmp(c, "notfound") ? ZT_("%.40s was not found: check its name, and that it is in range") :
++			!strcmp(c, "timeout") ? ZT_("%.40s did not answer in time: try again") :
++			!strcmp(c, "nodevice") ? ZT_("could not connect to %.40s: no Wi-Fi adapter") :
++			ZT_("could not connect to %.40s");
++		snprintf(app.wifi_status, sizeof(app.wifi_status), what, wifi_joining);
+ 		wifi_joining[0] = 0;
+ 	}
++	wifi_join_code[0] = 0;
+ 	zmc_busy(false);
+ 	zmc_redraw();
+ }
+@@ -1375,6 +1464,25 @@
+ 	zmc_busy(true);
+ }
+ 
++/* ztOS 0007: join `ssid` through zwifi-join, `mode` being saved (a profile
++ * NetworkManager has), open, new (with a password) or hidden (a profile made
++ * with 802-11-wireless.hidden yes). The password, if any, is handed over in
++ * the environment of the shell popen starts (ZWIFI_PSK), never on its
++ * command line. No short time limit here: zwifi-join waits for
++ * NetworkManager's own end of the attempt. */
++static void wifi_join_start(const char *mode, const char *ssid, const char *psk) {
++	char first[400], quoted[200];
++	if (wifi_pipe) return;	/* an answer is already on its way: tap again after */
++	shell_quote(quoted, sizeof(quoted), ssid);
++	snprintf(first, sizeof(first), WIFI_JOIN_TOOL " %s %s 2>/dev/null", mode, quoted);
++	snprintf(app.wifi_status, sizeof(app.wifi_status), ZT_("connecting to %.40s..."), ssid);
++	snprintf(wifi_joining, sizeof(wifi_joining), "%s", ssid);
++	wifi_join_code[0] = 0;
++	if (psk && psk[0]) setenv("ZWIFI_PSK", psk, 1);
++	wifi_refresh(first);
++	unsetenv("ZWIFI_PSK");
++}
++
+ /* The same, waiting for the answer: only for drawing a page into a file. */
+ static void wifi_load(void) {
+ 	FILE *p = popen(WIFI_QUERY, "r");
+@@ -2335,9 +2443,35 @@
+ 	return y + ((count + 1 + 2) / 3) * (th + gap);
+ }
+ 
++/* ztOS 0007: the photos looked for, and again after a download brought new
++ * ones (they only showed once Settings was started again); not while
++ * thumbnails are being made or a category is leaving */
++static void walls_fresh(void) {
++	if (n_walls < 0) {
++		walls_stale = false;
++		walls_scan();
++		return;
++	}
++	if (!walls_stale || wall_pending || wall_q_head < wall_q_n || wall_leave_at) return;
++	for (int k = 0; k < n_walls; k++) {
++		if (wall_thumbs[k]) cairo_surface_destroy(wall_thumbs[k]);
++		wall_thumbs[k] = NULL;
++		wall_state[k] = 0;
++	}
++	for (int c = 0; c < MAX_CATS; c++) {
++		if (wall_atlas[c]) cairo_surface_destroy(wall_atlas[c]);
++		wall_atlas[c] = NULL;
++		wall_atlas_revision[c]++;
++	}
++	wall_q_n = wall_q_head = 0;
++	wall_cat_open = -1;
++	walls_stale = false;
++	walls_scan();
++}
++
+ /* the whole picker page: targets, then the categories or one of them */
+ static double draw_wallpapers(cairo_t *cr) {
+-	if (n_walls < 0) walls_scan();
++	walls_fresh();
+ 	double y = zmc_header(cr, wall_cat_open >= 0 ? cat_name[wall_cat_open] : "background");
+ 	y = draw_wall_targets(cr, y);
+ 	if (wall_cat_open < 0) {
+@@ -2355,7 +2489,7 @@
+ 
+ /* the theme page's row: the photo it has now, opening the picker */
+ static double draw_wall_row(cairo_t *cr, double y) {
+-	if (n_walls < 0) walls_scan();
++	walls_fresh();
+ 	const char *current = app.start_wall[0] ? app.start_wall : "none";
+ 	const char *slash = strrchr(current, '/');
+ 	char detail[96];
+@@ -2538,15 +2672,20 @@
+ 	y = picker(cr, y, "App name at the camera", pills, 4, app.pill_style, ACT_PILL_STYLE);
+ 	y = draw_wall_row(cr, y);
+ 
+-	/* OmonullOS: the rest of the Commons wallpapers, downloaded on request */
++	/* OmonullOS: the rest of the Commons wallpapers, downloaded on request
++	 * (ztOS 0007: under their own title, so their message is not taken for
++	 * the next download's) */
+ 	bool commons_busy = commons_available() && dl_read(&commons_dl);
++	if (commons_busy || (commons_available() && (!commons_installed() || commons_note[0]))) {
++		y = dl_title(cr, y, "Wikimedia Commons wallpapers");
++	}
+ 	if (commons_busy) {
+ 		y = dl_draw(cr, &commons_dl, y) + 12;
+ 	} else if (commons_available() && (!commons_installed() || commons_note[0])) {
+ 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 		if (!commons_installed()) {
+-			y += zmc_text(cr, "More wallpapers: 176 photos from Wikimedia Commons (Uzbekistan, mountains, "
+-					"lakes, space...). About 180 MB once saved, the download is larger: use Wi-Fi.",
++			y += zmc_text(cr, "More wallpapers: 160 photos from Wikimedia Commons (mountains, lakes, "
++					"waterfalls, space...). About 165 MB once saved, the download is larger: use Wi-Fi.",
+ 				FONT_REGULAR, 12, MARGIN, y, zmc.width - 2 * MARGIN) + 12;
+ 			double btn_w = (zmc.width - 2 * MARGIN - 12) / 2.0;
+ 			zmc_set_rgb(cr, ACCENTS[app.accent].color);
+@@ -2566,6 +2705,9 @@
+ 
+ 	/* OmonullOS: ztOS's own wallpapers and ringtones, downloaded on request */
+ 	bool media_busy = dl_read(&media_dl);
++	if (media_busy || !media_installed() || media_note[0]) {
++		y = dl_title(cr, y, "Lumia wallpapers and ringtones");	/* (ztOS 0007) */
++	}
+ 	if (media_busy) {
+ 		y = dl_draw(cr, &media_dl, y) + 12;
+ 	} else if (!media_installed() || media_note[0]) {
+@@ -2729,6 +2871,9 @@
+ static int wifi_menu = -1;
+ static char wifi_net[64], wifi_net_info[400];
+ static bool wifi_net_auto = true;
++/* ztOS 0007: the Wi-Fi device's state when this network is its connection,
++ * as NetworkManager says it (0 not its connection, 1 connecting, 2 connected) */
++static int wifi_net_state;
+ static FILE *wifi_net_pipe;
+ static size_t wifi_net_len;
+ 
+@@ -2997,6 +3142,10 @@
+ 	zmc_set_rgb(cr, ACCENTS[app.accent].color);
+ 	zmc_text(cr, "search again", FONT_SEMILIGHT, 19, MARGIN, y + 8, 0);
+ 	zmc_add_hit(0, y, zmc.width, 46, ACT_WIFI_RESCAN, 0);
++	y += 56;
++	/* ztOS 0007: a network that does not say its name is not in the list */
++	zmc_text(cr, "add a hidden network", FONT_SEMILIGHT, 19, MARGIN, y + 8, 0);
++	zmc_add_hit(0, y, zmc.width, 46, ACT_WIFI_HIDDEN, 0);
+ 	y += 72;
+ 
+ 	if (wifi_menu >= 0 && wifi_menu < app.n_networks && menu_at >= 0) {
+@@ -3020,7 +3169,11 @@
+ 	}
+ 	y += zmc_text(cr, wifi_net, FONT_SEMILIGHT, 26, MARGIN + (n ? 46 : 0), y, zmc.width - 2 * MARGIN - 46) + 22;
+ 	char value[64];
+-	y = zmc_field(cr, y, "Status", !n ? "not in range" : n->in_use ? "Connected" : "Not connected");
++	/* ztOS 0007: NetworkManager's word first (the list's mark of use can be on
++	 * another access point of the network); then the list's */
++	bool live = wifi_net_state == 2 || (n && n->in_use && wifi_net_state != 1);
++	y = zmc_field(cr, y, "Status", live ? "Connected" : wifi_net_state == 1 ? "Connecting" :
++		!n ? "not in range" : "Not connected");
+ 	if (n) {
+ 		snprintf(value, sizeof(value), "%d %%", n->signal);
+ 		y = zmc_field(cr, y, "Signal", value);
+@@ -3039,7 +3192,7 @@
+ 		}
+ 	}
+ 	y = zmc_switch(cr, y + 6, "Connect automatically", wifi_net_auto, ACT_WIFI_AUTO);
+-	if (n && n->in_use) {
++	if (live || wifi_net_state == 1) {
+ 		y = zmc_entry(cr, y, "disconnect", "", ACT_WIFI_DISCONNECT, 0);
+ 	} else if (n) {
+ 		y = zmc_entry(cr, y, "connect", "", ACT_WIFI_CONNECT, (int)(n - app.networks));
+@@ -3069,6 +3222,38 @@
+ 	return y + 20;
+ }
+ 
++/* ztOS 0007: what keeps the hidden network's page from joining, or NULL. */
++static const char *wifi_hidden_ok(void) {
++	size_t p = strlen(wifi_password);
++	if (!wifi_join_ssid[0]) return "type the network's name";
++	if (strlen(wifi_join_ssid) > 32) return "32 characters at most for the name";
++	if (p && (p < 8 || p > 63)) return "8 to 63 characters, or none for an open network";
++	return NULL;
++}
++
++/* ztOS 0007: a hidden network, its exact name and its password typed. */
++static double draw_wifi_hidden(cairo_t *cr) {
++	double y = zmc_header(cr, "hidden network");
++	char shown[80];
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "A hidden network does not appear in the list: type its exact name. "
++		"Leave the password empty for an open network.", FONT_REGULAR, 13.5, MARGIN, y,
++		zmc.width - 2 * MARGIN) + 14;
++	y = zmc_textbox(cr, y, "Network name", wifi_join_ssid, wifi_hidden_focus == 0, ACT_WIFI_HIDDEN_FIELD, 0);
++	if (wifi_show_password) {
++		snprintf(shown, sizeof(shown), "%s", wifi_password);
++	} else {
++		size_t n = strlen(wifi_password);
++		shown[0] = 0;
++		for (size_t i = 0; i < n && i < 25; i++) strcat(shown, "•");
++	}
++	y = zmc_textbox(cr, y, "Password", shown, wifi_hidden_focus == 1, ACT_WIFI_HIDDEN_FIELD, 1);
++	y = zmc_switch(cr, y, "Show password", wifi_show_password, ACT_WIFI_SHOW);
++	const char *why = wifi_hidden_ok();
++	y = zmc_entry(cr, y, "done", why ? why : "connect to this network", why ? ACT_NONE : ACT_WIFI_JOIN, 0);
++	return y + 20;
++}
++
+ /* OmonullOS: changing the user's own password. ztos-passwd answers passwd's
+  * prompts; what was typed goes to it on a pipe and is wiped here after. */
+ static char pw_field[3][128];	/* current, new, new again */
+@@ -3399,6 +3584,25 @@
+ 		pw_note[0] = 0;
+ 		return;
+ 	}
++	if (zmc.page == PAGE_WIFI_HIDDEN && wifi_hidden_focus >= 0) {
++		/* ztOS 0007: the name (32 bytes at most, an SSID's limit), then the
++		 * password (none for an open network, else 8 to 63) */
++		char *field = wifi_hidden_focus == 0 ? wifi_join_ssid : wifi_password;
++		size_t len = strlen(field), max = wifi_hidden_focus == 0 ? 32 : 63;
++		if (text[0] == '\b') {
++			if (len) field[len - 1] = 0;
++		} else if (text[0] == '\n') {
++			if (wifi_hidden_focus == 0) {
++				wifi_hidden_focus = 1;	/* on to the password */
++			} else if (wifi_hidden_ok() == NULL) {
++				wifi_join();
++			}
++		} else if (len < max && text[0] >= ' ' && text[0] < 127) {
++			field[len] = text[0];
++			field[len + 1] = 0;
++		}
++		return;
++	}
+ 	if (zmc.page == PAGE_WIFI_JOIN && wifi_typing) {
+ 		size_t len = strlen(wifi_password);
+ 		if (text[0] == '\b') {
+@@ -3554,8 +3758,42 @@
+ 	return y + 34;
+ }
+ 
++/* ztOS 0007: no sound or vibration driver on the S10 yet (planned after the
++ * Wi-Fi): said plainly, instead of buttons that do nothing. A sound card in
++ * /proc/asound; a motor: an input device with force feedback. */
++static bool sound_ready(void) {
++	char line[128] = "";
++	read_sys_file(ZT_HW_ROOT "/proc/asound/cards", line, sizeof(line));
++	return line[0] && !strstr(line, "no soundcards");
++}
++
++static bool vibe_ready(void) {
++	DIR *d = opendir(ZT_HW_ROOT "/sys/class/input");
++	struct dirent *e;
++	bool found = false;
++	while (d && !found && (e = readdir(d))) {
++		if (strncmp(e->d_name, "event", 5)) continue;
++		char path[640], ff[128] = "";
++		snprintf(path, sizeof(path), ZT_HW_ROOT "/sys/class/input/%s/device/capabilities/ff", e->d_name);
++		read_sys_file(path, ff, sizeof(ff));
++		found = ff[0] && strspn(ff, "0 \n") < strlen(ff);
++	}
++	if (d) closedir(d);
++	return found;
++}
++
++/* a grey note in the page's width; the y below */
++static double not_yet(cairo_t *cr, double y, const char *text) {
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	return y + zmc_text(cr, text, FONT_REGULAR, 13, MARGIN, y, zmc.width - 2 * MARGIN) + 16;
++}
++
+ static double draw_audio(cairo_t *cr) {
+ 	double y = zmc_header(cr, "ringtones + sounds");
++	if (!sound_ready()) {
++		y = not_yet(cr, y, "Sound is not available yet: the phone has no audio driver. "
++			"These settings are kept for when it comes.");
++	}
+ 
+ 	y = audio_section(cr, y, "volume");
+ 	zmc_slider(cr, MARGIN, y, zmc.width - 2 * MARGIN, app.media_vol, "Media + Apps", ACT_MEDIA_VOL_STEP);
+@@ -3608,9 +3846,15 @@
+ 	if (strcmp(vibe_pattern, "off")) {
+ 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 		zmc_text(cr, VIBE_KINDS[kind].detail, FONT_REGULAR, 13, MARGIN, y - 6, zmc.width - 2 * MARGIN);
+-		zmc_accent(cr);
+-		zmc_text(cr, "feel it", FONT_SEMILIGHT, 21, MARGIN, y + 22, 0);
+-		zmc_add_hit(0, y + 16, zmc.width, 44, ACT_VIBE_PREVIEW, 0);
++		if (vibe_ready()) {
++			zmc_accent(cr);
++			zmc_text(cr, "feel it", FONT_SEMILIGHT, 21, MARGIN, y + 22, 0);
++			zmc_add_hit(0, y + 16, zmc.width, 44, ACT_VIBE_PREVIEW, 0);
++		} else {
++			/* (ztOS 0007) */
++			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++			zmc_text(cr, "feel it: not available yet (no vibration driver)", FONT_SEMILIGHT, 17, MARGIN, y + 24, zmc.width - 2 * MARGIN);
++		}
+ 		y += 58;
+ 	}
+ 	y += 26;
+@@ -3869,12 +4113,16 @@
+ 	zmc_add_hit(0, y - 4, zmc.width, 56, ACT_HAPTICS, 0);
+ 	y += 68;
+ 
++	/* ztOS 0007: the layout is chosen here (it was only shown, English, and
++	 * the keyboard stayed QWERTY); the shell reads keyboard_layout */
++	static const char *const layouts[] = { "French (AZERTY)", "English (QWERTY)" };
++	bool azerty = app.kb_layout == 1 || (app.kb_layout == 0 && zt_lang() == ZT_FR);
++	y = picker(cr, y, "Keyboard layout", layouts, 2, azerty ? 0 : 1, ACT_KB_LAYOUT);
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	zmc_text(cr, "Keyboard layout", FONT_REGULAR, 13, MARGIN, y, 0);
+-	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text(cr, "English (United States)", FONT_REGULAR, 15, MARGIN, y + 20, 0);
++	y += zmc_text(cr, "Accented letters (é, è, à, ç...) are not on the keyboard yet.",
++		FONT_REGULAR, 12.5, MARGIN, y - 6, zmc.width - 2 * MARGIN) + 12;
+ 
+-	return y + 60;
++	return y + 40;
+ }
+ 
+ /* What is felt, and how strongly. The shell plays every pulse (it has the
+@@ -3903,11 +4151,16 @@
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	zmc_text(cr, "Try them", FONT_SEMILIGHT, 26, MARGIN, y + 6, 0);
+ 	y += 50;
++	/* (ztOS 0007: nothing to feel without the motor's driver) */
++	bool can = vibe_ready();
++	if (!can) {
++		y = not_yet(cr, y, "Vibration is not available yet: the phone has no vibration driver.");
++	}
+ 	static const char *const pulses[] = { "tick", "tap", "click", "heavy" };
+ 	static const char *const what[] = { "a press, a key, a notch", "something opening",
+ 		"a switch thrown, a tile resized", "a long press, a notification" };
+ 	for (int k = 0; k < 4; k++) {
+-		y = zmc_entry(cr, y, pulses[k], what[k], ACT_HAPTIC_TRY, k);
++		y = zmc_entry(cr, y, pulses[k], can ? what[k] : "not available yet", ACT_HAPTIC_TRY, k);
+ 	}
+ 	return y + 20;
+ }
+@@ -4151,7 +4404,10 @@
+ 
+ 	struct utsname uts;
+ 	if (uname(&uts) == 0) {
+-		snprintf(value, sizeof(value), "Linux %s", uts.release);
++		/* ztOS 0007: the release and the kernel's build number, the first
++		 * word of its version when it is "#NN" (uname -v: "#40 SMP PREEMPT ...") */
++		int build = uts.version[0] == '#' ? (int)strcspn(uts.version, " ") : 0;
++		snprintf(value, sizeof(value), "Linux %s%s%.*s", uts.release, build ? " " : "", build, uts.version);
+ 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 		zmc_text(cr, "Kernel", FONT_REGULAR, 13, MARGIN, y, 0);
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+@@ -4315,6 +4571,7 @@
+ 	case PAGE_PASSWORD: return draw_password(cr);
+ 	case PAGE_WIFI_JOIN: return draw_wifi_join(cr);
+ 	case PAGE_WIFI_NET: return draw_wifi_net(cr);
++	case PAGE_WIFI_HIDDEN: return draw_wifi_hidden(cr);
+ 	case PAGE_LANGUAGE: return draw_language(cr);
+ 	}
+ 	return 0;
+@@ -4328,6 +4585,7 @@
+ 	case ACT_TICKLE_BATTERY: case ACT_TICKLE_CHARGING: case ACT_TICKLE_SAVER:
+ 	case ACT_DEV_MENU_SPEED: case ACT_APN_AUTH: case ACT_LANGUAGE: case ACT_DATE_REGION: case ACT_DATE_LANG:
+ 	case ACT_EMOJI: case ACT_NAV_STYLE: case ACT_NAV_HIDE: case ACT_NAV_INK: case ACT_PILL_STYLE:
++	case ACT_KB_LAYOUT:
+ 		return true;
+ 	}
+ 	return action >= ACT_QUICK_SLOT && action <= ACT_QUICK_LAST;
+@@ -4447,9 +4705,16 @@
+ 	case ACT_UPDATE_APPS:	/* ztOS 0006 */
+ 		upd_start();
+ 		break;
++	case ACT_KB_LAYOUT:
++		if (arg == 0 || arg == 1) {
++			app.kb_layout = arg == 0 ? 1 : 2;
++			config_save();	/* the shell takes it on SIGHUP */
++			zmc_redraw();
++		}
++		break;
+ 	case ACT_HAPTIC_TRY: {
+ 		static const char *const pulses[] = { "tick system", "tap system", "click system", "heavy system" };
+-		zmc_haptic(pulses[arg & 3]);
++		if (vibe_ready()) zmc_haptic(pulses[arg & 3]);	/* (ztOS 0007) */
+ 		break;
+ 	}
+     case ACT_DATE_AUTO:
+@@ -4515,7 +4780,7 @@
+ 		if (arg == PAGE_WALLS) {
+ 			wall_cat_open = -1;	/* opens on the categories */
+ 			wall_leave_at = 0;
+-			if (n_walls < 0) walls_scan();
++			walls_fresh();
+ 			for (int c = 0; c < n_cats; c++) wall_prefetch(cat_first[c]);	/* their first photos */
+ 			wall_kick();
+ 		}
+@@ -4736,19 +5001,14 @@
+ 		}
+ 		if (n->known || !n->secured) {
+ 			/* one it has been on before, or an open one: straight on */
+-			char first[400], quoted[200];
+-			shell_quote(quoted, sizeof(quoted), n->ssid);
+-			snprintf(first, sizeof(first), n->known ? "nmcli -w 15 connection up id %s >/dev/null 2>&1" :
+-				"nmcli -w 20 device wifi connect %s >/dev/null 2>&1", quoted);
+-			snprintf(app.wifi_status, sizeof(app.wifi_status), ZT_("connecting to %.40s..."), n->ssid);
+-			snprintf(wifi_joining, sizeof(wifi_joining), "%s", n->ssid);
+-			wifi_refresh(first);
++			wifi_join_start(n->known ? "saved" : "open", n->ssid, NULL);
+ 		} else {
+ 			/* a new one with a password: asked for on a page of its own */
+ 			snprintf(wifi_join_ssid, sizeof(wifi_join_ssid), "%s", n->ssid);
+ 			wifi_password[0] = 0;
+ 			wifi_show_password = false;
+ 			wifi_typing = true;
++			wifi_hidden_focus = -1;
+ 			zmc_go(PAGE_WIFI_JOIN, 1);
+ 			zmc_keyboard(true);
+ 		}
+@@ -4767,6 +5027,20 @@
+ 	case ACT_WIFI_RESCAN:
+ 		wifi_refresh("nmcli device wifi rescan 2>/dev/null; sleep 2");
+ 		break;
++	case ACT_WIFI_HIDDEN:
++		/* ztOS 0007: the hidden network's page, both boxes empty */
++		wifi_join_ssid[0] = 0;
++		explicit_bzero(wifi_password, sizeof(wifi_password));
++		wifi_show_password = false;
++		wifi_typing = false;
++		wifi_hidden_focus = 0;
++		zmc_go(PAGE_WIFI_HIDDEN, 1);
++		zmc_keyboard(true);
++		break;
++	case ACT_WIFI_HIDDEN_FIELD:
++		wifi_hidden_focus = arg == 1 ? 1 : 0;
++		zmc_keyboard(true);
++		break;
+ 	case ACT_PERF_PROFILE: {
+ 		static const char *names[] = { "powersave", "balanced", "performance" };
+ 		char command[48];
+@@ -4917,6 +5191,7 @@
+ 		if (system("ztsound >/dev/null 2>&1 &") != 0) {}
+ 		break;
+ 	case ACT_VIBE_PREVIEW:
++		if (!vibe_ready()) break;	/* (ztOS 0007) */
+ 		ringtone_stop();
+ 		vibe_preview_play(true);
+ 		break;
+@@ -5098,6 +5373,10 @@
+ 			!strcmp(line, "GENERAL.HWADDR") ? "MAC address" : NULL;
+ 		if (!strcmp(line, "connection.autoconnect")) {
+ 			wifi_net_auto = strcmp(colon + 1, "no") != 0;
++		} else if (!strcmp(line, "GENERAL.STATE")) {
++			/* ztOS 0007: "100 (connected)"; 40 to 90 on the way */
++			int s = atoi(colon + 1);
++			wifi_net_state = s == 100 ? 2 : s >= 40 && s < 100 ? 1 : 0;
+ 		} else if (name && !strstr(wifi_net_info, name)) {
+ 			size_t at = strlen(wifi_net_info);
+ 			char value[80];
+@@ -5114,17 +5393,18 @@
+ }
+ 
+ static void wifi_net_set(const char *ssid) {
+-	char command[700], quoted[200];
++	char command[900], quoted[200];	/* (0007: room for GENERAL.STATE) */
+ 	snprintf(wifi_net, sizeof(wifi_net), "%s", ssid);
+ 	wifi_net_info[0] = 0;
+ 	wifi_net_auto = true;
++	wifi_net_state = 0;
+ 	if (wifi_net_pipe) return;
+ 	shell_quote(quoted, sizeof(quoted), ssid);
+ 	/* the profile's own setting; and the device's addresses if it is the one in use */
+ 	snprintf(command, sizeof(command), "nmcli -t -f connection.autoconnect connection show id %s 2>/dev/null; "
+ 		"D=$(nmcli -t -f DEVICE,TYPE device | sed -n 's/:wifi$//p' | head -1); "
+ 		"[ \"$(nmcli -t -f GENERAL.CONNECTION device show \"$D\" 2>/dev/null | cut -d: -f2-)\" = %s ] && "
+-		"nmcli -t -f GENERAL.HWADDR,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show \"$D\" 2>/dev/null",
++		"nmcli -t -f GENERAL.STATE,GENERAL.HWADDR,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show \"$D\" 2>/dev/null",
+ 		quoted, quoted);
+ 	wifi_net_pipe = popen(command, "r");
+ 	if (!wifi_net_pipe) return;
+@@ -5135,20 +5415,17 @@
+ /* Join the network on the sign-in page with what was typed, and go back to
+  * the list to see what comes of it. */
+ static void wifi_join(void) {
+-	char first[600], ssid[200], password[260];
+-	shell_quote(ssid, sizeof(ssid), wifi_join_ssid);
+-	shell_quote(password, sizeof(password), wifi_password);
+-	/* a failed try leaves a profile with the wrong password behind: removed,
+-	 * so that the next tap asks again */
+-	snprintf(first, sizeof(first), "nmcli -w 25 device wifi connect %s password %s >/dev/null 2>&1 || "
+-		"nmcli connection delete id %s >/dev/null 2>&1", ssid, password, ssid);
+-	snprintf(app.wifi_status, sizeof(app.wifi_status), ZT_("connecting to %.40s..."), wifi_join_ssid);
+-	snprintf(wifi_joining, sizeof(wifi_joining), "%s", wifi_join_ssid);
++	/* ztOS 0007: through zwifi-join, which removes the profile of a failed
++	 * first try itself (so that the next tap asks again) and tells why it
++	 * failed; the hidden network's page makes a hidden profile */
++	bool hidden = zmc.page == PAGE_WIFI_HIDDEN;
++	if (wifi_pipe) return;	/* an answer is already on its way: tap again after */
++	wifi_join_start(hidden ? "hidden" : "new", wifi_join_ssid, wifi_password);
+ 	wifi_typing = false;
+-	wifi_password[0] = 0;
++	wifi_hidden_focus = -1;
++	explicit_bzero(wifi_password, sizeof(wifi_password));
+ 	zmc_keyboard(false);
+ 	zmc_go(PAGE_WIFI, -1);
+-	wifi_refresh(first);
+ }
+ 
+ static void perf_tick(void) {
+@@ -5177,9 +5454,10 @@
+ 		zmc_go(PAGE_WIFI, -1);
+ 		return true;
+ 	}
+-	if (zmc.page == PAGE_WIFI_JOIN) {
++	if (zmc.page == PAGE_WIFI_JOIN || zmc.page == PAGE_WIFI_HIDDEN) {
+ 		wifi_typing = false;
+-		wifi_password[0] = 0;
++		wifi_hidden_focus = -1;
++		explicit_bzero(wifi_password, sizeof(wifi_password));
+ 		zmc_keyboard(false);
+ 		zmc_go(PAGE_WIFI, -1);
+ 		return true;
+@@ -5280,7 +5558,7 @@
+ 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
+ 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
+ 	{ "language", PAGE_LANGUAGE },	/* ztOS (Galaxy S10), 0005: for the language's renders */
+-	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
++	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "wifihidden", PAGE_WIFI_HIDDEN },{ "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
+ };
+ 
+ static int page_named(const char *name) {
+--- /dev/null
++++ b/settings/ztsettings.desktop
+@@ -0,0 +1,8 @@
++[Desktop Entry]
++Name=Settings
++Comment=The phone's settings
++Exec=ztsettings
++Terminal=false
++Type=Application
++Icon=preferences-system
++Categories=Settings;System;
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -77,6 +77,11 @@
+  *   "Loading..." and bring Start back; ztos-waydroid-power is never run (no Waydroid on the S10);
+  *   DotMatrix removed (Metro only, whatever the config says);
+  *   ZTMETRO_RENDER_SIZE and start-full.png for --render (Start drawn whole, as at another scale).
++ * Modified for ztOS (Galaxy S10), 2026-11-24 (0007): the app list in the order of the names as
++ *   shown (translated), without accents or case, and searched by them too; the Wi-Fi bars
++ *   from NetworkManager's signal (/run/zwifi-signal/status, written by zwifi-signal); the
++ *   keyboard's letters in AZERTY or QWERTY (keyboard_layout in the config; by default AZERTY
++ *   when the language is French), the keys still sent as on a US keymap.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -1114,6 +1119,7 @@
+ 	bool osk_emoji;
+ 	int key_height;
+ 	bool key_sound;
++	int kb_layout;			/* ztOS 0007: 0 by the language, 1 AZERTY, 2 QWERTY */
+ 	char key_prefix[32];
+ 	int ring_volume;
+ 	bool volume_is_media;
+@@ -3490,6 +3496,7 @@
+ 	server->menu_speed = 75;
+ 	server->key_height = DEFAULT_KEY_HEIGHT;
+ 	server->key_sound = true;
++	server->kb_layout = 0;
+ 	server->ring_volume = 21;
+ 	server->screen_timeout = SCREEN_TIMEOUT_S;
+ 	if (server->shade_brightness <= 0) {
+@@ -3550,6 +3557,9 @@
+             server->key_height = n < 42 ? 42 : n > 72 ? 72 : n;
+         } else if (strcmp(key, "key_sound") == 0) {
+             server->key_sound = strcmp(value, "off") != 0 && strcmp(value, "0") != 0;
++		} else if (strcmp(key, "keyboard_layout") == 0) {
++			/* ztOS 0007: azerty, qwerty, or auto (by the language) */
++			server->kb_layout = !strcmp(value, "azerty") ? 1 : !strcmp(value, "qwerty") ? 2 : 0;
+         } else if (strcmp(key, "ring_volume") == 0) {
+             int n = atoi(value);
+             server->ring_volume = (n < 0 ? 0 : n > 100 ? 100 : n) * VOLUME_MAX / 100;
+@@ -5200,7 +5210,9 @@
+ 			y = it->y0 + LIST_ROW_H;
+ 			continue;
+ 		}
+-		it->hidden = it->header || !strcasestr(it->name, server->search);
++		/* (ztOS 0007: the name as shown too) */
++		it->hidden = it->header || (!strcasestr(it->name, server->search) &&
++			!strcasestr(zt_tr(it->name), server->search));
+ 		if (!it->hidden) {
+ 			it->y = y;
+ 			y += LIST_ROW_H;
+@@ -5276,6 +5288,44 @@
+  * order), read again whenever it says "apps" on the control pipe: every
+  * application installed on the phone, under its letter.
+  */
++/* ztOS 0007: a name folded for sorting: lower case, the accents of Latin-1
++ * (and oe) taken off, so "Écran" sorts and groups with "e" */
++static void fold_name(const char *in, char *out, size_t size) {
++	static const char from[] = "\x80\x81\x82\x83\x84\x85\x87\x88\x89\x8a\x8b\x8c\x8d\x8e\x8f"
++		"\x91\x92\x93\x94\x95\x96\x99\x9a\x9b\x9c\x9d"
++		"\xa0\xa1\xa2\xa3\xa4\xa5\xa7\xa8\xa9\xaa\xab\xac\xad\xae\xaf"
++		"\xb1\xb2\xb3\xb4\xb5\xb6\xb9\xba\xbb\xbc\xbd\xbf";
++	static const char to[] = "aaaaaaceeeeiiii" "nooooouuuuy" "aaaaaaceeeeiiii" "nooooouuuuyy";
++	const unsigned char *s = (const unsigned char *)in;
++	size_t n = 0;
++	while (*s && n + 2 < size) {
++		const char *hit = s[0] == 0xc3 && s[1] ? memchr(from, s[1], sizeof(from) - 1) : NULL;
++		if (hit) {
++			out[n++] = to[hit - from];
++			s += 2;
++		} else if (s[0] == 0xc5 && (s[1] == 0x92 || s[1] == 0x93)) {
++			out[n++] = 'o';
++			out[n++] = 'e';
++			s += 2;
++		} else {
++			out[n++] = *s >= 'A' && *s <= 'Z' ? (char)(*s - 'A' + 'a') : (char)*s;
++			s++;
++		}
++	}
++	out[n] = 0;
++}
++
++struct app_line {
++	char *line;		/* name|glyph|command|desktop path, as ztapps wrote it */
++	char fold[80];		/* the name as shown, folded */
++};
++
++static int app_line_cmp(const void *a, const void *b) {
++	const struct app_line *x = a, *y = b;
++	int c = strcmp(x->fold, y->fold);
++	return c ? c : strcmp(x->line, y->line);
++}
++
+ static void load_apps(struct zt_server *server) {
+ 	char path[640], line[1600];
+ 	cache_path(path, sizeof(path), "apps");
+@@ -5313,8 +5363,26 @@
+ 	glyphs_forget(server);
+ 	double y = LIST_TOP;
+ 	char letter = 0;
+-	while (fgets(line, sizeof(line), f) && server->n_items < MAX_ITEMS - 1) {
++	/* ztOS 0007: ztapps sorts by the English names; the list shows them
++	 * translated ("People" is "Contacts"): sorted and grouped again here by
++	 * the name as shown, folded */
++	struct app_line *lines = calloc(MAX_ITEMS, sizeof(*lines));
++	int n_lines = 0;
++	while (lines && fgets(line, sizeof(line), f) && n_lines < MAX_ITEMS / 2) {
+ 		line[strcspn(line, "\n")] = 0;
++		char *bar = strchr(line, '|');
++		if (!bar || !line[0] || !(lines[n_lines].line = strdup(line))) {
++			continue;
++		}
++		*bar = 0;
++		fold_name(zt_tr(line), lines[n_lines].fold, sizeof(lines[n_lines].fold));
++		n_lines++;
++	}
++	if (lines) {
++		qsort(lines, (size_t)n_lines, sizeof(*lines), app_line_cmp);
++	}
++	for (int i = 0; i < n_lines && server->n_items < MAX_ITEMS - 1; i++) {
++		snprintf(line, sizeof(line), "%s", lines[i].line);
+ 		char *key = strchr(line, '|'), *command = key ? strchr(key + 1, '|') : NULL;
+ 		if (!command || !line[0]) {
+ 			continue;
+@@ -5323,10 +5391,8 @@
+ 		*command++ = 0;
+ 		char *desktop_path = strrchr(command, '|');
+ 		if (desktop_path) *desktop_path++ = 0;
+-		char first = line[0] >= 'a' && line[0] <= 'z' ? (char)(line[0] - 'a' + 'A') : line[0];
+-		if (first < 'A' || first > 'Z') {
+-			first = '#';
+-		}
++		char first = lines[i].fold[0] >= 'a' && lines[i].fold[0] <= 'z' ?
++			(char)(lines[i].fold[0] - 'a' + 'A') : '#';
+ 		if (first != letter) {
+ 			letter = first;
+ 			struct app_item *head = &server->items[server->n_items++];
+@@ -5345,6 +5411,10 @@
+ 		it->press = 1.0f;
+ 		y += LIST_ROW_H;
+ 	}
++	for (int i = 0; i < n_lines; i++) {
++		free(lines[i].line);
++	}
++	free(lines);
+ 	fclose(f);
+ 	server->list_h = y + 40;
+ 	if (server->searching) {
+@@ -5888,8 +5958,35 @@
+  * Asked of the driver when the status row is drawn anyway (the minute, a
+  * power event, the action centre) and kept for a few seconds, as the row is
+  * drawn in three places; nothing wakes up to ask. */
++/* ztOS 0007: the bars from NetworkManager's signal, written by zwifi-signal
++ * ("wifi_bars=N", -1 with no Wi-Fi link) every 15 s: a file, read when the
++ * row is drawn anyway; one older than 45 s is not believed */
++static bool wifi_nm_bars(int *bars) {
++	const char *path = "/run/zwifi-signal/status";
++	struct stat st;
++	if (stat(path, &st) < 0 || time(NULL) - st.st_mtime > 45) {
++		return false;
++	}
++	FILE *f = fopen(path, "r");
++	char line[64];
++	bool found = false;
++	while (f && !found && fgets(line, sizeof(line), f)) {
++		found = sscanf(line, "wifi_bars=%d", bars) == 1 && *bars >= -1 && *bars <= 3;
++	}
++	if (f) {
++		fclose(f);
++	}
++	return found;
++}
++
+ static int wifi_bars(struct zt_server *server) {
+ 	uint32_t now = now_ms();
++	int nm;
++	if (wifi_nm_bars(&nm)) {
++		server->wifi_bars = nm;
++		server->wifi_read_ms = now ? now : 1;
++		return nm;
++	}
+ 	/* If ztoscorenetworkingd reported active bars, use it */
+ 	if (server->wifi_read_ms && now - server->wifi_read_ms < 40000 && server->wifi_bars >= 0) {
+ 		return server->wifi_bars;
+@@ -7831,6 +7928,21 @@
+ 		K("z", KEY_Z), K("x", KEY_X), K("c", KEY_C), K("v", KEY_V), K("b", KEY_B),
+ 		K("n", KEY_N), K("m", KEY_M),
+ 		{ NULL, "backspace", KEY_BACKSPACE, false, ACT_CHAR, 1 } };
++	/* ztOS 0007: French AZERTY, as Windows Phone's French keyboard. Only the
++	 * places change: each key still sends its letter's code on the US keymap
++	 * the shell gives the apps, so what is typed is the letter shown */
++	static const struct osk_key a1[] = { K("a", KEY_A), K("z", KEY_Z), K("e", KEY_E),
++		K("r", KEY_R), K("t", KEY_T), K("y", KEY_Y), K("u", KEY_U), K("i", KEY_I),
++		K("o", KEY_O), K("p", KEY_P) };
++	static const struct osk_key a2[] = { K("q", KEY_Q), K("s", KEY_S), K("d", KEY_D),
++		K("f", KEY_F), K("g", KEY_G), K("h", KEY_H), K("j", KEY_J), K("k", KEY_K),
++		K("l", KEY_L), K("m", KEY_M) };
++	static const struct osk_key a3[] = {
++		{ NULL, "shift", 0, false, ACT_SHIFT, 1 },
++		K("w", KEY_W), K("x", KEY_X), K("c", KEY_C), K("v", KEY_V), K("b", KEY_B),
++		K("n", KEY_N), K("'", KEY_APOSTROPHE),
++		{ NULL, "backspace", KEY_BACKSPACE, false, ACT_CHAR, 1 } };
++	bool azerty = server->kb_layout == 1 || (server->kb_layout == 0 && zt_lang() == ZT_FR);
+ 	static const struct osk_key s1[] = { K("1", KEY_1), K("2", KEY_2), K("3", KEY_3),
+ 		K("4", KEY_4), K("5", KEY_5), K("6", KEY_6), K("7", KEY_7), K("8", KEY_8),
+ 		K("9", KEY_9), K("0", KEY_0) };
+@@ -7902,6 +8014,11 @@
+ 			osk_row(server, s3, 10, y + 2 * server->key_height, server->key_height, 0);
+ 		}
+ 		osk_grid_row(server, bottom_symbols, 7, y + 3 * server->key_height);
++	} else if (azerty) {
++		osk_row(server, a1, 10, y, server->key_height, 0);
++		osk_grid_row(server, a2, 10, y + server->key_height);
++		osk_grid_row(server, a3, 9, y + 2 * server->key_height);
++		osk_grid_row(server, bottom_letters, 6, y + 3 * server->key_height);
+ 	} else {
+ 		osk_row(server, l1, 10, y, server->key_height, 0);
+ 		osk_grid_row(server, l2, 9, y + server->key_height);

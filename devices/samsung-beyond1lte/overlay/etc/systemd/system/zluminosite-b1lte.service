@@ -1,0 +1,25 @@
+# Galaxy S10 (beyond1lte) : la vraie luminosité d'office (décision de x13alx,
+# 2026-12-04, après L2 à L4 conformes ; docs/etudes/etude-luminosite.md section 8).
+# bx-decon reste en SIMULATION par défaut (bl_dry=1 du module) : l'initramfs,
+# un BOOT de secours ou un insmod à la main n'envoient rien à la dalle. Ici,
+# au démarrage de la racine (sysinit, avant la session ztMETRO), bl_dry passe à
+# 0 : les niveaux de bx-panel (AOR seul, borné aux valeurs de Samsung) partent
+# vers la dalle. Aucune autre écriture que ce paramètre du module.
+# Retour en simulation :
+#   - tout de suite : echo 1 > /sys/module/bx_decon/parameters/bl_dry (root) ;
+#   - à chaque démarrage : touch /etc/ztos/bl.dry (root), puis redémarrer ;
+#     ce service ne fait alors plus rien. Retrait : rm /etc/ztos/bl.dry.
+# Sans bx-decon (simpledrm, zboot.decon=off) : rien.
+# Écrit pour ztOS beyond1lte, 2026-12-04.
+[Unit]
+Description=zboot (Galaxy S10) : luminosité réelle (bx-panel, fin de la simulation)
+DefaultDependencies=no
+ConditionPathExists=!/etc/ztos/bl.dry
+ConditionPathExists=/sys/module/bx_decon/parameters/bl_dry
+After=systemd-remount-fs.service
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo 0 > /sys/module/bx_decon/parameters/bl_dry'

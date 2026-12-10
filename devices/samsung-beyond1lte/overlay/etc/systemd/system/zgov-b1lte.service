@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-03, après ztOS 0.4.2
+# Galaxy S10 (beyond1lte) : gouverneur de fréquence des grappes de cœurs et du
+# G3D (voie A de docs/etudes/etude-dvfs.md). Les requêtes passent par
+# /usr/bin/zacpm-b1lte dvfs (liste blanche, plafonds, verrou de l'APM).
+# COUPÉ tant que /etc/ztos/gov.on ET /etc/ztos/dvfs.on ne sont pas posés (les
+# deux conditions ci-dessous) ; /etc/ztos/gov.off et zboot.gov=off l'arrêtent
+# aussi. ztOS 0.5.1 : gov.on et dvfs.on sont posés dans l'image par layer.sh
+# (controle_gov) : le service tourne d'office.
+# Pas de redémarrage automatique : zgov-b1lte s'arrête de lui-même si l'APM
+# ne répond pas ou si un PLL ne confirme pas (/run/zgov-b1lte.arret).
+# Activé par layer.sh (lien dans multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zgov-b1lte (Galaxy S10) : fréquence des grappes et du G3D (DVFS)
+ConditionPathExists=/etc/ztos/gov.on
+ConditionPathExists=/etc/ztos/dvfs.on
+ConditionPathExists=!/etc/ztos/gov.off
+After=ztouch.service zgpu-b1lte.service zclock-b1lte.service zenergie-b1lte.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/zgov-b1lte run
+Restart=no

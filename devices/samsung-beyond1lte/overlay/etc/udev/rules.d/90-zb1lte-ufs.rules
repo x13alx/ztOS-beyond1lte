@@ -1,0 +1,5 @@
+# Galaxy S10 (beyond1lte) : protection b de docs/procedures/installation-ztos.md
+# section 2.4 (validée par x13alx, 2026-11-22). Les nœuds de l'UFS (sd*, disques
+# et partitions) appartiennent à root seul, en 0600 : plus de groupe « disk ».
+# « := » : aucune règle plus tardive ne peut les changer.
+SUBSYSTEM=="block", KERNEL=="sd*", OWNER:="root", GROUP:="root", MODE:="0600"

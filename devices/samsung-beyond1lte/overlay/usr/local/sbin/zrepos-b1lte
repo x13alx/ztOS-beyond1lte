@@ -1,0 +1,171 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-07, ztOS 0.5.1
+#
+# zrepos-b1lte : l'état de repos C2 du processeur au démarrage (module
+# zrepos-b1lte, docs/etudes/etude-repos.md). Décision de x13alx du 2026-12-07, après
+# l'essai du même jour sur le BOOT d'essai (cœur 2 seul, 600 s, 25 156
+# entrées en C2, téléphone stable : docs/journal.md).
+#
+#   zrepos-b1lte charger            (zrepos-b1lte.service, après l'interface)
+#   zrepos-b1lte tenu               (zrepos-b1lte-ok.service : lève la garde)
+#   zrepos-b1lte etat
+#
+# UN SEUL MASQUE, écrit ici : 0x04, le cœur 2 (la seule marche essayée sur le
+# téléphone ; 0x0c et la suite attendent leurs essais). Jamais le cœur 0.
+#
+# Mode, dans l'ordre :
+#   off   /etc/ztos/repos.off, ou zboot.repos=off : rien n'est chargé ;
+#   dry   zboot.repos=dry, ou pas de /etc/ztos/repos.on : le module en dry=1
+#         (son défaut : il lit et journalise, ses deux états sont WFI,
+#         AUCUNE écriture matérielle) ;
+#   on    /etc/ztos/repos.on (posé dans l'image par layer.sh) : C2 réel,
+#         « dry=0 cpus=0x04 » et les adresses de cpu_suspend et de cpu_resume
+#         lues dans /proc/kallsyms (le module ne peut pas les trouver seul).
+# Jamais sur un BOOT d'essai (zboot.essai=…, zboot.veille=essai) : les
+# séances prennent le module elles-mêmes, et le C2 réel ne partage pas un
+# démarrage avec la veille.
+#
+# Garde anti-boucle commune (/usr/local/lib/ztos/zgarde-b1lte), en mode on :
+# « en-cours » posée avant le chargement, levée par « tenu » quand le
+# téléphone a tenu ZR_TENUE secondes en C2 réel sans refus du module ; restée
+# d'un démarrage précédent : 1er échec, nouvel essai ; 2e de suite : « bloque »
+# (plus de C2 ; notification et reprise par le volet du menu marche/arrêt,
+# comme le GPU, le Wi-Fi et le son : zgardes-b1lte). Un téléphone figé
+# en C2 est redémarré par le chien de garde en 30 s environ.
+#
+# Écritures matérielles : aucune ici (ni devmem, ni i2c) ; celles du module en
+# dry=0 sont dans docs/etudes/etude-repos.md, section 5. Le module en dry=0 ne se
+# retire pas : retour par un redémarrage, après repos.off.
+#
+# Variables (tests) : ZR_CMDLINE, ZR_ZTOS, ZR_ETAT, ZR_RUN, ZR_SYS, ZR_MODULES,
+# ZR_KREL, ZR_KALLSYMS, ZR_MODPROBE, ZR_GARDE_LIB, ZR_SYNC, ZR_KMSG, ZR_TENUE,
+# ZR_PAS.
+set -u
+MASQUE=0x04
+ZR_CMDLINE=${ZR_CMDLINE:-/proc/cmdline}
+ZR_ZTOS=${ZR_ZTOS:-/etc/ztos}
+ZR_ETAT=${ZR_ETAT:-/var/lib/zrepos-b1lte}
+ZR_RUN=${ZR_RUN:-/run}
+ZR_SYS=${ZR_SYS:-/sys}
+ZR_MODULES=${ZR_MODULES:-/usr/lib/modules}
+ZR_KREL=${ZR_KREL:-$(uname -r)}
+ZR_KALLSYMS=${ZR_KALLSYMS:-/proc/kallsyms}
+ZR_MODPROBE=${ZR_MODPROBE:-modprobe}
+ZR_GARDE_LIB=${ZR_GARDE_LIB:-/usr/local/lib/ztos/zgarde-b1lte}
+ZR_SYNC=${ZR_SYNC:-sync}
+ZR_KMSG=${ZR_KMSG:-/dev/kmsg}
+ZR_TENUE=${ZR_TENUE:-120}
+ZR_PAS=${ZR_PAS:-5}
+P=$ZR_SYS/module/zrepos_b1lte/parameters
+
+dit() { echo "zrepos-b1lte: $*"; echo "zrepos-b1lte: $*" > "$ZR_KMSG" 2>/dev/null || true; }
+arg() { tr ' ' '\n' < "$ZR_CMDLINE" 2>/dev/null | sed -n "s/^zboot\\.$1=//p" | tail -n 1; }
+
+# mode : off, dry ou on
+mode() {
+	local m
+	if [ -e "$ZR_ZTOS/repos.off" ]; then echo off; return; fi
+	m=$(arg repos)
+	case $m in
+	off) echo off ;;
+	dry) echo dry ;;
+	*) if [ -e "$ZR_ZTOS/repos.on" ]; then echo on; else echo dry; fi ;;
+	esac
+}
+# essai : vrai sur un BOOT d'essai
+essai() { [ -n "$(arg essai)" ] || [ "$(arg veille)" = essai ]; }
+# adresse NOM : l'adresse du symbole du noyau, en hexadécimal, non nulle
+adresse() {
+	local a
+	a=$(awk -v s="$1" '$3 == s { print $1; exit }' "$ZR_KALLSYMS" 2>/dev/null)
+	case $a in '' | *[!0-9a-f]*) return 1 ;; esac
+	[ -n "${a//0/}" ] || return 1
+	echo "$a"
+}
+par() { cat "$P/$1" 2>/dev/null || echo absent; }
+
+charger() {
+	local m ks kr r d
+	m=$(mode)
+	case $m in
+	off) dit "desactive ($ZR_ZTOS/repos.off ou zboot.repos=off) : rien n'est charge"; exit 0 ;;
+	esac
+	if essai; then dit "BOOT d'essai : rien n'est charge ici (les seances prennent le module)"; exit 0; fi
+	[ -e "$ZR_MODULES/$ZR_KREL/extra/zrepos-b1lte.ko" ] ||
+		{ dit "rien a charger : pas de zrepos-b1lte.ko pour le noyau $ZR_KREL"; exit 0; }
+	[ ! -d "$ZR_SYS/module/zrepos_b1lte" ] || { dit "module deja charge (dry $(par dry), cpus $(par cpus)) : rien n'est fait"; exit 0; }
+	d=$(cat "$ZR_SYS/devices/system/cpu/cpuidle/current_driver" 2>/dev/null)
+	case $d in '' | none) ;; *) dit "un pilote cpuidle est deja la ($d) : rien n'est charge"; exit 0 ;; esac
+	if [ "$m" = dry ]; then
+		dit "SIMULATION (zboot.repos=dry, ou pas de $ZR_ZTOS/repos.on) : module en dry=1, aucune ecriture materielle"
+		$ZR_MODPROBE zrepos-b1lte cpus=$MASQUE || dit "modprobe dry=1 refuse (code $?)"
+		exit 0
+	fi
+	# mode on : la garde d'abord
+	[ -r "$ZR_GARDE_LIB" ] || { dit "garde commune absente ($ZR_GARDE_LIB) : rien n'est fait"; exit 0; }
+	# shellcheck source=/dev/null
+	. "$ZR_GARDE_LIB"
+	ZGARDE_SYNC=$ZR_SYNC
+	if [ -e "$ZR_ETAT/bloque" ]; then
+		: > "$ZR_RUN/zrepos-b1lte.bloque"	# pour zgardes-avertir-b1lte
+		dit "BLOQUE depuis $(cat "$ZR_ETAT/bloque") ; reprise : menu marche/arret, volet tenu 3 s puis tire (ou rm $ZR_ETAT/bloque)"; exit 0
+	fi
+	if [ -e "$ZR_ETAT/en-cours" ]; then
+		r=$(zgarde_reste "$ZR_ETAT" "telephone redemarre avec le C2 reel en cours")
+		case $r in
+		alim) dit "marque restee d'une coupure d'alimentation (batterie presque vide) : pas un echec" ;;
+		essai) dit "marque restee : 1er echec, nouvel essai" ;;
+		*) : > "$ZR_RUN/zrepos-b1lte.bloque"; dit "marque restee : 2e echec de suite, BLOQUE ; reprise : menu marche/arret, volet tenu 3 s puis tire"; exit 0 ;;
+		esac
+	fi
+	ks=$(adresse cpu_suspend) && kr=$(adresse cpu_resume) ||
+		{ dit "cpu_suspend ou cpu_resume illisible dans $ZR_KALLSYMS : rien n'est charge"; exit 0; }
+	zgarde_marque "$ZR_ETAT" || { dit "marque en-cours impossible : rien n'est fait"; exit 0; }
+	dit "MODE REEL ($ZR_ZTOS/repos.on) : C2 reel sur le coeur 2 (masque $MASQUE)"
+	if $ZR_MODPROBE zrepos-b1lte dry=0 cpus=$MASQUE suspend_enter="0x$ks" resume="0x$kr"; then
+		mkdir -p "$ZR_RUN" && date '+%s' > "$ZR_RUN/zrepos-b1lte.charge"
+		dit "module charge ; la garde sera levee apres $ZR_TENUE s sans refus"
+	else
+		# un refus net du module n'est pas un blocage : rien ne tourne en C2
+		dit "chargement reel refuse (code $?) : pas de C2 a ce demarrage"
+		zgarde_leve "$ZR_ETAT"
+	fi
+	exit 0
+}
+
+# tenu : attend ZR_TENUE s depuis le chargement, puis lève la garde si le
+# module est là, en dry=0, sans refus ni écriture fausse du MCT
+tenu() {
+	local t0 n
+	[ -e "$ZR_ETAT/en-cours" ] || exit 0
+	t0=$(cat "$ZR_RUN/zrepos-b1lte.charge" 2>/dev/null)
+	case $t0 in '' | *[!0-9]*) dit "pas de chargement a ce demarrage : marque laissee"; exit 0 ;; esac
+	while [ $(( $(date +%s) - t0 )) -lt "$ZR_TENUE" ]; do sleep "$ZR_PAS"; done
+	n="refus $(par refus), mct_ecrit_mal $(par mct_ecrit_mal), bid_lost $(par bid_lost)"
+	if [ "$(par dry)" = N ] && [ "$(par refus)" = 0 ] && [ "$(par mct_ecrit_mal)" = 0 ] && [ "$(par bid_lost)" = 0 ]; then
+		[ -r "$ZR_GARDE_LIB" ] || { dit "garde commune absente : marque laissee"; exit 0; }
+		# shellcheck source=/dev/null
+		. "$ZR_GARDE_LIB"
+		ZGARDE_SYNC=$ZR_SYNC
+		zgarde_leve "$ZR_ETAT"
+		dit "$ZR_TENUE s en C2 reel ($n) : garde levee"
+	else
+		dit "module absent, en simulation ou avec un ecart (dry $(par dry), $n) : marque laissee, compte comme un echec au prochain demarrage"
+	fi
+	exit 0
+}
+
+etat() {
+	echo "mode : $(mode)$(essai && echo ' (BOOT d'"'"'essai : rien au demarrage)')"
+	echo "masque : $MASQUE (coeur 2)"
+	echo "module : $([ -d "$ZR_SYS/module/zrepos_b1lte" ] && echo "charge, dry $(par dry), cpus $(par cpus), refus $(par refus)" || echo "pas charge")"
+	echo "garde : $([ -e "$ZR_ETAT/bloque" ] && echo "BLOQUE ($(cat "$ZR_ETAT/bloque"))" || { [ -e "$ZR_ETAT/en-cours" ] && echo en-cours || echo libre; })"
+}
+
+case ${1:-} in
+charger) charger ;;
+tenu) tenu ;;
+etat) etat ;;
+*) echo "usage : zrepos-b1lte charger | tenu | etat" >&2; exit 2 ;;
+esac

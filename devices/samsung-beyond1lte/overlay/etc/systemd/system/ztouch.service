@@ -1,0 +1,21 @@
+# Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx, GPL-3.0), commit b05e159, rootfs/overlay-beyondx/etc/systemd/system/ztouch.service
+# Galaxy S10 (beyond1lte) : rails du tactile (zacpm-b1lte, bits 7:6 de 0x58/0x60
+# du S2MPS19) puis liaison de s6sy761, avant la session. ztouch-b1lte refuse
+# tout si zboot.acpm n'est pas « on » : rien n'est alors écrit.
+# Accord de x13alx (2026-11-22) : ztouch au démarrage de ztOS installé, avec
+# zboot.acpm=on sur la ligne de commande de l'image root, mêmes écritures
+# 0x58/0x60 que les images de test.
+# Adapté pour ztOS beyond1lte, 2026-11-22.
+[Unit]
+Description=zboot (Galaxy S10) : alimentation et pilote du tactile
+After=zboot-guards.service
+Before=greetd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ztouch on
+ExecStop=/usr/local/bin/ztouch off
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,82 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0058 de ztMETRO (un interrupteur
+dont le titre passe sur deux lignes ne le chevauche plus : point 61).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0057 (0020, 0043 et 0048 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-052, version corrective 0.5.1), d'après la décision de x13alx
+du 2026-12-06 (points d'interface encore ouverts) : défaut vu par x13alx le
+2026-11-26 dans Paramètres > tests de développement, « Écran de verrouillage
+au réveil » passe sur deux lignes et chevauche « Activé ».
+- Cœur (core/zrnmetrocore.c, zmc_switch) : le titre (21 points, coupé à la
+  largeur moins la case) pouvait prendre deux lignes, mais « Activé » /
+  « Désactivé » restait 26 points sous son haut, donc sur sa seconde ligne.
+  Le titre mesure maintenant ce qu'il prend au-delà d'une ligne
+  (one_line_height, une ligne « Ag » de la même police, gardée après le
+  premier appel) ; « Activé », la zone de toucher et la ligne suivante
+  descendent d'autant. Un titre d'une ligne ne change rien (même place, même
+  hauteur, 66 points). La case reste en face de la première ligne. Vaut pour
+  les 27 interrupteurs de ztMETRO, dans toutes les langues.
+
+diff --git a/core/zrnmetrocore.c b/core/zrnmetrocore.c
+index 11aaa85..3f4de8b 100644
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -20,6 +20,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0053): a page turning to itself (zmc_turn) is
+  *   no longer drawn ahead in a thread, while its app had not yet changed its state; it is
+  *   drawn once its rows have left, as zmc_turn promises.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0058): a switch whose title wraps (point 61)
++ *   puts "On"/"Off", its touch area and the next row under the title's last line.
+  */
+ #define _GNU_SOURCE
+ #include <pthread.h>
+@@ -3635,14 +3637,41 @@ void zmc_back(void) {
+ 	}
+ }
+ 
++/* ztOS 0058 (point 61): a title too long for one line beside the toggle
++ * wraps, but "On"/"Off" stayed 26 px under its top, over its second line
++ * ("Lock screen on wake" in French, developer tests). "On"/"Off", the touch
++ * area and the next row now go down by what the title takes beyond one line. */
++static double one_line_height(const char *font, double size) {
++	cairo_surface_t *scratch = cairo_image_surface_create(CAIRO_FORMAT_A8, 1, 1);
++	cairo_t *cr = cairo_create(scratch);
++	PangoLayout *layout = pango_cairo_create_layout(cr);
++	PangoFontDescription *desc = pango_font_description_from_string(font);
++	int w, h;
++	pango_font_description_set_absolute_size(desc, size * PANGO_SCALE);
++	pango_layout_set_font_description(layout, desc);
++	pango_layout_set_text(layout, "Ag", -1);
++	pango_layout_get_pixel_size(layout, &w, &h);
++	pango_font_description_free(desc);
++	g_object_unref(layout);
++	cairo_destroy(cr);
++	cairo_surface_destroy(scratch);
++	return h;
++}
++
+ double zmc_switch(cairo_t *cr, double y, const char *title, bool on, int action) {
++	static double line_h;
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text(cr, title, FONT_SEMILIGHT, 21, MARGIN, y, zmc.width - 2 * MARGIN - 64);
++	double h = zmc_text(cr, title, FONT_SEMILIGHT, 21, MARGIN, y, zmc.width - 2 * MARGIN - 64);
++	double more = 0;
++	if (!dotmatrix()) {
++		if (line_h <= 0) line_h = one_line_height(FONT_SEMILIGHT, 21);
++		if (h > line_h * 1.5) more = h - line_h;
++	}
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	zmc_text(cr, on ? "On" : "Off", FONT_REGULAR, 13, MARGIN, y + 26, 0);
++	zmc_text(cr, on ? "On" : "Off", FONT_REGULAR, 13, MARGIN, y + 26 + more, 0);
+ 	zmc_toggle(cr, zmc.width - MARGIN - 54, y + 4, on);
+-	zmc_add_hit(0, y - 4, zmc.width, 52, action, 0);
+-	return y + 66;
++	zmc_add_hit(0, y - 4, zmc.width, 52 + more, action, 0);
++	return y + 66 + more;
+ }
+ 
+ static bool osk_wanted;		/* (see zmc_keyboard) */

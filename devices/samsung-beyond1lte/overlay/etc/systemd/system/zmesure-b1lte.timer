@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-24, ztOS 0.4
+#
+# Galaxy S10 (beyond1lte) : zmesure-b1lte toutes les 60 s. PAS activé
+# d'office (aucun lien posé par layer.sh) ; à activer une fois, par SSH :
+#   sudo systemctl enable --now zmesure-b1lte.timer
+# puis il reste actif à chaque démarrage (lien dans timers.target.wants).
+# Pour l'arrêter : sudo systemctl disable --now zmesure-b1lte.timer
+[Unit]
+Description=zmesure-b1lte (Galaxy S10) : une mesure par minute
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=60
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

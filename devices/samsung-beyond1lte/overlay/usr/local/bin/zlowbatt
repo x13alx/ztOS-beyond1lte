@@ -1,0 +1,130 @@
+#!/bin/sh
+# zlowbatt : éteindre proprement le Galaxy S10 (beyond1lte) avant que sa
+# batterie ne soit vide. Écrit pour ztOS beyond1lte, 2026-11-23 (lot G, à la
+# demande de x13alx : le 2026-11-23, la batterie s'est vidée à fond dans un sac,
+# ztOS a tourné jusqu'à la coupure matérielle, sans extinction propre).
+#
+# D'après zlowbatt de omonullos-beyondx (b05e159, kernel/beyondx/zlowbatt.sh,
+# GPL-3.0) : même idée (plusieurs lectures basses de suite, puis systemctl
+# poweroff), mais CE script ne lit QUE /run/zbatt, que zbatt-pub publie
+# (lot E) : aucun accès I2C, aucune écriture matérielle. beyondx lit la jauge
+# lui-même et coupe à 3 % ou 3 400 mV ; ici, 5 % et sans chargeur (décision
+# de x13alx), la tension n'est pas utilisée.
+#
+#   zlowbatt demarrage   au démarrage, avant l'interface (zlowbatt-boot.service) :
+#                        attend /run/zbatt (ZL_ATTENTE s) ; sous le seuil et
+#                        sans chargeur : message, puis extinction. Sinon, rien.
+#   zlowbatt veille      en continu (zlowbatt.service) : toutes les ZL_PERIODE s ;
+#                        à la première lecture basse sans chargeur, un
+#                        avertissement à l'écran (notification de ztMETRO) ;
+#                        après ZL_TOURS lectures basses de suite, extinction.
+#                        Le chargeur branché, ou la batterie remontée, remet
+#                        le compte à zéro.
+#
+# « Bas » : capacity (entier 0-100) < ZL_SEUIL ET online = 0, lus dans des
+# fichiers de /run/zbatt récents (moins de ZL_VIEUX s) ; une valeur absente,
+# illisible ou trop vieille (zbatt-pub arrêté) n'éteint JAMAIS rien.
+#
+# Variables (pour le test, scripts/test-zlowbatt.sh) : ZBATT_DIR (/run/zbatt),
+# ZL_SEUIL (5), ZL_PERIODE (10), ZL_TOURS (6 : une minute), ZL_ATTENTE (30),
+# ZL_VIEUX (60), ZL_ARRET (« systemctl poweroff »), ZL_CTL (les files de
+# commandes de ztMETRO, /run/user/*/ztmetro.ctl), ZL_KMSG (/dev/kmsg).
+set -u
+ZBATT_DIR=${ZBATT_DIR:-/run/zbatt}
+ZL_SEUIL=${ZL_SEUIL:-5}
+ZL_PERIODE=${ZL_PERIODE:-10}
+ZL_TOURS=${ZL_TOURS:-6}
+ZL_ATTENTE=${ZL_ATTENTE:-30}
+ZL_VIEUX=${ZL_VIEUX:-60}
+ZL_ARRET=${ZL_ARRET:-systemctl poweroff}
+ZL_CTL=${ZL_CTL:-/run/user/*/ztmetro.ctl}
+ZL_KMSG=${ZL_KMSG:-/dev/kmsg}
+
+# sortie standard (journal de systemd) et console du noyau (vue sans interface)
+say() {
+	echo "zlowbatt: $*"
+	echo "zboot| lowbatt: $*" > "$ZL_KMSG" 2>/dev/null || true
+}
+
+# lit NOM dans /run/zbatt : un entier, seulement si le fichier est récent
+lire() {
+	f=$ZBATT_DIR/$1
+	[ -f "$f" ] || return 1
+	m=$(stat -c %Y "$f" 2>/dev/null) || return 1
+	[ $(( $(date +%s) - m )) -le "$ZL_VIEUX" ] || return 1
+	v=$(head -n 1 "$f" 2>/dev/null) || return 1
+	case $v in '' | *[!0-9]*) return 1 ;; esac
+	echo "$v"
+}
+
+# 0 : bas et sans chargeur ; 1 : non ; 2 : on ne sait pas (rien ne se fait)
+etat() {
+	cap=$(lire capacity) && on=$(lire online) || return 2
+	[ "$cap" -le 100 ] || return 2
+	case $on in 0) ;; 1) return 1 ;; *) return 2 ;; esac
+	[ "$cap" -lt "$ZL_SEUIL" ] && return 0
+	return 1
+}
+
+# l'avertissement à l'écran : « notify TITRE|TEXTE » dans la file de commandes
+# de chaque session ztMETRO (le titre et le texte passent par sa table de
+# langue). timeout : une file sans lecteur bloquerait l'écriture.
+avertir() {
+	for c in $ZL_CTL; do
+		[ -p "$c" ] || continue
+		# shellcheck disable=SC2016 # $1 et $2 : ceux du sh -c
+		timeout 2 sh -c 'printf "%s\n" "$1" > "$2"' _ \
+			"notify Battery almost empty|The phone will turn off in one minute. Plug in the charger." "$c" \
+			2>/dev/null || true
+	done
+}
+
+eteindre() {
+	say "extinction : $cap % sans chargeur (seuil $ZL_SEUIL %)"
+	# shellcheck disable=SC2086 # la commande et ses mots
+	$ZL_ARRET
+	exit 0
+}
+
+case ${1:-} in
+demarrage)
+	i=0
+	while :; do
+		etat; e=$?
+		[ "$e" -ne 2 ] && break
+		i=$((i + 1))
+		if [ "$i" -ge "$ZL_ATTENTE" ]; then
+			say "pas de /run/zbatt lisible après $ZL_ATTENTE s : démarrage normal"
+			exit 0
+		fi
+		sleep 1
+	done
+	if [ "$e" -eq 0 ]; then
+		say "batterie à $cap % sans chargeur au démarrage : l'interface n'est pas lancée"
+		eteindre
+	fi
+	exit 0
+	;;
+veille)
+	say "extinction sous $ZL_SEUIL % sans chargeur, après $ZL_TOURS lectures basses de suite ($ZL_PERIODE s)"
+	bas=0
+	while :; do
+		etat; e=$?
+		if [ "$e" -eq 0 ]; then
+			bas=$((bas + 1))
+			say "bas : $cap %, sans chargeur ($bas/$ZL_TOURS)"
+			[ "$bas" -eq 1 ] && avertir
+			[ "$bas" -ge "$ZL_TOURS" ] && eteindre
+		elif [ "$e" -eq 1 ]; then
+			[ "$bas" -eq 0 ] || say "remis à zéro : $cap %, chargeur $on"
+			bas=0
+		fi
+		# (e = 2 : on ne sait pas ; le compte reste où il est)
+		sleep "$ZL_PERIODE"
+	done
+	;;
+*)
+	echo "usage : zlowbatt demarrage | veille" >&2
+	exit 2
+	;;
+esac

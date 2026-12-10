@@ -1,0 +1,208 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0026 de ztMETRO (Téléphone :
+l'IMEI de *#06# affiché, donné par le modem).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0025
+(suite de 0025 : mêmes lignes de phone/ztphone.c et de core/ztlang-fr.h).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après docs/etude-modem.md (section 12.3, point 4 ; marche M8), avec le
+correctif 0004 du modem (zcell, commande « imei »).
+- Avant (0025) : *#06# demandait « imei » au démon, mais la réponse n'était
+  pas affichée.
+- Téléphone (phone/ztphone.c) :
+  - après « imei » sur le tube, ztphone regarde quatre fois par seconde
+    $XDG_RUNTIME_DIR/ztphone-imei (sinon /run/user/<uid>/) : ouvert sans
+    suivre de lien, seulement un fichier ordinaire de l'utilisateur ; lu
+    une fois, puis effacé aussitôt ;
+  - l'IMEI s'affiche à la place du numéro (le clavier est vide), avec la
+    ligne « IMEI, donné par le modem · SV nn » ; « Le modem n'a pas donné
+    l'IMEI » si la réponse est vide ; « Pas de réponse du modem » après 15 s ;
+  - l'IMEI est oublié (page, mémoire effacée, fichier) à la touche suivante,
+    à l'effacement et à la sortie de Téléphone ; jamais écrit ailleurs,
+    jamais lu dans EFS.
+- Table française (core/ztlang-fr.h) : les trois lignes.
+
+--- a/phone/ztphone.c
++++ b/phone/ztphone.c
+@@ -27,6 +27,9 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-04 (0025): a number with * or # in it (a service code:
+  *   *#06#, *100#, **21*...#) is never sent as a call; *#06# asks the modem daemon for the IMEI
+  *   as it is typed, as Android's dialer does.
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (0026): the IMEI the modem daemon gives for *#06#
++ *   ($XDG_RUNTIME_DIR/ztphone-imei) is shown on the keypad, the file removed as soon as it is
++ *   read; the IMEI is forgotten at the next key, and on leaving.
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
+@@ -39,6 +42,7 @@
+ #include <signal.h>
+ #include <sys/prctl.h>
+ #include <sys/socket.h>
++#include <sys/stat.h>
+ #include <sys/un.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+@@ -92,6 +96,10 @@
+ static char digits[40];
+ /* ztOS (Galaxy S10) 0025: a line under the number on the keypad, until the next key */
+ static const char *keypad_note;
++/* ztOS (Galaxy S10) 0026: the IMEI shown in the number's place, its line under it;
++ * the daemon's answer awaited since imei_asked_at (0: none awaited) */
++static char imei_shown[40], imei_line[96];
++static uint32_t imei_asked_at;
+ static struct call_item calls[MAX_CALLS];
+ static int n_calls;
+ static char state[16] = "idle", number[40];	/* the call there is, if any */
+@@ -610,9 +618,11 @@
+ 	zmc.pivot_after = "history";
+ 	double y = zmc_pivot_next(cr, "keypad", "contacts", ZMC_ACT_PIVOT, P_CONTACTS) - 14;
+ 	/* the number so far, and under it whose it is */
+-	double size = strlen(digits) > 13 ? 26 : 34;
++	/* ztOS (Galaxy S10) 0026: or the IMEI of *#06#, while the keypad is empty */
++	const char *shown = digits[0] ? digits : imei_shown;
++	double size = strlen(shown) > 13 ? 26 : 34;
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text(cr, digits, FONT_LIGHT, size, MARGIN, y + (34 - size) / 2, zmc.width - 2 * MARGIN - 50);
++	zmc_text(cr, shown, FONT_LIGHT, size, MARGIN, y + (34 - size) / 2, zmc.width - 2 * MARGIN - 50);
+ 	if (digits[0]) {
+ 		const char *name = name_of(digits);
+ 		/* backspace: an arrow-shaped key with a cross in it */
+@@ -873,9 +883,83 @@
+ 
+ /* *#06#, as it is typed: the IMEI is the modem's to give (the daemon asks the
+  * RIL), never read from EFS here; nothing to show while the modem is off */
++/* ztOS (Galaxy S10) 0026: where the daemon (zcell, as root) leaves its answer:
++ * the session's runtime directory, a file of ours, 0600 */
++#define IMEI_WAIT_MS 15000
++static void imei_path(char *out, size_t size) {
++	const char *runtime = getenv("XDG_RUNTIME_DIR");
++	if (runtime && runtime[0] == '/') snprintf(out, size, "%s/ztphone-imei", runtime);
++	else snprintf(out, size, "/run/user/%u/ztphone-imei", (unsigned)getuid());
++}
++
++/* the IMEI forgotten: off the page, out of memory, its file removed */
++static void imei_forget(void) {
++	char path[160];
++	explicit_bzero(imei_shown, sizeof(imei_shown));
++	explicit_bzero(imei_line, sizeof(imei_line));
++	imei_asked_at = 0;
++	imei_path(path, sizeof(path));
++	unlink(path);
++}
++
++/* the keypad's line gone (a key, an erase): and the IMEI with it */
++static void note_clear(void) {
++	if (keypad_note == imei_line || imei_shown[0] || imei_asked_at) imei_forget();
++	keypad_note = NULL;
++}
++
++static bool imei_value(const char *s) {
++	size_t n = strspn(s, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-");
++	return n && !s[n] && n < 33;
++}
++
++/* four times a second while the answer is awaited: read once, then removed */
++static void imei_take(void) {
++	char path[160], buf[256], imei[40] = "", sv[40] = "";
++	imei_path(path, sizeof(path));
++	int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
++	if (fd < 0) {
++		if (zmc_now_ms() - imei_asked_at > IMEI_WAIT_MS) {
++			imei_asked_at = 0;
++			keypad_note = "No answer from the modem";
++			want_redraw();
++		}
++		return;
++	}
++	struct stat st;
++	ssize_t n = -1;
++	if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == getuid()) n = read(fd, buf, sizeof(buf) - 1);
++	close(fd);
++	unlink(path);
++	imei_asked_at = 0;
++	if (n > 0) {
++		buf[n] = 0;
++		char *save = NULL;
++		for (char *l = strtok_r(buf, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
++			if (!strncmp(l, "imei=", 5) && imei_value(l + 5)) snprintf(imei, sizeof(imei), "%s", l + 5);
++			else if (!strncmp(l, "imeisv=", 7) && imei_value(l + 7)) snprintf(sv, sizeof(sv), "%s", l + 7);
++		}
++	}
++	explicit_bzero(buf, sizeof(buf));
++	if (imei[0]) {
++		snprintf(imei_shown, sizeof(imei_shown), "%s", imei);
++		if (sv[0]) snprintf(imei_line, sizeof(imei_line), "%s · SV %s", zt_tr("IMEI, from the modem"), sv);
++		else snprintf(imei_line, sizeof(imei_line), "%s", zt_tr("IMEI, from the modem"));
++		keypad_note = imei_line;
++	} else {
++		keypad_note = "The modem gave no IMEI";
++	}
++	explicit_bzero(imei, sizeof(imei));
++	explicit_bzero(sv, sizeof(sv));
++	want_redraw();
++}
++
+ static void imei_code(void) {
+ 	digits[0] = 0;
+-	keypad_note = modem_tell("imei") ? "IMEI asked of the modem" : "Modem off: IMEI unavailable";
++	imei_forget();	/* ztOS (Galaxy S10) 0026: no answer of before */
++	bool asked = modem_tell("imei");
++	keypad_note = asked ? "IMEI asked of the modem" : "Modem off: IMEI unavailable";
++	imei_asked_at = asked ? zmc_now_ms() | 1 : 0;	/* (never 0 when asked) */
+ }
+ 
+ static void dial(const char *who) {
+@@ -949,14 +1033,14 @@
+ 			digits[len] = (char)arg;
+ 			digits[len + 1] = 0;
+ 		}
+-		keypad_note = NULL;	/* ztOS (Galaxy S10) 0025 */
++		note_clear();	/* ztOS (Galaxy S10) 0025, 0026 */
+ 		if (!strcmp(digits, "*#06#")) {
+ 			imei_code();
+ 		}
+ 		break;
+ 	}
+ 	case ACT_ERASE:
+-		keypad_note = NULL;	/* ztOS (Galaxy S10) 0025 */
++		note_clear();	/* ztOS (Galaxy S10) 0025, 0026 */
+ 		if (len) {
+ 			digits[len - 1] = 0;
+ 		}
+@@ -1138,7 +1222,7 @@
+ 		return true;
+ 	}
+ 	if (zmc.page == P_KEYPAD && action == ACT_ERASE) {
+-		keypad_note = NULL;	/* ztOS (Galaxy S10) 0025 */
++		note_clear();	/* ztOS (Galaxy S10) 0025, 0026 */
+ 		digits[0] = 0;	/* held, backspace clears it all */
+ 		return true;
+ 	}
+@@ -1199,6 +1283,7 @@
+  * This is the only place the report reaches the page. */
+ static void tick(void) {
+ 	while (waitpid(-1, NULL, WNOHANG) > 0) {}
++	if (imei_asked_at) imei_take();	/* ztOS (Galaxy S10) 0026 */
+ 	char now[16], who[40];
+ 	modem_value("call", now, sizeof(now));
+ 	modem_value("call_number", who, sizeof(who));
+@@ -1288,6 +1373,7 @@
+ 
+ int main(int argc, char **argv) {
+ 	atexit(sound_stop);
++	atexit(imei_forget);	/* ztOS (Galaxy S10) 0026: nothing of it left on leaving */
+ 	call_screen_only = argc == 2 && !strcmp(argv[1], "--call-screen");
+ 	contacts_load();
+ 	speed_load();
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1536,3 +1536,7 @@
+ { "IMEI asked of the modem", "IMEI demandé au modem" },
+ { "Modem off: IMEI unavailable", "Modem éteint : IMEI indisponible" },
+ { "Service codes are not sent as calls", "Les codes de service ne partent pas en appel" },
++/* ---- ztOS (Galaxy S10), 2026-12-04 (0026): the IMEI of *#06# in Phone ---- */
++{ "IMEI, from the modem", "IMEI, donné par le modem" },
++{ "The modem gave no IMEI", "Le modem n'a pas donné l'IMEI" },
++{ "No answer from the modem", "Pas de réponse du modem" },

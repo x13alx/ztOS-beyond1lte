@@ -1,0 +1,112 @@
+#!/bin/bash
+# zwifi-join : rejoindre un réseau Wi-Fi par NetworkManager et dire ce qu'il
+# en est advenu, pour Paramètres > Wi-Fi (correctif ztMETRO 0007). Écrit pour
+# ztOS 0.3 beyond1lte, 2026-11-24, après l'essai réel du 2026-11-24 :
+# « nmcli -w 25 » dépassait le délai sur un réseau caché alors que
+# NetworkManager finissait la connexion, et Paramètres affichait « vérifiez
+# le mot de passe » pour toute erreur.
+#
+#   zwifi-join MODE NOM          (mot de passe éventuel dans ZWIFI_PSK)
+#     saved   un profil que NetworkManager a déjà (connection up)
+#     open    un réseau ouvert vu dans la liste
+#     new     un réseau protégé vu dans la liste, avec son mot de passe
+#     hidden  un réseau caché : profil créé avec 802-11-wireless.hidden yes
+#             (mot de passe vide : réseau ouvert)
+#
+# Écrit UNE ligne sur la sortie : « @join CODE », CODE parmi
+#   ok        connecté (nmcli a réussi, ou NetworkManager a fini après le délai)
+#   auth      refus d'authentification (et seulement lui)
+#   notfound  réseau introuvable
+#   timeout   NetworkManager n'a fini ni dans le délai de nmcli, ni pendant le suivi
+#   nodevice  aucune interface Wi-Fi
+#   other     autre erreur
+# Un premier essai raté (open, new, hidden) ne laisse pas de profil derrière
+# lui : le prochain essai redemande le mot de passe. Un profil « saved »
+# n'est jamais supprimé. Le mot de passe passe par l'environnement jusqu'ici,
+# puis sur la ligne de commande de nmcli (seul moyen de nmcli sans agent),
+# le temps de cette commande.
+#
+# Variables de test : ZWIFI_NMCLI (défaut nmcli), ZWIFI_WAIT (délai de nmcli,
+# défaut 60 s), ZWIFI_FOLLOW (suivi après ce délai, défaut 60 s), ZWIFI_STEP
+# (pas du suivi, défaut 2 s).
+set -u
+export LC_ALL=C	# messages de nmcli en anglais, quelle que soit la langue
+NM=${ZWIFI_NMCLI:-nmcli}
+WAIT=${ZWIFI_WAIT:-60}
+FOLLOW=${ZWIFI_FOLLOW:-60}
+STEP=${ZWIFI_STEP:-2}
+mode=${1:-} ssid=${2:-} psk=${ZWIFI_PSK:-}
+unset ZWIFI_PSK
+
+dit() { echo "@join $1"; exit 0; }
+
+case $mode in saved|open|new|hidden) ;; *) dit other ;; esac
+# un SSID fait de 1 à 32 octets
+[ -n "$ssid" ] && [ "$(printf %s "$ssid" | wc -c)" -le 32 ] || dit other
+[ "$mode" != new ] || [ -n "$psk" ] || dit auth
+
+dev=$("$NM" -t -f DEVICE,TYPE device 2>/dev/null | sed -n 's/:wifi$//p' | head -n 1)
+[ -n "$dev" ] || dit nodevice
+
+nouveau=1
+case $mode in
+saved)
+	nouveau=0
+	out=$("$NM" -w "$WAIT" connection up id "$ssid" 2>&1); rc=$? ;;
+open)
+	out=$("$NM" -w "$WAIT" device wifi connect "$ssid" ifname "$dev" 2>&1); rc=$? ;;
+new)
+	out=$("$NM" -w "$WAIT" device wifi connect "$ssid" password "$psk" ifname "$dev" 2>&1); rc=$? ;;
+hidden)
+	# un profil du même nom est remplacé : le nom et le mot de passe viennent
+	# d'être tapés
+	"$NM" connection delete id "$ssid" >/dev/null 2>&1
+	if [ -n "$psk" ]; then
+		"$NM" connection add type wifi ifname "$dev" con-name "$ssid" ssid "$ssid" \
+			802-11-wireless.hidden yes wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$psk" >/dev/null 2>&1
+	else
+		"$NM" connection add type wifi ifname "$dev" con-name "$ssid" ssid "$ssid" \
+			802-11-wireless.hidden yes >/dev/null 2>&1
+	fi || {
+		"$NM" connection delete id "$ssid" >/dev/null 2>&1
+		dit other
+	}
+	out=$("$NM" -w "$WAIT" connection up id "$ssid" 2>&1); rc=$? ;;
+esac
+psk=
+
+# Ce que nmcli a dit. Codes de sortie de nmcli : 0 réussi, 3 délai dépassé,
+# 4 échec de l'activation, 10 connexion, appareil ou point d'accès inexistant.
+# Raisons de NetworkManager (NMDeviceStateReason) citées dans le message :
+# « Secrets were required, but not provided » (7, mot de passe refusé),
+# « 802.1X supplicant ... » (8 à 11), « The Wi-Fi network could not be found » (53).
+code=other
+if [ "$rc" = 0 ]; then
+	code=ok
+elif [ "$rc" = 3 ] || [[ $out == *"Timeout expired"* ]]; then
+	# Le délai de nmcli est passé, NetworkManager continue : on le suit, sur
+	# l'état de l'interface (100 = connectée, 40 à 90 = en route).
+	code=timeout
+	t=0
+	while [ "$t" -lt "$FOLLOW" ]; do
+		st=$("$NM" -g GENERAL.STATE device show "$dev" 2>/dev/null)
+		con=$("$NM" -g GENERAL.CONNECTION device show "$dev" 2>/dev/null)
+		case $st in
+		100*) [ "$con" = "$ssid" ] && { code=ok; break; } ;;
+		[4-9]0*) ;;
+		*) break ;;	# retombée : NetworkManager a renoncé
+		esac
+		sleep "$STEP"
+		t=$((t + STEP))
+	done
+elif [ "$rc" = 10 ] || [[ $out == *"could not be found"* ]] || [[ $out == *"No network with SSID"* ]]; then
+	code=notfound
+elif [[ $out == *"Secrets were required"* ]] || [[ $out == *"supplicant"* ]] ||
+	[[ $out == *"802-11-wireless-security.psk"* ]]; then
+	code=auth
+fi
+
+if [ "$code" != ok ] && [ "$nouveau" = 1 ]; then
+	"$NM" connection delete id "$ssid" >/dev/null 2>&1
+fi
+dit "$code"

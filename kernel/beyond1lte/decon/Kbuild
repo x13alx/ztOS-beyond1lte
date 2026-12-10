@@ -1,0 +1,5 @@
+# Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx, GPL-3.0), commit b05e159, kernel/beyondx/decon/Kbuild
+# Galaxy S10 5G: DECON scanout as an external module (scripts/build-boot.sh
+# --decon builds it against out-beyondx; loaded by hand while it is tested).
+# Added for OmonullOS, October 2026.
+obj-m += bx-decon.o

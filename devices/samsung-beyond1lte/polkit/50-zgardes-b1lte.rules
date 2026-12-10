@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-06, ztOS 0.5
+// Galaxy S10 (beyond1lte) : la session active du téléphone peut DÉMARRER
+// zgardes-reprise-b1lte.service, et lui seul, sans mot de passe (menu
+// marche/arrêt de ztMETRO, volet tenu 3 s puis tiré, correctif 0033).
+// L'unité ne fait que retirer les marques « bloque » et « echecs » des gardes
+// du GPU, du Wi-Fi et du son : le même effet que d'attendre une réinstallation,
+// rien de plus. Aucun autre verbe (stop, restart…) ni aucune autre unité.
+polkit.addRule(function(action, subject) {
+	if (action.id == "org.freedesktop.systemd1.manage-units" &&
+	    action.lookup("unit") == "zgardes-reprise-b1lte.service" &&
+	    action.lookup("verb") == "start" &&
+	    subject.local && subject.active) {
+		return polkit.Result.YES;
+	}
+});

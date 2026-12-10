@@ -1,0 +1,139 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0025 de ztMETRO (Téléphone : un
+code de service ne part jamais en appel ; *#06# reconnu à la frappe).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0024
+(l'en-tête de phone/ztphone.c suit celui de 0015, la table française suit
+0024).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après docs/etude-modem.md (sections 12.2 et 12.3).
+- Avant : « *#06# » puis « appeler » envoyait « call *#06# » au tube du
+  modem, que zcell de beyondx acceptait et donnait au CP en DIAL (10).
+- Téléphone (phone/ztphone.c) :
+  - un numéro qui contient * ou # (code de service : *#06#, *100#,
+    **21*…#) n'est jamais envoyé en « call », d'où qu'il vienne (clavier,
+    historique, fiche, numérotation rapide, ztphone --call) : il reste sur
+    le clavier, avec la ligne « Les codes de service ne partent pas en
+    appel » ;
+  - *#06# est reconnu dès la frappe, comme le clavier d'Android : le
+    clavier est vidé, « imei » est demandé au démon du modem (tube), et la
+    ligne dit « IMEI demandé au modem », ou « Modem éteint : IMEI
+    indisponible » sans démon. L'IMEI n'est jamais lu dans EFS. L'affichage
+    de la réponse viendra avec la marche M8 (zcell, rild-lite 98/38).
+  - la ligne disparaît à la touche suivante ou à l'effacement ;
+  - pendant un appel, * et # restent des tonalités DTMF (inchangé).
+- Table française (core/ztlang-fr.h) : les trois lignes.
+
+--- a/phone/ztphone.c
++++ b/phone/ztphone.c
+@@ -24,6 +24,9 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-03 (0015): --call NUMBER that cannot be dialled (no
+  *   modem daemon) leaves the number on the keypad instead of losing it; only dialable characters
+  *   of it are kept.
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (0025): a number with * or # in it (a service code:
++ *   *#06#, *100#, **21*...#) is never sent as a call; *#06# asks the modem daemon for the IMEI
++ *   as it is typed, as Android's dialer does.
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
+@@ -87,6 +90,8 @@
+ static int speed_menu_for = -1;
+ 
+ static char digits[40];
++/* ztOS (Galaxy S10) 0025: a line under the number on the keypad, until the next key */
++static const char *keypad_note;
+ static struct call_item calls[MAX_CALLS];
+ static int n_calls;
+ static char state[16] = "idle", number[40];	/* the call there is, if any */
+@@ -630,6 +635,10 @@
+ 			zmc_text(cr, name, FONT_REGULAR, 13.5, MARGIN, y + 42, zmc.width - 2 * MARGIN);
+ 		}
+ 	}
++	if (keypad_note) {	/* ztOS (Galaxy S10) 0025 (a code has no name: never both) */
++		zmc_accent(cr);
++		zmc_text(cr, keypad_note, FONT_REGULAR, 13.5, MARGIN, y + 42, zmc.width - 2 * MARGIN);
++	}
+ 	y += 64;
+ 	suggest_y = y;
+ 	/* the keys, as the phone's: a 3 by 4 grid of dark tiles that run to the
+@@ -855,10 +864,32 @@
+ 	want_redraw();
+ }
+ 
++/* ztOS (Galaxy S10) 0025: service codes. A number with * or # in it is a code
++ * for the phone or the network (MMI, USSD), never a call: the modem would take
++ * it as a number to dial (etude-modem.md 12.2). The daemon refuses it too. */
++static bool service_code(const char *s) {
++	return strpbrk(s, "*#") != NULL;
++}
++
++/* *#06#, as it is typed: the IMEI is the modem's to give (the daemon asks the
++ * RIL), never read from EFS here; nothing to show while the modem is off */
++static void imei_code(void) {
++	digits[0] = 0;
++	keypad_note = modem_tell("imei") ? "IMEI asked of the modem" : "Modem off: IMEI unavailable";
++}
++
+ static void dial(const char *who) {
+ 	if (!who[0] || on_call() || ending) {
+ 		return;
+ 	}
++	if (service_code(who)) {	/* ztOS (Galaxy S10) 0025: never as a call */
++		if (zmc.page != P_KEYPAD) {
++			snprintf(digits, sizeof(digits), "%s", who);
++			zmc_go(P_KEYPAD, 1);
++		}
++		keypad_note = "Service codes are not sent as calls";
++		return;
++	}
+ 	if (!modem_tell("call %s", who)) {
+ 		return;		/* no modem daemon: nothing to show a call of */
+ 	}
+@@ -918,9 +949,14 @@
+ 			digits[len] = (char)arg;
+ 			digits[len + 1] = 0;
+ 		}
++		keypad_note = NULL;	/* ztOS (Galaxy S10) 0025 */
++		if (!strcmp(digits, "*#06#")) {
++			imei_code();
++		}
+ 		break;
+ 	}
+ 	case ACT_ERASE:
++		keypad_note = NULL;	/* ztOS (Galaxy S10) 0025 */
+ 		if (len) {
+ 			digits[len - 1] = 0;
+ 		}
+@@ -1102,6 +1138,7 @@
+ 		return true;
+ 	}
+ 	if (zmc.page == P_KEYPAD && action == ACT_ERASE) {
++		keypad_note = NULL;	/* ztOS (Galaxy S10) 0025 */
+ 		digits[0] = 0;	/* held, backspace clears it all */
+ 		return true;
+ 	}
+@@ -1307,7 +1344,11 @@
+ 	if (!state[0]) {
+ 		snprintf(state, sizeof(state), "idle");
+ 	}
+-	if (call_now && !on_call() && modem_tell("call %s", call_now)) {
++	if (call_now && service_code(call_now)) {
++		/* ztOS (Galaxy S10) 0025: never as a call; on the keypad, said why */
++		snprintf(digits, sizeof(digits), "%s", call_now);
++		keypad_note = "Service codes are not sent as calls";
++	} else if (call_now && !on_call() && modem_tell("call %s", call_now)) {
+ 		snprintf(number, sizeof(number), "%.38s", call_now);
+ 		snprintf(state, sizeof(state), "dialing");
+ 		dialled = true;
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1532,3 +1532,7 @@
+ { "download mode (Odin)", "mode téléchargement (Odin)" },
+ { "tap again to confirm", "touchez encore pour confirmer" },
+ { "restarting…", "redémarrage…" },
++/* ---- ztOS (Galaxy S10), 2026-12-04 (0025): service codes in Phone ---- */
++{ "IMEI asked of the modem", "IMEI demandé au modem" },
++{ "Modem off: IMEI unavailable", "Modem éteint : IMEI indisponible" },
++{ "Service codes are not sent as calls", "Les codes de service ne partent pas en appel" },

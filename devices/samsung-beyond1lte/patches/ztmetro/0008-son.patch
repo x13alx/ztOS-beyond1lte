@@ -1,0 +1,99 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0008 de ztMETRO, ztOS 0.4 (le son).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0007.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-11-24,
+d'après docs/son-etude.md (0.6 et 3.3) et les décisions de x13alx :
+- ztSound (égaliseur et effets) caché : NoDisplay=true dans
+  sound/ztsound.desktop (ztapps, qui tient la liste des applications, l'écarte) ;
+  Paramètres > sonneries et sons : plus d'entrée « equalizer + effects », et
+  ACT_OPEN_SOUND ne lance plus rien. Le programme reste construit et installé
+  (Makefile inchangé), personne ne le lance.
+- Sorties du son (bandeau du volume, OUTPUTS_SH de ztmetro.c) : à chaque
+  lecture des sorties (ouverture du bandeau, passage à la sortie suivante), le
+  contrôle ALSA « Earpiece Only » du pilote snd-zrn-abox-b1lte suit la sortie
+  par défaut : « on » pour « Écouteur » (zrn-ecouteur : écouteur seul, au gain
+  16 de Samsung, haut-parleur du bas éteint), « off » pour toute autre. Le
+  pilote ne fait rien quand la valeur ne change pas ; sans cette carte (un
+  autre téléphone), amixer échoue sans bruit. Aucune écriture nouvelle dans un
+  fichier : une commande de plus dans le même sh -c.
+- Une ligne « Modified for ztOS (Galaxy S10), 2026-11-24 (0008) » dans chaque
+  fichier modifié.
+Un correctif du GPU, s'il en faut un, prendra le numéro suivant libre (0009 et
+0010 sont le Store et l'agent polkit : décision de x13alx, 2026-11-24).
+
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -41,6 +41,8 @@
+  *   again after a download; no Uzbekistan series among the Commons wallpapers any more.
+  *   Keyboard: the layout can be chosen (French AZERTY, English QWERTY; by default AZERTY in
+  *   French). Sounds and vibration: "not available yet" while the phone has no driver for them.
++ * Modified for ztOS (Galaxy S10), 2026-11-24 (0008): no "equalizer + effects" entry, and nothing
++ *   launches the Sound app (ztsound, hidden from the app list): not part of ztOS 0.4's sound.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -3801,8 +3803,7 @@
+ 	zmc_slider(cr, MARGIN, y, zmc.width - 2 * MARGIN, app.ring_vol, "Ringer + Notifications", ACT_RING_VOL_STEP);
+ 	y += 74;
+ 
+-	/* the equalizer and effects live in their own app */
+-	y = zmc_entry(cr, y, "equalizer + effects", "presets, surround, crossfade: the Sound app", ACT_OPEN_SOUND, 0);
++	/* ztOS 0008: no entry for the Sound app (ztsound): not part of ztOS 0.4 */
+ 	y += 10;
+ 
+ 	/* the ringtone: one box that opens into the list, not the list itself */
+@@ -5187,8 +5188,7 @@
+ 			vibe_preview_play(true);
+ 		}
+ 		break;
+-	case ACT_OPEN_SOUND:
+-		if (system("ztsound >/dev/null 2>&1 &") != 0) {}
++	case ACT_OPEN_SOUND:	/* ztOS 0008: ztsound never launched */
+ 		break;
+ 	case ACT_VIBE_PREVIEW:
+ 		if (!vibe_ready()) break;	/* (ztOS 0007) */
+--- a/sound/ztsound.desktop
++++ b/sound/ztsound.desktop
+@@ -1,4 +1,6 @@
+ [Desktop Entry]
++# Modified for ztOS (Galaxy S10), 2026-11-24 (0008): hidden from the app list; not part of
++# ztOS 0.4's sound.
+ Name=Sound
+ Comment=Equalizer and sound effects
+ Exec=ztsound %u
+@@ -6,3 +8,4 @@
+ Type=Application
+ Icon=ztsound
+ Categories=AudioVideo;Audio;Settings;
++NoDisplay=true
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -82,6 +82,8 @@
+  *   from NetworkManager's signal (/run/zwifi-signal/status, written by zwifi-signal); the
+  *   keyboard's letters in AZERTY or QWERTY (keyboard_layout in the config; by default AZERTY
+  *   when the language is French), the keys still sent as on a US keymap.
++ * Modified for ztOS (Galaxy S10), 2026-11-24 (0008): the sound driver's "Earpiece Only" follows
++ *   the default output (on for "Écouteur", off otherwise), each time the outputs are read.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -11451,9 +11453,15 @@
+ /* The audio outputs, for the banner's last row. pactl is asked in the
+  * background, into $XDG_RUNTIME_DIR/ztos-outputs ("*|name|description" for the
+  * default, "-|..." for the others), and the banner only reads that file, so
+- * drawing never waits on PipeWire. */
++ * drawing never waits on PipeWire.
++ * ztOS (Galaxy S10) 0008: with it, the sound driver's "Earpiece Only" set from the
++ * default output: on for "Écouteur" (zrn-ecouteur: the earpiece alone, at Samsung's
++ * handset gain), off for any other; the driver does nothing when it is already so,
++ * and there is no such card on another phone (amixer fails, quietly). */
+ #define OUTPUTS_SH \
+ 	"d=$(pactl get-default-sink 2>/dev/null); f=$XDG_RUNTIME_DIR/ztos-outputs; " \
++	"case \"$d\" in zrn-ecouteur) e=on ;; *) e=off ;; esac; " \
++	"amixer -q -c ZrnAboxB1lte cset name='Earpiece Only' $e >/dev/null 2>&1; " \
+ 	"pactl list sinks 2>/dev/null | awk -v d=\"$d\" '/^\\tName:/ { n = $2 } " \
+ 	"/^\\tDescription:/ { sub(/^\\tDescription: /, \"\"); print (n == d ? \"*\" : \"-\") \"|\" n \"|\" $0 }' " \
+ 	"> \"$f.new\" && mv \"$f.new\" \"$f\""

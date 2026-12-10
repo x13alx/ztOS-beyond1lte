@@ -1,0 +1,18 @@
+# Provenance : omonullos-beyondx (GPL), commit b05e159, audio/beyondx/Kbuild
+# et audio/beyondx/build.sh (l.60-79 : les copies de cs35l41-lib.c et cs_dsp.c).
+# Galaxy S10 (beyond1lte) : le son de ztOS 0.4, un module externe,
+# snd-zrn-abox-b1lte.ko (docs/etudes/son-etude.md, section 3.2). Modified for ztOS
+# (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-24, ztOS 0.4 : au
+# lieu des copies de build.sh, trois petits fichiers qui incluent les sources
+# du noyau construit ($(srctree), notre linux-7.1), sans rien copier ni
+# modifier dans son arbre :
+#   abox.o          snd-zrn-abox-b1lte.c (le pilote ; un module composé ne peut
+#                   pas avoir une source du même nom que lui) ;
+#   zrn-cs35l41.o   sound/soc/codecs/cs35l41-lib.c (pas d'ASoC dans ce noyau) ;
+#   zrn-cs-dsp.o    drivers/firmware/cirrus/cs_dsp.c (pas de CONFIG_CS_DSP),
+#                   plus zrn_cs_dsp_load_coeff (cs_dsp_load_coeff est static).
+# Construit (plus tard) par scripts/build-boot-b1lte.sh, contre le noyau 0.4,
+# avec le cœur du son en modules (SOUND, SND, SND_TIMER, SND_PCM, I2C_ALGOBIT).
+ccflags-y += -I$(srctree)
+obj-m += snd-zrn-abox-b1lte.o
+snd-zrn-abox-b1lte-y := abox.o zrn-cs35l41.o zrn-cs-dsp.o

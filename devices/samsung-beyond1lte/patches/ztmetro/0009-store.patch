@@ -1,0 +1,403 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0009 de ztMETRO, ztOS 0.4 (le Store).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0008.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-11-24,
+d'après les constats de x13alx sur la 0.3 (journal, « Store sur la 0.3 » et
+« Store : l'unité manque dans l'image ») et ses décisions :
+- Un appui ouvre le mauvais paquet (store/ztstore.c) : une table des lignes par
+  page au lieu d'une seule. Le cœur dessine d'avance d'autres pages entre deux
+  appuis (back_prepare, la page où mène un retour ; pivot_prepare, l'onglet
+  voisin) par pivot_snapshot, qui remet les cibles de la page affichée, mais
+  pas la table du Store : elle tenait alors les lignes de l'autre page, et
+  l'arg d'un appui y désignait un autre paquet (depuis la recherche, celui du
+  bandeau de l'accueil). render() ne vide plus que la table de la page qu'il
+  dessine, et un appui lit celle de la page affichée (zmc.page).
+  scripts/test-ztstore-lignes.c reproduit la séquence avec le vrai code du cœur.
+- Refus de `systemctl start` (store/install.c) : ce qu'il dit va dans
+  $XDG_RUNTIME_DIR/ztstore/systemctl.err (fichier neuf, 0600, jamais à travers
+  un lien), puis, s'il échoue, sa première ligne va au journal (syslog,
+  « ztstore ») et à la page, dite simplement : unité introuvable → « le service
+  système du Store manque sur ce téléphone » ; refus de polkit → « refusé : le
+  mot de passe n'a pas été donné, ou il n'a pas été accepté » ; autre → le
+  message tel quel ; rien → le code de sortie. Plus de « le mot de passe a-t-il
+  été donné ? » pour tout refus. scripts/test-ztstore-refus.c l'essaie avec un
+  faux systemctl.
+- Traductions françaises (core/ztlang-fr.h) de ces messages et de ceux de
+  ztstore-helper affichés par le Store, dont, en clair, la liste des paquets
+  trop ancienne (pacman -S sans -y, décision de x13alx : pas de -Syu).
+- Libellés du Store sans clé française (décision de x13alx, 2026-11-24) : clés
+  « install », « update », « removed », « stopped », « cancelled », « find %s » ;
+  le bouton qui ouvre une appli a sa propre clé en français (« open (an app) »,
+  « ouvrir ») : « open » y est l'adjectif du Wi-Fi (« ouvert ») ; la fin d'une
+  installation dit « installé » (clé « installed (one package) » de 0005) et
+  non « installées » (l'onglet) ; la taille de téléchargement, sur la page
+  des détails, a sa propre clé en français (« download (size) »,
+  « téléchargement ») : « download » y est le bouton de Paramètres
+  (« télécharger »).
+- Page Installés, section des mises à jour du système : « Pas encore
+  disponible », sans bouton (ztos-update, qui tire les versions de ztOS de
+  Zerone, n'est pas dans l'image : décision de x13alx, 2026-11-24) ; les actions
+  ACT_CHECK_UPDATES et ACT_UPDATE_ALL ne lancent plus rien ; start_unit()
+  gardé pour notre futur mécanisme de mise à jour. Les mises à jour de l'AUR
+  (reconstruites sur le téléphone) restent.
+- Une ligne « Modified for ztOS (Galaxy S10), 2026-11-24 (0009) » dans chaque
+  fichier C modifié.
+
+--- a/store/ztstore.c
++++ b/store/ztstore.c
+@@ -15,6 +15,10 @@
+  * counts and the top tile's caption go through ZT_() (the caption put in capitals
+  * with glib, so ö ğ ş ç are too).
+  * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
++ * Modified for ztOS (Galaxy S10), 2026-11-24 (0009): the rows a tap names, one table per page
++ *   (a page drawn ahead no longer takes the place of the rows of the page in front); the
++ *   button that opens an app has its own key in French; the system updates section says
++ *   "Not available yet." (no ztos-update in this ztOS), with no button.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -79,23 +83,30 @@
+ static struct vec aur_updates;
+ static bool aur_updates_loading, aur_updates_checked;
+ 
+-/* every package drawn as a row this time, so a tap's arg can name it */
+-static struct pkg *rows[ZMC_MAX_HITS];
+-static int n_rows;
++/* every package drawn as a row this time, so a tap's arg can name it.
++ * ztOS (Galaxy S10), 0009: one table per page. Between two taps the core also
++ * draws other pages ahead (the page a back swipe goes to, the next pivot tab);
++ * with one table, that drawing took the place of the rows of the page in front,
++ * and a tap opened the other page's package (from search, the top page's
++ * spotlight: aur-sync-vote instead of firefox). */
++#define N_PAGES		(P_PROGRESS + 1)
++static struct pkg *rows[N_PAGES][ZMC_MAX_HITS];
++static int n_rows[N_PAGES];
++static int drawing = -1;		/* the page render() is drawing */
+ 
+ static int nav[16], n_nav;		/* the pages to go back to */
+ 
+ static int add_row(struct pkg *p) {
+-	if (n_rows >= ZMC_MAX_HITS) {
++	if (drawing < 0 || drawing >= N_PAGES || n_rows[drawing] >= ZMC_MAX_HITS) {
+ 		return -1;
+ 	}
+-	rows[n_rows] = p;
+-	return n_rows++;
++	rows[drawing][n_rows[drawing]] = p;
++	return n_rows[drawing]++;
+ }
+ 
+ /* The data under the rows is about to change: no tap may name an old row. */
+ static void rows_forget(void) {
+-	n_rows = 0;
++	memset(n_rows, 0, sizeof(n_rows));
+ }
+ 
+ static void go(int page) {
+@@ -162,6 +173,10 @@
+ 	return y + 76;
+ }
+ 
++/* 0009: the button that opens an app, its own key in French ("open" is the
++ * Wi-Fi's adjective there: « ouvert ») */
++#define OPEN_LABEL	(zt_lang() == ZT_FR ? "open (an app)" : "open")
++
+ /* the phone's plain button: a white outline with its label in the middle */
+ static double button(cairo_t *cr, double x, double y, double w, const char *label, int action, int arg) {
+ 	white(cr);
+@@ -605,7 +620,8 @@
+ 	}
+ }
+ 
+-static void start_unit(const char *unit) {
++/* (0009: no longer started from the updates section; kept for when ztOS has its own updater) */
++__attribute__((unused)) static void start_unit(const char *unit) {
+ 	if (fork() == 0) {
+ 		int null = open("/dev/null", O_RDWR);
+ 		if (null >= 0) {
+@@ -751,44 +767,11 @@
+ 	/* the system's updates come from ztos-update: Arch updates everything at
+ 	 * once, never one package on its own */
+ 	y = heading(cr, y, "updates", "your repos, through the system updater");
+-	const char *s = update_status;
+-	if (starts_with(s, "available")) {
+-		char line[96];
+-		snprintf(line, sizeof(line), ZT_("%s ready to install"), s + 10);
+-		white(cr);
+-		y += zmc_text(cr, line, FONT_REGULAR, 16, MARGIN, y, 0) + 8;
+-		grey(cr);
+-		for (int i = 0; i < update_lines.n && i < 8; i++) {
+-			zmc_text_line(cr, update_lines.v[i], FONT_REGULAR, 13, MARGIN, y, zmc.width - 2 * MARGIN);
+-			y += 20;
+-		}
+-		if (update_lines.n > 8) {
+-			char more[48];
+-			snprintf(more, sizeof(more), ZT_("and %d more"), update_lines.n - 8);
+-			zmc_text(cr, more, FONT_REGULAR, 13, MARGIN, y, 0);
+-			y += 20;
+-		}
+-		y = button(cr, MARGIN, y + 10, zmc.width - 2 * MARGIN, "update all", ACT_UPDATE_ALL, 0) + 18;
+-	} else {
+-		const char *say = "Not checked yet.";
+-		char buf[200];
+-		if (starts_with(s, "checking")) {
+-			say = "Checking…";
+-		} else if (starts_with(s, "uptodate")) {
+-			say = "Everything is up to date.";
+-		} else if (starts_with(s, "downloading") || starts_with(s, "installing")) {
+-			say = "Updating now…";
+-		} else if (starts_with(s, "done")) {
+-			say = "Updated.";
+-		} else if (starts_with(s, "failed")) {
+-			snprintf(buf, sizeof(buf), ZT_("That did not work: %s"), s + 7);
+-			say = buf;
+-		}
+-		y = note(cr, y, say);
+-		if (!starts_with(s, "checking") && !starts_with(s, "downloading") && !starts_with(s, "installing")) {
+-			y = button(cr, MARGIN, y, zmc.width - 2 * MARGIN, "check for updates", ACT_CHECK_UPDATES, 0) + 18;
+-		}
+-	}
++	/* ztOS (Galaxy S10), 0009: this ztOS has no system updater yet (ztos-update
++	 * pulls upstream ztOS's releases, so it is left out of the image: x13alx's
++	 * decision, 2026-11-24); the section says so, with no button that would do
++	 * nothing */
++	y = note(cr, y, "Not available yet.");
+ 	if (aur_updates.n || aur_updates_loading) {
+ 		y = heading(cr, y, "from the AUR", "built again on this phone, one at a time");
+ 		if (aur_updates_loading) {
+@@ -918,7 +901,7 @@
+ 			y = button(cr, MARGIN, y, bw, "update", ACT_UPDATE, 0) + 12;
+ 		}
+ 		if (p->desktop) {
+-			button(cr, MARGIN, y, half, "open", ACT_OPEN, 0);
++			button(cr, MARGIN, y, half, OPEN_LABEL, ACT_OPEN, 0);
+ 			y = button(cr, MARGIN + half + 12, y, half, "remove", ACT_REMOVE, 0);
+ 		} else {
+ 			y = button(cr, MARGIN, y, bw, "remove", ACT_REMOVE, 0);
+@@ -948,7 +931,9 @@
+ 	} else {
+ 		if (p->csize > 0) {
+ 			human_size(v, sizeof(v), p->csize);
+-			y = zmc_field(cr, y, "download", v);
++			/* 0009: the size, its own key in French ("download" is
++			 * Settings' button there: « télécharger ») */
++			y = zmc_field(cr, y, zt_lang() == ZT_FR ? "download (size)" : "download", v);
+ 		}
+ 		if (p->isize > 0) {
+ 			human_size(v, sizeof(v), p->isize);
+@@ -1031,7 +1016,7 @@
+ 		}
+ 	} else {
+ 		if (inst.state == INST_DONE && !inst.removing && shown && shown->desktop) {
+-			y = button(cr, MARGIN, y, bw, "open", ACT_OPEN, 0) + 12;
++			y = button(cr, MARGIN, y, bw, OPEN_LABEL, ACT_OPEN, 0) + 12;
+ 		}
+ 		y = button(cr, MARGIN, y, bw, "done", ACT_DONE, 0);
+ 	}
+@@ -1039,7 +1024,10 @@
+ }
+ 
+ static double render(cairo_t *cr, int page) {
+-	n_rows = 0;
++	drawing = page;
++	if (page >= 0 && page < N_PAGES) {
++		n_rows[page] = 0;	/* (0009: only this page's rows) */
++	}
+ 	switch (page) {
+ 	case P_TOP: return draw_top(cr);
+ 	case P_CATS: return draw_cats(cr);
+@@ -1131,8 +1119,10 @@
+ 	}
+ 	switch (action) {
+ 	case ACT_PKG:
+-		if (arg >= 0 && arg < n_rows && rows[arg]) {
+-			open_details(rows[arg]);
++		/* 0009: the rows of the page in front, the one tapped */
++		if (zmc.page >= 0 && zmc.page < N_PAGES && arg >= 0 && arg < n_rows[zmc.page] &&
++				rows[zmc.page][arg]) {
++			open_details(rows[zmc.page][arg]);
+ 		}
+ 		break;
+ 	case ACT_SEARCHBOX:
+@@ -1214,14 +1204,9 @@
+ 		}
+ 		break;
+ 	case ACT_CHECK_UPDATES:
+-		start_unit("ztos-update-check.service");
+-		snprintf(update_status, sizeof(update_status), "checking");
+-		aur_updates_checked = false;
+-		check_aur_updates();
+-		break;
+ 	case ACT_UPDATE_ALL:
+-		start_unit("ztos-update-apply.service");
+-		snprintf(update_status, sizeof(update_status), "installing");
++		/* 0009: no system updater in this ztOS (ztos-update pulls upstream
++		 * ztOS's releases: left out of the image); no button draws these */
+ 		break;
+ 	}
+ }
+--- a/store/install.c
++++ b/store/install.c
+@@ -1,10 +1,14 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ /* Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed
+- * through ZT_() (French). */
++ * through ZT_() (French).
++ * Modified for ztOS (Galaxy S10), 2026-11-24 (0009): what `systemctl start` says is kept
++ * ($XDG_RUNTIME_DIR/ztstore/systemctl.err), written to the journal and shown when it
++ * fails, instead of "was the password given?" for any refusal. */
+ #define _GNU_SOURCE
+ #include "install.h"
+ #include "ztlang.h"
+ 
++#include <ctype.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <pwd.h>
+@@ -14,6 +18,7 @@
+ #include <string.h>
+ #include <sys/stat.h>
+ #include <sys/wait.h>
++#include <syslog.h>
+ #include <time.h>
+ #include <unistd.h>
+ 
+@@ -40,6 +45,8 @@
+ 	/* the root service */
+ 	long request_id;
+ 	pid_t starter;		/* `systemctl start`: says whether it was allowed */
++	char unit[256];		/* (0009) the unit it starts, for the journal */
++	char err_path[4200];	/* (0009) where its messages go */
+ 	bool started;
+ 	time_t asked;		/* when the request was made */
+ 	/* ztstore-aur */
+@@ -90,7 +97,9 @@
+ 	if (!ok) {
+ 		snprintf(inst.error, sizeof(inst.error), "%s", why ? why : "it did not work");
+ 	}
+-	snprintf(inst.stage, sizeof(inst.stage), "%s", ok ? (inst.removing ? "removed" : "installed") : "stopped");
++	/* 0009: one package, so its own key in French (the tab "installed" is plural) */
++	snprintf(inst.stage, sizeof(inst.stage), "%s", ok ? (inst.removing ? "removed" :
++		zt_lang() == ZT_FR ? "installed (one package)" : "installed") : "stopped");
+ 	zmc_busy(false);
+ 	if (ok) {
+ 		shell_ctl("apps");	/* the app list has something new (or less) */
+@@ -126,19 +135,26 @@
+ 	if (n <= 0 || n >= (int)sizeof(text) || !write_atomic(path, text, n)) {
+ 		return false;
+ 	}
+-	char unit[256];
+-	snprintf(unit, sizeof(unit), "ztstore-%s@%s.service", unit_kind, user_name());
++	snprintf(st.unit, sizeof(st.unit), "ztstore-%s@%s.service", unit_kind, user_name());
++	/* 0009: what systemctl says goes to a file of ours (never through a link
++	 * left there), read when it fails */
++	snprintf(st.err_path, sizeof(st.err_path), "%s/systemctl.err", dir);
++	unlink(st.err_path);
++	int err = open(st.err_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+ 	st.starter = fork();
+ 	if (st.starter == 0) {
+ 		int null = open("/dev/null", O_RDWR);
+ 		if (null >= 0) {
+ 			dup2(null, 0);
+-			dup2(null, 1);
+-			dup2(null, 2);
++			dup2(err >= 0 ? err : null, 1);
++			dup2(err >= 0 ? err : null, 2);
+ 		}
+-		execlp("systemctl", "systemctl", "start", "--no-block", unit, (char *)NULL);
++		execlp("systemctl", "systemctl", "start", "--no-block", st.unit, (char *)NULL);
+ 		_exit(127);
+ 	}
++	if (err >= 0) {
++		close(err);
++	}
+ 	st.started = false;
+ 	st.asked = time(NULL);
+ 	st.step = S_HELPER;
+@@ -151,6 +167,47 @@
+ 	return st.starter > 0;
+ }
+ 
++/* 0009: `systemctl start` failed. Its first line (systemctl writes one, e.g.
++ * "Failed to start X: Unit X not found.") into the journal and, put plainly, on
++ * the page; never "was the password given?" for a refusal that is not about it. */
++static void starter_failed(int status) {
++	char line[400] = "";
++	char *text = read_all(st.err_path, NULL);
++	if (text) {
++		char *save = NULL;
++		for (char *l = strtok_r(text, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
++			if (*trim(l)) {
++				snprintf(line, sizeof(line), "%s", trim(l));
++				break;
++			}
++		}
++		free(text);
++	}
++	for (char *c = line; *c; c++) {
++		if (iscntrl((unsigned char)*c)) {
++			*c = ' ';
++		}
++	}
++	int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
++	openlog("ztstore", LOG_PID, LOG_USER);
++	syslog(LOG_WARNING, "systemctl start %s: exit %d: %s", st.unit, code, line[0] ? line : "(nothing said)");
++	closelog();
++	if (strstr(line, "not found") || strstr(line, "not loaded")) {
++		finish(false, "the App Store's system service is missing from this system");
++	} else if (strstr(line, "Access denied") || strstr(line, "authentication") ||
++			strstr(line, "Authorization") || strstr(line, "authorization")) {
++		finish(false, "not allowed: the password was not given, or it was refused");
++	} else if (line[0]) {
++		char why[460];
++		snprintf(why, sizeof(why), ZT_("the system refused: %s"), line);
++		finish(false, why);
++	} else {
++		char why[160];
++		snprintf(why, sizeof(why), ZT_("the system refused (systemctl exit %d)"), code);
++		finish(false, why);
++	}
++}
++
+ /* the service's status line: "ID working|done|failed WHAT" */
+ static void helper_poll(enum step next_ok) {
+ 	if (st.starter > 0) {
+@@ -159,7 +216,7 @@
+ 		if (r == st.starter) {
+ 			st.starter = 0;
+ 			if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+-				finish(false, "the system said no (was the password given?)");
++				starter_failed(status);
+ 				return;
+ 			}
+ 			st.started = true;
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -873,6 +873,24 @@
+ { "built, but no package came out", "compilée, mais aucun paquet n'en est sorti" },
+ { "the system said no (was the password given?)", "le système a refusé (le mot de passe a-t-il été donné ?)" },
+ { "the system service did not answer", "le service système n'a pas répondu" },
++/* 0009 (2026-11-24): the refusal of systemctl as it is, and the helper's words */
++{ "the App Store's system service is missing from this system", "le service système du Store manque sur ce téléphone" },
++{ "not allowed: the password was not given, or it was refused", "refusé : le mot de passe n'a pas été donné, ou il n'a pas été accepté" },
++{ "the system refused: %s", "le système a refusé : %s" },
++{ "the system refused (systemctl exit %d)", "le système a refusé (systemctl, code %d)" },
++{ "the package lists are out of date: update the phone first", "la liste des paquets du téléphone est trop ancienne : ce paquet n'est plus sur le serveur. Il faut d'abord mettre le téléphone à jour (pas encore possible dans ztOS)." },
++{ "another install or update is running", "une autre installation ou mise à jour est en cours" },
++{ "already busy", "déjà occupé par une autre demande" },
++/* 0009: the Store's buttons and the end of an install (« installé » is
++ * "installed (one package)", put in by 0005) */
++{ "install", "installer" },
++{ "update", "mettre à jour" },
++{ "open (an app)", "ouvrir" },
++{ "download (size)", "téléchargement" },
++{ "removed", "supprimé" },
++{ "stopped", "arrêté" },
++{ "cancelled", "annulé" },
++{ "find %s", "chercher %s" },
+ { "it did not work", "cela n'a pas marché" },
+ { "That did not work.", "Cela n'a pas marché." },
+ { "That did not work: %s", "Cela n'a pas marché : %s" },

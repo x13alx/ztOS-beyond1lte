@@ -1,0 +1,2 @@
+# ztOS beyond1lte : pilote du hub BCM4775 (marche H2b), module hors arbre
+obj-m += bcm4775-shub.o

@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-03, après ztOS 0.4.2
+# Galaxy S10 (beyond1lte) : réécrit la RTC du PMIC quand l'heure est sûre :
+# à la première synchronisation de timesyncd (lancé par
+# zclock-b1lte-sync.path) et à l'arrêt (ExecStop), seulement si l'écart
+# dépasse 2 s, jamais depuis une heure non sûre (voir zclock-b1lte).
+# After=systemd-timesyncd.service : à l'arrêt, ce service s'arrête AVANT
+# timesyncd, qui tourne donc encore quand zclock-b1lte vérifie l'heure ; et
+# AVANT ztouch.service (rails du tactile coupés par zacpm-b1lte touch off) :
+# les deux ne se disputent pas le verrou de l'APM à l'extinction.
+# L'écriture ne part vraiment qu'en mode « on » de zacpm-b1lte rtc
+# (zboot.clock=on ou /etc/ztos/clock.on) ; sinon elle est affichée.
+[Unit]
+Description=zclock-b1lte (Galaxy S10) : RTC du PMIC remise à l'heure
+After=systemd-timesyncd.service zclock-b1lte.service ztouch.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zclock-b1lte ecrire sync
+ExecStop=/usr/local/sbin/zclock-b1lte ecrire arret
+TimeoutSec=30

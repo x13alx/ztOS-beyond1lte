@@ -1,0 +1,83 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0002 du modem (zcell : tube de
+commandes en 0620, appels en chiffres seulement).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier modem/ril/ (s'applique dans ce dossier, patch -p1),
+après 0001.
+Licence : celle du dépôt d'origine pour ces fichiers, GPL-3.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après docs/etude-modem.md (sections 12.2 et 13.3, garde-fous G5).
+Rien n'est activé dans l'image.
+- Tube /run/ztoscorenetworking.ctl : il était créé en 0666 (« anyone may
+  write, as on the S9 ») : tout processus local pouvait appeler ou envoyer
+  un SMS. Maintenant ctl_make() : créé en 0600, groupe donné à la session
+  (ZTOS_GID de /etc/ztos/user.conf, sinon 1000), puis 0620 : root lit et
+  écrit, le groupe de la session (ztphone, ztmessages, ztMETRO) écrit, les
+  autres rien. À aucun moment le tube n'est ouvert aux autres.
+- « call NUMÉRO » : dialable() n'admet que des chiffres, un + en tête permis
+  (30 au plus) ; avant, [0-9+*#]{1,30}, donc « call *#06# » partait au CP
+  en DIAL (10). Refus écrit dans le journal sans le numéro.
+
+--- a/zcell.py
++++ b/zcell.py
+@@ -30,6 +30,10 @@
+ # darkens the screen through ztMETRO's "prox near|far", as stock does; the
+ # IC goes to its low power mode while dark (lp_mode), or it stops sensing.
+ # November 2026: mobile data (data_tick, docs/s10-5g/MOBILE-DATA.md).
++# Modified for ztOS (Galaxy S10), 2026-12-04 (modem 0002): the control pipe
++# is root's and the session's group's only, 0620 (ctl_make), no longer 0666:
++# no other local process may call or text; "call" takes digits only (a +
++# first), never a service code such as *#06# (dialable).
+ import glob, os, re, signal, socket, struct, subprocess, sys, time, traceback
+ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ from zsend import tpdu
+@@ -921,6 +925,29 @@
+ 	if data['state'] == 'up':
+ 		data_down(1)
+ 
++def dialable(number):
++	"""ztOS: what may go to the CP as a call (DIAL 10): digits, a + first.
++	Service codes (*#06#, *100#, **21*...#) never: the CP would get them as
++	a number (etude-modem.md 12.2); ztphone answers *#06# itself."""
++	return re.fullmatch(r'\+?[0-9]{1,30}', number) is not None
++
++def ctl_make(path, conf='/etc/ztos/user.conf'):
++	"""ztOS: the control pipe, root's and the session's group's (ZTOS_GID of
++	the image's user.conf, else 1000): rw for root, w for the group, nothing
++	for the others. Made 0600 first: never writable by others, not even for
++	a moment."""
++	gid = 1000
++	try:
++		for line in open(conf):
++			key, _, value = line.strip().partition('=')
++			if key == 'ZTOS_GID' and value.isdigit():
++				gid = int(value)
++	except OSError:
++		pass
++	os.mkfifo(path, 0o600)
++	os.chown(path, -1, gid)
++	os.chmod(path, 0o620)
++
+ def command(cmd):
+ 	global poll, call_vol
+ 	if cmd in ('data on', 'data off'):
+@@ -934,7 +961,9 @@
+ 		publish()
+ 	elif cmd.startswith('call '):
+ 		number = cmd[5:].strip()
+-		if re.fullmatch(r'[0-9+*#]{1,30}', number) and not call['state']:
++		if not dialable(number):	# ztOS: not said again (it may be a number)
++			print('call: refused, digits only (a service code is not a call)', flush=True)
++		elif not call['state']:
+ 			call_set('dialing', number)
+ 			s.sendall(('dial %s\n' % number).encode())
+ 			poll = time.time() + 1.5
+@@ -1122,7 +1151,7 @@
+ except OSError:
+ 	pass
+ net_load()
+-os.mkfifo(CTL); os.chmod(CTL, 0o666)	# anyone may write, as on the S9
++ctl_make(CTL)	# ztOS: 0620, root:the session's group (was 0666, anyone)
+ ctl, cbuf = os.open(CTL, os.O_RDWR | os.O_NONBLOCK), b''
+ buf, due, poll = b'', 0, 0
+ data_safe(data_start)

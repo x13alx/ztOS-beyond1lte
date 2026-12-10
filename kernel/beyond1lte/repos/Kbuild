@@ -1,0 +1,2 @@
+# ztOS beyond1lte : état de repos C2 (docs/etudes/etude-repos.md, section 5), module hors arbre
+obj-m += zrepos-b1lte.o

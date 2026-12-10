@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# panfrost: panfrost_mmu_reset() at the end of panfrost_mmu_init(), so the
+# MMU fault interrupts are set before the first job, without runtime PM.
+#
+# Provenance : butztill/s10-linux (https://github.com/butztill/s10-linux),
+# commit d8135b2, patches/panfrost-mmu-init-interrupts.patch (GPL-2.0-only,
+# no copyright line of its own; panfrost_mmu.c header: Linaro/Herring 2019).
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-24, ztOS 0.4:
+# against Linux 7.1, on top of 0004; code unchanged. Applied by
+# scripts/build-boot-b1lte.sh.
+--- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+@@ -970,6 +970,11 @@
+ 		return err;
+ 	}
+ 
++	/* Initialise fault interrupts before the first job, even when the
++	 * device never enters runtime suspend/resume after probe.
++	 */
++	panfrost_mmu_reset(pfdev);
++
+ 	return 0;
+ }
+ 

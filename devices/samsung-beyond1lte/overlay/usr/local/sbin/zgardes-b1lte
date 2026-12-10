@@ -1,0 +1,121 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-06, ztOS 0.5 (branche systeme-05)
+#
+# zgardes-b1lte : ce que les trois gardes anti-boucle (zgpu-b1lte, zwlan-b1lte,
+# zson-b1lte) ont en commun du côté de la personne. Décision de x13alx du
+# 2026-12-06 (point 2 c et d de la 0.5).
+#
+#   zgardes-b1lte avertir   (zgardes-avertir-b1lte.service, après greetd) :
+#     pour chaque garde qui a retenu son pilote à CE démarrage (sa marque
+#     /run/<garde>.bloque, posée par son « charger »), une notification dans
+#     ztMETRO (« GPU not loaded », « Wi-Fi not loaded », « Sound not loaded »)
+#     qui dit comment le réactiver : menu marche/arrêt, volet d'arrêt tenu
+#     3 s, puis tiré vers le bas (correctif ztMETRO 0033). Avant la 0.5, seul
+#     le GPU avertissait, dès que la file de ztMETRO paraissait ; sur la 0.4.5,
+#     rien n'a été vu (docs/journal.md, 2026-12-06) : la notification part
+#     maintenant ZGARDE_APRES s après la file (zgarde_avertir), et son compte
+#     rendu va aussi dans dmesg.
+#     Complété le 2026-12-06 (décision de x13alx, charge réelle) : aussi
+#     « Charging stopped » quand zchg a arrêté la charge (/run/zchg.arret,
+#     « id genre » puis la raison ; zchg lance lui-même ce service). Genre
+#     « condition » (santé, froid, gonflement) : débrancher puis rebrancher,
+#     la charge reprend quand la batterie va bien ; « fin » : plus de charge
+#     jusqu'au prochain démarrage. Un même arrêt n'est montré qu'une fois
+#     (/run/zchg.arret.montre garde son id). La raison va dans dmesg, pas
+#     dans la notification (texte traduit par ztMETRO).
+#   zgardes-b1lte reprise   (zgardes-reprise-b1lte.service, root, lancé par
+#     ztMETRO au travers de polkit, 50-zgardes-b1lte.rules) : retire « bloque »
+#     et « echecs » des trois dossiers d'état, et rien d'autre (ni « en-cours »
+#     d'un chargement de CE démarrage, ni les interrupteurs gpu.off, wlan.off,
+#     son.off). Aucun accès matériel.
+#
+# ztOS 0.5.1 (décision de x13alx du 2026-12-07) : une quatrième garde, zrepos-b1lte
+# (le repos C2 du processeur), avertie (« C2 idle state off ») et reprise de
+# la même façon.
+#
+# Variables (tests) : ZGS_ETAT (/var/lib : les dossiers <garde> y sont),
+# ZGS_RUN (/run), ZGS_ATTENTE (120 tours), plus celles de zgarde-b1lte
+# (ZGARDE_CTL, ZGARDE_PAS, ZGARDE_APRES, ZGARDE_SYNC, ZGARDE_KMSG) et
+# ZGS_LIB (/usr/local/lib/ztos/zgarde-b1lte).
+set -u
+ZGS_ETAT=${ZGS_ETAT:-/var/lib}
+ZGS_RUN=${ZGS_RUN:-/run}
+ZGS_ATTENTE=${ZGS_ATTENTE:-120}
+ZGS_LIB=${ZGS_LIB:-/usr/local/lib/ztos/zgarde-b1lte}
+# shellcheck source=/dev/null
+. "$ZGS_LIB" || { echo "zgardes-b1lte: $ZGS_LIB illisible" >&2; exit 1; }
+GARDES="zgpu-b1lte zwlan-b1lte zson-b1lte zrepos-b1lte"
+REPRISE="To try again: power menu, hold the curtain 3 s, then slide it down."
+
+# Textes en anglais : ztMETRO les passe par sa table de langue (0033). Au plus
+# 47 octets pour le titre, 199 pour le texte (notes[].title[48], text[200]).
+titre() {
+	case $1 in
+	zgpu-b1lte) echo "GPU not loaded" ;;
+	zwlan-b1lte) echo "Wi-Fi not loaded" ;;
+	zson-b1lte) echo "Sound not loaded" ;;
+	zrepos-b1lte) echo "C2 idle state off" ;;
+	zchg-condition|zchg-fin) echo "Charging stopped" ;;
+	esac
+}
+texte() {
+	case $1 in
+	zgpu-b1lte) echo "The GPU stays off: two starts in a row did not reach the interface with it (software rendering). $REPRISE" ;;
+	zwlan-b1lte) echo "The Wi-Fi stays off: two starts in a row did not reach the interface while it loaded. $REPRISE" ;;
+	zson-b1lte) echo "The sound stays off: it was stopped at an earlier start (journalctl -u zson-b1lte). $REPRISE" ;;
+	zrepos-b1lte) echo "The processor's C2 idle state stays off: two starts in a row stopped while it ran. $REPRISE" ;;
+	zchg-condition) echo "The battery was too hot, too cold or not in good health. Unplug the cable, then plug it back in: charging starts again once the battery is fine." ;;
+	zchg-fin) echo "Charging stays off until the next start (journalctl -u zchg-b1lte). Unplug the cable." ;;
+	esac
+}
+
+# arret_charge : l'arrêt de zchg pas encore montré, « id genre » sur la
+# sortie ; rien (code 1) s'il n'y en a pas, s'il est déjà montré ou illisible
+arret_charge() {
+	local f=$ZGS_RUN/zchg.arret id genre
+	[ -s "$f" ] || return 1
+	read -r id genre < "$f" || return 1
+	case $genre in condition|fin) ;; *) return 1 ;; esac
+	[ -n "$id" ] && [ "$(cat "$f.montre" 2>/dev/null)" != "$id" ] || return 1
+	echo "$id $genre"
+}
+
+avertir() {
+	local g n=0 a
+	for g in $GARDES; do
+		[ -e "$ZGS_RUN/$g.bloque" ] || continue
+		n=$((n + 1))
+		zgarde_avertir zgardes-b1lte "$(titre "$g")" "$(texte "$g")" "$ZGS_ATTENTE" || true
+		ZGS_ATTENTE=1	# la file est là (ou ne viendra plus) : pas d'autre attente
+	done
+	[ "$n" -gt 0 ] || echo "zgardes-b1lte: aucune garde n'a retenu son pilote à ce démarrage"
+	if a=$(arret_charge); then
+		# marqué montré AVANT l'envoi : un 2e service lancé pendant l'attente
+		# ne le répète pas
+		echo "${a%% *}" > "$ZGS_RUN/zchg.arret.montre"
+		zgarde_compte zgardes-b1lte "charge arrêtée (${a#* }) : $(sed -n 2p "$ZGS_RUN/zchg.arret")"
+		zgarde_avertir zgardes-b1lte "$(titre "zchg-${a#* }")" "$(texte "zchg-${a#* }")" "$ZGS_ATTENTE" || true
+	fi
+	exit 0
+}
+
+reprise() {
+	local g f n=0
+	for g in $GARDES; do
+		for f in bloque echecs; do
+			[ -e "$ZGS_ETAT/$g/$f" ] || continue
+			rm -f "$ZGS_ETAT/$g/$f" || { zgarde_compte zgardes-b1lte "reprise : $g/$f non retiré"; exit 1; }
+			n=$((n + 1))
+		done
+	done
+	$ZGARDE_SYNC
+	zgarde_compte zgardes-b1lte "reprise : $n marque(s) retirée(s) ; GPU, Wi-Fi et son réessayés au prochain démarrage"
+	exit 0
+}
+
+case ${1:-} in
+avertir) avertir ;;
+reprise) reprise ;;
+*) echo "usage : zgardes-b1lte avertir | reprise" >&2; exit 2 ;;
+esac

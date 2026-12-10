@@ -1,0 +1,6 @@
+# Provenance : omonullos-beyondx (GPL), commit b05e159, kernel/beyondx/pcie/Kbuild
+# Galaxy S10 (beyond1lte) : l'hôte PCIe du Wi-Fi (canal 0) en module externe,
+# construit par scripts/build-boot-b1lte.sh (profil root ; rootwlan avant la 0.4) contre out-b1 ;
+# chargé à la main seulement, dry=1 par défaut (voir pcie-exynos9820.c).
+ccflags-y += -I$(srctree)/drivers/pci/controller/dwc
+obj-m += pcie-exynos9820.o

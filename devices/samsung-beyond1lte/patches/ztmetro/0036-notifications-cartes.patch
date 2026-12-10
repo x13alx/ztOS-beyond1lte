@@ -1,0 +1,294 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0036 de ztMETRO (les notifications
+du centre de contrôle sur des cartes, développées par une flèche, un toucher
+ouvre l'appli ; point 28 et « Pour plus tard » 15 de docs/etat-du-projet.md).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0033,
+0034 et 0035 (0020 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-05, ztOS 0.5), à la demande de x13alx.
+- Shell (ztmetro.c), liste du centre de contrôle :
+  - chaque notification est une carte à elle (note_draw) : fond gris très
+    sombre (0.13) sur le panneau noir, liseré clair en haut (0.26) et
+    sombre en bas (0.08) : un léger relief ; marges de 10 points, texte à
+    12 points du bord ; 6 points entre deux cartes de la même appli, qui
+    restent ainsi séparées et lisibles ; le nom de l'appli au-dessus de sa
+    première carte, comme avant ;
+  - une flèche à droite, seulement quand le texte ne tient pas sur sa ligne
+    (note_expandable) : vers le bas, elle développe ; vers le haut, elle
+    replie ; un toucher sur les 44 points de droite de la carte fait l'un
+    ou l'autre (shade_hit : 40 + la notification) ;
+  - un toucher ailleurs sur la carte (20 + la notification) ouvre l'appli :
+    le panneau remonte et l'appli est lancée ou ramenée devant
+    (launch_cmd, comme une vignette). L'appli est trouvée par note_item :
+    par l'émetteur (`who`, comme le glyphe de note_key : paquet Android,
+    .desktop du même id), sinon par le nom de l'appli tel quel ou tel que
+    la liste l'affiche traduit. Sans appli connue (« System »), le toucher
+    développe la carte, comme avant ;
+  - hauteur d'une carte : 9 + 21 (titre) + texte + 10, puis l'écart ;
+    largeur du texte développé égale dans notes_layout et note_draw.
+- --render : shade-notes.png (quatre notifications : deux du Store, l'une
+  développée ; un message tronqué ; une du système), et dans le journal,
+  pour chaque carte, la zone touchée au corps et à droite et l'appli
+  qu'elle ouvrirait.
+- Rien d'écrit, aucune clé de traduction nouvelle. Le glissement qui
+  efface une notification n'est pas dans ce correctif.
+Recalé le 2026-12-06 à la fusion dans lot-05 (ztOS 0.5) : régénéré après 0033
+(ligne d'en-tête de ztmetro.c après la sienne), sans autre changement.
+
+diff --git a/ztmetro.c b/ztmetro.c
+index 241c40b..e84a037 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -106,6 +106,9 @@
+  *   (zgardes-reprise-b1lte.service, root, by polkit), then restarts, instead of powering off.
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0034): the app switcher's cards are titled with the
+  *   app's name (its tile, its entry in the app list), no longer its app id (org.gnome.Maps).
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0036): in the action centre each notification is a
++ *   card of its own (lighter, its top edge lit, apart from the next); an arrow at its right opens
++ *   or shuts a long one; a tap elsewhere on it opens its app.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -7035,6 +7038,45 @@ static bool note_key_usable(struct zt_server *server, const char *key) {
+ 		glyph_get(server, key);
+ }
+ 
++/* ztOS (Galaxy S10), 2026-12-06 (0036): the app list's entry a notification
++ * comes from, or NULL, to open it with a tap: found by `who` as note_key
++ * finds its glyph (an Android package launched by it, a desktop entry of
++ * that id), else by the app's name, as given or as the list shows it
++ * translated ("Store", "Messages"). "System" and the rest: NULL. */
++static const struct app_item *note_item(struct zt_server *server, const char *app, const char *who) {
++	char id[96];
++	const char *base = strrchr(who, '/');
++	snprintf(id, sizeof(id), "%s", base ? base + 1 : who);
++	size_t len = strlen(id);
++	if (len > 8 && strcmp(id + len - 8, ".desktop") == 0) {
++		id[len - 8] = 0;
++	}
++	const char *package = strncmp(id, "waydroid.", 9) == 0 ? id + 9 : id;
++	size_t n = strlen(package);
++	char launch[120];
++	snprintf(launch, sizeof(launch), " launch %s ", package);
++	for (int pass = 0; pass < 2; pass++) {
++		for (int i = 0; i < server->n_items; i++) {
++			const struct app_item *it = &server->items[i];
++			if (it->header || !it->command[0]) {
++				continue;
++			}
++			if (pass == 0 && n) {
++				const char *file = strrchr(it->desktop_path, '/');
++				file = file ? file + 1 : it->desktop_path;
++				if (strstr(it->command, launch) ||
++						(strncasecmp(file, package, n) == 0 && strcmp(file + n, ".desktop") == 0)) {
++					return it;
++				}
++			} else if (pass == 1 && app[0] && (strcasecmp(it->name, app) == 0 ||
++					strcasecmp(zt_tr(it->name), app) == 0)) {
++				return it;
++			}
++		}
++	}
++	return NULL;
++}
++
+ /* The glyph ztapps made for a notification's app, or NULL. `who` is what the
+  * sender said: "waydroid.<package>" from Android, a desktop entry's id, an
+  * icon's name or file, or nothing; then the app's name is all there is. Looked
+@@ -7465,6 +7507,14 @@ static int clock_tick(void *data) {
+ #define NOTE_HEAD_H	40	/* an app's name above its first notification */
+ #define NOTE_GROUP_GAP	10	/* and the gap after its last */
+ #define NOTE_FIRST_Y	16	/* where the list's first line sits in its window */
++/* ztOS (Galaxy S10), 0036: each notification on a card of its own */
++#define NOTE_CARD_X	10	/* the card's left and right margins */
++#define NOTE_PAD	12	/* its text, in from the card's edge */
++#define NOTE_CARD_GAP	6	/* between two cards of the same app */
++#define NOTE_ARROW_W	44	/* the zone at the card's right that opens or shuts it */
++#define NOTE_TEXT_PT	13.5
++
++static bool note_expandable(struct zt_server *server, int i);
+ 
+ static void shade_tile_rect(struct zt_server *server, int index, double *x, double *y,
+ 		double *w, double *h) {
+@@ -7502,10 +7552,15 @@ static int shade_hit(struct zt_server *server, double x, double y) {
+ 	if (y >= server->note_top && y < server->note_top + server->note_view) {
+ 		double at = y - server->note_top + server->note_scroll;
+ 		for (int k = 0; k < server->n_notes; k++) {
+-			double from = server->note_ty[k] + (server->note_head[k] ? NOTE_HEAD_H : 0) - 4;
++			/* ztOS 0036: its card; at the card's right, where the arrow
++			 * is, 40 + it (opened or shut), elsewhere 20 + it (its app) */
++			double from = server->note_ty[k] + (server->note_head[k] ? NOTE_HEAD_H : 0);
+ 			if (at >= from && at < server->note_ty[k] + server->note_th[k] -
+-					(server->note_last[k] ? NOTE_GROUP_GAP : 0) - 12) {
+-				return 20 + server->note_slot[k];
++					(server->note_last[k] ? NOTE_GROUP_GAP : 0) - NOTE_CARD_GAP &&
++					x >= NOTE_CARD_X && x < server->width - NOTE_CARD_X) {
++				int i = server->note_slot[k];
++				return (x >= server->width - NOTE_CARD_X - NOTE_ARROW_W && note_expandable(server, i) ?
++					40 : 20) + i;
+ 			}
+ 		}
+ 	}
+@@ -7609,19 +7664,60 @@ static void note_draw(struct zt_server *server, cairo_t *cr, int slot) {
+ 	zt_strftime(when, sizeof(when), tm_at.tm_yday == tm_now.tm_yday &&
+ 		tm_at.tm_year == tm_now.tm_year ? "%H:%M" : "%a", &tm_at);
+ 	double when_w = text_width(when, FONT_REGULAR, 13.5);
++	/* ztOS (Galaxy S10), 0036: the notification on a card of its own, a
++	 * little lighter than the panel, its top edge lit (a slight relief);
++	 * the cards of one app apart from each other (NOTE_CARD_GAP) */
++	double card_w = server->width - 2 * NOTE_CARD_X;
++	double card_h = server->note_th[slot] - (server->note_head[slot] ? NOTE_HEAD_H : 0) -
++		NOTE_CARD_GAP - (server->note_last[slot] ? NOTE_GROUP_GAP : 0);
++	cairo_set_source_rgb(cr, 0.13, 0.13, 0.13);
++	cairo_rectangle(cr, NOTE_CARD_X, y, card_w, card_h);
++	cairo_fill(cr);
++	cairo_set_source_rgb(cr, 0.26, 0.26, 0.26);
++	cairo_rectangle(cr, NOTE_CARD_X, y, card_w, 1);
++	cairo_fill(cr);
++	cairo_set_source_rgb(cr, 0.08, 0.08, 0.08);
++	cairo_rectangle(cr, NOTE_CARD_X, y + card_h - 1, card_w, 1);
++	cairo_fill(cr);
++	bool more = note_expandable(server, i);
++	double left = NOTE_CARD_X + NOTE_PAD, right = server->width - NOTE_CARD_X - NOTE_PAD;
++	double arrow = more ? NOTE_ARROW_W - NOTE_PAD : 0;
++	y += 9;
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	draw_text(cr, server->notes[i].title, FONT_SEMIBOLD, 14.5, 14, y,
+-		server->width - 28 - when_w - 12, 0, false);
+-	draw_text(cr, when, FONT_REGULAR, 13.5, server->width - 14 - when_w, y + 1, 0, 0, false);
++	draw_text(cr, server->notes[i].title, FONT_SEMIBOLD, 14.5, left, y,
++		right - left - when_w - 12, 0, false);
++	draw_text(cr, when, FONT_REGULAR, 13.5, right - when_w, y + 1, 0, 0, false);
+ 	y += 21;
+-	cairo_set_source_rgb(cr, 0.62, 0.62, 0.62);
++	cairo_set_source_rgb(cr, 0.68, 0.68, 0.68);
+ 	if (server->notes[i].expanded) {
+ 		/* all of it, on as many lines as it takes */
+-		wrap_text(cr, server->notes[i].text, FONT_REGULAR, 13.5, 14, y, server->width - 28, false);
++		wrap_text(cr, server->notes[i].text, FONT_REGULAR, NOTE_TEXT_PT, left, y, right - left - arrow, false);
+ 	} else {
+-		draw_text(cr, server->notes[i].text, FONT_REGULAR, 13.5, 14, y,
+-			server->width - 28 - when_w - 12, 0, false);
++		draw_text(cr, server->notes[i].text, FONT_REGULAR, NOTE_TEXT_PT, left, y,
++			right - left - arrow, 0, false);
+ 	}
++	if (more) {
++		/* the arrow: down, it opens; up, it shuts (at the first line) */
++		double ax = server->width - NOTE_CARD_X - NOTE_ARROW_W / 2.0, ay = y + 9;
++		double d = server->notes[i].expanded ? -1 : 1;
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		cairo_set_line_width(cr, 1.6);
++		cairo_move_to(cr, ax - 6, ay - 3 * d);
++		cairo_line_to(cr, ax, ay + 3 * d);
++		cairo_line_to(cr, ax + 6, ay - 3 * d);
++		cairo_stroke(cr);
++	}
++}
++
++/* ztOS 0036: whether a notification's text is longer than its one line (an
++ * arrow then opens it); one opened stays so until it is shut */
++static bool note_expandable(struct zt_server *server, int i) {
++	if (server->notes[i].expanded) {
++		return true;
++	}
++	double line = server->width - 2 * NOTE_CARD_X - 2 * NOTE_PAD - (NOTE_ARROW_W - NOTE_PAD);
++	return strchr(server->notes[i].text, '\n') ||
++		text_width(server->notes[i].text, FONT_REGULAR, NOTE_TEXT_PT) > line;
+ }
+ 
+ /* Where each notification goes in the list, and how tall the list is. */
+@@ -7645,14 +7741,17 @@ static void notes_layout(struct zt_server *server) {
+ 			listed[i] = true;
+ 			double text_h = 19;
+ 			if (server->notes[i].expanded) {
+-				text_h = wrap_text(NULL, server->notes[i].text, FONT_REGULAR, 13.5, 0, 0,
+-					server->width - 28, false);
++				/* (ztOS 0036: as wide as note_draw wraps it, beside the arrow) */
++				text_h = wrap_text(NULL, server->notes[i].text, FONT_REGULAR, NOTE_TEXT_PT, 0, 0,
++					server->width - 2 * NOTE_CARD_X - 2 * NOTE_PAD - (NOTE_ARROW_W - NOTE_PAD), false);
+ 			}
+ 			server->note_slot[at] = i;
+ 			server->note_head[at] = i == first;
+ 			server->note_last[at] = false;
+ 			server->note_ty[at] = (float)y;
+-			server->note_th[at] = (float)((i == first ? NOTE_HEAD_H : 0) + 21 + text_h + 16);
++			/* ztOS 0036: its card (9 over the title, 21 for it, the text,
++			 * 10 under), then the gap to the next card */
++			server->note_th[at] = (float)((i == first ? NOTE_HEAD_H : 0) + 9 + 21 + text_h + 10 + NOTE_CARD_GAP);
+ 			y += server->note_th[at];
+ 			last = at++;
+ 		}
+@@ -9874,9 +9973,23 @@ static void shade_activate(struct zt_server *server, int index) {
+ 		shade_set_open(server, false);
+ 		break;
+ 	default:
++		/* ztOS (Galaxy S10), 0036: a notification tapped opens its app (the
++		 * panel goes up); its arrow (40 + it), or one with no app known
++		 * ("System"), opens it to all of its text, or shuts it again */
+ 		if (index >= 20 && index - 20 < server->n_notes) {
+-			/* a notification: opened to all of its text, or shut again */
+-			server->notes[index - 20].expanded = !server->notes[index - 20].expanded;
++			const struct app_item *item = note_item(server, server->notes[index - 20].app,
++				server->notes[index - 20].who);
++			if (item) {
++				hap(server, HAP_TAP, HG_SYSTEM);
++				wlr_log(WLR_INFO, "notification: open %s", item->command);
++				shade_set_open(server, false);
++				launch_cmd(server, item->command);
++				break;
++			}
++			index += 20;
++		}
++		if (index >= 40 && index - 40 < server->n_notes) {
++			server->notes[index - 40].expanded = !server->notes[index - 40].expanded;
+ 			server->notes_dirty = true;
+ 			draw_shade(server);
+ 			damage(server);
+@@ -18669,6 +18782,44 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 	g_dump_name = "shade";
+ 	server->shade_wifi = wifi_up();
+ 	draw_shade(server);
++	/* ztOS (Galaxy S10), 0036: the action centre with notifications on their
++	 * cards: two of one app (one opened to all of its text), one of another
++	 * cut short (its arrow), one of the system, short (no arrow) */
++	{
++		static const char *const N[][3] = {
++			{ "System", "Wi-Fi", "Connected" },
++			{ "Messages", "x13alx", "A long message that does not fit on one line, so its card has an arrow to open it" },
++			{ "Store", "Removed", "foot" },
++			{ "Store", "Installed", "firefox: the web browser, with its desktop entry and its icon on Start and in the app list" },
++		};
++		int n = (int)(sizeof(N) / sizeof(N[0]));
++		for (int i = 0; i < n; i++) {
++			int k = n - 1 - i;	/* the newest first, as note_add puts them */
++			memset(&server->notes[k], 0, sizeof(server->notes[k]));
++			snprintf(server->notes[k].app, sizeof(server->notes[k].app), "%s", N[i][0]);
++			snprintf(server->notes[k].title, sizeof(server->notes[k].title), "%s", N[i][1]);
++			snprintf(server->notes[k].text, sizeof(server->notes[k].text), "%s", N[i][2]);
++			server->notes[k].at = time(NULL);
++		}
++		server->notes[0].expanded = true;
++		server->n_notes = n;
++		server->notes_dirty = true;
++		g_dump_name = "shade-notes";
++		draw_shade(server);
++		/* where a tap lands on each card: its body (20 + it) and its right
++		 * end (40 + it when it has an arrow), written to the log */
++		for (int k = 0; k < server->n_notes; k++) {
++			double y = server->note_top + server->note_ty[k] - server->note_scroll +
++				(server->note_head[k] ? NOTE_HEAD_H : 0) + 10;
++			int i = server->note_slot[k];
++			const struct app_item *item = note_item(server, server->notes[i].app, server->notes[i].who);
++			wlr_log(WLR_INFO, "render: note %d \"%s\" body %d arrow %d opens \"%s\"", i,
++				server->notes[i].title, shade_hit(server, 60, y),
++				shade_hit(server, server->width - NOTE_CARD_X - 20, y), item ? item->command : "-");
++		}
++		server->n_notes = 0;
++		server->notes_dirty = true;
++	}
+ 	g_dump_name = "power";
+ 	draw_power_menu(server);
+ 	/* ztOS (Galaxy S10), 0024: the curtain; the list of modes; recovery

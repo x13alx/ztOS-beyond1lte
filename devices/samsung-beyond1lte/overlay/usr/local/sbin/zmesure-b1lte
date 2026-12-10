@@ -1,0 +1,364 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-24, ztOS 0.4
+#
+# zmesure-b1lte : une ligne de mesures par minute (batterie, processeur,
+# mémoire, températures, GPU, écran), pour suivre la consommation et la
+# chaleur du Galaxy S10 (beyond1lte) sous ztOS. LECTURE SEULE (règle 11) :
+# aucune écriture matérielle, rien d'écrit dans /sys ni /proc ; aucun accès
+# I2C (la batterie est relue dans /run/zbatt, publié par zbatt-pub) ; devmem à
+# deux arguments (lecture) dans lit() seulement, pour les capteurs du TMU
+# (méthode de ztemp et de zgpu-b1lte) et la PLL du G3D (comme
+# « zgpu-b1lte etat »). Ni modprobe, ni requête à l'APM.
+#
+#   zmesure-b1lte mesure          (zmesure-b1lte.service, par
+#                                  zmesure-b1lte.timer, toutes les 60 s)
+#     ajoute une ligne CSV horodatée à /var/log/ztos/mesures/mesures.csv ;
+#     au-delà de ZM_MAX octets (1 Mio, environ 5 jours), rotation :
+#     mesures.csv.1 à .4 gardés (environ 25 jours en tout), le plus ancien
+#     effacé. Une colonne VIDE si sa source manque ; jamais d'erreur
+#     bloquante (code 0, même sans dossier de journal).
+#   zmesure-b1lte resume [DURÉE]  consommation de la batterie en %/h,
+#     moyennes et maxima, sur la DURÉE (30m, 2h, 1d ; défaut 1h)
+#   zmesure-b1lte etat            le minuteur, les fichiers, la dernière ligne
+#
+# Le minuteur n'est PAS activé d'office ; x13alx l'active une fois, par SSH :
+#   sudo systemctl enable --now zmesure-b1lte.timer
+# et il reste actif après chaque redémarrage (WantedBy=timers.target).
+#
+# Colonnes (dans cet ordre ; l'en-tête du fichier les nomme) :
+#   horodatage, epoch      date locale et secondes depuis 1970
+#   bat_pct, bat_etat      /run/zbatt/capacity et status (zbatt-pub)
+#   bat_ma, bat_mv         current_now (µA, + = en charge) et voltage_now (µV)
+#                          de /run/zbatt, en mA et mV
+#   bat_temp_c             /sys/class/power_supply/battery/temp (dixièmes de
+#                          °C) s'il existe ; sinon VIDE : zbatt-pub ne publie
+#                          pas de température (le registre Temp de la jauge
+#                          est périmé sans le pilote de Samsung, et les NTC
+#                          demandent d'écrire dans l'ADC : interdit ici)
+#   cpu_pct                charge de tous les cœurs entre deux mesures
+#                          (/proc/stat ; vide à la première)
+#   ram_mio, ram_tot_mio   MemTotal - MemAvailable, MemTotal (/proc/meminfo)
+#   swap_mio, swap_tot_mio SwapTotal - SwapFree, SwapTotal
+#   f_little, f_mid, f_big MHz, scaling_cur_freq des politiques 0, 4 et 6
+#                          (cpufreq) ; VIDES tant que le noyau n'a pas cpufreq
+#   t_little, t_mid,       °C (dixième), bloc TMU TOP 0x10090000 : LITTLE
+#   t_big, t_g3d           capteur 4, MID 5, BIG 6-10 ; bloc SUB 0x100A0000 :
+#                          G3D 1-4 et 9, lu seulement si la porte de SUB est
+#                          celle de TOP (CMU_PERIS +0x2048 / +0x204c, comme
+#                          zgpu-b1lte) ; le plus chaud de chaque zone
+#   gpu_mode               simulation, lecture, reel ou arret (même règle que
+#                          zgpu-b1lte : zboot.gpu, /etc/ztos/gpu.*)
+#   gpu_lie                1 si panfrost est lié à 18500000.gpu, sinon 0
+#   gpu_mhz                devfreq de 18500000.gpu s'il existe, sinon la
+#                          PLL_G3D (0x1a240140, M, P, S, 26 MHz) en lecture,
+#                          SEULEMENT si le domaine G3D est prouvé allumé :
+#                          bit 0 du statut PMU 0x15862104, dans tous les cas
+#                          (comme zgpu-b1lte) ; sinon vide
+#   gpu_pct                charge du GPU : « load » de devfreq s'il existe ;
+#                          sinon VIDE (aucun compteur lisible sans écrire)
+#   ecran                  1 allumé, 0 éteint : bl_power du rétroéclairage,
+#                          sinon « dpms » du connecteur DRM branché ; sinon vide
+#
+# Variables de test (scripts/test-zmesure-b1lte.sh) : ZM_PROC (/proc), ZM_SYS
+# (/sys), ZM_ZBATT (/run/zbatt), ZM_LOG (/var/log/ztos/mesures), ZM_RUN
+# (/run/zmesure-b1lte), ZM_CONF (/etc/ztos), ZM_DEVMEM (devmem), ZM_SYSTEMCTL
+# (systemctl), ZM_MAX (1048576), ZM_GARDE (4), ZM_MAINTENANT (date +%s).
+set -u
+ZM_PROC=${ZM_PROC:-/proc}
+ZM_SYS=${ZM_SYS:-/sys}
+ZM_ZBATT=${ZM_ZBATT:-/run/zbatt}
+ZM_LOG=${ZM_LOG:-/var/log/ztos/mesures}
+ZM_RUN=${ZM_RUN:-/run/zmesure-b1lte}
+ZM_CONF=${ZM_CONF:-/etc/ztos}
+ZM_DEVMEM=${ZM_DEVMEM:-devmem}
+ZM_SYSTEMCTL=${ZM_SYSTEMCTL:-systemctl}
+ZM_MAX=${ZM_MAX:-1048576}
+ZM_GARDE=${ZM_GARDE:-4}
+GPU_DEV=18500000.gpu		# gpu@18500000 du DT (comme zgpu-b1lte)
+PLL_G3D=0x1a240140		# PLL_CON0_PLL_G3D (lecture seule, comme « zgpu-b1lte etat »), G3D allumé seulement
+PMU_G3D=0x15862104		# statut du domaine G3D, bit 0 (comme zgpu-b1lte, L1)
+TOP=0x10090000			# blocs TMU (ztemp, docs/etudes/gpu-etude.md 3.4)
+SUB=0x100A0000
+PERIS=0x10020000		# CMU_PERIS : portes des blocs TMU (+0x2048 SUB, +0x204c TOP)
+COLONNES="horodatage,epoch,bat_pct,bat_etat,bat_ma,bat_mv,bat_temp_c,cpu_pct,ram_mio,ram_tot_mio,swap_mio,swap_tot_mio,f_little,f_mid,f_big,t_little,t_mid,t_big,t_g3d,gpu_mode,gpu_lie,gpu_mhz,gpu_pct,ecran"
+FICHIER=mesures.csv
+
+lit() {	# lit ADRESSE : un mot de 32 bits, en LECTURE (deux arguments, jamais trois) ; « 0x… » ou échec
+	local v
+	v=$($ZM_DEVMEM "$1" 32 2>/dev/null) && [[ $v =~ ^0x[0-9a-fA-F]+$ ]] || return 1
+	echo "$v"
+}
+entier() {	# entier VALEUR : vrai si VALEUR est un entier (signé)
+	[[ ${1:-} =~ ^-?[0-9]+$ ]]
+}
+un() {	# un FICHIER : sa première ligne, sans espace autour ; rien si absent
+	local l
+	[ -r "$1" ] || return 1
+	IFS= read -r l < "$1" 2>/dev/null || [ -n "${l:-}" ] || return 1
+	l=${l#"${l%%[![:space:]]*}"}; l=${l%"${l##*[![:space:]]}"}
+	printf '%s' "$l"
+}
+dixieme() {	# dixieme N : N dixièmes en « 12.3 » (N entier, signé)
+	local n=$1 s=
+	[ "$n" -lt 0 ] && { s=-; n=$((-n)); }
+	printf '%s%d.%d' "$s" $((n / 10)) $((n % 10))
+}
+
+# --- batterie : /run/zbatt (zbatt-pub), jamais le bus I2C ---
+batterie() {
+	local p e ua uv t
+	p=$(un "$ZM_ZBATT/capacity") && entier "$p" && [ "$p" -ge 0 ] && [ "$p" -le 100 ] || p=
+	e=$(un "$ZM_ZBATT/status") || e=
+	case $e in Charging|Discharging|Full|"Not charging") ;; *) e= ;; esac
+	ua=$(un "$ZM_ZBATT/current_now") && entier "$ua" && ua=$((ua / 1000)) || ua=
+	uv=$(un "$ZM_ZBATT/voltage_now") && entier "$uv" && uv=$((uv / 1000)) || uv=
+	t=$(un "$ZM_SYS/class/power_supply/battery/temp") && entier "$t" && t=$(dixieme "$t") || t=
+	printf '%s,%s,%s,%s,%s' "$p" "${e// /_}" "$ua" "$uv" "$t"
+}
+
+# --- processeur : /proc/stat, écart avec la mesure précédente ---
+processeur() {
+	local l u ni sy id io ir so st tot occ ptot pocc r=
+	read -r l u ni sy id io ir so st _ < "$ZM_PROC/stat" 2>/dev/null || { printf ''; return; }
+	[ "$l" = cpu ] || { printf ''; return; }
+	for v in "$u" "$ni" "$sy" "$id" "${io:-0}" "${ir:-0}" "${so:-0}" "${st:-0}"; do entier "$v" || { printf ''; return; }; done
+	tot=$((u + ni + sy + id + ${io:-0} + ${ir:-0} + ${so:-0} + ${st:-0}))
+	occ=$((tot - id - ${io:-0}))
+	if read -r ptot pocc < "$ZM_RUN/stat" 2>/dev/null && entier "$ptot" && entier "$pocc" && [ "$tot" -gt "$ptot" ]; then
+		r=$(( (occ - pocc) * 1000 / (tot - ptot) ))
+		[ "$r" -ge 0 ] && [ "$r" -le 1000 ] && r=$(dixieme "$r") || r=
+	fi
+	{ mkdir -p "$ZM_RUN" && echo "$tot $occ" > "$ZM_RUN/stat"; } 2>/dev/null
+	printf '%s' "$r"
+}
+
+# --- mémoire : /proc/meminfo, en Mio ---
+memoire() {
+	local k v _u mt= ma= stt= sf= ram= swp=
+	while read -r k v _u; do
+		case $k in
+		MemTotal:) mt=$v ;; MemAvailable:) ma=$v ;; SwapTotal:) stt=$v ;; SwapFree:) sf=$v ;;
+		esac
+	done < "$ZM_PROC/meminfo" 2>/dev/null
+	entier "$mt" && entier "$ma" && ram=$(( (mt - ma) / 1024 )) || ram=
+	entier "$mt" && mt=$((mt / 1024)) || mt=
+	entier "$stt" && entier "$sf" && swp=$(( (stt - sf) / 1024 )) || swp=
+	entier "$stt" && stt=$((stt / 1024)) || stt=
+	printf '%s,%s,%s,%s' "$ram" "$mt" "$swp" "$stt"
+}
+
+# --- fréquences des grappes : cpufreq seulement (aucune adresse devinée) ---
+frequences() {
+	local p f out=
+	for p in 0 4 6; do
+		f=$(un "$ZM_SYS/devices/system/cpu/cpufreq/policy$p/scaling_cur_freq") && entier "$f" && f=$((f / 1000)) || f=
+		out=$out$f,
+	done
+	printf '%s' "${out%,}"
+}
+
+# --- températures : TMU, comme ztemp (dixièmes), lecture seule ---
+DEUXPTS=
+tmu_dixiemes() {	# tmu_dixiemes BLOC CAPTEUR : température en dixièmes de °C
+	local t c25 c85 w code
+	t=$(lit $(($1 + 4 * $2))) || return 1
+	c25=$((t & 0x1ff)); c85=$(((t >> 9) & 0x1ff))
+	w=$(lit $(($1 + 0x84 + 4 * ($2 / 2)))) || return 1
+	code=$(((w >> (16 * ($2 % 2))) & 0x1ff))
+	if [ "$DEUXPTS" = 1 ] && [ "$c85" -gt "$c25" ]; then
+		echo $(((code - c25) * 600 / (c85 - c25) + 250))
+	else
+		echo $(((code - c25 + 25) * 10))
+	fi
+}
+zone() {	# zone BLOC CAPTEUR… : le plus chaud, en « 41.5 » ; rien si illisible
+	local b=$1 s v max=
+	shift
+	v=$(lit "$b") || return 1
+	DEUXPTS=$(((v >> 23) & 1))
+	for s; do
+		v=$(tmu_dixiemes "$b" "$s") || return 1
+		{ [ -z "$max" ] || [ "$v" -gt "$max" ]; } && max=$v
+	done
+	# hors de -20 à 150 °C : lecture fausse, colonne vide
+	[ "$max" -ge -200 ] && [ "$max" -le 1500 ] || return 1
+	dixieme "$max"
+}
+temperatures() {
+	local l m b g=
+	l=$(zone $TOP 4) || l=
+	m=$(zone $TOP 5) || m=
+	b=$(zone $TOP 6 7 8 9 10) || b=
+	# SUB seulement si sa porte est celle de TOP (zgpu-b1lte, calib)
+	local ps pt
+	ps=$(lit $((PERIS + 0x2048))) && pt=$(lit $((PERIS + 0x204c))) && [ -n "$ps" ] && [ "$ps" = "$pt" ] &&
+		{ g=$(zone $SUB 1 2 3 4 9) || g=; }
+	printf '%s,%s,%s,%s' "$l" "$m" "$b" "$g"
+}
+
+# --- GPU : mode de zgpu-b1lte, liaison, fréquence, charge ---
+# g3d_allume : vrai seulement si le domaine G3D est PROUVÉ allumé : le bit 0
+# du statut PMU du G3D, dans TOUS les cas (même garde que zgpu-b1lte, L1 avant
+# L3 ; décision de x13alx, 2026-11-24). Ni panfrost lié ni power/control ne
+# suffisent : en simulation (dry=1), panfrost peut être lié sans que le
+# domaine soit allumé ; le PMU, toujours allumé, se lit sans risque. PLL_G3D
+# n'a jamais été lue sur le S10 (valeur de bx26, S10 5G) : rien n'est lu dans
+# CMU_G3D sinon.
+g3d_allume() {
+	local p
+	p=$(lit $PMU_G3D) || return 1
+	[ $((p & 1)) = 1 ]
+}
+gpu() {
+	local c m lie=0 mhz= pct= f pll mm pd s
+	c=$(cat "$ZM_PROC/cmdline" 2>/dev/null) || c=
+	if grep -qw 'zboot\.gpu=off' <<<"$c" || [ -e "$ZM_CONF/gpu.off" ]; then m=arret
+	elif grep -qw 'zboot\.gpu=on' <<<"$c" || [ -e "$ZM_CONF/gpu.on" ]; then m=reel
+	elif grep -qw 'zboot\.gpu=read' <<<"$c" || [ -e "$ZM_CONF/gpu.read" ]; then m=lecture
+	else m=simulation
+	fi
+	[ -e "$ZM_SYS/bus/platform/drivers/panfrost/$GPU_DEV" ] && lie=1
+	if f=$(un "$ZM_SYS/class/devfreq/$GPU_DEV/cur_freq") && entier "$f"; then
+		mhz=$((f / 1000000))
+	elif g3d_allume && pll=$(lit $PLL_G3D); then
+		mm=$(((pll >> 16) & 0x3ff)) pd=$(((pll >> 8) & 0x3f)) s=$((pll & 0x7))
+		[ "$pd" -gt 0 ] && mhz=$((26 * mm / (pd << s)))
+	fi
+	if [ "$lie" = 1 ] && f=$(un "$ZM_SYS/class/devfreq/$GPU_DEV/load") && [[ $f =~ ^([0-9]+) ]]; then
+		pct=${BASH_REMATCH[1]}
+	fi
+	printf '%s,%s,%s,%s' "$m" "$lie" "$mhz" "$pct"
+}
+
+# --- écran : rétroéclairage, sinon DRM ---
+ecran() {
+	local f v
+	for f in "$ZM_SYS"/class/backlight/*/bl_power; do
+		v=$(un "$f") && entier "$v" || continue
+		[ "$v" = 0 ] && printf 1 || printf 0
+		return
+	done
+	for f in "$ZM_SYS"/class/drm/card*-*/status; do
+		[ "$(un "$f")" = connected ] || continue
+		v=$(un "${f%/status}/dpms") || continue
+		case $v in On) printf 1 ;; Off|Standby|Suspend) printf 0 ;; esac
+		return
+	done
+}
+
+# --- journal : rotation au-delà de ZM_MAX ---
+rotation() {
+	local n t
+	t=$(stat -c %s "$ZM_LOG/$FICHIER" 2>/dev/null) || return 0
+	[ "$t" -ge "$ZM_MAX" ] || return 0
+	rm -f "$ZM_LOG/$FICHIER.$ZM_GARDE"
+	for ((n = ZM_GARDE - 1; n >= 1; n--)); do
+		[ -e "$ZM_LOG/$FICHIER.$n" ] && mv -f "$ZM_LOG/$FICHIER.$n" "$ZM_LOG/$FICHIER.$((n + 1))"
+	done
+	mv -f "$ZM_LOG/$FICHIER" "$ZM_LOG/$FICHIER.1"
+}
+
+mesure() {
+	local e h ligne
+	e=${ZM_MAINTENANT:-$(date +%s)}
+	h=$(date -d "@$e" '+%F %T' 2>/dev/null) || h=
+	ligne="$h,$e,$(batterie),$(processeur),$(memoire),$(frequences),$(temperatures),$(gpu),$(ecran)"
+	if ! mkdir -p "$ZM_LOG" 2>/dev/null; then
+		echo "zmesure-b1lte: $ZM_LOG impossible à créer : mesure perdue : $ligne"
+		exit 0
+	fi
+	rotation 2>/dev/null
+	if [ ! -s "$ZM_LOG/$FICHIER" ]; then
+		echo "$COLONNES" > "$ZM_LOG/$FICHIER" 2>/dev/null
+	fi
+	echo "$ligne" >> "$ZM_LOG/$FICHIER" 2>/dev/null ||
+		echo "zmesure-b1lte: écriture impossible dans $ZM_LOG/$FICHIER : $ligne"
+	exit 0
+}
+
+# duree TEXTE : en secondes (30m, 2h, 1d, 90s ; un nombre seul = minutes)
+duree() {
+	[[ $1 =~ ^([0-9]{1,6})([smhd]?)$ ]] || return 1
+	local n=$((10#${BASH_REMATCH[1]}))
+	case ${BASH_REMATCH[2]} in
+	s) echo "$n" ;; h) echo $((n * 3600)) ;; d) echo $((n * 86400)) ;; *) echo $((n * 60)) ;;
+	esac
+}
+
+resume() {
+	local d f fichiers=() n
+	d=$(duree "${1:-1h}") && [ "$d" -gt 0 ] || { echo "usage : zmesure-b1lte resume [DURÉE : 30m, 2h, 1d]" >&2; exit 2; }
+	for ((n = ZM_GARDE; n >= 1; n--)); do [ -r "$ZM_LOG/$FICHIER.$n" ] && fichiers+=("$ZM_LOG/$FICHIER.$n"); done
+	[ -r "$ZM_LOG/$FICHIER" ] && fichiers+=("$ZM_LOG/$FICHIER")
+	[ ${#fichiers[@]} -gt 0 ] || { echo "aucune mesure dans $ZM_LOG (minuteur : sudo systemctl enable --now zmesure-b1lte.timer)"; exit 0; }
+	awk -F, -v depuis=$(( ${ZM_MAINTENANT:-$(date +%s)} - d )) -v duree="${1:-1h}" '
+	$1 == "horodatage" { for (i = 1; i <= NF; i++) c[$i] = i; next }
+	!("epoch" in c) || $c["epoch"] < depuis { next }
+	{
+		n++
+		e = $c["epoch"]; p = $c["bat_pct"]
+		if (p != "") { if (pe == "") { pe = e; pp = p } de = e; dp = p }
+		if ($c["bat_etat"] == "Charging") ch++
+		moy("bat_ma"); moy("cpu_pct"); moy("ram_mio"); moy("swap_mio")
+		moy("t_little"); moy("t_mid"); moy("t_big"); moy("t_g3d"); moy("gpu_mhz"); moy("gpu_pct")
+		if ($c["ecran"] != "") { ne++; if ($c["ecran"] == 1) on++ }
+		if (debut == "") debut = $c["horodatage"]; fin = $c["horodatage"]
+	}
+	function moy(k,   v) {
+		v = $c[k]; if (v == "") return
+		s[k] += v; m[k]++; if (!(k in x) || v + 0 > x[k] + 0) x[k] = v
+	}
+	function ligne(nom, k, unite) {
+		if (m[k]) printf "  %-26s moyenne %8.1f %-4s maximum %8.1f %s\n", nom, s[k] / m[k], unite, x[k], unite
+		else printf "  %-26s (aucune valeur)\n", nom
+	}
+	END {
+		if (!n) { print "aucune mesure sur " duree; exit }
+		printf "Mesures sur %s : %d lignes, du %s au %s\n", duree, n, debut, fin
+		if (pe != "" && de - pe >= 300) {
+			h = (de - pe) / 3600
+			printf "  batterie : %d %% -> %d %% en %.2f h, soit %.2f %%/h", pp, dp, h, (pp - dp) / h
+			print ((ch ? " (en charge " ch " fois sur " n ")" : " (jamais en charge)"))
+		} else print "  batterie : moins de 5 min de pourcentages lus, consommation non calculée"
+		ligne("courant batterie (+ charge)", "bat_ma", "mA")
+		ligne("processeur", "cpu_pct", "%")
+		ligne("RAM utilisée", "ram_mio", "Mio")
+		ligne("swap utilisé", "swap_mio", "Mio")
+		ligne("LITTLE", "t_little", "°C")
+		ligne("MID", "t_mid", "°C")
+		ligne("BIG", "t_big", "°C")
+		ligne("G3D", "t_g3d", "°C")
+		ligne("GPU fréquence", "gpu_mhz", "MHz")
+		ligne("GPU charge", "gpu_pct", "%")
+		if (ne) printf "  écran allumé : %d %% des mesures\n", on * 100 / ne
+		else print "  écran : (aucune valeur)"
+	}' "${fichiers[@]}"
+}
+
+etat() {
+	local f en ac
+	# is-enabled et is-active sortent en erreur pour « disabled » ou
+	# « inactive » : seule une sortie vide vaut « inconnu »
+	en=$($ZM_SYSTEMCTL is-enabled zmesure-b1lte.timer 2>/dev/null); en=${en%%$'\n'*}
+	ac=$($ZM_SYSTEMCTL is-active zmesure-b1lte.timer 2>/dev/null); ac=${ac%%$'\n'*}
+	echo "minuteur : ${en:-inconnu}, ${ac:-inconnu} (activation : sudo systemctl enable --now zmesure-b1lte.timer)"
+	echo "fichiers ($ZM_LOG, rotation à $ZM_MAX octets, $ZM_GARDE anciens gardés) :"
+	for f in "$ZM_LOG/$FICHIER" "$ZM_LOG/$FICHIER".*; do
+		[ -e "$f" ] && echo "  ${f##*/} : $(stat -c %s "$f") octets, $(($(wc -l < "$f") - 1)) mesures"
+	done
+	if [ -s "$ZM_LOG/$FICHIER" ]; then
+		echo "dernière mesure :"
+		awk -F, 'NR == 1 { for (i = 1; i <= NF; i++) h[i] = $i; next } { l = $0 }
+			END { n = split(l, v, ","); for (i = 1; i <= n; i++) print "  " h[i] "=" v[i] }' "$ZM_LOG/$FICHIER"
+	else
+		echo "aucune mesure encore"
+	fi
+}
+
+case ${1:-} in
+mesure) mesure ;;
+resume) shift; resume "$@" ;;
+etat) etat ;;
+*) echo "usage : zmesure-b1lte mesure | resume [DURÉE] | etat" >&2; exit 2 ;;
+esac

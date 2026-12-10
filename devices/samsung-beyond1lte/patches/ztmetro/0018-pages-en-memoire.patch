@@ -1,0 +1,157 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0018 de ztMETRO (pages du shell
+gardées en mémoire pendant la veille).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0013
+et 0017 (et après 0014, 0015 : aucune fonction commune). Licence : celle des
+fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-03,
+d'après le lot 1 de etude-amont-integration.md (élément F6) : pin_file_pages
+de fbc5521, dans sa forme de 582c62c (bit « présent » de /proc/self/pagemap,
+au plus 64 Mio).
+- pin_file_pages (nouvelle) : à chaque extinction de l'écran (screen_set_how,
+  pas pour l'oreille pendant un appel),
+  les pages des fichiers du shell (programme, bibliothèques, polices)
+  projetées en lecture seule ou en exécution, privées, et présentes, sont
+  verrouillées par mlock2(MLOCK_ONFAULT) : rien de nouveau n'est lu. Ni
+  périphériques, ni memfd, ni fichiers effacés. Plafond : min(PIN_MAX,
+  RLIMIT_MEMLOCK − PIN_MARGIN), soit 64 Mio et 4 Mio de marge, limite lue
+  par getrlimit à chaque passage ; la dernière plage est coupée pour tenir.
+  Les plages du passage précédent sont d'abord déverrouillées (munlock) :
+  sinon elles restaient comptées dans la limite.
+  Une ligne « pinned N kB of the shell's file pages (cap M kB) » dans le
+  journal au premier passage. La limite atteinte (ENOMEM, EAGAIN) : une
+  ligne d'information, la première fois ; toute autre erreur : une ligne
+  d'erreur, à chaque fois.
+- Révisé le 2026-12-04 (lot-044) après l'essai E8 de la 0.4.3 : avec
+  PIN_MAX égal à la limite (64 Mio), « [ERROR] pinned 65536 kB … Cannot
+  allocate memory » à chaque extinction (plage qui franchissait la limite,
+  plages des passages précédents toujours verrouillées).
+- Amont : zrnperfd relève RLIMIT_MEMLOCK du shell. Chez nous zrnperfd ne
+  tourne pas : la limite vient de greetd (LimitMEMLOCK=64M, surcharge de la
+  couche, greetd.service.d/50-zb1lte-memlock.conf). Sans elle, 8 Mio
+  (défaut de systemd).
+- Aucune écriture matérielle.
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -1259,6 +1259,110 @@ static void motion_lease(uint32_t until)
+ 	perf_tell(line);
+ }
+ 
++/* ztOS (Galaxy S10), 2026-12-03 (0018), from ztOS fbc5521 and 582c62c: the
++ * pages of the shell's files (its binary, the libraries, the fonts) that it
++ * has in use, locked in memory. Most of these were first read by another
++ * process (Mesa, LLVM, libc, the fonts: every app maps them); ten minutes
++ * idle with the screen off cost the next swipe about 5,000 major faults on
++ * the S9 (2026-11-21). Only the pages mapped into the shell now are locked
++ * (the present bit of /proc/self/pagemap over the read-only and executable
++ * file mappings: mincore said "in the page cache", which was 128 MB of LLVM
++ * and the rest that the shell never touches), at most PIN_MAX and
++ * PIN_MARGIN under RLIMIT_MEMLOCK (read each time; the last run is cut to
++ * fit). On the S10 greetd's LimitMEMLOCK (64M, the layer's drop-in) is the
++ * shell's RLIMIT_MEMLOCK. The runs of the pass before are unlocked first:
++ * kept, they counted against the limit (2026-12-04, 0.4.3, E8: "Cannot
++ * allocate memory" at each screen off). Done when the screen goes off, so
++ * the set is what the shell last drew with. */
++#define PIN_MAX	(64UL * 1024 * 1024)
++#define PIN_MARGIN	(4UL * 1024 * 1024)
++static void pin_file_pages(void) {
++	static bool told, told_limit;
++	static struct { unsigned long a; size_t len; } *held;
++	static size_t held_n, held_cap;
++	for (size_t k = 0; k < held_n; k++) syscall(SYS_munlock, (void *)held[k].a, held[k].len);
++	held_n = 0;
++	long page = sysconf(_SC_PAGESIZE);
++	size_t cap = PIN_MAX;
++	struct rlimit rl;
++	if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
++		if (rl.rlim_cur <= PIN_MARGIN) cap = 0;
++		else if (rl.rlim_cur - PIN_MARGIN < cap) cap = rl.rlim_cur - PIN_MARGIN;
++	}
++	cap -= cap % (size_t)page;
++	FILE *f = fopen("/proc/self/maps", "r");
++	if (!f) return;
++	int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
++	if (pm < 0) {
++		fclose(f);
++		return;
++	}
++	char line[600];
++	size_t locked = 0;
++	int err = 0;
++	uint64_t *vec = NULL;
++	size_t vec_n = 0;
++	while (locked < cap && fgets(line, sizeof(line), f)) {
++		unsigned long a, b;
++		char perms[8], path[512] = "";
++		if (sscanf(line, "%lx-%lx %7s %*s %*s %*s %511[^\n]", &a, &b, perms, path) < 3) continue;
++		/* read-only or executable, private, from a file (not a device, a GPU buffer or memfd) */
++		if (perms[1] == 'w' || perms[3] != 'p' || path[0] != '/' || !strncmp(path, "/dev/", 5) ||
++				!strncmp(path, "/memfd:", 7) || strstr(path, "(deleted)")) {
++			continue;
++		}
++		size_t n = (b - a) / (size_t)page;
++		if (n > vec_n) {
++			uint64_t *nv = realloc(vec, n * sizeof(uint64_t));
++			if (!nv) break;
++			vec = nv;
++			vec_n = n;
++		}
++		if (pread(pm, vec, n * sizeof(uint64_t), (off_t)(a / (size_t)page * sizeof(uint64_t))) !=
++				(ssize_t)(n * sizeof(uint64_t))) {
++			continue;
++		}
++		/* each run of pages in use, locked as it is (MLOCK_ONFAULT: nothing new read in) */
++#define PIN_PRESENT(i)	(vec[i] >> 63 & 1)
++		for (size_t i = 0; i < n && locked < cap; ) {
++			if (!PIN_PRESENT(i)) { i++; continue; }
++			size_t j = i;
++			while (j < n && PIN_PRESENT(j)) j++;
++			size_t len = (j - i) * page;
++			if (len > cap - locked) len = cap - locked;	/* the last run, cut to fit */
++			if (held_n == held_cap) {
++				size_t nc = held_cap ? held_cap * 2 : 256;
++				void *nh = realloc(held, nc * sizeof(*held));
++				if (!nh) goto done;	/* not remembered, so not locked */
++				held = nh;
++				held_cap = nc;
++			}
++			if (syscall(SYS_mlock2, (void *)(a + i * page), len, 1 /* MLOCK_ONFAULT */) == 0) {
++				held[held_n].a = a + i * page;
++				held[held_n++].len = len;
++				locked += len;
++			} else if (!err) {
++				err = errno;
++			}
++			i = j;
++		}
++#undef PIN_PRESENT
++	}
++done:
++	fclose(f);
++	close(pm);
++	free(vec);
++	/* the limit reached is not an error: what fits is locked */
++	bool limit = err == ENOMEM || err == EAGAIN;
++	if (!told || (err && !limit) || (limit && !told_limit)) {
++		wlr_log(err && !limit ? WLR_ERROR : WLR_INFO, "pinned %zu kB of the shell's file pages (cap %zu kB)%s%s",
++			locked / 1024, cap / 1024, err ? ": " : "",
++			limit ? "memlock limit reached" : err ? strerror(err) : "");
++		told = true;
++		if (limit) told_limit = true;
++	}
++}
++
+ /* Move *value to `to` over `duration` ms, after `delay` ms, at the speed the
+  * user set. A value already being animated is redirected from where it is now. */
+ /* Windows Phone's interpolations (uixrender.dll): g(t, b) = (b^t - 1)/(b - 1);
+@@ -12195,6 +12299,7 @@ static void screen_set_how(struct zt_ser
+ 		 * and waking is silent) */
+ 		ui_sound(server, UIS_LOCK);
+ 		perf_tell("screen off\n");
++		pin_file_pages();	/* (what Start and its libraries use, kept through the idle; 0018) */
+ 		if (server->wifi_suspend && wifi_up()) {
+ 			server->wifi_suspended_by_sleep = true;
+ 			run_detached("nmcli", "radio", "wifi", "off");

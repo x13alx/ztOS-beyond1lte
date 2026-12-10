@@ -1,0 +1,77 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0061 de ztMETRO (le tactile au repos
+écran éteint : T1 de docs/etude-ecran-eteint.md, section 7).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0060 (0020, 0043 et 0048 : aucun correctif de ce numéro
+ici) ; s'applique aussi sans 0051 à 0060.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche ecran-eteint-051, version corrective 0.5.1), d'après la décision de
+x13alx du 2026-12-06 (T1 retenue).
+- Shell (ztmetro.c, touch_rest) : « systemctl start ztactile-b1lte@off.service »
+  ou « @on.service », en arrière-plan (run_detached), au travers de polkit
+  (50-ztactile-b1lte.rules : ce démarrage seulement). L'unité pose ou retire
+  le drapeau « inhibited » du tactile (SENSE_OFF, SENSE_ON) ; elle reste en
+  simulation tant que zboot.tactile=on ou /etc/ztos/tactile.on n'est pas posé.
+- screen_set_how : @off quand Power ou l'inactivité éteint (après « screen
+  off ») ; jamais pour l'oreille en appel ; @on à CHAQUE rallumage, avant le
+  commit de la sortie.
+- server_new_output : @on au départ, pour qu'une vitre laissée inhibée (un
+  plantage, un @off arrivé trop tard) ne reste jamais morte.
+
+diff --git a/ztmetro.c b/ztmetro.c
+index d454cfe..3aa7ff7 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -13336,6 +13336,23 @@ static void tone_rgb(int kelvin, float rgb[3]) {
+ 	rgb[2] = (float)fmin(1.0, fmax(0.0, b / b0));
+ }
+ 
++/*
++ * ztOS (Galaxy S10), 0.5.1 (0061): the touch IC at rest while the screen is
++ * off (docs/etude-ecran-eteint.md, section 7, T1). Dark, it kept scanning
++ * the glass and waking us for touches thrown away (touch_begin). The root
++ * unit ztactile-b1lte@off sets the touchscreen's "inhibited" flag: s6sy761
++ * sends SENSE_OFF, rails and driver stay; @on clears it: SENSE_ON, a few ms.
++ * Started through polkit (50-ztactile-b1lte.rules: this start only), in the
++ * background; the unit itself does nothing until zboot.tactile=on or
++ * /etc/ztos/tactile.on (rule 11). @on at every switch on and when the output
++ * comes up, so a glass left inhibited (a crash, an @off that lost a race)
++ * never stays dead; @off only when the power key or the idle darkens it,
++ * never for the ear in a call (its far must come back at once).
++ */
++static void touch_rest(bool rest) {
++	run_detached("systemctl", "start", rest ? "ztactile-b1lte@off.service" : "ztactile-b1lte@on.service", NULL);
++}
++
+ /* Switch the display itself off or on. Off, nothing is drawn and no frames
+  * are scheduled; the power key brings it back. `ear`: only for the ear in a
+  * call (zcell's "prox near|far", the touch IC's ear detection): no lock and
+@@ -13368,6 +13385,9 @@ static void screen_set_how(struct zt_server *server, bool on, bool ear) {
+ 	if (on && !ear) {
+ 		perf_tell("screen on\n");	/* clocks back up before the first frame */
+ 	}
++	if (on) {
++		touch_rest(false);	/* 0061: the glass ready with the first frame */
++	}
+ 	struct wlr_output_state state;
+ 	wlr_output_state_init(&state);
+ 	wlr_output_state_set_enabled(&state, on);
+@@ -13393,6 +13413,7 @@ static void screen_set_how(struct zt_server *server, bool on, bool ear) {
+ 		ui_sound(server, UIS_LOCK);
+ 		perf_tell("screen off\n");
+ 		pin_file_pages();	/* (what Start and its libraries use, kept through the idle; 0018) */
++		touch_rest(true);	/* 0061: the touch IC stops sensing */
+ 		if (server->wifi_suspend && wifi_up()) {
+ 			server->wifi_suspended_by_sleep = true;
+ 			run_detached("nmcli", "radio", "wifi", "off");
+@@ -19614,6 +19635,7 @@ static void server_new_output(struct wl_listener *listener, void *data) {
+ 	server->lock_y = (float)-server->height;
+ 
+ 	server->screen_on = true;
++	touch_rest(false);	/* 0061: a glass a past session left inhibited comes back */
+ 	damage(server);
+ 
+ 	/* OmonullOS, 17.11: the rest (pictures, tiles, the app list: ~2 s) waits

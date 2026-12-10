@@ -1,0 +1,9 @@
+# Galaxy S10 (beyond1lte), 2026-12-06 (docs/procedures/flash-b1lte.md, tuile lampe,
+# correctif ztMETRO 0041) : le niveau de la LED du flash arrière (white:torch,
+# kernel/beyond1lte/flash/s2mpb02-flash-b1lte.c). ztMETRO (utilisateur metro,
+# groupe video) l'écrit depuis la tuile du centre de contrôle ; sans cette
+# règle, brightness n'est inscriptible que par root et la tuile reste pâle.
+# Même forme que 90-zb1lte-backlight.rules. Sans effet tant que le pilote du
+# flash n'est pas chargé (aucune image ne le charge : module d'essai, dry=1
+# par défaut). Relu par controle_lampe (layer.sh).
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="white:torch", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"

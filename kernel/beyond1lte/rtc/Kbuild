@@ -1,0 +1,2 @@
+# ztOS beyond1lte : RTC du S2MPS19 par l'ACPM (voie B de docs/etudes/etude-rtc.md), module hors arbre
+obj-m += zrtc-b1lte.o

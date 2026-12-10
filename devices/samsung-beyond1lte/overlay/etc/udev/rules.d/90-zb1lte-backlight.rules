@@ -1,0 +1,7 @@
+# Galaxy S10 (beyond1lte), 2026-12-04 (docs/etudes/etude-luminosite.md, voie A) : la
+# luminosité de la dalle (bx-panel, kernel/beyond1lte/decon/bx-decon.c). ztMETRO
+# (utilisateur metro, groupe video) la règle par brightnessctl ; sans cette
+# règle, brightness n'est inscriptible que par root. Repris de
+# devices/samsung-starlte/overlay/etc/udev/rules.d/90-zrn-backlight.rules
+# (beyondx b05e159). Relu par controle_luminosite (layer.sh).
+ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="bx-panel", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"

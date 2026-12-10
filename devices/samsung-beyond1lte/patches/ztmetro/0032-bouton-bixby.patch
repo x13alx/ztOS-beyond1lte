@@ -1,0 +1,290 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0032 de ztMETRO (le bouton Bixby
+fait ce qu'on choisit dans Paramètres ; par défaut, il ouvre le centre de
+notifications).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0031
+(0020 : aucun correctif de ce numéro). Recalé à la fusion dans lot-045
+(2026-12-04) après 0027 (fonds-ecran) et 0030-0031 (wifi-moniteur) :
+mêmes zones d'en-tête de ztsettings.c et de ztmetro.c, rien de commun
+dans les fonctions ; les lignes d'en-tête de 0032 sont à la fin de
+chaque en-tête, le reste inchangé.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après l'idée de x13alx (point 17 de docs/etat-du-projet.md, « Pour plus
+tard »). Le choix de l'action par défaut est à soumettre à x13alx.
+- Shell (ztmetro.c) : la touche Bixby (KEY_ASSISTANT, 583, gpio-keys) était,
+  depuis beyondx, un bouton Démarrer matériel (d'une appli à l'accueil, de
+  l'accueil à son haut). Elle suit maintenant la clé bixby_key de
+  ~/.config/ztmetro/config, relue au SIGHUP comme les autres :
+  - « shade » (par défaut, sans la clé) : le centre de notifications
+    descend comme si on tirait la barre d'état (Wi-Fi, modem et mode avion
+    relus, panneau dessiné en entier), ou remonte s'il est ouvert ; rien
+    au-dessus d'une appli en plein écran (la barre d'état n'y est pas non
+    plus) ; le sélecteur d'applis, s'il est ouvert, se ferme d'abord ;
+  - « start » : le comportement de beyondx, inchangé (même code) ;
+  - « screenshot » : une capture d'écran (screenshot_take, comme
+    Power + Volume +) ;
+  - tout autre mot : une commande, lancée comme une tuile (launch_cmd) ;
+    une valeur vide : rien.
+  Écran verrouillé, menu marche/arrêt ouvert ou valeur vide : seul « start »
+  agit (comme avant) ; le reste ne fait rien. Écran éteint : rien, comme
+  avant (la touche ne réveille pas l'écran). Appui simple seulement : ni
+  double appui ni appui long.
+- Paramètres (settings/ztsettings.c), page « barre de navigation » : une
+  liste « Bixby button » (Centre de notifications, Accueil, Capture d'écran,
+  Terminal, Fichiers), sous le style de navigation, avec les boutons comme
+  avec la ligne. Le choix est écrit seul (bixby_keep : sa ligne remplacée,
+  le reste du fichier gardé), puis ztMETRO reçoit SIGHUP. config_save n'est
+  pas touché (ses 28 clés fixes) et garde la ligne, qu'il ne connaît pas.
+- Table française (core/ztlang-fr.h), avec la barre de navigation :
+  « Bixby button » → « Bouton Bixby », « Action centre » → « Centre de
+  notifications » (le nom déjà donné à ce panneau), « Start » → « Accueil »,
+  « Screenshot » → « Capture d'écran » (« Terminal » et « Files »
+  existaient).
+
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index ce2d606..0de48e1 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -734,6 +734,11 @@
+ { "Navigation style", "Style de navigation" },
+ { "Buttons", "Boutons" },
+ { "Line (like iPhone)", "Ligne (comme l'iPhone)" },
++/* ztOS (Galaxy S10), 2026-12-04 (0032): the Bixby key ("Terminal" and "Files" are there already) */
++{ "Bixby button", "Bouton Bixby" },
++{ "Action centre", "Centre de notifications" },
++{ "Start", "Accueil" },
++{ "Screenshot", "Capture d'écran" },
+ { "Hide the line over apps", "Masquer la ligne sur les applications" },
+ { "Always shown", "Toujours affichée" },
+ { "After 3 seconds", "Après 3 secondes" },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 2818b26..25b5633 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -63,6 +63,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-04 (0027): theme: Start's background and the lock
+  *   screen's, each its own row and picker (no "start + lock" choice); the lock screen's is
+  *   "same as start" until a photo of its own is chosen ("lock_wallpaper = same").
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (0032): the navigation bar page chooses what the
++ *   Bixby key does (bixby_key: the action centre, Start, a screenshot, Terminal or Files).
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -199,6 +201,7 @@ enum action {
+ 	ACT_NAV_HIDE,	/* OmonullOS: the line goes after: arg 0 never, 1 3 s, 2 5 s, 3 10 s */
+ 	ACT_NAV_INK,	/* OmonullOS: the line's colour: arg 0 auto, 1 white, 2 black, 3 accent */
+ 	ACT_PILL_STYLE,	/* OmonullOS: the camera hole's pill: arg an index in PILL_KEYS */
++	ACT_BIXBY,	/* ztOS 0032: the Bixby key: arg an index in BIXBY_KEYS */
+ 	ACT_KEY_HEIGHT,
+ 	ACT_KB_LAYOUT,		/* ztOS 0007: arg 0 AZERTY, 1 QWERTY */
+ 	ACT_KEY_SOUND,
+@@ -322,6 +325,7 @@ static struct {
+ 	int nav_hide;		/* OmonullOS: index in NAV_HIDE_KEYS */
+ 	int nav_ink;		/* OmonullOS: index in NAV_INK_KEYS */
+ 	int pill_style;		/* OmonullOS: index in PILL_KEYS (the app's name in the camera hole) */
++	int bixby;		/* ztOS 0032: index in BIXBY_KEYS (0, the action centre, by default) */
+ 	int scale_idx;
+ 
+ 	bool wifi_on, wifi_loading;
+@@ -1003,6 +1007,36 @@ static int key_index(const char *const *keys, int n, const char *val, int fallba
+ 	return fallback;
+ }
+ 
++/* ztOS 0032: the Bixby key's choices, as ztMETRO reads bixby_key. ztMETRO
++ * also takes any other command written there by hand; this page offers these
++ * five only (such a command shows here as the first, until one is picked). */
++#define N_BIXBY 5
++static const char *const BIXBY_KEYS[N_BIXBY] = { "shade", "start", "screenshot", "foot", "ztfiles" };
++static const char *const BIXBY_NAMES[N_BIXBY] = { "Action centre", "Start", "Screenshot", "Terminal", "Files" };
++
++/* ztOS 0032: bixby_key alone into the config (its line replaced, or added;
++ * the rest kept as it is, as config_save does), then the shell told */
++static void bixby_keep(void) {
++	char path[512], tmp[520], line[256];
++	config_path(path, sizeof(path));
++	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
++	FILE *in = fopen(path, "r"), *out = fopen(tmp, "w");
++	if (!out) {
++		if (in) fclose(in);
++		return;
++	}
++	while (in && fgets(line, sizeof(line), in)) {
++		const char *p = line + strspn(line, " \t");
++		if (strncmp(p, "bixby_key", 9) == 0 && (p[9] == ' ' || p[9] == '=' || p[9] == '\t')) continue;
++		fputs(line, out);
++	}
++	if (in) fclose(in);
++	fprintf(out, "bixby_key = %s\n", BIXBY_KEYS[app.bixby % N_BIXBY]);
++	fclose(out);
++	rename(tmp, path);
++	if (system("pkill -HUP -x ztmetro 2>/dev/null") != 0) {}
++}
++
+ static double picker(cairo_t *cr, double y, const char *caption, const char *const *options,
+ 		int count, int selected, int action) {
+ 	return zmc_picker(cr, y, caption, options, count, selected, open_picker == action, action);
+@@ -1032,6 +1066,8 @@ static void config_load(void) {
+ 			app.nav_hide = key_index(NAV_HIDE_KEYS, 4, val, 1);
+ 		} else if (strcmp(key, "nav_line_color") == 0) {
+ 			app.nav_ink = key_index(NAV_INK_KEYS, 4, val, 0);
++		} else if (strcmp(key, "bixby_key") == 0) {
++			app.bixby = key_index(BIXBY_KEYS, N_BIXBY, val, 0);	/* ztOS 0032 */
+ 		} else if (strcmp(key, "dotmatrix_palette") == 0) {
+ 			int n = isdigit((unsigned char)val[0]) ? atoi(val) : dm_palette_index(val);
+ 			app.palette = n < 0 || n >= DM_PALETTES ? 0 : n;
+@@ -5004,6 +5040,8 @@ static double render_page_content(cairo_t *cr, int p) {
+ 		/* OmonullOS: the three buttons, or the line (swipes) */
+ 		static const char *const styles[] = { "Buttons", "Line (like iPhone)" };
+ 		y = picker(cr, y, "Navigation style", styles, 2, app.nav_style, ACT_NAV_STYLE);
++		/* ztOS 0032: the Bixby key, with the buttons or the line */
++		y = picker(cr, y, "Bixby button", BIXBY_NAMES, N_BIXBY, app.bixby % N_BIXBY, ACT_BIXBY);
+ 		if (app.nav_style) {
+ 			static const char *const hides[] = { "Always shown", "After 3 seconds", "After 5 seconds", "After 10 seconds" };
+ 			static const char *const inks[] = { "Automatic (by the background)", "White", "Black", "Accent colour" };
+@@ -5071,7 +5109,7 @@ static bool is_picker(int action) {
+ 	case ACT_TICKLE_BATTERY: case ACT_TICKLE_CHARGING: case ACT_TICKLE_SAVER:
+ 	case ACT_DEV_MENU_SPEED: case ACT_APN_AUTH: case ACT_LANGUAGE: case ACT_DATE_REGION: case ACT_DATE_LANG:
+ 	case ACT_EMOJI: case ACT_NAV_STYLE: case ACT_NAV_HIDE: case ACT_NAV_INK: case ACT_PILL_STYLE:
+-	case ACT_KB_LAYOUT:
++	case ACT_KB_LAYOUT: case ACT_BIXBY:
+ 		return true;
+ 	}
+ 	return action >= ACT_QUICK_SLOT && action <= ACT_QUICK_LAST;
+@@ -5181,6 +5219,13 @@ static void activate(int action, int arg) {
+ 			zmc_redraw();
+ 		}
+ 		break;
++	case ACT_BIXBY:	/* ztOS 0032 */
++		if (arg >= 0 && arg < N_BIXBY) {
++			app.bixby = arg;
++			bixby_keep();	/* the shell takes it on SIGHUP */
++			zmc_redraw();
++		}
++		break;
+ 	case ACT_APN_SAVE:
+ 		apn_focus = -1;
+ 		zmc_keyboard(false);
+diff --git a/ztmetro.c b/ztmetro.c
+index 3dca34e..7d03404 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -98,6 +98,8 @@
+  *   of its own is chosen ("lock_wallpaper = same", the default); the power menu's curtain shows
+  *   the lock screen's photo, darkened (the accent colour without one). Photos are read with
+  *   SIGCHLD as default (glycin, gdk-pixbuf's loader, waits for its process: it failed before).
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (0032): what the Bixby key does is a setting
++ *   (bixby_key: the action centre, the default; Start, as before; a screenshot; or an app).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -936,6 +938,9 @@ struct zt_server {
+ 	uint32_t volup_ms;		/* when it went down */
+ 	bool volup_first;		/* its first step waits VOLUP_CHORD_MS for the power key */
+ 	bool shot_pending;		/* the next frame is saved (screenshot_take) */
++	/* ztOS 0032: what the Bixby key does (bixby_key): "shade" (the action
++	 * centre), "start", "screenshot", or a command, launched as a tile's */
++	char bixby_key[200];
+ 	uint32_t shot_flash;		/* when the screen's white flash began; 0 none */
+ 	char pill_name[64];		/* the app in front, for the pill in the camera hole */
+ 	char pill_icon[80];		/* its tile's (or list entry's) icon, as draw_glyph takes it */
+@@ -3691,6 +3696,7 @@ static void load_config(struct zt_server *server) {
+ 	server->dm_palette = 0;
+ 	server->dm_amoled = false;
+ 	server->dm_cfg = (struct dm_config){ .launch_delay = 800, .sys_stats = true, .event_banners = true };
++	snprintf(server->bixby_key, sizeof(server->bixby_key), "%s", "shade");	/* ztOS 0032 */
+ 	FILE *f = fopen(path, "r");
+ 	if (!f) {
+ 		return;
+@@ -3791,6 +3797,9 @@ static void load_config(struct zt_server *server) {
+ 			server->lock_enabled = strcmp(value, "off") != 0;
+ 		} else if (strcmp(key, "wifi_suspend") == 0) {
+ 			server->wifi_suspend = strcmp(value, "on") == 0 || strcmp(value, "1") == 0;
++		} else if (strcmp(key, "bixby_key") == 0) {
++			/* ztOS 0032: shade, start, screenshot, or a command (empty: nothing) */
++			snprintf(server->bixby_key, sizeof(server->bixby_key), "%s", value);
+ 		} else if (strcmp(key, "style") == 0) {
+ 			/* ztRetrofit's look: metro (Start), dotmatrix (ZrnDotMatrix).
+ 			 * The session runs in one; this is the one the next starts in */
+@@ -16078,6 +16087,39 @@ static void screenshot_read(struct zt_server *server, int w, int h) {
+ 	}
+ }
+ 
++/* ztOS (Galaxy S10), 0032: the Bixby key and the action centre. Down, it goes
++ * back up; up, it comes down as at a pull on the status bar (what it shows
++ * brought up to date first, then drawn whole), but for a full-screen app,
++ * where the status bar is not there to pull either. The switcher, if up,
++ * is closed first. */
++static void bixby_shade(struct zt_server *server) {
++	if (server->shade_open) {
++		wlr_log(WLR_INFO, "key: bixby, action centre up");
++		shade_set_open(server, false);
++		damage(server);
++		return;
++	}
++	if (app_full_now(server)) {
++		wlr_log(WLR_INFO, "key: bixby, full-screen app: no action centre");
++		return;
++	}
++	wlr_log(WLR_INFO, "key: bixby, action centre down");
++	if (server->switcher) {
++		switcher_close(server);
++	}
++	if (server->shade_h < 1.0f) {
++		server->note_scroll = 0;	/* it opens at the newest */
++		server->note_v = 0;
++	}
++	server->shade_wifi = wifi_up();
++	modem_read(server);
++	server->shade_airplane = server->cell_airplane;
++	draw_shade(server);
++	hap(server, HAP_TAP, HG_SYSTEM);
++	shade_set_open(server, true);
++	damage(server);
++}
++
+ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
+ 	struct zt_keyboard *keyboard = wl_container_of(listener, keyboard, key);
+ 	struct zt_server *server = keyboard->server;
+@@ -16211,15 +16253,32 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
+     }
+ 	if (event->keycode == KEY_ASSISTANT) {
+ 		/* OmonullOS: the Galaxy S10 5G's Bixby key is a hardware Start
+-		 * button, as the nav bar's: from an app to Start, on Start to its top */
++		 * button, as the nav bar's: from an app to Start, on Start to its top.
++		 * ztOS (Galaxy S10), 0032: that is now one choice of bixby_key
++		 * ("start", unchanged); by default ("shade") it pulls the action
++		 * centre down, or puts it back up; "screenshot"; any other word is
++		 * a command, launched as a tile's. Locked, only Start acts. */
+ 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+-			wlr_log(WLR_INFO, "key: start");
+-			if (server->switcher) {
+-				switcher_close(server);
+-			} else if (server->shown) {
+-				show_toplevel(server, NULL);
++			const char *what = server->bixby_key;
++			if (!strcmp(what, "start")) {
++				wlr_log(WLR_INFO, "key: start");
++				if (server->switcher) {
++					switcher_close(server);
++				} else if (server->shown) {
++					show_toplevel(server, NULL);
++				} else {
++					home_reset(server);
++				}
++			} else if (server->locked || server->pm_open || !what[0]) {
++				wlr_log(WLR_INFO, "key: bixby (%s), nothing now", what[0] ? what : "none");
++			} else if (!strcmp(what, "shade")) {
++				bixby_shade(server);
++			} else if (!strcmp(what, "screenshot")) {
++				wlr_log(WLR_INFO, "key: bixby, screenshot");
++				screenshot_take(server);
+ 			} else {
+-				home_reset(server);
++				wlr_log(WLR_INFO, "key: bixby, %s", what);
++				launch_cmd(server, what);
+ 			}
+ 		}
+ 		return;

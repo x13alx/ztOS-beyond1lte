@@ -1,0 +1,386 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0051 de ztMETRO (un réglage ne fait
+plus tout recharger au shell : cause commune A des écarts de la 0.5).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 et 0050 (0020, 0043 et 0048 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-051, version corrective de la 0.5), d'après la décision de
+x13alx sur l'étude des écarts (journal, 2026-12-06, « ce qui est commun », A) :
+chaque config_save de Paramètres envoyait SIGHUP, et reload refaisait tout
+dans la boucle du compositeur (les deux photos décodées en taille d'écran,
+toutes les tuiles, l'accueil, les barres, le volet, l'écran verrouillé, le
+clavier) : 1,5 à 2 s sans image, d'où les listes restées ouvertes, la bordure
+du fond tardive et le curseur de luminosité en retard au lâcher.
+- Shell (ztmetro.c) : load_config additionne une empreinte par ligne de la
+  config (FNV-1a, somme : l'ordre des lignes ne compte pas), en quatre
+  groupes (cfg_group) : les photos (start_wallpaper, lock_wallpaper) ; les
+  tuiles (columns, accent, language, clock, clock_ampm, date_order) ; ce qui
+  est dessiné des barres, du volet, de l'écran verrouillé et du clavier (toute
+  autre clé, connue ou non) ; le reste, lu là où il sert (timeout, haptiques,
+  volumes, sons, lock, wifi_suspend, bixby_key, menu_speed, style, scale,
+  display_size, dotmatrix_*). reload compare avant et après : photos
+  décodées seulement si leur groupe a changé ; tuiles refaites seulement si
+  le leur (ou la langue, ou l'accent) ; accueil et faces des tuiles si l'un
+  des deux ; barres, volet, écran verrouillé, clavier si l'un des trois. Le
+  reste de reload (barre de navigation, style, sonnerie, DotMatrix,
+  haptique, luminosité de load_config) est inchangé. Le journal dit ce qui
+  a été refait.
+- Paramètres (settings/ztsettings.c) : config_save n'envoie SIGHUP que si une
+  ligne que le shell lit a changé (shell_sum, même empreinte, avant et après
+  l'écriture) : pas pour notify_sound ni cable_sound (ztos-sounds a son
+  « reload »), ni pour les mêmes valeurs réécrites. bixby_keep inchangé.
+
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 00dadcd..d300b8e 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -79,6 +79,9 @@
+  *   sound (ringtones + sounds) and the boot sound (theme) chosen in lists, each heard as it
+  *   is picked; kept in the config (cable_sound, notify_sound, boot_sound), and ztos-sounds
+  *   told to read them again ("reload").
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0051): a save sends SIGHUP to the shell only
++ *   when a line it reads changed: not for notify_sound nor cable_sound (ztos-sounds' alone),
++ *   nor for the same values written again.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -1345,6 +1348,29 @@ static void auto_load(void) {
+ /* OmonullOS: the language just picked, until it is in the file */
+ static int language_picked = -1;
+ 
++/* ztOS 0051: the config's lines the shell reads, summed (one hash per line,
++ * wherever it is): the same sum before and after a save, and the shell is not
++ * told. notify_sound and cable_sound are ztos-sounds' alone ("reload"). */
++static uint64_t shell_sum(const char *path) {
++	uint64_t sum = 0;
++	char line[256];
++	FILE *f = fopen(path, "r");
++	while (f && fgets(line, sizeof(line), f)) {
++		char *eq = strchr(line, '=');
++		if (line[0] == '#' || !eq) continue;
++		*eq = 0;
++		char *key = trim(line), *value = trim(eq + 1);
++		if (!strcmp(key, "notify_sound") || !strcmp(key, "cable_sound")) continue;
++		uint64_t h = 1469598103934665603ull;
++		for (const char *s = key; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211ull;
++		h = (h ^ '=') * 1099511628211ull;
++		for (const char *s = value; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211ull;
++		sum += h;
++	}
++	if (f) fclose(f);
++	return sum;
++}
++
+ static void config_save(void) {
+ 	static const int timeouts[] = { 30, 60, 180, 300, 0 };
+ 	/* ztOS 0045: + clock, clock_ampm, date_order; 0049: + cable_sound, notify_sound, boot_sound */
+@@ -1427,6 +1453,7 @@ static void config_save(void) {
+ 	char path[512], tmp[512], line[256];
+ 	config_path(path, sizeof(path));
+ 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
++	uint64_t before = shell_sum(path);	/* ztOS 0051 */
+ 	FILE *in = fopen(path, "r"), *out = fopen(tmp, "w");
+ 	if (!out) {
+ 		if (in) fclose(in);
+@@ -1459,6 +1486,9 @@ static void config_save(void) {
+ 	fclose(out);
+ 	rename(tmp, path);
+ 
++	/* ztOS 0051: nothing the shell reads changed (a sound of ztos-sounds',
++	 * or the same value again): the shell is left alone */
++	if (shell_sum(path) == before) return;
+ 	if (system("pkill -HUP -x ztmetro 2>/dev/null") != 0) {}
+ }
+ 
+diff --git a/ztmetro.c b/ztmetro.c
+index 61c0002..16c4420 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -132,6 +132,12 @@
+  *   up or within 5 s of its end, not later; it takes the place of the end-of-boot chime,
+  *   which stays (system/notify.wav) with "none". The passcode pad's keys sound only with
+  *   the keyboard's sounds on (key_sound).
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0051): SIGHUP does again only what the change
++ *   needs: the config's lines are summed in four groups as they are read (photos; tiles;
++ *   what is drawn of the bars, the shade, the lock screen and the keyboard; the rest), and
++ *   the photos are decoded again only when start_wallpaper or lock_wallpaper changed, the
++ *   tiles made again only when the columns, the accent, the language or the clock's and
++ *   date's formats changed. Before, any setting froze the shell for 1.5 to 2 s.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -854,6 +860,9 @@ struct zt_server {
+ 	/* ztOS 0049: "boot_sound = none" (the chime instead), and the boot
+ 	 * sound's moment come and gone (the first "sounds-ready") */
+ 	bool boot_sound_off, boot_sound_done;
++	/* ztOS 0051: the config's lines as last read, summed by what they change
++	 * (enum cfg_group), so that SIGHUP redoes only that */
++	uint64_t cfg_sum[4];
+ 	float st_plug;			/* the plug in the battery while it charges: it comes and goes */
+ 	/* ...as a small picture of its own laid over the status bar, so that its
+ 	 * coming and going costs a quad and not the whole row drawn again */
+@@ -3771,6 +3780,47 @@ static void load_cutout(struct zt_server *server) {
+ }
+ 
+ static void safe_tell(void);
++/* ztOS 0051: what a config line changes, for reload */
++enum cfg_group {
++	CFG_WALLS,	/* the two photos: decoded again */
++	CFG_TILES,	/* Start's tiles: made again */
++	CFG_DRAWN,	/* the bars, the shade, the lock screen, the keyboard: drawn again */
++	CFG_QUIET,	/* read where it is used; nothing to draw again */
++};
++
++static enum cfg_group cfg_group(const char *key) {
++	static const char *const tiles[] = { "columns", "accent", "language", "clock", "clock_ampm", "date_order" };
++	/* keys read where they are used (a timer, a sound, a haptic, a launch),
++	 * none of them drawn; notify_sound and cable_sound are ztos-sounds' */
++	static const char *const quiet[] = {
++		"timeout", "haptics", "haptic_strength", "ring_volume", "media_volume", "key_sound",
++		"boot_sound", "slow_motion", "show_touches", "lock", "wifi_suspend", "bixby_key",
++		"menu_speed", "notify_sound", "cable_sound", "style", "scale", "display_size",
++	};
++	if (!strcmp(key, "start_wallpaper") || !strcmp(key, "lock_wallpaper")) {
++		return CFG_WALLS;
++	}
++	for (size_t i = 0; i < sizeof(tiles) / sizeof(tiles[0]); i++) {
++		if (!strcmp(key, tiles[i])) return CFG_TILES;
++	}
++	for (size_t i = 0; i < sizeof(quiet) / sizeof(quiet[0]); i++) {
++		if (!strcmp(key, quiet[i])) return CFG_QUIET;
++	}
++	if (!strncmp(key, "haptic_", 7) || !strncmp(key, "dotmatrix_", 10)) {
++		return CFG_QUIET;	/* (the DotMatrix launcher is given its config each time) */
++	}
++	return CFG_DRAWN;	/* any other key, known or not: drawn again, to be safe */
++}
++
++/* the line, wherever it is in the file: a sum of one hash per line */
++static void cfg_note(struct zt_server *server, const char *key, const char *value) {
++	uint64_t h = 1469598103934665603ull;
++	for (const char *s = key; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211ull;
++	h = (h ^ '=') * 1099511628211ull;
++	for (const char *s = value; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211ull;
++	server->cfg_sum[cfg_group(key)] += h;
++}
++
+ static void load_config(struct zt_server *server) {
+ 	char path[512];
+ 	const char *home = getenv("HOME");
+@@ -3822,6 +3872,7 @@ static void load_config(struct zt_server *server) {
+ 	server->dm_amoled = false;
+ 	server->dm_cfg = (struct dm_config){ .launch_delay = 800, .sys_stats = true, .event_banners = true };
+ 	snprintf(server->bixby_key, sizeof(server->bixby_key), "%s", "shade");	/* ztOS 0032 */
++	memset(server->cfg_sum, 0, sizeof(server->cfg_sum));	/* ztOS 0051 */
+ 	FILE *f = fopen(path, "r");
+ 	if (!f) {
+ 		return;
+@@ -3834,6 +3885,7 @@ static void load_config(struct zt_server *server) {
+ 		}
+ 		*eq = 0;
+ 		char *key = trim(line), *value = trim(eq + 1);
++		cfg_note(server, key, value);	/* ztOS 0051 */
+ 		if (strcmp(key, "start_wallpaper") == 0) {
+ 			snprintf(server->start_wall_path, sizeof(server->start_wall_path), "%s", value);
+ 		} else if (strcmp(key, "lock_wallpaper") == 0) {
+@@ -19611,7 +19663,15 @@ static int reload(int signal_number, void *data) {
+ 	int ring_before = server->ring_volume;
+ 	int nav_before = nav_h;
+ 	bool line_before = NAV_LINE;
++	uint64_t sum_before[4];	/* ztOS 0051 */
++	memcpy(sum_before, server->cfg_sum, sizeof(sum_before));
+ 	load_config(server);
++	/* ztOS 0051: only what changed is done again (a photo decoded at the
++	 * screen's size is most of a second; the tiles, their faces and Start
++	 * drawn again are as much again) */
++	bool walls = sum_before[CFG_WALLS] != server->cfg_sum[CFG_WALLS];
++	bool tiles = sum_before[CFG_TILES] != server->cfg_sum[CFG_TILES] || language || accent != server->accent;
++	bool drawn = walls || tiles || sum_before[CFG_DRAWN] != server->cfg_sum[CFG_DRAWN];
+ 	if (NAV_LINE) {
+ 		line_wake(server);	/* the new hide time from now; a gone line shows its new ink */
+ 	}
+@@ -19644,97 +19704,106 @@ static int reload(int signal_number, void *data) {
+ 	if (strength != server->haptic_strength) {
+ 		hap(server, HAP_CLICK, HG_SYSTEM);	/* this is how it feels now */
+ 	}
+-	/* nothing may keep animating a tile that is about to be replaced */
+-	for (int i = 0; i < MAX_ANIMS; i++) {
+-		float *v = server->anims[i].value;
+-		if (server->anims[i].active && (void *)v >= (void *)server->tiles &&
+-				(void *)v < (void *)(server->tiles + MAX_TILES)) {
+-			server->anims[i].active = false;
+-		}
+-	}
+-	if (gl_begin(server)) {
+-		for (int i = 0; i < n; i++) {
+-			if (server->tiles[i].layer.tex) {
+-				glDeleteTextures(1, &server->tiles[i].layer.tex);
+-			}
+-			if (server->tiles[i].back_layer.tex) {
+-				glDeleteTextures(1, &server->tiles[i].back_layer.tex);
++	if (tiles) {	/* (a new language is one too) */
++		/* nothing may keep animating a tile that is about to be replaced */
++		for (int i = 0; i < MAX_ANIMS; i++) {
++			float *v = server->anims[i].value;
++			if (server->anims[i].active && (void *)v >= (void *)server->tiles &&
++					(void *)v < (void *)(server->tiles + MAX_TILES)) {
++				server->anims[i].active = false;
+ 			}
+-			for (int k = 0; k < 3; k++) {
+-				if (server->tiles[i].sweep_layer[k].tex) {
+-					glDeleteTextures(1, &server->tiles[i].sweep_layer[k].tex);
++		}
++		if (gl_begin(server)) {
++			for (int i = 0; i < n; i++) {
++				if (server->tiles[i].layer.tex) {
++					glDeleteTextures(1, &server->tiles[i].layer.tex);
++				}
++				if (server->tiles[i].back_layer.tex) {
++					glDeleteTextures(1, &server->tiles[i].back_layer.tex);
+ 				}
++				for (int k = 0; k < 3; k++) {
++					if (server->tiles[i].sweep_layer[k].tex) {
++						glDeleteTextures(1, &server->tiles[i].sweep_layer[k].tex);
++					}
++				}
++			}
++			if (language && server->loading_text.tex) {
++				glDeleteTextures(1, &server->loading_text.tex);	/* "Loading..." again, in the new one */
++				server->loading_text.tex = 0;
+ 			}
++			gl_end(server);
+ 		}
+-		if (language && server->loading_text.tex) {
+-			glDeleteTextures(1, &server->loading_text.tex);	/* "Loading..." again, in the new one */
+-			server->loading_text.tex = 0;
++		/* what the tiles were told stays with them (a signal sent down the
++		 * pipe is not in any file to read again) */
++		struct tile *old_tiles = malloc(sizeof(server->tiles));
++		int n_old = server->n_tiles;
++		if (old_tiles) {
++			memcpy(old_tiles, server->tiles, sizeof(server->tiles));
+ 		}
+-		gl_end(server);
+-	}
+-	/* what the tiles were told stays with them (a signal sent down the
+-	 * pipe is not in any file to read again) */
+-	struct tile *old_tiles = malloc(sizeof(server->tiles));
+-	int n_old = server->n_tiles;
+-	if (old_tiles) {
+-		memcpy(old_tiles, server->tiles, sizeof(server->tiles));
+-	}
+-	memset(server->tiles, 0, sizeof(server->tiles));
+-	server->n_tiles = 0;
+-	server->tapped = -1;
+-	server->editing = false;
+-	server->edit = -1;
+-	server->drag_touch = NULL;
+-	server->edit_t = 0;
+-	load_tiles(server);
+-	for (int i = 0; old_tiles && i < server->n_tiles; i++) {
+-		char key[128], old_key[128];
+-		tile_key(&server->tiles[i], key, sizeof(key));
+-		for (int k = 0; k < n_old; k++) {
+-			tile_key(&old_tiles[k], old_key, sizeof(old_key));
+-			if (old_tiles[k].live && !strcmp(key, old_key)) {
+-				struct tile *t = &server->tiles[i], *o = &old_tiles[k];
+-				t->live = true;
+-				memcpy(t->live_title, o->live_title, sizeof(t->live_title));
+-				memcpy(t->live_lines, o->live_lines, sizeof(t->live_lines));
+-				memcpy(t->live_value, o->live_value, sizeof(t->live_value));
+-				memcpy(t->live_badge, o->live_badge, sizeof(t->live_badge));
+-				memcpy(t->live_image, o->live_image, sizeof(t->live_image));
+-				t->live_count = o->live_count;
+-				t->live_progress = o->live_progress;
+-				t->live_mtime = o->live_mtime;
+-				t->sig_builtin = o->sig_builtin;
+-				t->next_flip_ms = now_ms() + 2000 + (uint32_t)(rand() % 4000);
+-				break;
++		memset(server->tiles, 0, sizeof(server->tiles));
++		server->n_tiles = 0;
++		server->tapped = -1;
++		server->editing = false;
++		server->edit = -1;
++		server->drag_touch = NULL;
++		server->edit_t = 0;
++		load_tiles(server);
++		for (int i = 0; old_tiles && i < server->n_tiles; i++) {
++			char key[128], old_key[128];
++			tile_key(&server->tiles[i], key, sizeof(key));
++			for (int k = 0; k < n_old; k++) {
++				tile_key(&old_tiles[k], old_key, sizeof(old_key));
++				if (old_tiles[k].live && !strcmp(key, old_key)) {
++					struct tile *t = &server->tiles[i], *o = &old_tiles[k];
++					t->live = true;
++					memcpy(t->live_title, o->live_title, sizeof(t->live_title));
++					memcpy(t->live_lines, o->live_lines, sizeof(t->live_lines));
++					memcpy(t->live_value, o->live_value, sizeof(t->live_value));
++					memcpy(t->live_badge, o->live_badge, sizeof(t->live_badge));
++					memcpy(t->live_image, o->live_image, sizeof(t->live_image));
++					t->live_count = o->live_count;
++					t->live_progress = o->live_progress;
++					t->live_mtime = o->live_mtime;
++					t->sig_builtin = o->sig_builtin;
++					t->next_flip_ms = now_ms() + 2000 + (uint32_t)(rand() % 4000);
++					break;
++				}
+ 			}
+ 		}
++		free(old_tiles);
+ 	}
+-	free(old_tiles);
+ 	if (server->width > 0) {
+-		walls_load(server);
+-		place_tiles(server);
+-		draw_start(server);
+-		for (int i = 0; i < server->n_tiles; i++) {
+-			if (server->tiles[i].live) {
+-				tile_faces(server, i);
++		if (walls) {
++			walls_load(server);
++		}
++		if (walls || tiles) {
++			place_tiles(server);
++			draw_start(server);
++			for (int i = 0; i < server->n_tiles; i++) {
++				if (server->tiles[i].live) {
++					tile_faces(server, i);
++				}
+ 			}
++			set_scroll(server, server->scroll);
+ 		}
+-		set_scroll(server, server->scroll);
+ 		if (accent != server->accent || language) {
+ 			load_apps(server);	/* the list's squares are the accent colour */
+ 		}
+-		draw_status(server);
+-		draw_shade(server);
+-		draw_lock(server);	/* its photo may have changed */
+-		draw_nav(server);
+-		osk_layout(server);
+-		if (server->osk_visible) {
+-			osk_lift(server);
+-			draw_osk(server);
++		if (drawn) {
++			draw_status(server);
++			draw_shade(server);
++			draw_lock(server);	/* its photo may have changed */
++			draw_nav(server);
++			osk_layout(server);
++			if (server->osk_visible) {
++				osk_lift(server);
++				draw_osk(server);
++			}
+ 		}
+ 	}
+-	wlr_log(WLR_INFO, "configuration reloaded: accent %06x, %d columns, haptics %s",
+-		server->accent, server->units / 2, server->haptics_enabled ? "on" : "off");
++	wlr_log(WLR_INFO, "configuration reloaded: accent %06x, %d columns, haptics %s; again: %s%s%s",
++		server->accent, server->units / 2, server->haptics_enabled ? "on" : "off",
++		walls ? "photos " : "", tiles ? "tiles " : "", drawn ? "drawn" : "nothing drawn");
+ 	return 0;
+ }
+ 

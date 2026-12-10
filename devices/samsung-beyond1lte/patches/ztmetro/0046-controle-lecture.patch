@@ -1,0 +1,480 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0046 de ztMETRO (contrôle de la
+lecture : ce qui joue, dans le centre de contrôle et sur l'écran verrouillé).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 et 0045 (0020 et 0043 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-05, ztOS 0.5), à la demande de x13alx (choix-etudes-05.md,
+décision 1.6).
+- Ce qui était là : ztnotifyd lit les lecteurs MPRIS (tout lecteur qui en
+  parle : Firefox, Brave, lecteurs de musique…) par playerctl et envoie au
+  shell « media ÉTAT|TITRE|ARTISTE|LECTEUR » ; le shell le montrait sous le
+  volume seulement, et pilotait par « playerctl CMD », sans dire quel lecteur.
+  playerctl manquait à l'image 0.4.5 : il entre dans packages.txt (contrôlé
+  par layer.sh).
+- Shell (ztmetro.c) :
+  - centre de contrôle : une carte sous TOUT EFFACER et PARAMÈTRES, au-dessus
+    des notifications (poussées de 72 points) : le titre, l'artiste,
+    précédent, lecture ou pause, suivant (shade_hit 11 à 13) ;
+  - écran verrouillé : une bande en haut, sous la ligne d'état (calque
+    lock_media_layer) : les mêmes ; un toucher sur un bouton le pilote et le
+    verrou reste, un glissement depuis la bande ouvre comme ailleurs ; cachée
+    sous le pavé du code ;
+  - rien de montré sans lecteur (« media none ») ;
+  - un seul chemin pour les boutons, ceux du volume et du DotMatrix compris
+    (media_cmd) : playerctl -p LECTEUR, le lecteur montré ; lecture ou pause
+    montré tout de suite, jusqu'à ce que le lecteur le dise ;
+  - les trois boutons dessinés par une seule fonction (draw_media_buttons) ;
+  - --render : ZTMETRO_MEDIA (la ligne de ztnotifyd) ; rendus shade-media,
+    lock-media, volume-media ; où tombent les touchers, puis « media none »,
+    dans le journal ; lock.png reste la photo (ses parties ont leurs noms).
+- ztnotifyd (notifyd/ztnotifyd.c) : --media-once, une lecture des lecteurs
+  (playerctl, comme toujours) envoyée au shell, puis fin ; pour les essais
+  (sd-bus ne se connecte pas sous qemu-user).
+- Aucune clé de traduction nouvelle (« Unknown » l'était déjà).
+Fusionné le 2026-12-06 dans lot-05 (ztOS 0.5) : s'applique tel quel à
+fuzz 0 après 0033, 0041, 0042 et le 0044 corrigé (blocs décalés seulement) ;
+seul ce préambule change.
+
+diff --git a/notifyd/ztnotifyd.c b/notifyd/ztnotifyd.c
+index 2de5eb5..810f50c 100644
+--- a/notifyd/ztnotifyd.c
++++ b/notifyd/ztnotifyd.c
+@@ -35,6 +35,11 @@
+  * whose picture to draw: the sender's desktop entry, else its icon name, and
+  * "notifyqh" is the same without alerting), "media
+  * STATE|TITLE|ARTIST|PLAYER". Its own state is in $XDG_RUNTIME_DIR/ztnotifyd.status.
++ *
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0046): --media-once looks at the
++ * players once (playerctl, as ever) and tells the shell, then ends; no bus of
++ * its own, for the tests (sd-bus does not connect under qemu-user). The shell
++ * shows what is playing in the action centre and on the lock screen too.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -598,7 +603,7 @@ static void on_usr1(int sig)
+ 
+ /* ---- the loop --------------------------------------------------------------- */
+ 
+-int main(void)
++int main(int argc, char **argv)
+ {
+ 	runtime_dir = getenv("XDG_RUNTIME_DIR");
+ 	if (!runtime_dir) {
+@@ -606,6 +611,11 @@ int main(void)
+ 		return 1;
+ 	}
+ 	setvbuf(stderr, NULL, _IOLBF, 0);
++	if (argc > 1 && !strcmp(argv[1], "--media-once")) {
++		/* ztOS 0046: what is playing, once, to the shell (the tests) */
++		media_look();
++		return 0;
++	}
+ 	signal(SIGPIPE, SIG_IGN);
+ 	signal(SIGHUP, on_hup);
+ 	signal(SIGUSR1, on_usr1);
+diff --git a/ztmetro.c b/ztmetro.c
+index 81ef8be..02c0017 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -119,6 +119,10 @@
+  *   lock screen and the notifications) and the date in numbers as the config says (ztlang);
+  *   ztstore-helper's notifications come as keys (store.installed, store.removed), drawn in
+  *   the session's language.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0046): what is playing (MPRIS, as ztnotifyd
++ *   reports it) in the action centre, under its links, and on the lock screen, at its top:
++ *   the title, who it is by, back, play or pause, on; nothing with no player. The buttons
++ *   work the player shown (playerctl -p PLAYER), the volume banner's too.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -771,6 +775,7 @@ struct zt_server {
+ 	int osk_tab_key;		/* its index in keys, -1 none */
+ 	struct zt_layer lock_layer, keypop_layer;
+ 	struct zt_layer lock_clock_layer, lock_note_layer;	/* the Metro lock's clock block and notification row */
++	struct zt_layer lock_media_layer;	/* ztOS 0046: what is playing, at the lock's top */
+ 	/* wallpapers (config start_wallpaper, lock_wallpaper): Start's photo
+ 	 * as a texture taller than the screen for its parallax, the lock
+ 	 * screen's as an image painted under the clock */
+@@ -925,6 +930,7 @@ struct zt_server {
+ 	bool media;			/* there is a player */
+ 	bool media_playing;
+ 	char media_title[100], media_artist[80];
++	char media_player[64];		/* ztOS 0046: whose it is, for playerctl -p */
+ 	struct zt_layer volume_layer;
+ 	struct wl_event_source *volume_timer;
+ 	struct wl_event_source *volume_repeat_timer, *volume_pip_timer;
+@@ -7220,6 +7226,72 @@ static void retro_paint_lock(struct zt_server *server, cairo_t *cr) {
+ #define LOCK_NOTE_Y(server) ((double)(server)->height - 100)	/* the row layer's top */
+ #define LOCK_NOTE_H 80.0
+ 
++/* ztOS 0046: back, play or pause, on: three buttons bw wide from bx, their
++ * middle at cy, k times the volume banner's size (the drawing that was its) */
++static void draw_media_buttons(cairo_t *cr, double bx, double bw, double cy, bool playing, double k) {
++	for (int b = 0; b < 3; b++) {
++		double cx = bx + bw * b + bw / 2;
++		if (b == 1 && playing) {
++			cairo_rectangle(cr, cx - 7 * k, cy - 9 * k, 5 * k, 18 * k);
++			cairo_rectangle(cr, cx + 2 * k, cy - 9 * k, 5 * k, 18 * k);
++		} else if (b == 1) {
++			cairo_move_to(cr, cx - 6 * k, cy - 10 * k);
++			cairo_line_to(cr, cx + 9 * k, cy);
++			cairo_line_to(cr, cx - 6 * k, cy + 10 * k);
++			cairo_close_path(cr);
++		} else {
++			/* two triangles and a bar: back to the left, on to the right */
++			double d = b == 0 ? -1 : 1;
++			for (int j = 0; j < 2; j++) {
++				double x0 = cx - d * 9 * k + d * j * 8 * k;
++				cairo_move_to(cr, x0, cy - 7 * k);
++				cairo_line_to(cr, x0 + d * 8 * k, cy);
++				cairo_line_to(cr, x0, cy + 7 * k);
++				cairo_close_path(cr);
++			}
++			cairo_rectangle(cr, cx + d * 8 * k - k, cy - 7 * k, 2 * k, 14 * k);
++		}
++		cairo_fill(cr);
++	}
++}
++
++/* ztOS 0046: which of the three buttons (0 back, 1 play or pause, 2 on) is
++ * at x, or -1; three bw wide from bx */
++static int media_button_at(double x, double bx, double bw) {
++	if (x < bx || x >= bx + 3 * bw) {
++		return -1;
++	}
++	return (int)((x - bx) / bw);
++}
++
++/* ztOS 0046: what is playing on the lock screen, a band across its top (under
++ * the status row): the title and who it is by, and the three buttons; drawn
++ * only while a player is there */
++#define LOCK_MEDIA_Y	44.0
++#define LOCK_MEDIA_H	84.0
++#define LOCK_MEDIA_BW	54.0
++#define LOCK_MEDIA_BX(server)	((server)->width - 12 - 3 * LOCK_MEDIA_BW)
++static void draw_lock_media(struct zt_server *server) {
++	if (!server->media) {
++		return;		/* not drawn (frame_lock draws it only with a player) */
++	}
++	cairo_t *cr;
++	struct zt_buffer *buffer = zt_buffer_create(server, server->width, LOCK_MEDIA_H, &cr);
++	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++	cairo_set_source_rgba(cr, 0, 0, 0, 0.4);	/* readable over any photo */
++	cairo_paint(cr);
++	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++	double bx = LOCK_MEDIA_BX(server);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	draw_text(cr, server->media_title[0] ? server->media_title : "Unknown", FONT_SEMILIGHT, 20,
++		20, 12, bx - 32, 0, false);
++	cairo_set_source_rgb(cr, 0.8, 0.8, 0.8);
++	draw_text(cr, server->media_artist, FONT_REGULAR, 14, 20, 46, bx - 32, 0, false);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	draw_media_buttons(cr, bx, LOCK_MEDIA_BW, LOCK_MEDIA_H / 2, server->media_playing, 1.25);
++	zt_buffer_show(server, &server->lock_media_layer, buffer, cr, server->width, LOCK_MEDIA_H);
++}
++
+ static void draw_lock_clock(struct zt_server *server) {
+ 	double y0 = LOCK_CLOCK_Y(server);
+ 	cairo_t *cr;
+@@ -7354,8 +7426,14 @@ static void draw_lock(struct zt_server *server) {
+ 	zt_buffer_show(server, &server->lock_layer, buffer, cr, server->width, server->height);
+ 	/* the clock block and the notification row are layers of their own, so
+ 	 * that a notification arriving moves them without redrawing the photo */
++	/* (ztOS 0046: a render keeps lock.png the photo and its row; the
++	 * parts are rendered under names of their own) */
++	const char *dump_name = g_dump_name;
++	g_dump_name = NULL;
+ 	draw_lock_clock(server);
+ 	draw_lock_notes(server);
++	draw_lock_media(server);
++	g_dump_name = dump_name;
+ 	lock_lift_sync(server, false);
+ }
+ 
+@@ -7577,8 +7655,20 @@ static double shade_links_y(struct zt_server *server) {
+ 	return y + h + 12;
+ }
+ 
++/* ztOS 0046: what is playing, a card under CLEAR ALL and ALL SETTINGS, above
++ * the notifications (pushed down by it); none with no player */
++#define SHADE_MEDIA_H	72.0
++#define SHADE_MEDIA_BW	50.0
++static double shade_media_y(struct zt_server *server) {
++	return shade_links_y(server) + 30;
++}
++static double shade_media_bx(struct zt_server *server) {
++	return server->width - NOTE_CARD_X - 8 - 3 * SHADE_MEDIA_BW;
++}
++
+ /* What is at (x, y) of the panel: 0..7 a quick action, 8 CLEAR ALL,
+- * 9 ALL SETTINGS, 10 the bar along the bottom, 20.. a notification, -1 nothing. */
++ * 9 ALL SETTINGS, 10 the bar along the bottom, 11..13 the player's buttons
++ * (ztOS 0046), 20.. a notification, -1 nothing. */
+ static int shade_hit(struct zt_server *server, double x, double y) {
+ 	for (int i = 0; i < 8; i++) {
+ 		double tx, ty, tw, th;
+@@ -7591,6 +7681,12 @@ static int shade_hit(struct zt_server *server, double x, double y) {
+ 	if (y >= links - 8 && y < links + 26) {
+ 		return x < server->width / 2.0 ? 8 : 9;
+ 	}
++	/* ztOS 0046: the card of what is playing: 11 back, 12 play or pause,
++	 * 13 on; the rest of the card is nothing */
++	if (server->media && y >= shade_media_y(server) && y < shade_media_y(server) + SHADE_MEDIA_H - 6) {
++		int b = media_button_at(x, shade_media_bx(server), SHADE_MEDIA_BW);
++		return b < 0 ? -1 : 11 + b;
++	}
+ 	if (y >= SHADE_MAX_H - SHADE_HANDLE - 14) {
+ 		return 10;
+ 	}
+@@ -7773,7 +7869,7 @@ static bool note_expandable(struct zt_server *server, int i) {
+ /* Where each notification goes in the list, and how tall the list is. */
+ static void notes_layout(struct zt_server *server) {
+ 	double links = shade_links_y(server), height = SHADE_MAX_H;
+-	server->note_top = links + 30;
++	server->note_top = links + 30 + (server->media ? SHADE_MEDIA_H : 0);	/* ztOS 0046 */
+ 	server->note_view = height - SHADE_HANDLE - 4 - server->note_top;
+ 	bool listed[MAX_NOTES] = { false };
+ 	double y = NOTE_FIRST_Y;
+@@ -7918,6 +8014,10 @@ static uint64_t shade_panel_sig_gen(struct zt_server *server, uint64_t gen) {
+ 	uint64_t s = gen;
+ 	s = s * 31 + (uint64_t)server->accent;			/* the bar along its bottom */
+ 	s = s * 31 + (uint64_t)(server->n_notes == 0);		/* "No notifications" */
++	/* ztOS 0046: what is playing, its card */
++	s = s * 31 + (uint64_t)server->media * 2 + (uint64_t)server->media_playing;
++	for (const char *c = server->media_title; server->media && *c; c++) s = s * 31 + (unsigned char)*c;
++	for (const char *c = server->media_artist; server->media && *c; c++) s = s * 31 + (unsigned char)*c;
+ 	s = s * 31 + (uint64_t)zt_lang();			/* CLEAR ALL, ALL SETTINGS */
+ 	s = s * 31 + (uint64_t)server->width * 7 + (uint64_t)server->height;
+ 	s = s * 31 + (uint64_t)(server->scale * 1000);
+@@ -8038,9 +8138,25 @@ static void draw_shade(struct zt_server *server) {
+ 	 * text under it. A tap opens one to all of its text, and shuts it. The
+ 	 * list scrolls: each is a texture of its own (notes_build), moved by the
+ 	 * GPU. Only a render to files draws them here. */
++	if (server->media) {
++		/* ztOS 0046: what is playing, on a card as the notifications are */
++		double my = shade_media_y(server), bx = shade_media_bx(server);
++		cairo_set_source_rgb(cr, 0.13, 0.13, 0.13);
++		cairo_rectangle(cr, NOTE_CARD_X, my, server->width - 2 * NOTE_CARD_X, SHADE_MEDIA_H - 6);
++		cairo_fill(cr);
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		draw_text(cr, server->media_title[0] ? server->media_title : "Unknown", FONT_SEMIBOLD, 14.5,
++			NOTE_CARD_X + 14, my + 10, bx - NOTE_CARD_X - 24, 0, false);
++		cairo_set_source_rgb(cr, 0.62, 0.62, 0.62);
++		draw_text(cr, server->media_artist, FONT_REGULAR, 12.5, NOTE_CARD_X + 14, my + 33,
++			bx - NOTE_CARD_X - 24, 0, false);
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		draw_media_buttons(cr, bx, SHADE_MEDIA_BW, my + (SHADE_MEDIA_H - 6) / 2, server->media_playing, 1.0);
++	}
+ 	if (server->n_notes == 0) {
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+-		draw_text(cr, "No notifications", FONT_LIGHT, 21, 14, links + 44, 0, 0, false);
++		draw_text(cr, "No notifications", FONT_LIGHT, 21, 14,
++			links + 44 + (server->media ? SHADE_MEDIA_H : 0), 0, 0, false);
+ 	}
+ 	notes_build(server);
+ 	if (g_dump_dir) {
+@@ -9858,6 +9974,27 @@ static void launch_cmd(struct zt_server *server, const char *cmd) {
+ }
+ 
+ /* Start a helper and do not wait for it: nothing here may block a frame. */
++static void run_detached(const char *program, const char *a1, const char *a2, const char *a3);
++static void draw_volume(struct zt_server *server);
++/* ztOS 0046: b = 0 back, 1 play or pause, 2 on, to the player shown (its
++ * name as ztnotifyd reports it: playerctl -p), any player when none is named.
++ * Play or pause is shown at once, until the player says so itself. */
++static void media_cmd(struct zt_server *server, int b) {
++	static const char *const what[] = { "previous", "play-pause", "next" };
++	if (b < 0 || b > 2) {
++		return;
++	}
++	wlr_log(WLR_INFO, "media: %s (%s)", what[b], server->media_player[0] ? server->media_player : "any player");
++	if (server->media_player[0]) {
++		run_detached("playerctl", "-p", server->media_player, what[b]);
++	} else {
++		run_detached("playerctl", what[b], NULL, NULL);
++	}
++	if (b == 1) {
++		server->media_playing = !server->media_playing;
++	}
++}
++
+ static void run_detached(const char *program, const char *a1, const char *a2, const char *a3) {
+ 	/* nested, these would act on the desktop (nmcli, wpctl, systemctl reboot,
+ 	 * pacman…); only the app list's own helper runs */
+@@ -9917,6 +10054,14 @@ static void shade_activate(struct zt_server *server, int index) {
+ 	if (index >= 8) {
+ 		hap(server, HAP_TICK, HG_SYSTEM);
+ 	}
++	if (index >= 11 && index <= 13) {
++		/* ztOS 0046: the player's buttons */
++		media_cmd(server, index - 11);
++		draw_shade(server);
++		if (server->volume_y > -10.0f) draw_volume(server);
++		damage(server);
++		return;
++	}
+ 	switch (index < 8 ? 100 + server->quick[index] : index) {
+ 	case 100 + Q_WIFI:
+ 		hap(server, HAP_TAP, HG_SYSTEM);
+@@ -12395,30 +12540,7 @@ static void draw_volume(struct zt_server *server) {
+ 		cairo_set_source_rgb(cr, 0.62, 0.62, 0.62);
+ 		draw_text(cr, server->media_artist, FONT_REGULAR, 12.5, 16, y + 31, bx - 28, 0, false);
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+-		for (int k = 0; k < 3; k++) {
+-			double cx = bx + bw * k + bw / 2;
+-			if (k == 1 && server->media_playing) {
+-				cairo_rectangle(cr, cx - 7, cy - 9, 5, 18);
+-				cairo_rectangle(cr, cx + 2, cy - 9, 5, 18);
+-			} else if (k == 1) {
+-				cairo_move_to(cr, cx - 6, cy - 10);
+-				cairo_line_to(cr, cx + 9, cy);
+-				cairo_line_to(cr, cx - 6, cy + 10);
+-				cairo_close_path(cr);
+-			} else {
+-				/* two triangles and a bar: back to the left, on to the right */
+-				double d = k == 0 ? -1 : 1;
+-				for (int j = 0; j < 2; j++) {
+-					double x0 = cx - d * 9 + d * j * 8;
+-					cairo_move_to(cr, x0, cy - 7);
+-					cairo_line_to(cr, x0 + d * 8, cy);
+-					cairo_line_to(cr, x0, cy + 7);
+-					cairo_close_path(cr);
+-				}
+-				cairo_rectangle(cr, cx + d * 8 - 1, cy - 7, 2, 14);
+-			}
+-			cairo_fill(cr);
+-		}
++		draw_media_buttons(cr, bx, bw, cy, server->media_playing, 1.0);	/* ztOS 0046: shared */
+ 	}
+ 	/* where it plays: the output's name, and the way to the next one */
+ 	struct output_entry out[MAX_OUTPUTS];
+@@ -13523,7 +13645,7 @@ static void retro_launch(void *data, const char *act, const char *name) {
+ }
+ 
+ static void retro_media(void *data, int cmd) {
+-	run_detached("playerctl", cmd < 0 ? "previous" : cmd > 0 ? "next" : "play-pause", NULL, NULL);
++	media_cmd(data, cmd < 0 ? 0 : cmd > 0 ? 2 : 1);	/* ztOS 0046 */
+ }
+ 
+ /* the action centre's own toggles: the same code, another face */
+@@ -14502,13 +14624,11 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+ 		/* the volume banner: its three buttons work the player */
+ 		if (server->media && y >= VOLUME_H && y < VOLUME_H + MEDIA_H) {
+ 			double bw = 46, bx = server->width - 16 - 3 * bw;
+-			int k = x < bx ? -1 : (int)((x - bx) / bw);
++			int k = media_button_at(x, bx, bw);
+ 			if (k >= 0 && k <= 2) {
+-				static const char *const what[] = { "previous", "play-pause", "next" };
+ 				hap(server, HAP_TAP, HG_SYSTEM);
+-				run_detached("playerctl", what[k], NULL, NULL);
++				media_cmd(server, k);	/* ztOS 0046: the player shown */
+ 				if (k == 1) {
+-					server->media_playing = !server->media_playing;	/* until it says so itself */
+ 					draw_volume(server);
+ 					damage(server);
+ 				}
+@@ -14572,6 +14692,12 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+ 			return;
+ 		}
+ 		if (!retro_on(server)) pc_status_refresh(server);	/* fresh by the time the swipe ends */
++		/* ztOS 0046: on the band of what is playing, one of its buttons (a
++		 * tap works it; a swipe still opens the lock) */
++		if (!retro_on(server) && server->media && y >= LOCK_MEDIA_Y && y < LOCK_MEDIA_Y + LOCK_MEDIA_H) {
++			int b = media_button_at(x, LOCK_MEDIA_BX(server), LOCK_MEDIA_BW);
++			if (b >= 0) p->index = 200 + b;
++		}
+ 		if (retro_on(server)) {
+ 			/* the DotMatrix lock: only its box unlocks, swiped across */
+ 			float x0, y0, x1, y1;
+@@ -15440,6 +15566,12 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool
+ 			}
+ 			if (server->pc_required) wlr_log(WLR_ERROR, "passcode: status stale, falling back to swipe");
+ 			lock_open(server);
++		} else if (!p->moved && !cancelled && p->index >= 200 && p->index <= 202) {
++			/* ztOS 0046: a button of what is playing; the lock stays */
++			hap(server, HAP_TAP, HG_SYSTEM);
++			media_cmd(server, p->index - 200);
++			draw_lock_media(server);
++			damage(server);
+ 		} else if (!p->moved) {
+ 			/* a tap: it lifts a little and drops, to show which way it goes */
+ 			server->lock_y = -26.0f;
+@@ -16060,6 +16192,18 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 		server->media_playing = strcmp(f[0], "Playing") == 0;
+ 		snprintf(server->media_title, sizeof(server->media_title), "%s", server->media ? f[1] : "");
+ 		snprintf(server->media_artist, sizeof(server->media_artist), "%s", server->media ? f[2] : "");
++		snprintf(server->media_player, sizeof(server->media_player), "%s", server->media ? f[3] : "");
++		if (server->width > 0) {
++			/* ztOS 0046: the action centre's card and the lock's band */
++			server->notes_dirty = true;
++			if (server->shade_layer.tex && (server->shade_open || server->shade_h > 0.1f)) {
++				draw_shade(server);
++			}
++			if (server->lock_layer.tex && !retro_on(server)) {
++				draw_lock_media(server);
++			}
++			damage(server);
++		}
+ 		if (server->width > 0 && server->screen_on) {
+ 			if (server->media && server->media_playing && (!was || !played || new_track)) {
+ 				/* something started: the banner comes down to say what */
+@@ -18466,6 +18610,10 @@ static void render_frame(struct zt_server *server) {
+ 			layer_draw(server, &server->lock_note_layer, 0,
+ 				server->lock_y + (float)LOCK_NOTE_Y(server) + LOCK_LIFT * (1.0f - lift), lift);
+ 		}
++		/* ztOS 0046: what is playing, at its top, while a player is there */
++		if (server->media && server->lock_media_layer.tex && !server->pc_pad) {
++			layer_draw(server, &server->lock_media_layer, 0, server->lock_y + (float)LOCK_MEDIA_Y, 1.0f);
++		}
+ 		plug_over(server, server->lock_y);
+ 		pc_render(server);	/* ztOS 0021: the pad over the lock */
+ 	}
+@@ -19413,6 +19561,44 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 			zt_lang_code(zt_lang()), t1, t2, t3, d1, d2,
+ 			ZT_(note_title_of("store.installed")), ZT_(note_title_of("store.removed")));
+ 	}
++	/* ztOS 0046: what is playing, as ztnotifyd said it (ZTMETRO_MEDIA: its
++	 * line after "media ", read from a fake player by the test), in the
++	 * action centre, on the lock and in the volume banner; where taps land,
++	 * and each button worked (playerctl -p, the fake player logs it); then
++	 * no player, nothing shown */
++	if (getenv("ZTMETRO_MEDIA")) {
++		char line[400];
++		snprintf(line, sizeof(line), "media %s", getenv("ZTMETRO_MEDIA"));
++		bool screen_was = server->screen_on;
++		server->screen_on = false;	/* (a render has no banner timer: drawn below) */
++		ctl_command(server, line);
++		server->screen_on = screen_was;
++		g_dump_name = "shade-media";
++		draw_shade(server);
++		g_dump_name = "lock-media";
++		draw_lock_media(server);
++		g_dump_name = "volume-media";
++		server->volume_is_media = true;
++		draw_volume(server);
++		double my = shade_media_y(server) + 20;
++		double sb = shade_media_bx(server) + SHADE_MEDIA_BW / 2, lb = LOCK_MEDIA_BX(server) + LOCK_MEDIA_BW / 2;
++		wlr_log(WLR_INFO, "render: media \"%s\" \"%s\" player %s playing %d; shade %d %d %d %d, notes from %.0f; lock %d %d %d",
++			server->media_title, server->media_artist, server->media_player, server->media_playing,
++			shade_hit(server, 30, my), shade_hit(server, sb, my), shade_hit(server, sb + SHADE_MEDIA_BW, my),
++			shade_hit(server, sb + 2 * SHADE_MEDIA_BW, my), server->note_top - shade_media_y(server),
++			media_button_at(lb, LOCK_MEDIA_BX(server), LOCK_MEDIA_BW),
++			media_button_at(lb + LOCK_MEDIA_BW, LOCK_MEDIA_BX(server), LOCK_MEDIA_BW),
++			media_button_at(lb + 2 * LOCK_MEDIA_BW, LOCK_MEDIA_BX(server), LOCK_MEDIA_BW));
++		for (int b = 0; b < 3; b++) {
++			media_cmd(server, b);
++		}
++		server->screen_on = false;
++		ctl_command(server, (char[]){ "media none" });
++		server->screen_on = screen_was;
++		notes_layout(server);
++		wlr_log(WLR_INFO, "render: media none: shown %d, shade %d, notes from %.0f",
++			server->media, shade_hit(server, sb, my), server->note_top - shade_media_y(server));
++	}
+     g_dump_name = "keyboard-trackpad";
+     server->osk_trackpad = true;
+     draw_osk(server);

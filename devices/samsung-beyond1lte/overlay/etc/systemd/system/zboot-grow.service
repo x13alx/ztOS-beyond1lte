@@ -1,0 +1,22 @@
+# Galaxy S10 (beyond1lte) : au premier démarrage, agrandit l'ext4 ZR_ARCH à
+# toute la partition userdata, moins 1 Mio (même calcul que zboot-firstboot
+# de ztOS), AVANT le verrou de l'UFS (zufs-root.service), tant que le disque
+# est encore écrivable. zboot-firstboot refait ensuite son resize2fs, qui n'a
+# alors plus rien à faire. Écrit pour ztOS beyond1lte, 2026-11-22.
+[Unit]
+Description=zboot (Galaxy S10) : agrandissement de la racine au premier démarrage
+DefaultDependencies=no
+ConditionPathExists=/etc/zboot-firstboot
+After=systemd-remount-fs.service
+Before=zufs-root.service sysinit.target
+
+[Service]
+# hors de system.slice : son DeviceAllow (block-sd r, block-blkext r)
+# interdirait à resize2fs d'ouvrir la partition en écriture
+Slice=-.slice
+Type=oneshot
+ExecStart=/bin/sh -c 'dev=$(findmnt -no SOURCE /) && [ -b "$dev" ] && resize2fs "$dev" $(( $(blockdev --getsize64 "$dev") / 4096 - 256 ))'
+TimeoutStartSec=600
+
+[Install]
+WantedBy=sysinit.target

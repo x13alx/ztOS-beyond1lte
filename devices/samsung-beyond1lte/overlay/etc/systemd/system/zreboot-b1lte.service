@@ -1,0 +1,25 @@
+# Galaxy S10 (beyond1lte) : interrupteur de secours du redémarrage (point 59,
+# docs/etudes/etude-redemarrage.md). Depuis le nœud reboot-mode du DT, un redémarrage
+# sans argument va au SYSTÈME (décision de x13alx, 2026-11-26). Si ce défaut pose
+# problème, « touch /etc/ztos/reboot.recovery » (root) le ramène à la
+# RECOVERY dès le démarrage suivant, sans BOOT ni image nouvelle : ce service
+# écrit alors « recovery » dans /run/systemd/reboot-param, le paramètre que
+# systemd passe à reboot(2) quand aucun autre n'est donné (chaînes vues dans
+# libsystemd-shared-262.2 et systemd-shutdown de l'image 0.4.2). Un choix
+# explicite (systemctl reboot --reboot-argument=system) le remplace. Ne
+# couvre que les redémarrages par systemd ; sysrq-b, panique et chien de
+# garde vont de toute façon à la recovery. Sans le fichier : rien.
+# Retrait : « rm /etc/ztos/reboot.recovery », puis un redémarrage.
+# Écrit pour ztOS beyond1lte, 2026-12-03.
+[Unit]
+Description=zboot (Galaxy S10) : redémarrages vers la recovery (interrupteur de secours)
+DefaultDependencies=no
+ConditionPathExists=/etc/ztos/reboot.recovery
+After=systemd-remount-fs.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo recovery > /run/systemd/reboot-param'

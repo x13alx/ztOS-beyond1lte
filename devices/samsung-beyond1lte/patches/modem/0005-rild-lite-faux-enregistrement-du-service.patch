@@ -1,0 +1,48 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0005 du modem (rild-lite : faux
+enregistrement du service AIDL de la RIL, voie V1).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier modem/ril/ (s'applique dans ce dossier, patch -p1),
+après 0001 à 0004.
+Licence : celle du dépôt d'origine pour ces fichiers, GPL-3.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-07,
+d'après docs/etude-modem.md (section 16, décision de x13alx : V1).
+- Constat sur le téléphone (2026-12-07) : le CP démarre, mais la
+  libsec-ril.so d'Evolution X enregistre au démarrage un service AIDL
+  (ISehRadioChannel) par AServiceManager_addService (libbinder_ndk). Sans
+  servicemanager ni binder dans notre noyau, l'appel ne revient jamais :
+  « Init process for SecRilProxy is stucked », toutes les demandes en e=1.
+- rild-lite définit lui-même AServiceManager_addService et l'exporte
+  (-rdynamic à la compilation) : le lieur cherche d'abord dans le programme,
+  l'appel de la RIL arrive donc ici. Il répond « fait » (0) sans rien
+  enregistrer, et l'écrit (« # V1: … »). ztOS ne se sert pas de ce canal.
+- Aucune écriture matérielle. Pas essayé sur le téléphone.
+
+--- a/rild-lite.c
++++ b/rild-lite.c
+@@ -207,6 +207,25 @@
+ 	tell(TO_ALL, buf, NULL);
+ }
+ 
++/* ztOS beyond1lte, way V1 of docs/etude-modem.md section 16. Evolution X's
++ * libsec-ril.so registers an AIDL service (ISehRadioChannel) at start, through
++ * libbinder_ndk's AServiceManager_addService: with no servicemanager and no
++ * binder in our kernel that call never returns, SecRilProxy::Init stays
++ * "stucked" and every request is answered RADIO_NOT_AVAILABLE (phone,
++ * 2026-12-07). ztOS has no user for that channel. This definition, exported
++ * by the executable (-rdynamic), comes first in the linker's global lookup:
++ * the RIL's call lands here, is told "done" (EX_NONE), and nothing is
++ * registered. binder_exception_t AServiceManager_addService(AIBinder *,
++ * const char *instance). */
++__attribute__((visibility("default"), used))
++int AServiceManager_addService(void *binder, const char *instance)
++{
++	(void)binder;
++	say("# V1: AServiceManager_addService(%.64s) answered OK, nothing registered",
++	    instance ? instance : "?");
++	return 0;
++}
++
+ static void hex(char *out, size_t size, const void *p, size_t len)
+ {
+ 	const unsigned char *b = p;

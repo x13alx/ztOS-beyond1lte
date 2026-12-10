@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+// Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx), commit b05e159, kernel/beyondx/exynos9820-beyondx-ufs.dtsi
+/*
+ * Galaxy S10 (beyond1lte, SM-G973F): the internal UFS, included by
+ * scripts/build-boot-b1lte.sh (profile ufsro). Its driver is a module
+ * (kernel/beyond1lte/ufs) that only /bin/zufs loads, by hand, after reading
+ * BLK_FSYS1's clocks open and installing the read-only guard
+ * (kernel/beyond1lte/zufs-b1lte.sh).
+ *
+ * Modifié pour ztOS beyond1lte (étape 8, 2026-11-21) : en-tête seulement.
+ * Nœud ufs du S10 (releves/06-live.dts l.7615-7660) : mêmes adresses que
+ * celui d'exynos9820.dtsi (hci 0x13d60000, vs_hci 0x13d61100, unipro
+ * 0x13d50000, phy 0x13d64000), hw-rev 6, 2 voies, HS-G3.
+ *
+ * Added for OmonullOS, October 2026. Untested.
+ */
+
+&ufs {
+	status = "okay";
+};

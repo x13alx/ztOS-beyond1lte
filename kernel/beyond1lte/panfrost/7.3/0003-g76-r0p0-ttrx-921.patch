@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# panfrost: erratum TTRX_921 for the Mali-G76 r0p0 (clean and invalidate
+# the L2 before the shader cores power down), one of the eight errata
+# Samsung's kbase applies to this GPU (bv_r32p1
+# mali_base_hwconfig_issues.h).
+#
+# Provenance : pulpoff/linux-beyond0lte
+# (https://github.com/pulpoff/linux-beyond0lte), commit e4852ec,
+# drivers/gpu/drm/panfrost/panfrost_issues.h l.138-140 and 265-266,
+# panfrost_gpu.c l.226-227 and 489-500 (GPL-2.0; headers Plummer 2018,
+# Linaro/Herring 2019, Collabora 2019).
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-24, ztOS 0.4:
+# against Linux 7.1, on top of 0002; code unchanged. Applied by
+# scripts/build-boot-b1lte.sh.
+# Rebased on Linux 7.3.7 on 2026-12-02 (docs/noyau-7.3.md): line numbers only, code unchanged.
+--- a/drivers/gpu/drm/panfrost/panfrost_issues.h
++++ b/drivers/gpu/drm/panfrost/panfrost_issues.h
+@@ -135,6 +135,10 @@
+ 	/* Must issue a dummy job before starting real work to prevent hangs */
+ 	HW_ISSUE_TTRX_3485,
+ 
++	/* Cache line evictions can be lost when shader cores power down, so
++	 * the L2 must be cleaned first */
++	HW_ISSUE_TTRX_921,
++
+ 	HW_ISSUE_END
+ };
+ 
+@@ -258,6 +262,9 @@
+ 
+ #define hw_issues_g76 0
+ 
++#define hw_issues_g76_r0p0 (\
++	BIT_ULL(HW_ISSUE_TTRX_921))
++
+ #define hw_issues_g57 (\
+ 	BIT_ULL(HW_ISSUE_TTRX_2968_TTRX_3162) | \
+ 	BIT_ULL(HW_ISSUE_TTRX_3076))
+--- a/drivers/gpu/drm/panfrost/panfrost_gpu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_gpu.c
+@@ -222,7 +222,8 @@
+ 		GPU_REV_EXT(g71, 0, 0, 1, _05dev0)),
+ 	GPU_MODEL(g72, 0x6001),
+ 	GPU_MODEL(g51, 0x7000),
+-	GPU_MODEL(g76, 0x7001),
++	GPU_MODEL(g76, 0x7001,
++		GPU_REV(g76, 0, 0)),
+ 	GPU_MODEL(g52, 0x7002),
+ 	GPU_MODEL(g31, 0x7003,
+ 		GPU_REV(g31, 1, 0)),
+@@ -484,6 +485,19 @@
+ 	int ret;
+ 	u32 val;
+ 
++	/* GPU interrupts are masked by now, so poll for the clean */
++	if (panfrost_has_hw_issue(pfdev, HW_ISSUE_TTRX_921)) {
++		gpu_write(pfdev, GPU_INT_CLEAR, GPU_IRQ_CLEAN_CACHES_COMPLETED);
++		gpu_write(pfdev, GPU_CMD, GPU_CMD_CLEAN_INV_CACHES);
++		ret = readl_relaxed_poll_timeout(pfdev->iomem + GPU_INT_RAWSTAT,
++						 val,
++						 val & GPU_IRQ_CLEAN_CACHES_COMPLETED,
++						 1, 2000);
++		if (ret)
++			dev_err(pfdev->base.dev, "L2 clean before power off timeout");
++		gpu_write(pfdev, GPU_INT_CLEAR, GPU_IRQ_CLEAN_CACHES_COMPLETED);
++	}
++
+ 	gpu_write(pfdev, SHADER_PWROFF_LO, pfdev->features.shader_present);
+ 	ret = readl_relaxed_poll_timeout(pfdev->iomem + SHADER_PWRTRANS_LO,
+ 					 val, !val, 1, 2000);

@@ -1,0 +1,467 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0031 de ztMETRO (Paramètres :
+moniteur de ressources, en lecture seule).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0025
+et 0030, avec ou sans 0026 et 0027 (vérifié dans les deux cas).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04
+(point 52 de docs/etat-du-projet.md).
+- Paramètres > système : entrée « moniteur de ressources » sous
+  « graphismes » ; page « ressources », relue chaque seconde tant qu'elle
+  est ouverte (zmc_every, arrêté par Retour) :
+  - processeur : charge totale, graphe de la dernière minute, les huit
+    cœurs (/proc/stat ; « off » pour un cœur hors ligne), groupes little
+    (0-3), middle (4-5), big (6-7) et leur fréquence si cpufreq existe
+    (scaling_cur_freq, sinon rien) ;
+  - mémoire : MemTotal - MemAvailable (/proc/meminfo), swap s'il y en a ;
+  - réseau : chaque interface montée (/proc/net/dev, operstate), débits
+    descendant et montant, totaux ;
+  - stockage : lecture et écriture des disques sd* entiers
+    (/proc/diskstats), place libre de / (statvfs).
+  La première seconde dit « mesure… » (un débit est l'écart de deux
+  relevés). Rien n'est écrit, rien n'est lancé.
+- Rendu : --render monitor ; ZT_MON_BEFORE (arbre relevé une seconde
+  avant ZT_HW_ROOT) et ZT_MON_HISTORY (graphe) pour les essais.
+- Table française : les textes nouveaux (unités en o/s, ko/s, Mo/s).
+
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -50,6 +50,10 @@
+  *   network in use, on its row and on its page with the channel and the link speed (iw's tx
+  *   bitrate); a "random MAC address" switch for each saved network, off by default (NetworkManager's
+  *   802-11-wireless.cloned-mac-address: stable-ssid when on, else the image's default, permanent).
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (0031): a resource monitor under "graphics": the
++ *   eight cores (/proc/stat, the clocks from cpufreq when it is there), the memory
++ *   (/proc/meminfo), the network (/proc/net/dev) and the storage (/proc/diskstats, and the
++ *   free space by statvfs), read once a second while the page is open; nothing written.
+  * Modified for ztOS (Galaxy S10), 2026-12-04 (0022): the performance page is the power mode:
+  *   Saver, Standard or Performance, kept by zenergie-b1lte (through zrnperfd's pipe); no tickle,
+  *   no cpufreq limits and no "low power, screen off" (the S9's zrnperfd only); the clocks
+@@ -139,6 +143,7 @@
+ 	PAGE_PASSCODE,
+ 	PAGE_PASSCODE_ENTRY,	/* typing one: new, confirm, current */
+ 	PAGE_PASSCODE_KEY,	/* the recovery key, shown once */
++	PAGE_MONITOR,	/* ztOS 0031: the resource monitor, read only */
+ };
+ 
+ enum action {
+@@ -1820,6 +1825,9 @@
+ 
+ 	snprintf(detail, sizeof(detail), dev()->gpu_entry, gov_shown(app.gpu_gov));
+ 	y = zmc_entry(cr, y, "graphics", detail, ACT_OPEN_PAGE, PAGE_GPU);
++	/* ztOS 0031 */
++	y = zmc_entry(cr, y, "resource monitor", "processor, memory, network and storage, live",
++		ACT_OPEN_PAGE, PAGE_MONITOR);
+ 
+ 	y = zmc_entry(cr, y, "date + region", "date, time zone and regional formats", ACT_OPEN_PAGE, PAGE_DATE);
+ 	y = zmc_entry(cr, y, "password", "the one sudo and other system prompts ask for", ACT_OPEN_PAGE, PAGE_PASSWORD);
+@@ -4197,6 +4205,341 @@
+ 	return y + 60;
+ }
+ 
++/* ---- ztOS 0031: the resource monitor ----------------------------------
++ * Read once a second while its page is open, from /proc and /sys only (and
++ * statvfs for the free space); nothing is written, nothing is started. A rate
++ * is the difference between two readings, so the first second says
++ * "measuring…". The S10's eight cores: 0-3 Cortex-A55 (little), 4-5
++ * Cortex-A75 (middle), 6-7 Exynos M4 (big). */
++#define MON_CPUS 8
++#define MON_HIST 60	/* a minute of the whole processor's load */
++#define MON_NETS 6
++static struct {
++	bool have;		/* a first reading was taken */
++	uint32_t at;		/* when (ms) */
++	/* [0] the whole processor, [1 + n] core n; pct: -1 not yet, -2 offline */
++	unsigned long long busy[MON_CPUS + 1], total[MON_CPUS + 1];
++	bool seen[MON_CPUS + 1];
++	int pct[MON_CPUS + 1];
++	int hist[MON_HIST], n_hist;
++	struct mon_net {
++		char name[16];
++		unsigned long long rx, tx;
++		double rx_rate, tx_rate;
++		bool rated;
++	} net[MON_NETS];
++	int n_net;
++	unsigned long long rd, wr;	/* sectors of 512 bytes, the internal storage (sd*) */
++	double rd_rate, wr_rate;
++	bool disk_seen, disk_rated;
++} mon;
++
++static void mon_reset(void) {
++	memset(&mon, 0, sizeof(mon));
++	for (int i = 0; i <= MON_CPUS; i++) mon.pct[i] = -1;
++}
++
++static void mon_sample(const char *root, uint32_t now) {
++	char path[256], line[512];
++	double dt = mon.have && now > mon.at ? (now - mon.at) / 1000.0 : 0;
++	bool here[MON_CPUS + 1] = { false };
++
++	/* the cores: "cpu  user nice system idle iowait irq softirq steal ..." */
++	snprintf(path, sizeof(path), "%s/proc/stat", root);
++	FILE *f = fopen(path, "r");
++	while (f && fgets(line, sizeof(line), f)) {
++		if (strncmp(line, "cpu", 3) != 0) break;	/* the cpu lines come first */
++		int i = line[3] == ' ' ? 0 : 1 + atoi(line + 3);
++		unsigned long long v[8] = { 0 };
++		if (i > MON_CPUS || sscanf(line + 3 + strcspn(line + 3, " "), "%llu %llu %llu %llu %llu %llu %llu %llu",
++				&v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) < 4) continue;
++		unsigned long long total = 0;
++		for (int k = 0; k < 8; k++) total += v[k];
++		unsigned long long busy = total - v[3] - v[4];	/* not idle, not waiting for the disk */
++		if (mon.seen[i] && total > mon.total[i] && busy >= mon.busy[i]) {
++			mon.pct[i] = (int)(100.0 * (busy - mon.busy[i]) / (total - mon.total[i]) + 0.5);
++		}
++		mon.busy[i] = busy;
++		mon.total[i] = total;
++		mon.seen[i] = here[i] = true;
++	}
++	if (f) fclose(f);
++	for (int i = 1; i <= MON_CPUS; i++) {
++		if (!here[i]) {
++			mon.seen[i] = false;	/* offline: /proc/stat leaves it out */
++			mon.pct[i] = -2;
++		}
++	}
++	if (mon.pct[0] >= 0) {
++		if (mon.n_hist == MON_HIST) {
++			memmove(mon.hist, mon.hist + 1, (MON_HIST - 1) * sizeof(int));
++			mon.n_hist--;
++		}
++		mon.hist[mon.n_hist++] = mon.pct[0];
++	}
++
++	/* the network: "  wlp1s0: rx_bytes rx_packets ... (8) tx_bytes ..." */
++	snprintf(path, sizeof(path), "%s/proc/net/dev", root);
++	f = fopen(path, "r");
++	int n = 0;
++	struct mon_net fresh[MON_NETS];
++	while (f && fgets(line, sizeof(line), f) && n < MON_NETS) {
++		char *colon = strchr(line, ':');
++		if (!colon) continue;	/* the two lines of titles */
++		*colon = 0;
++		char *name = line + strspn(line, " ");
++		unsigned long long rx, tx;
++		if (!strcmp(name, "lo") || strlen(name) >= sizeof(fresh[0].name) ||
++				sscanf(colon + 1, "%llu %*u %*u %*u %*u %*u %*u %*u %llu", &rx, &tx) != 2) continue;
++		/* only what is up, or has carried something */
++		char state[16] = "";
++		snprintf(path, sizeof(path), "%s/sys/class/net/%s/operstate", root, name);
++		read_sys_file(path, state, sizeof(state));
++		if (strcmp(state, "up") != 0 && rx + tx == 0) continue;
++		memset(&fresh[n], 0, sizeof(fresh[n]));
++		snprintf(fresh[n].name, sizeof(fresh[n].name), "%s", name);
++		fresh[n].rx = rx;
++		fresh[n].tx = tx;
++		for (int k = 0; k < mon.n_net && dt > 0; k++) {
++			if (!strcmp(mon.net[k].name, name) && rx >= mon.net[k].rx && tx >= mon.net[k].tx) {
++				fresh[n].rx_rate = (rx - mon.net[k].rx) / dt;
++				fresh[n].tx_rate = (tx - mon.net[k].tx) / dt;
++				fresh[n].rated = true;
++			}
++		}
++		n++;
++	}
++	if (f) fclose(f);
++	memcpy(mon.net, fresh, sizeof(fresh[0]) * (size_t)n);
++	mon.n_net = n;
++
++	/* the storage: the whole sd* disks of the UFS (not their partitions) */
++	snprintf(path, sizeof(path), "%s/proc/diskstats", root);
++	f = fopen(path, "r");
++	unsigned long long rd = 0, wr = 0;
++	bool any = false;
++	while (f && fgets(line, sizeof(line), f)) {
++		char name[32];
++		unsigned long long r, w;
++		if (sscanf(line, "%*u %*u %31s %*u %*u %llu %*u %*u %*u %llu", name, &r, &w) != 3) continue;
++		if (strncmp(name, "sd", 2) != 0 || strlen(name) != 3) continue;
++		rd += r;
++		wr += w;
++		any = true;
++	}
++	if (f) fclose(f);
++	if (any && mon.disk_seen && dt > 0 && rd >= mon.rd && wr >= mon.wr) {
++		mon.rd_rate = (rd - mon.rd) * 512.0 / dt;
++		mon.wr_rate = (wr - mon.wr) * 512.0 / dt;
++		mon.disk_rated = true;
++	}
++	mon.rd = rd;
++	mon.wr = wr;
++	mon.disk_seen = any;
++
++	mon.at = now;
++	mon.have = true;
++}
++
++static void mon_tick(void) {
++	mon_sample(ZT_HW_ROOT, zmc_now_ms());
++	zmc_redraw();
++}
++
++/* --render monitor: ZT_MON_BEFORE, a tree read a second before ZT_HW_ROOT;
++ * ZT_MON_HISTORY, the minute's graph ("12,30,8,...") */
++static void mon_render_prepare(void) {
++	mon_reset();
++	const char *before = getenv("ZT_MON_BEFORE"), *h = getenv("ZT_MON_HISTORY");
++	if (before) mon_sample(before, 1000);
++	mon_sample(ZT_HW_ROOT, 2000);
++	if (h) {
++		mon.n_hist = 0;
++		for (const char *p = h; *p && mon.n_hist < MON_HIST; p += strcspn(p, ",") + (p[strcspn(p, ",")] ? 1 : 0)) {
++			mon.hist[mon.n_hist++] = atoi(p);
++		}
++	}
++}
++
++static void mon_rate(char *out, size_t size, double b) {
++	if (b < 1000) snprintf(out, size, ZT_("%.0f B/s"), b);
++	else if (b < 1e6) snprintf(out, size, ZT_("%.1f kB/s"), b / 1e3);
++	else snprintf(out, size, ZT_("%.1f MB/s"), b / 1e6);
++}
++
++static void mon_size(char *out, size_t size, double b) {
++	if (b < 1e6) snprintf(out, size, ZT_("%.0f kB"), b / 1e3);
++	else if (b < 1e9) snprintf(out, size, ZT_("%.0f MB"), b / 1e6);
++	else snprintf(out, size, ZT_("%.1f GB"), b / 1e9);
++}
++
++/* a section's title, and its figure on the right in the accent colour */
++static double mon_title(cairo_t *cr, double y, const char *title, const char *value) {
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	zmc_text(cr, title, FONT_SEMILIGHT, 25.5, MARGIN, y, 0);
++	if (value && value[0]) {
++		zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		double w = zmc_text_width(value, FONT_SEMILIGHT, 25.5);
++		zmc_text(cr, value, FONT_SEMILIGHT, 25.5, zmc.width - MARGIN - w, y, 0);
++	}
++	return y + 40;
++}
++
++/* a bar, `part` of it in the accent colour */
++static void mon_bar(cairo_t *cr, double x, double y, double w, double h, double part) {
++	unsigned c = ACCENTS[app.accent].color;
++	cairo_set_source_rgb(cr, 0.2, 0.2, 0.2);
++	cairo_rectangle(cr, x, y, w, h);
++	cairo_fill(cr);
++	if (part > 0) {
++		cairo_set_source_rgb(cr, (c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0);
++		if (h > w) cairo_rectangle(cr, x, y + h * (1 - (part > 1 ? 1 : part)), w, h * (part > 1 ? 1 : part));
++		else cairo_rectangle(cr, x, y, w * (part > 1 ? 1 : part), h);
++		cairo_fill(cr);
++	}
++}
++
++static double draw_monitor(cairo_t *cr) {
++	double y = zmc_header(cr, "resources");
++	double W = zmc.width - 2 * MARGIN;
++	unsigned c = ACCENTS[app.accent].color;
++	double cr_ = (c >> 16 & 255) / 255.0, cg = (c >> 8 & 255) / 255.0, cb = (c & 255) / 255.0;
++	char value[96], a[32], b[32];
++
++	/* the processor: the whole, the last minute, then each core */
++	if (mon.pct[0] >= 0) snprintf(value, sizeof(value), "%d %%", mon.pct[0]);
++	else value[0] = 0;
++	y = mon_title(cr, y, "processor", value);
++	double gh = 64;
++	cairo_set_source_rgb(cr, 0.25, 0.25, 0.25);
++	cairo_set_line_width(cr, 1);
++	cairo_rectangle(cr, MARGIN + 0.5, y + 0.5, W - 1, gh - 1);
++	cairo_stroke(cr);
++	if (mon.n_hist > 1) {
++		double step = W / (MON_HIST - 1);
++		double x0 = MARGIN + W - (mon.n_hist - 1) * step;
++		cairo_move_to(cr, x0, y + gh);
++		for (int i = 0; i < mon.n_hist; i++) {
++			cairo_line_to(cr, x0 + i * step, y + gh - gh * mon.hist[i] / 100.0);
++		}
++		cairo_line_to(cr, MARGIN + W, y + gh);
++		cairo_close_path(cr);
++		cairo_set_source_rgba(cr, cr_, cg, cb, 0.3);
++		cairo_fill(cr);
++		for (int i = 0; i < mon.n_hist; i++) {
++			double px = x0 + i * step, py = y + gh - gh * mon.hist[i] / 100.0;
++			if (i == 0) cairo_move_to(cr, px, py);
++			else cairo_line_to(cr, px, py);
++		}
++		cairo_set_source_rgb(cr, cr_, cg, cb);
++		cairo_set_line_width(cr, 2);
++		cairo_stroke(cr);
++	}
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	zmc_text(cr, "last minute", FONT_REGULAR, 12, MARGIN, y + gh + 4, 0);
++	y += gh + 30;
++
++	double slot = W / MON_CPUS, bw = slot * 0.6, bh = 56;
++	for (int i = 0; i < MON_CPUS; i++) {
++		double x = MARGIN + i * slot + (slot - bw) / 2;
++		int p = mon.pct[1 + i];
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		if (p >= 0) snprintf(value, sizeof(value), "%d", p);
++		else snprintf(value, sizeof(value), "%s", p == -2 ? ZT_("off") : "…");
++		zmc_text(cr, value, FONT_REGULAR, 12, x + (bw - zmc_text_width(value, FONT_REGULAR, 12)) / 2, y, 0);
++		mon_bar(cr, x, y + 20, bw, bh, p >= 0 ? p / 100.0 : 0);
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		snprintf(value, sizeof(value), "%d", i);
++		zmc_text(cr, value, FONT_REGULAR, 12, x + (bw - zmc_text_width(value, FONT_REGULAR, 12)) / 2, y + bh + 24, 0);
++	}
++	y += bh + 46;
++	/* the three clusters, and their clocks where cpufreq has them */
++	static const struct { const char *name; int first, policy; } CL[] = {
++		{ "little", 0, 0 }, { "middle", 4, 4 }, { "big", 6, 6 },
++	};
++	for (int k = 0; k < 3; k++) {
++		char path[128], f[32] = "";
++		snprintf(path, sizeof(path), ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy%d/scaling_cur_freq", CL[k].policy);
++		read_sys_file(path, f, sizeof(f));
++		if (atoi(f) > 0) snprintf(value, sizeof(value), "%s\n%d MHz", ZT_(CL[k].name), atoi(f) / 1000);
++		else snprintf(value, sizeof(value), "%s", ZT_(CL[k].name));
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		zmc_text(cr, value, FONT_REGULAR, 12, MARGIN + CL[k].first * slot + (slot - bw) / 2, y, 0);
++	}
++	y += 52;
++
++	/* the memory: what is not available is in use, as free(1) counts it */
++	long total = meminfo_kb("MemTotal"), avail = meminfo_kb("MemAvailable");
++	long swap = meminfo_kb("SwapTotal"), swap_free = meminfo_kb("SwapFree");
++	if (total > 0 && avail >= 0) snprintf(value, sizeof(value), "%d %%", (int)(100.0 * (total - avail) / total + 0.5));
++	else value[0] = 0;
++	y = mon_title(cr, y, "memory", value);
++	if (total > 0 && avail >= 0) {
++		mon_bar(cr, MARGIN, y, W, 10, (double)(total - avail) / total);
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		snprintf(value, sizeof(value), ZT_("%.2f GB used of %.2f GB"), (total - avail) * 1024.0 / 1e9, total * 1024.0 / 1e9);
++		y += 18 + zmc_text(cr, value, FONT_REGULAR, 15, MARGIN, y + 18, 0);
++		if (swap > 0 && swap_free >= 0) {
++			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++			snprintf(value, sizeof(value), ZT_("swap: %.0f MB used of %.0f MB"), (swap - swap_free) * 1024.0 / 1e6,
++				swap * 1024.0 / 1e6);
++			y += 4 + zmc_text(cr, value, FONT_REGULAR, 13, MARGIN, y + 4, 0);
++		}
++	} else {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		y += zmc_text(cr, "unknown", FONT_REGULAR, 15, MARGIN, y, 0);
++	}
++	y += 28;
++
++	/* the network, each interface that is up */
++	y = mon_title(cr, y, "network", NULL);
++	for (int i = 0; i < mon.n_net; i++) {
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		zmc_text(cr, mon.net[i].name, FONT_REGULAR, 16, MARGIN, y, 0);
++		if (mon.net[i].rated) {
++			mon_rate(a, sizeof(a), mon.net[i].rx_rate);
++			mon_rate(b, sizeof(b), mon.net[i].tx_rate);
++			snprintf(value, sizeof(value), "↓ %s   ↑ %s", a, b);
++		} else {
++			snprintf(value, sizeof(value), "%s", ZT_("measuring…"));
++		}
++		zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		zmc_text(cr, value, FONT_REGULAR, 15, zmc.width - MARGIN - zmc_text_width(value, FONT_REGULAR, 15), y, 0);
++		mon_size(a, sizeof(a), (double)mon.net[i].rx);
++		mon_size(b, sizeof(b), (double)mon.net[i].tx);
++		snprintf(value, sizeof(value), ZT_("received %s, sent %s"), a, b);
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		zmc_text(cr, value, FONT_REGULAR, 12.5, MARGIN, y + 22, 0);
++		y += 50;
++	}
++	if (mon.n_net == 0) {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		y += zmc_text(cr, "no network connection", FONT_REGULAR, 15, MARGIN, y, 0) + 10;
++	}
++	y += 18;
++
++	/* the storage: what goes through it, and the room left */
++	y = mon_title(cr, y, "storage", NULL);
++	if (mon.disk_rated) {
++		mon_rate(a, sizeof(a), mon.rd_rate);
++		mon_rate(b, sizeof(b), mon.wr_rate);
++		snprintf(value, sizeof(value), ZT_("read %s, written %s"), a, b);
++	} else {
++		snprintf(value, sizeof(value), "%s", ZT_(mon.disk_seen ? "measuring…" : "unknown"));
++	}
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	y += zmc_text(cr, value, FONT_REGULAR, 15, MARGIN, y, 0) + 6;
++	struct statvfs vfs;
++	if (statvfs(ZT_HW_ROOT "/", &vfs) == 0 && vfs.f_blocks > 0) {
++		double size = (double)vfs.f_blocks * vfs.f_frsize, free_ = (double)vfs.f_bavail * vfs.f_frsize;
++		mon_bar(cr, MARGIN, y + 4, W, 10, 1 - free_ / size);
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		snprintf(value, sizeof(value), ZT_("%.1f GB free of %.1f GB"), free_ / 1e9, size / 1e9);
++		y += 22 + zmc_text(cr, value, FONT_REGULAR, 13, MARGIN, y + 22, 0);
++	}
++	return y + 30;
++}
++
+ static double draw_keyboard(cairo_t *cr) {
+ 	double y = zmc_header(cr, "keyboard");
+     char height[64];
+@@ -4672,6 +5015,7 @@
+ 	case PAGE_CPU: return draw_cpu(cr);
+ 	case PAGE_VM: return draw_vm(cr);
+ 	case PAGE_GPU: return draw_gpu(cr);
++	case PAGE_MONITOR: return draw_monitor(cr);	/* ztOS 0031 */
+ 	case PAGE_KEYBOARD: return draw_keyboard(cr);
+ 	case PAGE_ABOUT: return draw_about(cr);
+ 	case PAGE_HAPTICS: return draw_haptics(cr);
+@@ -5693,6 +6037,12 @@
+ 	} else if (page == PAGE_THEME) {
+ 		media_watch();	/* a download under way, started now or before */
+ 	}
++	if (page == PAGE_MONITOR) {
++		/* ztOS 0031: a first reading now, then one a second while it is open */
++		mon_reset();
++		mon_sample(ZT_HW_ROOT, zmc_now_ms());
++		zmc_every(1000, mon_tick);
++	}
+ 	/* ztOS 0021: the hub's line and the page from the daemon; a wait counts down */
+ 	if (page == PAGE_MAIN || page == PAGE_PASSCODE) pc_refresh();
+ 	if (page == PAGE_PASSCODE || page == PAGE_PASSCODE_ENTRY) zmc_every(1000, pc_tick);
+@@ -5727,6 +6077,7 @@
+ 	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
+ 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
+ 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
++	{ "monitor", PAGE_MONITOR },	/* ztOS 0031 */
+ 	{ "language", PAGE_LANGUAGE },	/* ztOS (Galaxy S10), 0005: for the language's renders */
+ 	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "wifihidden", PAGE_WIFI_HIDDEN },{ "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
+ 	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY },	/* ztOS 0021 */
+@@ -5753,6 +6104,7 @@
+ 				}
+ 				wifi_net_set(s ? s : "");
+ 			}
++			if (pages[i].page == PAGE_MONITOR) mon_render_prepare();	/* ztOS 0031 */
+ 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
+ 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
+ 			if (pages[i].page >= PAGE_PASSCODE && pages[i].page <= PAGE_PASSCODE_KEY) pc_render_prepare(pages[i].page);
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -120,6 +120,26 @@
+ { "Exynos 9820 (8 cores), %s", "Exynos 9820 (8 cœurs), %s" },
+ { "virtual memory", "mémoire virtuelle" },
+ { "graphics", "graphismes" },
++/* ztOS 0031: the resource monitor */
++{ "resource monitor", "moniteur de ressources" },
++{ "processor, memory, network and storage, live", "processeur, mémoire, réseau et stockage, en direct" },
++{ "resources", "ressources" },
++{ "last minute", "dernière minute" },
++{ "little", "little" },
++{ "middle", "middle" },
++{ "big", "big" },
++{ "swap: %.0f MB used of %.0f MB", "swap : %.0f Mo utilisés sur %.0f Mo" },
++{ "measuring…", "mesure…" },
++{ "%.0f B/s", "%.0f o/s" },
++{ "%.1f kB/s", "%.1f ko/s" },
++{ "%.1f MB/s", "%.1f Mo/s" },
++{ "%.0f kB", "%.0f ko" },
++{ "%.0f MB", "%.0f Mo" },
++{ "%.1f GB", "%.1f Go" },
++{ "received %s, sent %s", "reçu %s, envoyé %s" },
++{ "no network connection", "aucune connexion réseau" },
++{ "storage", "stockage" },
++{ "read %s, written %s", "lu %s, écrit %s" },
+ { "about", "à propos de" },
+ { "keyboard", "clavier" },
+ { "vibrate on touch: on", "vibrer au toucher : activé" },

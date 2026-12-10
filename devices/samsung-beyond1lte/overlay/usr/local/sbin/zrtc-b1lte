@@ -1,0 +1,96 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-07, ztOS 0.5.1
+#
+# zrtc-b1lte : la RTC du PMIC par le noyau (/dev/rtc0 et son alarme, module
+# zrtc-b1lte, voie B de docs/etudes/etude-rtc.md) au démarrage. Décision de x13alx du
+# 2026-12-07, après la séance du même jour (rtc-sim, rtc-lecture, rtc-rudr et
+# rtc-alarme conformes avec le module corrigé : docs/journal.md).
+#
+#   zrtc-b1lte charger     (zrtc-b1lte.service)
+#   zrtc-b1lte etat
+#
+# L'HEURE N'EST JAMAIS ÉCRITE PAR CE MODULE : ecrire_heure=0, écrit ici,
+# toujours (la décision sur RTC_SYSTOHC reste à prendre, docs/etudes/etude-rtc.md
+# 10.6). L'heure reste lue et réécrite par zclock-b1lte, comme avant.
+#
+# Mode, dans l'ordre :
+#   off   /etc/ztos/rtc.off, ou zboot.rtc=off : rien n'est chargé ;
+#   dry   zboot.rtc=dry, ou pas de /etc/ztos/rtc.on : le module en mode=dry
+#         (son défaut : ni APM, ni PMIC, ni broche ; une RTC simulée) ;
+#   on    /etc/ztos/rtc.on (posé dans l'image par layer.sh) : mode=alarme
+#         (lectures par l'APM, RUDR, alarme 0, interruption sur gpa0-1).
+# Jamais sur un BOOT d'essai (zboot.essai=…, zboot.veille=essai) : les séances
+# prennent le module elles-mêmes. Sans le nœud de la RTC dans le DT (BOOT
+# construit sans RTC=1), rien n'est chargé.
+#
+# Aucune écriture matérielle ici (ni devmem, ni i2c) ; celles du module en
+# mode alarme sont dans docs/etudes/etude-rtc.md, section 10.
+#
+# Variables (tests) : ZT_CMDLINE, ZT_ZTOS, ZT_SYS, ZT_DT, ZT_MODULES, ZT_KREL,
+# ZT_MODPROBE, ZT_KMSG.
+set -u
+ZT_CMDLINE=${ZT_CMDLINE:-/proc/cmdline}
+ZT_ZTOS=${ZT_ZTOS:-/etc/ztos}
+ZT_SYS=${ZT_SYS:-/sys}
+ZT_DT=${ZT_DT:-/sys/firmware/devicetree/base/soc@0/rtc@203c000}
+ZT_MODULES=${ZT_MODULES:-/usr/lib/modules}
+ZT_KREL=${ZT_KREL:-$(uname -r)}
+ZT_MODPROBE=${ZT_MODPROBE:-modprobe}
+ZT_KMSG=${ZT_KMSG:-/dev/kmsg}
+P=$ZT_SYS/module/zrtc_b1lte/parameters
+
+dit() { echo "zrtc-b1lte: $*"; echo "zrtc-b1lte: $*" > "$ZT_KMSG" 2>/dev/null || true; }
+arg() { tr ' ' '\n' < "$ZT_CMDLINE" 2>/dev/null | sed -n "s/^zboot\\.$1=//p" | tail -n 1; }
+
+# mode : off, dry ou on
+mode() {
+	local m
+	if [ -e "$ZT_ZTOS/rtc.off" ]; then echo off; return; fi
+	m=$(arg rtc)
+	case $m in
+	off) echo off ;;
+	dry) echo dry ;;
+	*) if [ -e "$ZT_ZTOS/rtc.on" ]; then echo on; else echo dry; fi ;;
+	esac
+}
+essai() { [ -n "$(arg essai)" ] || [ "$(arg veille)" = essai ]; }
+par() { cat "$P/$1" 2>/dev/null || echo absent; }
+
+charger() {
+	local m
+	m=$(mode)
+	case $m in
+	off) dit "desactive ($ZT_ZTOS/rtc.off ou zboot.rtc=off) : rien n'est charge"; exit 0 ;;
+	esac
+	if essai; then dit "BOOT d'essai : rien n'est charge ici (les seances prennent le module)"; exit 0; fi
+	[ -e "$ZT_MODULES/$ZT_KREL/extra/zrtc-b1lte.ko" ] ||
+		{ dit "rien a charger : pas de zrtc-b1lte.ko pour le noyau $ZT_KREL (BOOT construit avec RTC=1 ?)"; exit 0; }
+	[ -d "$ZT_DT" ] || { dit "rien a charger : pas de noeud rtc@203c000 dans le DT (BOOT construit avec RTC=1 ?)"; exit 0; }
+	[ ! -d "$ZT_SYS/module/zrtc_b1lte" ] || { dit "module deja charge (mode $(par mode)) : rien n'est fait"; exit 0; }
+	if [ "$m" = dry ]; then
+		dit "SIMULATION (zboot.rtc=dry, ou pas de $ZT_ZTOS/rtc.on) : mode=dry, ni APM ni PMIC"
+		$ZT_MODPROBE zrtc-b1lte mode=dry ecrire_heure=0 || dit "modprobe mode=dry refuse (code $?)"
+		exit 0
+	fi
+	dit "MODE REEL ($ZT_ZTOS/rtc.on) : mode=alarme, ecrire_heure=0 (l'heure n'est jamais ecrite ici)"
+	if $ZT_MODPROBE zrtc-b1lte mode=alarme ecrire_heure=0; then
+		dit "module charge : $([ -e "$ZT_SYS/class/rtc/rtc0" ] && echo "rtc0 present" || echo "PAS de rtc0 (journalctl -k | grep zrtc)")"
+	else
+		dit "modprobe mode=alarme refuse (code $?) : pas de rtc0 a ce demarrage"
+	fi
+	exit 0
+}
+
+etat() {
+	echo "mode : $(mode)$(essai && echo ' (BOOT d'"'"'essai : rien au demarrage)')"
+	echo "noeud du DT : $([ -d "$ZT_DT" ] && echo present || echo absent)"
+	echo "module : $([ -d "$ZT_SYS/module/zrtc_b1lte" ] && echo "charge, mode $(par mode), ecrire_heure $(par ecrire_heure)" || echo "pas charge")"
+	echo "rtc0 : $([ -e "$ZT_SYS/class/rtc/rtc0" ] && echo present || echo absent)"
+}
+
+case ${1:-} in
+charger) charger ;;
+etat) etat ;;
+*) echo "usage : zrtc-b1lte charger | etat" >&2; exit 2 ;;
+esac

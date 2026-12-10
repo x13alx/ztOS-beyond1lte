@@ -1,0 +1,24 @@
+# Galaxy S10 (beyond1lte) : le son au démarrage (ztOS 0.4). Le cœur du son,
+# puis snd-zrn-abox-b1lte (réel, dry=0 : décision 3 de x13alx), la carte ;
+# interrupteur (zboot.son=off, /etc/ztos/son.off) et garde anti-boucle : voir
+# /usr/local/sbin/zson-b1lte. Avant greetd : PipeWire ouvre la carte une fois,
+# au début de la session (beyondx zaudio.service). Écrit pour ztOS beyond1lte
+# par x13alx, avec Claude (Anthropic), 2026-11-24. Activé par layer.sh (lien
+# dans multi-user.target.wants), pas par [Install].
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-26, ztOS 0.4.1:
+# le calibrage de la protection, avant PipeWire (la carte est libre), borné
+# partout ; un échec ou une lenteur donne -24 dB et une alerte, jamais un
+# blocage : greetd ne fait que passer APRÈS cette unité (Before= ici, aucun
+# Requires= ni Wants= de greetd sur elle). Pire cas des attentes du script :
+# environ 100 s (carte 20, protection 30, amplis 10, deux calibrages 20 + 20) ;
+# en temps normal une quinzaine de secondes. TimeoutStartSec garde une marge.
+[Unit]
+Description=zson-b1lte (Galaxy S10) : son au démarrage et calibrage
+After=zvendor-firmware.service systemd-udevd.service systemd-modules-load.service
+Before=greetd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zson-b1lte charger
+TimeoutStartSec=150

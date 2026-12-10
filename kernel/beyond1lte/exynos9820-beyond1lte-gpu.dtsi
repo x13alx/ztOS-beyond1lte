@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+// Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx), commit b05e159, kernel/beyondx/exynos9820-beyondx-gpu.dtsi
+/*
+ * Galaxy S10 5G: the Mali-G76 for Panfrost, included by scripts/build-boot.sh
+ * --device beyondx --gpu.
+ *
+ * Added for OmonullOS, October 2026. Panfrost is built as a module and
+ * loaded by hand while this is tested; the G3D power domain and its 156 MHz
+ * clock are S-Boot's (exynos9820.dtsi, g3d_clk).
+ *
+ * Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-11-24, ztOS 0.4: included by scripts/build-boot-b1lte.sh, profile
+ * root (with the Wi-Fi, one kernel). samsung,pmu-syscon: the G3D power
+ * status word of the PMU (offset 0x2104, bit 0; stock
+ * gpu_pmu_status_reg_offset), read by panfrost before it touches the GPU
+ * (kernel/beyond1lte/panfrost/0002, from omnipha/linux-exynos9820-upstream
+ * 20f4947). Still no power-domains, supplies or OPP table: the domain stays
+ * as S-Boot left it, the clock fixed at 156 MHz.
+ */
+
+&gpu {
+	samsung,pmu-syscon = <&pmu_system_controller 0x2104>;
+	status = "okay";
+};

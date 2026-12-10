@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-06, ztOS 0.5
+# Galaxy S10 (beyond1lte) : retire les marques « bloque » et « echecs » des
+# gardes du GPU, du Wi-Fi et du son (/var/lib/zgpu-b1lte, zwlan-b1lte,
+# zson-b1lte), et rien d'autre. Lancé par ztMETRO (menu marche/arrêt :
+# volet tenu 3 s, puis tiré ; correctif 0033), avant un redémarrage, au
+# travers de polkit (/etc/polkit-1/rules.d/50-zgardes-b1lte.rules) : pas de
+# sudo. Jamais lancé au démarrage : aucun lien, pas de [Install].
+[Unit]
+Description=zgardes-b1lte (Galaxy S10) : réactiver le GPU, le Wi-Fi et le son au prochain démarrage
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/zgardes-b1lte reprise
+ProtectSystem=strict
+# « - » : un dossier absent (garde jamais passée) n'empêche pas l'unité
+ReadWritePaths=-/var/lib/zgpu-b1lte -/var/lib/zwlan-b1lte -/var/lib/zson-b1lte
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

@@ -1,0 +1,2392 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0005 de ztMETRO, le français.
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0004.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés) ;
+core/ztlang-fr.h est nouveau, sous la même licence que ztlang-uz.h ; le dépôt
+omonullos-beyondx est sous GPL-3.0.
+Décisions de x13alx (2026-11-23, lot F) : français par défaut, vouvoiement, style
+de Windows Phone 8.1 en français (titres sans majuscule initiale, en-têtes en
+MAJUSCULES accentuées, apostrophe droite), termes de docs/glossaire-fr.md.
+But :
+- ztlang : ZT_FR, table core/ztlang-fr.h ; « language = fr » dans la config ;
+  sans ligne language, LANG=fr* ou uz* choisit (l'écran de démarrage n'a pas
+  de dossier personnel) ; jours et mois français dans zt_strftime ;
+  ZTLANG_PSEUDO=1 (tests) : chaque texte entre ⟦ et ⟧ ;
+- Makefile : ztlang-fr.h dans les dépendances ; ztos-splash et
+  ztos-polkit-agent liés à ztlang ;
+- Settings : « Français » en 3e ligne de la liste des langues, sur la page
+  principale, dans la config (la clé language) ;
+- les lignes faites par snprintf avec du texte passent par ZT_ (Settings,
+  ZrnDevTest, Devices, Power, Sound, Camera, Store) ; « Powered by Linux » de
+  ztos-splash et les messages de l'agent polkit aussi ;
+- ztmetro --render dessine aussi Start (start.png), pour les rendus.
+Traduction, première partie : le shell, l'invite de mot de passe, l'écran de
+démarrage, l'agent polkit et Settings. Les autres programmes affichent encore
+l'anglais (clés manquantes : scripts/test-ztlang-fr.sh). DotMatrix : pas
+encore (« À régler »). Aucune écriture nouvelle (scripts/test-ztmetro-patches.sh).
+Appliqué par scripts/build-b1lte-image.sh : patch -p1 --forward --fuzz=0, dans ztmetro/.
+
+--- a/Makefile
++++ b/Makefile
+@@ -23,8 +23,10 @@
+ 	store/ztstore power/ztpower camera/ztcamera sound/ztsound osial/ztosial settings/ztos-passwd
+ 
+ # OmonullOS: core/ztlang.c, the language (see core/ztlang.h)
++# ztOS (Galaxy S10), 2026-11-23: French (core/ztlang-fr.h); the boot screen and
++# the polkit agent speak it too
+ LANG_SRC = core/ztlang.c
+-LANG_DEPS = $(LANG_SRC) core/ztlang.h core/ztlang-uz.h
++LANG_DEPS = $(LANG_SRC) core/ztlang.h core/ztlang-uz.h core/ztlang-fr.h
+ 
+ sounds/ztos-sounds: sounds/ztos-sounds.c
+ 	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags libpulse) -o $@ $< $(shell pkg-config --libs libpulse) -lm
+@@ -62,7 +64,7 @@
+ VIEWPORTER := $(WP)/stable/viewporter/viewporter.xml
+ CORE = core/zrnmetrocore.c core/zrnmetrogpu.c core/xdg-shell-protocol.c core/viewporter-protocol.c core/ztlang.c \
+ 	retro/dotmatrix.c retro/dm-chrome.c $(DM_WRAP)
+-CORE_DEPS = $(CORE) core/zrnboard.h retro/dotmatrix.h retro/dm-chrome.h retro/dm-glyphs.h core/zrnmetrocore.h core/zrnmetrogpu.h core/zrnmetrorender.h core/xdg-shell-client-protocol.h core/viewporter-client-protocol.h core/ztlang.h core/ztlang-uz.h
++CORE_DEPS = $(CORE) core/zrnboard.h retro/dotmatrix.h retro/dm-chrome.h retro/dm-glyphs.h core/zrnmetrocore.h core/zrnmetrogpu.h core/zrnmetrorender.h core/xdg-shell-client-protocol.h core/viewporter-client-protocol.h core/ztlang.h core/ztlang-uz.h core/ztlang-fr.h
+ APP_BUILD = $(CC) $(CFLAGS) $(WARN) -Icore $(shell pkg-config --cflags $(APP_PKGS)) $(IAL_FLAGS)
+ APP_LIBS = $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(APP_PKGS)) $(IAL_LIBS) -lm
+ 
+@@ -172,8 +174,8 @@
+ csf/ztoscsf: csf/ztoscsf.c
+ 	$(CC) $(CFLAGS) $(WARN) -o $@ csf/ztoscsf.c
+ 
+-splash/ztos-splash: splash/ztos-splash.c
+-	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags cairo pangocairo) -o $@ splash/ztos-splash.c \
++splash/ztos-splash: splash/ztos-splash.c $(LANG_DEPS)
++	$(CC) $(CFLAGS) $(WARN) -Icore $(shell pkg-config --cflags cairo pangocairo) -o $@ splash/ztos-splash.c $(LANG_SRC) \
+ 		$(shell pkg-config --libs cairo pangocairo)
+ 
+ core/xdg-shell-client-protocol.h:
+@@ -289,5 +291,5 @@
+ 	/tmp/ztmetro-demoloop-stop-test
+ 
+ # The native agent uses polkit's async callback API directly.
+-auth/ztos-polkit-agent: auth/ztos-polkit-agent.c
+-	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags polkit-agent-1 gio-unix-2.0) -o $@ $< $(shell pkg-config --libs polkit-agent-1 gio-unix-2.0)
++auth/ztos-polkit-agent: auth/ztos-polkit-agent.c $(LANG_DEPS)
++	$(CC) $(CFLAGS) $(WARN) -Icore $(shell pkg-config --cflags polkit-agent-1 gio-unix-2.0) -o $@ $< $(LANG_SRC) $(shell pkg-config --libs polkit-agent-1 gio-unix-2.0)
+--- a/auth/ztos-polkit-agent.c
++++ b/auth/ztos-polkit-agent.c
+@@ -1,3 +1,5 @@
++/* Modified for ztOS (Galaxy S10), 2026-11-23: its messages through ztlang (core/ztlang.h),
++ * in the language of the session (French by default). */
+ #define _GNU_SOURCE
+ #define POLKIT_AGENT_I_KNOW_API_IS_SUBJECT_TO_CHANGE
+ #include <polkitagent/polkitagent.h>
+@@ -11,6 +13,7 @@
+ #include <errno.h>
+ #include <string.h>
+ #include <stdio.h>
++#include "ztlang.h"
+ 
+ typedef struct { PolkitAgentListener parent; } ZtAgent;
+ typedef struct { PolkitAgentListenerClass parent; } ZtAgentClass;
+@@ -52,7 +55,7 @@
+     if(r->done) return;
+     r->done=TRUE; r->gained=gained;
+     if(r->watch) { g_source_remove(r->watch); r->watch=0; }
+-    if(r->fd>=0) send_line(r,gained?"OK":"FAIL",gained?"Password accepted":"Authentication cancelled or failed");
++    if(r->fd>=0) send_line(r,gained?"OK":"FAIL",gained?ZT_("Password accepted"):ZT_("Authentication cancelled or failed"));
+     g_timeout_add(r->fd>=0?650:1,finish_done,r);
+ }
+ static void cancelled(GCancellable *cancel,gpointer data) {
+@@ -79,7 +82,7 @@
+ static void password_request(PolkitAgentSession *session,const char *prompt,gboolean echo,gpointer data) {
+     Request *r=data;
+     if(r->done) return;
+-    send_line(r,r->prompted?"FAIL":"PROMPT",r->prompted?"Incorrect password. Try again.":r->message);
++    send_line(r,r->prompted?"FAIL":"PROMPT",r->prompted?ZT_("Incorrect password. Try again."):r->message);
+     r->prompted=TRUE;
+ }
+ static gboolean after_session(gpointer data) {
+--- a/camera/ztcamera.c
++++ b/camera/ztcamera.c
+@@ -24,6 +24,7 @@
+  * dial another, redrawn only while it moves.
+  *
+  * Modified for OmonullOS, November 2026: the notes go through ZT_().
++ * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
+  */
+ #define _GNU_SOURCE
+ #include <dirent.h>
+@@ -372,7 +373,7 @@
+ 	src.frame_bytes = src.stride * h;
+ 	src.rate = rate > 0 ? rate : 15;
+ 	frame_alloc(w, h);
+-	snprintf(src.name, sizeof(src.name), "replay %dx%d", w, h);
++	snprintf(src.name, sizeof(src.name), ZT_("replay %dx%d"), w, h);
+ 	return true;
+ }
+ 
+@@ -385,7 +386,7 @@
+ 		if (raw_open(raw.cam)) {
+ 			src.kind = SRC_RAW;
+ 			frame_alloc(raw.info.h, raw.info.w);	/* the review's size: the viewfinder is on the GPU */
+-			snprintf(src.name, sizeof(src.name), "%s raw, no ISP",
++			snprintf(src.name, sizeof(src.name), ZT_("%s raw, no ISP"),
+ 				raw.cam == RAW_FRONT ? "front" : "rear");
+ 			break;
+ 		}
+@@ -402,7 +403,7 @@
+ 		/* fall through: a camera app without a picture is a dead end */
+ 	case SRC_SCENE:
+ 		src.kind = SRC_SCENE;
+-		snprintf(src.name, sizeof(src.name), "test scene 640x480");
++		snprintf(src.name, sizeof(src.name), "%s", ZT_("test scene 640x480"));
+ 		frame_alloc(FRAME_W, FRAME_H);
+ 		break;
+ 	case SRC_REPLAY:
+@@ -412,7 +413,7 @@
+ 		}
+ 		note("no replay file");
+ 		src.kind = SRC_SCENE;
+-		snprintf(src.name, sizeof(src.name), "test scene 640x480");
++		snprintf(src.name, sizeof(src.name), "%s", ZT_("test scene 640x480"));
+ 		frame_alloc(FRAME_W, FRAME_H);
+ 		break;
+ 	}
+@@ -1212,9 +1213,9 @@
+ 	/* the status line, and anything that just happened */
+ 	cairo_set_source_rgba(cr, 1, 1, 1, 0.62);
+ 	char line[160];
+-	const char *what = src.kind == SRC_SCENE ? "test scene" :
+-		src.kind == SRC_REPLAY ? "file replay" : "camera";
+-	snprintf(line, sizeof(line), "%s%s · %s · %d fps", ui.front ? "front " : "",
++	const char *what = ZT_(src.kind == SRC_SCENE ? "test scene" :
++		src.kind == SRC_REPLAY ? "file replay" : "camera");
++	snprintf(line, sizeof(line), ZT_("%s%s · %s · %d fps"), ui.front ? ZT_("front ") : "",
+ 		what, src.name, ui.fps);
+ 	zmc_text(cr, line, FONT_REGULAR, 9.5, 16, thumb_y() - 18, zmc.width - 32);
+ 	if (ui.note_until > zmc_now_ms()) {
+@@ -1231,9 +1232,9 @@
+ 	if (ui.menu) {
+ 		static const char *labels[MENU_ITEMS];
+ 		char buf[MENU_ITEMS][40];
+-		snprintf(buf[0], 40, "%s camera", ui.front ? "rear" : "front");
+-		snprintf(buf[1], 40, "framing grid: %s", ui.grid ? "on" : "off");
+-		snprintf(buf[2], 40, "self-timer: %s", ui.timer_setting == 0 ? "off" :
++		snprintf(buf[0], 40, ZT_("%s camera"), ui.front ? ZT_("rear") : ZT_("front"));
++		snprintf(buf[1], 40, ZT_("framing grid: %s"), ui.grid ? ZT_("on") : ZT_("off"));
++		snprintf(buf[2], 40, ZT_("self-timer: %s"), ui.timer_setting == 0 ? ZT_("off") :
+ 			ui.timer_setting == 3 ? "3 s" : "10 s");
+ 		const char *src_label = src.kind == SRC_SCENE ? "test scene" :
+ 			src.kind == SRC_REPLAY ? "file replay" : "camera";
+@@ -1242,8 +1243,8 @@
+ 		} else if (src.kind == SRC_SCENE && device_path) {
+ 			src_label = "camera";
+ 		}
+-		snprintf(buf[3], 40, "source: %s", src_label);
+-		snprintf(buf[4], 40, "camera roll (%d)", roll_count);
++		snprintf(buf[3], 40, ZT_("source: %s"), src_label);
++		snprintf(buf[4], 40, ZT_("camera roll (%d)"), roll_count);
+ 		snprintf(buf[5], 40, "about");
+ 		for (int i = 0; i < MENU_ITEMS; i++) {
+ 			labels[i] = buf[i];
+@@ -1912,7 +1913,7 @@
+ 	source_start(device_path ? SRC_V4L2 : replay_path ? SRC_REPLAY :
+ 		access(RAW_DEV, F_OK) == 0 ? SRC_RAW : SRC_SCENE);
+ 	if (src.kind == SRC_SCENE) {
+-		snprintf(src.name, sizeof(src.name), "test scene 640x480");
++		snprintf(src.name, sizeof(src.name), "%s", ZT_("test scene 640x480"));
+ 	}
+ 	zmc_every(FPS_MS, tick);
+ }
+--- /dev/null
++++ b/core/ztlang-fr.h
+@@ -0,0 +1,1370 @@
++/*
++ * French, for ztlang.c: { English, French }.
++ *
++ * Added for ztOS (Galaxy S10), 2026-11-23 (lot F). The English must be exactly
++ * what the code draws (or the format it gives to snprintf through ZT_()); the
++ * conversions (%d, %s, %.40s...) stay the same and in the same order
++ * (scripts/test-ztlang-fr.sh checks it). The style is Windows Phone 8.1's in
++ * French: the user is "vous"; titles and entries without a capital where the
++ * English has none; headers in capitals with their accents (PARAMÈTRES); the
++ * straight apostrophe ('). The terms are those of docs/glossaire-fr.md.
++ *
++ * First part: the shell (Start, the action centre, the lock screen, the
++ * password prompt), Settings, the boot screen and the polkit agent. The other
++ * apps come one lot at a time; until then their English is drawn.
++ */
++
++/* ---- shell: Start, the app list, the action centre, the lock screen ---- */
++{ "Loading...", "Chargement..." },
++{ "WI-FI", "WI-FI" },
++{ "MOBILE DATA", "DONNÉES MOBILES" },
++{ "BLUETOOTH", "BLUETOOTH" },
++{ "AIRPLANE MODE", "MODE AVION" },
++{ "ROTATION LOCK", "VERROU ROTATION" },
++{ "FLASHLIGHT", "LAMPE TORCHE" },
++{ "LOCATION", "LOCALISATION" },
++{ "BRIGHTNESS", "LUMINOSITÉ" },
++{ "ALL SETTINGS", "PARAMÈTRES" },
++{ "VIBRATION", "VIBREUR" },
++{ "No service", "Aucun service" },
++{ "pin to start", "épingler à l'écran d'accueil" },
++{ "unpin from start", "désépingler de l'écran d'accueil" },
++{ "uninstall", "désinstaller" },
++{ "tap again to uninstall", "touchez encore pour désinstaller" },
++{ "Unknown", "Inconnu" },
++{ "Sensor Hub Stopped", "Hub de capteurs arrêté" },
++{ "Sensor hub has been stopped for this boot.", "Le hub de capteurs est arrêté jusqu'au prochain démarrage." },
++{ "dismiss", "ignorer" },
++{ "Music", "Musique" },
++{ "Settings", "Paramètres" },
++{ "On", "Activé" },
++{ "Off", "Désactivé" },
++{ "on", "activé" },
++{ "off", "désactivé" },
++{ "Wi-Fi", "Wi-Fi" },
++{ "Bluetooth", "Bluetooth" },
++{ "Airplane mode", "Mode Avion" },
++{ "Rotation lock", "Verrouillage de la rotation" },
++{ "Flashlight", "Lampe torche" },
++{ "Location", "Localisation" },
++{ "Brightness", "Luminosité" },
++{ "All settings", "Tous les paramètres" },
++{ "Vibration", "Vibreur" },
++{ "(empty)", "(vide)" },
++{ "Row %d, place %d", "Ligne %d, place %d" },
++{ "keypad", "clavier" },
++{ "call", "appeler" },
++{ "in call", "en appel" },
++{ "send", "envoyer" },
++{ "people", "contacts" },
++{ "Note", "Note" },
++{ "edit", "modifier" },
++{ "cancel", "annuler" },
++{ "search", "rechercher" },
++{ "move cursor", "déplacer le curseur" },
++{ "search apps, settings, files and the web", "rechercher des applications, des paramètres, des fichiers et sur le web" },
++{ "Type to search everything on this phone.", "Tapez pour rechercher dans tout le téléphone." },
++{ "best match", "meilleur résultat" },
++{ "and %d more", "et %d de plus" },
++{ "search the web for \"%.120s\"", "rechercher \"%.120s\" sur le web" },
++{ "apps", "applications" },
++{ "settings", "paramètres" },
++{ "files", "fichiers" },
++{ "web", "web" },
++{ "app", "application" },
++{ "more apps", "autres applications" },
++{ "previous apps", "applications précédentes" },
++{ "space", "espace" },
++{ "Compiling with", "Compilé avec" },
++{ "Stop", "Arrêter" },
++{ "Palette", "Palette" },
++{ "palettes", "palettes" },
++
++/* ---- the password prompt (shell) and the polkit agent ---- */
++{ "Authentication required", "Authentification requise" },
++{ "Enter your password", "Entrez votre mot de passe" },
++{ "Incorrect password. Try again.", "Mot de passe incorrect. Veuillez réessayer." },
++{ "authenticate", "valider" },
++{ "Checking password...", "Vérification du mot de passe..." },
++{ "Password accepted", "Mot de passe accepté" },
++{ "Authentication cancelled or failed", "Authentification annulée ou refusée" },
++
++/* ---- the boot screen ---- */
++{ "Powered by Linux", "Propulsé par Linux" },
++
++/* ---- settings: the hub ---- */
++{ "SETTINGS", "PARAMÈTRES" },
++{ "system", "système" },
++{ "applications", "applications" },
++{ "theme", "thème" },
++{ "accent: %s, %d columns", "accentuation : %s, %d colonnes" },
++{ "display", "écran" },
++{ "%d%% brightness, %s timeout", "luminosité %d%%, veille après %s" },
++{ "1 min", "1 min" },
++{ "language", "langue" },
++{ "cellular + SIM", "réseau cellulaire + SIM" },
++{ "no service", "aucun service" },
++{ ", data off", ", données désactivées" },
++{ ", data connected", ", données connectées" },
++{ ", data on", ", données activées" },
++{ "ringtones + sounds", "sonneries + sons" },
++{ "media %d%%, ring %d%%", "média %d%%, sonnerie %d%%" },
++{ "haptics", "vibrations" },
++{ "on, strength %d%%, %d of %d kinds", "activé, intensité %d%%, %d types sur %d" },
++{ "notifications + actions", "notifications + actions" },
++{ "battery saver", "économiseur de batterie" },
++{ "battery saver on", "économiseur de batterie activé" },
++{ "processor", "processeur" },
++{ "Exynos 9810 (8 cores), %s", "Exynos 9810 (8 cœurs), %s" },
++{ "Exynos 9820 (8 cores), %s", "Exynos 9820 (8 cœurs), %s" },
++{ "virtual memory", "mémoire virtuelle" },
++{ "graphics", "graphismes" },
++{ "about", "à propos de" },
++{ "keyboard", "clavier" },
++{ "vibrate on touch: on", "vibrer au toucher : activé" },
++{ "vibrate on touch: off", "vibrer au toucher : désactivé" },
++{ "Power saver", "Économie d'énergie" },
++{ "Balanced", "Équilibré" },
++{ "Performance", "Performances" },
++{ "%s, low power when off: %s", "%s, économie écran éteint : %s" },
++{ "performance", "performances" },
++{ "developer tests", "tests pour les développeurs" },
++{ "demo tiles, slow motion, ZrnDevTest", "vignettes de démo, ralenti, ZrnDevTest" },
++{ "logs, sensors and system state", "journaux, capteurs et état du système" },
++{ "date + region", "date + région" },
++{ "date, time zone and regional formats", "date, fuseau horaire et formats régionaux" },
++{ "password", "mot de passe" },
++{ "the one sudo and other system prompts ask for", "celui que demandent sudo et les autres invites du système" },
++{ "navigation bar", "barre de navigation" },
++{ "choose the centre icon", "choisir l'icône du centre" },
++{ "choose apps that run in the background", "choisir les applications en arrière-plan" },
++{ "mobile", "mobile" },
++{ "devices", "appareils" },
++{ "unknown", "inconnu" },
++{ "download", "télécharger" },
++{ "battery", "batterie" },
++{ "date + time", "date + heure" },
++{ "memory", "mémoire" },
++{ "developer", "développeur" },
++{ "zrnperfd is not running", "zrnperfd n'est pas lancé" },
++{ "on battery", "sur batterie" },
++{ "plugged in", "branché" },
++{ "power saver", "économie d'énergie" },
++{ "%s (%s): %d app%s paused, %d playing audio", "%s (%s) : %d appli%s en pause, %d avec du son" },
++
++/* ---- settings: theme, background, emoji, fonts ---- */
++{ "Accent colour", "Couleur d'accentuation" },
++{ "lime", "citron vert" },
++{ "green", "vert" },
++{ "emerald", "émeraude" },
++{ "teal", "bleu canard" },
++{ "cyan", "cyan" },
++{ "cobalt", "cobalt" },
++{ "indigo", "indigo" },
++{ "violet", "violet" },
++{ "pink", "rose" },
++{ "magenta", "magenta" },
++{ "crimson", "cramoisi" },
++{ "red", "rouge" },
++{ "orange", "orange" },
++{ "amber", "ambre" },
++{ "yellow", "jaune" },
++{ "brown", "marron" },
++{ "olive", "olive" },
++{ "steel", "acier" },
++{ "mauve", "mauve" },
++{ "taupe", "taupe" },
++{ "Start screen columns", "Colonnes de l'écran d'accueil" },
++{ "%d columns", "%d colonnes" },
++{ "accents", "couleurs" },
++{ "No photos found.", "Aucune photo trouvée." },
++{ "Your photos", "Vos photos" },
++{ "change ›", "modifier ›" },
++{ "none", "aucun" },
++{ "background photo", "photo d'arrière-plan" },
++{ "background", "arrière-plan" },
++{ "lock screen", "écran de verrouillage" },
++{ "start + lock", "accueil + verrouillage" },
++{ "Shell style", "Style de l'interface" },
++{ "Changing it restarts the shell and closes open apps", "Le changer redémarre l'interface et ferme les applications ouvertes" },
++{ "Emoji", "Emoji" },
++{ "App name at the camera", "Nom de l'application près de la caméra" },
++{ "Outline with icon", "Contour avec icône" },
++{ "Icon only", "Icône seule" },
++{ "Dot and name", "Point et nom" },
++{ "Restart the phone to see the new emoji everywhere.", "Redémarrez le téléphone pour voir les nouveaux emoji partout." },
++{ "Symbol font", "Police de symboles" },
++{ "Segoe UI Symbol is installed.", "Segoe UI Symbol est installée." },
++{ "Segoe UI Symbol is not installed.", "Segoe UI Symbol n'est pas installée." },
++{ "System apps show plain icons without it. It is Microsoft's, so it does not come with the phone: download it from ztOS, or copy seguisym.ttf from a Windows PC (C:\\Windows\\Fonts) to Downloads and install it from the file.",
++  "Sans elle, les applications système affichent des icônes simples. Elle appartient à Microsoft et n'est donc pas fournie avec le téléphone : téléchargez-la depuis ztOS, ou copiez seguisym.ttf depuis un PC Windows (C:\\Windows\\Fonts) dans Téléchargements, puis installez-la depuis le fichier." },
++{ "download from ztOS", "télécharger depuis ztOS" },
++{ "install from file", "installer depuis un fichier" },
++{ "Downloading the fonts from ztOS (7 MB)...", "Téléchargement des polices depuis ztOS (7 Mo)..." },
++{ "Could not download it (%.80s). Check the internet and try again.", "Téléchargement impossible (%.80s). Vérifiez votre connexion Internet et réessayez." },
++{ "Apple Color Emoji is not installed, so Google's emoji are shown. It is Apple's, so it does not come with the phone: download it (116 MB, use Wi-Fi).",
++  "Apple Color Emoji n'est pas installée : les emoji de Google sont affichés. Elle appartient à Apple et n'est donc pas fournie avec le téléphone : téléchargez-la (116 Mo, utilisez le Wi-Fi)." },
++{ "download (116 MB)", "télécharger (116 Mo)" },
++{ "Downloading Apple Color Emoji (116 MB)...", "Téléchargement d'Apple Color Emoji (116 Mo)..." },
++{ "seguisym.ttf was not found in Downloads, the home folder or a USB stick.", "seguisym.ttf est introuvable dans Téléchargements, le dossier personnel ou une clé USB." },
++{ "The file's name cannot be used. Rename it to seguisym.ttf.", "Ce nom de fichier ne convient pas. Renommez-le seguisym.ttf." },
++{ "Installed. Restart the phone to see it on Start too.", "Installée. Redémarrez le téléphone pour la voir aussi sur l'écran d'accueil." },
++{ "The font could not be installed.", "Impossible d'installer la police." },
++{ "ztOS's Nokia and Lumia wallpapers and Windows Phone ringtones are Microsoft's and Nokia's, so they do not come with the phone: download them from ztOS (184 MB, use Wi-Fi).",
++  "Les fonds d'écran Nokia et Lumia et les sonneries Windows Phone de ztOS appartiennent à Microsoft et à Nokia : ils ne sont donc pas fournis avec le téléphone. Téléchargez-les depuis ztOS (184 Mo, utilisez le Wi-Fi)." },
++{ "download (184 MB)", "télécharger (184 Mo)" },
++{ "Downloading the wallpapers and ringtones from ztOS (184 MB)...", "Téléchargement des fonds d'écran et des sonneries depuis ztOS (184 Mo)..." },
++{ "Installed. The new wallpapers and ringtones are in the lists now.", "Installés. Les nouveaux fonds d'écran et sonneries sont maintenant dans les listes." },
++{ "More wallpapers: 176 photos from Wikimedia Commons (Uzbekistan, mountains, lakes, space...). About 180 MB once saved, the download is larger: use Wi-Fi.",
++  "Plus de fonds d'écran : 176 photos de Wikimedia Commons (Ouzbékistan, montagnes, lacs, espace...). Environ 180 Mo une fois enregistrées, le téléchargement est plus gros : utilisez le Wi-Fi." },
++{ "Downloading the wallpapers from Wikimedia Commons...", "Téléchargement des fonds d'écran depuis Wikimedia Commons..." },
++{ "Installed. The new wallpapers are in the list now.", "Installés. Les nouveaux fonds d'écran sont maintenant dans la liste." },
++{ "Unpacking...", "Décompression..." },
++{ "%s of %s wallpapers", "fonds d'écran : %s sur %s" },
++{ "Downloading: %d%%", "Téléchargement : %d%%" },
++{ "Starting the download...", "Démarrage du téléchargement..." },
++{ "  ·  about %d min left", "  ·  environ %d min restantes" },
++{ "  ·  about %d s left", "  ·  environ %d s restantes" },
++{ "It goes on in the background: you can leave Settings.", "Il se poursuit en arrière-plan : vous pouvez quitter les paramètres." },
++{ "The download stopped. Check the internet and try again.", "Le téléchargement s'est arrêté. Vérifiez votre connexion Internet et réessayez." },
++{ "Compact", "Compact" },
++{ "Standard", "Standard" },
++{ "Large", "Grand" },
++
++/* ---- settings: display, navigation bar ---- */
++{ "Screen brightness", "Luminosité de l'écran" },
++{ "Automatically adjust brightness", "Régler automatiquement la luminosité" },
++{ "30 seconds", "30 secondes" },
++{ "1 minute", "1 minute" },
++{ "3 minutes", "3 minutes" },
++{ "5 minutes", "5 minutes" },
++{ "Never", "Jamais" },
++{ "Screen times out after", "Mise en veille de l'écran après" },
++{ "Display scaling", "Mise à l'échelle de l'affichage" },
++{ "Navigation bar widget size", "Taille des boutons de la barre de navigation" },
++{ "Standard (48 pt)", "Standard (48 pt)" },
++{ "Compact (40 pt)", "Compacte (40 pt)" },
++{ "Expanded (56 pt)", "Agrandie (56 pt)" },
++
++/* ---- settings: Wi-Fi, Bluetooth, cellular ---- */
++{ "not connected", "non connecté" },
++{ "Wi-Fi networking", "Réseau Wi-Fi" },
++{ "Suspend Wi-Fi on sleep", "Couper le Wi-Fi en veille" },
++{ "looking for networks…", "recherche de réseaux…" },
++{ "connected", "connecté" },
++{ "saved, secured", "enregistré, sécurisé" },
++{ "saved, open", "enregistré, ouvert" },
++{ "secured", "sécurisé" },
++{ "open", "ouvert" },
++{ "search again", "rechercher à nouveau" },
++{ "disconnect", "déconnecter" },
++{ "connect", "connecter" },
++{ "details", "détails" },
++{ "delete", "supprimer" },
++{ "network", "réseau" },
++{ "Status", "État" },
++{ "not in range", "hors de portée" },
++{ "Connected", "Connecté" },
++{ "Not connected", "Non connecté" },
++{ "Signal", "Signal" },
++{ "Security", "Sécurité" },
++{ "Connect automatically", "Se connecter automatiquement" },
++{ "sign in", "se connecter" },
++{ "Password", "Mot de passe" },
++{ "Show password", "Afficher le mot de passe" },
++{ "done", "terminé" },
++{ "connect to this network", "se connecter à ce réseau" },
++{ "at least 8 characters", "au moins 8 caractères" },
++{ "connected to %.40s", "connecté à %.40s" },
++{ "could not connect to %.40s: check the password", "connexion à %.40s impossible : vérifiez le mot de passe" },
++{ "connecting to %.40s...", "connexion à %.40s..." },
++{ "bluetooth", "bluetooth" },
++{ "Now discoverable as \"ztOS Bluetooth Device\". Your phone is searching for Bluetooth devices.",
++  "Visible en tant que \"ztOS Bluetooth Device\". Votre téléphone recherche des appareils Bluetooth." },
++{ "No devices.", "Aucun appareil." },
++{ "The modem's daemon (ztoscorenetworkingd) is not running.", "Le service du modem (ztoscorenetworkingd) n'est pas lancé." },
++{ "Data connection", "Connexion de données" },
++{ "Connecting, or no connection yet", "Connexion en cours, ou pas encore de connexion" },
++{ "Mobile data", "Données mobiles" },
++{ "Network", "Réseau" },
++{ "Network type", "Type de réseau" },
++{ "If calls do not reach you on 4G, choose 3G.", "Si les appels ne vous parviennent pas en 4G, choisissez la 3G." },
++{ ", with a user name", ", avec un nom d'utilisateur" },
++{ "No SIM", "Pas de SIM" },
++{ "Registration", "Enregistrement" },
++{ "Registered, home network", "Enregistré, réseau de l'opérateur" },
++{ "Registered, roaming", "Enregistré, en itinérance" },
++{ "Searching", "Recherche" },
++{ "Refused by the network", "Refusé par le réseau" },
++{ "Not registered", "Non enregistré" },
++{ "access point", "point d'accès" },
++{ "User name", "Nom d'utilisateur" },
++{ "None", "Aucune" },
++{ "Authentication", "Authentification" },
++{ "save", "enregistrer" },
++{ "write it and connect again", "l'enregistrer et se reconnecter" },
++{ "could not be saved (%s)", "impossible d'enregistrer (%s)" },
++{ "saved; reconnecting with it", "enregistré ; reconnexion en cours" },
++
++/* ---- settings: sound, haptics, keyboard ---- */
++{ "Media + Apps", "Média + applications" },
++{ "Ringer + Notifications", "Sonnerie + notifications" },
++{ "Sound engine", "Moteur audio" },
++{ "ringer + notifications", "sonnerie + notifications" },
++{ "media + apps", "média + applications" },
++{ "vibrate", "vibreur" },
++{ "volume", "volume" },
++{ "ringtone", "sonnerie" },
++{ "vibration", "vibreur" },
++{ "location", "localisation" },
++{ "equalizer + effects", "égaliseur + effets" },
++{ "presets, surround, crossfade: the Sound app", "préréglages, surround, fondu enchaîné : l'application Son" },
++{ "Ringtone", "Sonnerie" },
++{ "no ringtones installed", "aucune sonnerie installée" },
++{ "Vibrate when ringing", "Vibrer avec la sonnerie" },
++{ "Vibrate when silent", "Vibrer en mode silencieux" },
++{ "Pattern", "Motif" },
++{ "feel it", "essayer" },
++{ "click", "clic" },
++{ "heavy", "fort" },
++{ "tap", "tape" },
++{ "tick", "tic" },
++{ "Vibrate on touch and typing", "Vibrer au toucher et à la saisie" },
++{ "Keyboard layout", "Disposition du clavier" },
++{ "English (United States)", "anglais (États-Unis)" },
++{ "Keyboard sounds", "Sons du clavier" },
++{ "Key height: %d", "Hauteur des touches : %d" },
++{ "System", "Système" },
++{ "Quick actions, volume, notifications, the status bar held", "Actions rapides, volume, notifications, barre d'état maintenue" },
++{ "Navigation bar", "Barre de navigation" },
++{ "Back, Start and search; the app switcher", "Retour, Accueil et Rechercher ; le sélecteur d'applications" },
++{ "Tiles and lists", "Vignettes et listes" },
++{ "Opening, moving, resizing and pinning", "Ouverture, déplacement, redimensionnement et épinglage" },
++{ "Sliders and unlocking", "Curseurs et déverrouillage" },
++{ "A notch every tenth of a slider, and the lock screen letting go", "Un cran à chaque dixième d'un curseur, et l'écran de verrouillage qui se libère" },
++{ "Inside apps", "Dans les applications" },
++{ "Rows, switches and pickers in ztMETRO's own apps", "Lignes, interrupteurs et listes des applications de ztMETRO" },
++{ "Keyboard", "Clavier" },
++{ "A short, light tick for every key", "Un petit clic léger à chaque touche" },
++{ "Vibrate on touch", "Vibrer au toucher" },
++{ "Overall strength", "Intensité générale" },
++{ "Try them", "Essayez-les" },
++{ "a press, a key, a notch", "un appui, une touche, un cran" },
++{ "something opening", "une ouverture" },
++{ "a switch thrown, a tile resized", "un interrupteur basculé, une vignette redimensionnée" },
++{ "a long press, a notification", "un appui long, une notification" },
++{ "%s: off", "%s : désactivé" },
++
++/* ---- settings: battery saver, processor, memory, graphics ---- */
++{ "Battery Saver mode", "Économiseur de batterie" },
++{ "Conserving power", "Économie d'énergie en cours" },
++{ "Standard performance", "Performances standard" },
++{ "Battery information", "Informations sur la batterie" },
++{ "3000 mAh Li-Ion, Health Good", "3000 mAh Li-ion, bon état" },
++{ "4500 mAh Li-Ion, Health Good", "4500 mAh Li-ion, bon état" },
++{ "SoC Architecture", "Architecture du SoC" },
++{ "LITTLE Cluster (Cores 0-3, Cortex-A55)", "Groupe LITTLE (cœurs 0-3, Cortex-A55)" },
++{ "BIG Cluster (Cores 4-7, M3 Cheetah)", "Groupe BIG (cœurs 4-7, M3 Cheetah)" },
++{ "MIDDLE Cluster (Cores 4-5, Cortex-A75)", "Groupe MIDDLE (cœurs 4-5, Cortex-A75)" },
++{ "BIG Cluster (Cores 6-7, Exynos M4)", "Groupe BIG (cœurs 6-7, Exynos M4)" },
++{ "up to %d MHz", "jusqu'à %d MHz" },
++{ "%.0f MHz (up to %d MHz)", "%.0f MHz (jusqu'à %d MHz)" },
++{ "CPU Governor (tap to switch)", "Gouverneur CPU (touchez pour changer)" },
++{ "System Load Average", "Charge moyenne du système" },
++{ "Physical Memory (LPDDR4X)", "Mémoire physique (LPDDR4X)" },
++{ "%.2f GB used of %.2f GB", "%.2f Go utilisés sur %.2f Go" },
++{ "Kernel swappiness", "Swappiness du noyau" },
++{ "lzo-rle (Fastest)", "lzo-rle (le plus rapide)" },
++{ "zstd (High Ratio)", "zstd (taux élevé)" },
++{ "lz4 (Balanced)", "lz4 (équilibré)" },
++{ "ZRAM compression algorithm", "Algorithme de compression ZRAM" },
++{ "UFS 2.1 Storage", "Stockage UFS 2.1" },
++{ "UFS 3.0 Storage", "Stockage UFS 3.0" },
++{ "%.1f GB free of %.1f GB", "%.1f Go libres sur %.1f Go" },
++{ "GPU Engine", "Processeur graphique" },
++{ "Clock frequency", "Fréquence d'horloge" },
++{ "Devfreq Governor (tap to switch)", "Gouverneur devfreq (touchez pour changer)" },
++{ "Display Hardware", "Matériel d'affichage" },
++{ "Display Compositor", "Compositeur d'affichage" },
++
++/* ---- settings: date + region, language, password ---- */
++{ "Apply date, time zone and regional formats", "Appliquer la date, le fuseau horaire et les formats régionaux" },
++{ "Could not update date and region. Try again.", "Impossible de mettre à jour la date et la région. Réessayez." },
++{ "Unable to open date settings.", "Impossible d'ouvrir les paramètres de date." },
++{ "Date (YYYY-MM-DD)", "Date (AAAA-MM-JJ)" },
++{ "Time (HH:MM)", "Heure (HH:MM)" },
++{ "Time zone", "Fuseau horaire" },
++{ "Regional formats", "Formats régionaux" },
++{ "Set time automatically", "Régler l'heure automatiquement" },
++{ "Request time from your NTP server", "Demander l'heure à votre serveur NTP" },
++{ "NTP servers", "Serveurs NTP" },
++{ "sync now", "synchroniser" },
++{ "Time synchronized", "Heure synchronisée" },
++{ "United States", "États-Unis" },
++{ "United Kingdom", "Royaume-Uni" },
++{ "Uzbekistan", "Ouzbékistan" },
++{ "International", "International" },
++{ "System language", "Langue du système" },
++{ "please wait", "veuillez patienter" },
++{ "For example: Asia/Colombo, Europe/London, or America/New_York.", "Par exemple : Asia/Colombo, Europe/London ou America/New_York." },
++{ "Current password", "Mot de passe actuel" },
++{ "New password", "Nouveau mot de passe" },
++{ "New password again", "Confirmer le nouveau mot de passe" },
++{ "type the current password", "tapez le mot de passe actuel" },
++{ "at least 6 characters", "au moins 6 caractères" },
++{ "the new passwords are not the same", "les nouveaux mots de passe ne sont pas identiques" },
++{ "change", "modifier" },
++{ "change the password", "modifier le mot de passe" },
++{ "changing...", "modification..." },
++{ "password changed", "mot de passe modifié" },
++{ "not changed: the current password is wrong, or the new one was refused (%.80s)",
++  "non modifié : le mot de passe actuel est faux, ou le nouveau a été refusé (%.80s)" },
++
++/* ---- settings: applications, background apps, Files' folders ---- */
++{ "Background app", "Application en arrière-plan" },
++{ "Installed app", "Application installée" },
++{ "Android Translation Layer", "Android Translation Layer" },
++{ "Keeps running for notifications when closed or while the screen is off. Uses more battery.",
++  "Reste active pour les notifications, une fois fermée ou écran éteint. Consomme plus de batterie." },
++{ "No installed apps found. The app list is still being prepared.", "Aucune application installée trouvée. La liste des applications est encore en préparation." },
++{ "Downloads", "Téléchargements" },
++{ "Documents", "Documents" },
++{ "Pictures", "Images" },
++{ "Videos", "Vidéos" },
++{ "folder", "dossier" },
++{ "status", "état" },
++{ "never", "jamais" },
++{ "now", "maintenant" },
++{ "yes", "oui" },
++{ "no", "non" },
++{ "all", "tout" },
++
++/* ---- settings: dynamic boost (zrnperfd) ---- */
++{ "Dynamic Boost System", "Dynamic Boost System" },
++{ "RapidBoost and IntelligentBoost: what they do, live", "RapidBoost et IntelligentBoost : ce qu'ils font, en direct" },
++{ "dynamic boost", "dynamic boost" },
++{ "not running, or the screen has been off since it started", "non lancé, ou l'écran est éteint depuis son démarrage" },
++{ "rung now", "palier actuel" },
++{ "Steps", "Paliers" },
++{ "Mode", "Mode" },
++{ "Shadow (only watch)", "Observation (regarde seulement)" },
++{ "On (lift early)", "Activé (monte en avance)" },
++{ "Run the network on", "Exécuter le réseau sur" },
++{ "Processor (about 5 us)", "Processeur (environ 5 µs)" },
++{ "SCORE vision DSP (about 1.7 ms)", "DSP de vision SCORE (environ 1,7 ms)" },
++{ "Running on", "S'exécute sur" },
++{ "SCORE, the vision DSP (33 MHz)", "SCORE, le DSP de vision (33 MHz)" },
++{ "the processor", "le processeur" },
++{ "the processor (SCORE unavailable)", "le processeur (SCORE indisponible)" },
++{ "nothing yet: no model, or no samples", "rien pour l'instant : aucun modèle, ou aucun échantillon" },
++{ "Predictions", "Prédictions" },
++{ "One prediction", "Une prédiction" },
++{ "Early lifts", "Montées anticipées" },
++{ "SCORE self-check", "Autotest de SCORE" },
++{ "the network", "le réseau" },
++{ "input layer", "couche d'entrée" },
++{ "hidden layer", "couche cachée" },
++{ "output layer", "couche de sortie" },
++{ "no model yet", "pas encore de modèle" },
++{ "zrnperfd is not publishing", "zrnperfd ne publie rien" },
++{ "%lu up, %lu down", "%lu montées, %lu descentes" },
++{ "%.2f ms (average %.2f ms)", "%.2f ms (moyenne %.2f ms)" },
++{ "%lu times ahead of the ladder", "%lu fois en avance sur l'échelle" },
++{ "%lu checked against the processor, %lu wrong", "%lu vérifiées par le processeur, %lu fausses" },
++
++/* ---- complément (2026-11-23) : ce que la table ouzbèke n'avait pas, ou que
++ * le relevé statique avait manqué ; trouvé par scripts/test-ztlang-fr.sh ---- */
++/* shell : Start, le centre de notifications, l'écran d'arrêt, la sélection */
++{ "%B %-d", "%-d %B" },
++{ "BRIGHTNESS %d%%", "LUMINOSITÉ %d%%" },
++{ "CLEAR ALL", "TOUT EFFACER" },
++{ "No notifications", "Aucune notification" },
++{ "slide to power off", "faites glisser pour éteindre" },
++{ "Authenticate to change system settings", "Authentifiez-vous pour modifier les paramètres système" },
++{ "built on ztOS", "basé sur ztOS" },
++{ "Reboot", "Redémarrer" },
++{ "Continue Anyway", "Continuer quand même" },
++{ "Sensor hub failed to initialize, please boot into twrp, go to reboot, and select system to hot-boot the sensor hub.", "Le hub de capteurs n'a pas démarré : démarrez sur TWRP, ouvrez Reboot et choisissez System pour le relancer à chaud." },
++{ "ztOSCoreSensorFramework failed to initialize Samsung SensorHub. Please do a hot reboot (Go to twrp -> Reboot -> System). This will initialize the SensorHub.", "ztOSCoreSensorFramework n'a pas pu initialiser le SensorHub de Samsung. Faites un redémarrage à chaud (TWRP -> Reboot -> System). Cela initialisera le SensorHub." },
++{ "This will initialize the SensorHub.", "Cela initialisera le SensorHub." },
++{ "stop sensor hub in this boot", "arrêter le hub de capteurs jusqu'au redémarrage" },
++{ "reboot to recovery", "redémarrer en mode recovery" },
++{ "restart", "redémarrer" },
++{ "locked", "verrouillé" },
++{ "failed", "échec" },
++{ "remove", "supprimer" },
++{ "next", "suivant" },
++{ "previous", "précédent" },
++{ "contacts", "contacts" },
++{ "messaging", "messagerie" },
++{ "airplane mode", "mode Avion" },
++{ "Copy", "Copier" },
++{ "Copied", "Copié" },
++{ "Paste", "Coller" },
++{ "Close", "Fermer" },
++/* les vignettes de Start (titres des applications) */
++{ "Phone", "Téléphone" },
++{ "People", "Contacts" },
++{ "Messaging", "Messagerie" },
++{ "Camera", "Appareil photo" },
++{ "Photos", "Photos" },
++{ "Calendar", "Calendrier" },
++{ "Mail", "Courrier" },
++{ "Maps", "Cartes" },
++{ "Games", "Jeux" },
++{ "Notes", "Notes" },
++{ "Files", "Fichiers" },
++{ "Store", "Store" },
++{ "Console", "Console" },
++{ "Editor", "Éditeur" },
++{ "Terminal", "Terminal" },
++/* la vignette de la batterie, et l'état lu dans power_supply ou /run/zbatt */
++{ "Battery", "Batterie" },
++{ "Power", "Alimentation" },
++{ "On battery", "Sur batterie" },
++{ "Charging", "En charge" },
++{ "Discharging", "Sur batterie" },
++{ "Full", "Chargée" },
++{ "Not charging", "Pas en charge" },
++{ "Fully charged", "Charge complète" },
++{ "charging", "en charge" },
++{ "discharging", "sur batterie" },
++{ "full", "chargée" },
++{ "not charging", "pas en charge" },
++/* core : les vibrations (core/zrnvibe.h) */
++{ "Short", "Courte" },
++{ "Long", "Longue" },
++{ "Double", "Double" },
++{ "Burst", "Rafale" },
++{ "Heartbeat", "Battement de cœur" },
++{ "Rising", "Crescendo" },
++{ "Match ringtone", "Suivre la sonnerie" },
++{ "no vibration", "aucune vibration" },
++{ "one short buzz", "une courte vibration" },
++{ "one long buzz", "une longue vibration" },
++{ "two firm taps", "deux tapotements fermes" },
++{ "three quick pulses", "trois impulsions rapides" },
++{ "a beat and a softer one", "un battement puis un plus doux" },
++{ "five pulses, getting stronger", "cinq impulsions, de plus en plus fortes" },
++{ "follows the notes of the ringtone", "suit les notes de la sonnerie" },
++/* Settings : la page principale, la mémoire, le matériel (0003, 0004) */
++{ "%.1f GB RAM", "%.1f Go de RAM" },
++{ "RAM unknown", "RAM inconnue" },
++{ "%s, swappiness %d", "%s, swappiness %d" },
++{ "no driver", "aucun pilote" },
++{ "resolution unknown", "résolution inconnue" },
++{ "storage unknown", "stockage inconnu" },
++{ "level unknown", "niveau inconnu" },
++{ "voltage unknown", "tension inconnue" },
++{ "status unknown", "état inconnu" },
++{ "battery saver off", "économiseur de batterie désactivé" },
++{ "3400 mAh Li-ion, health unknown", "3400 mAh Li-ion, état de santé inconnu" },
++{ "CPU Governor", "Gouverneur CPU" },
++{ "Devfreq Governor", "Gouverneur devfreq" },
++{ "%s: %d%%", "%s : %d%%" },
++/* Settings : à propos de */
++{ "Device name", "Nom de l'appareil" },
++{ "Operating System", "Système d'exploitation" },
++{ "Kernel", "Noyau" },
++{ "Shell", "Interface" },
++{ "Uptime", "Temps de fonctionnement" },
++{ "%ld hours, %ld mins", "%ld h %ld min" },
++{ "built on ztOS, a project by", "basé sur ztOS, un projet de" },
++{ "ported to the Galaxy S10 5G (omonullOS) by", "porté sur le Galaxy S10 5G (omonullOS) par" },
++{ "this version, for the Galaxy S10, by", "cette version, pour le Galaxy S10, par" },
++/* Settings : langue */
++{ "Display language", "Langue d'affichage" },
++{ "Apps that are open now change language when they are opened again.", "Les applications déjà ouvertes changent de langue à leur prochaine ouverture." },
++/* Settings : barre de navigation */
++{ "Navigation style", "Style de navigation" },
++{ "Buttons", "Boutons" },
++{ "Line (like iPhone)", "Ligne (comme l'iPhone)" },
++{ "Hide the line over apps", "Masquer la ligne sur les applications" },
++{ "Always shown", "Toujours affichée" },
++{ "After 3 seconds", "Après 3 secondes" },
++{ "After 5 seconds", "Après 5 secondes" },
++{ "After 10 seconds", "Après 10 secondes" },
++{ "Line colour", "Couleur de la ligne" },
++{ "Automatic (by the background)", "Automatique (selon l'arrière-plan)" },
++{ "White", "Blanc" },
++{ "Black", "Noir" },
++{ "ztMETRO logo", "Logo ztMETRO" },
++{ "ZRN text", "Texte ZRN" },
++{ "Start square", "Carré d'accueil" },
++{ "Four panes", "Quatre carreaux" },
++{ "Circle", "Cercle" },
++/* Settings : développeur, performances */
++{ "Animation speed", "Vitesse des animations" },
++{ "50 % (slow)", "50 % (lente)" },
++{ "100 % (as on a Lumia)", "100 % (comme sur un Lumia)" },
++{ "200 % (fast)", "200 % (rapide)" },
++{ "Slow motion (5x)", "Ralenti (×5)" },
++{ "Show touches", "Afficher les appuis" },
++{ "Lock screen on wake", "Écran de verrouillage au réveil" },
++{ "Demo tiles on Start", "Vignettes de démo sur l'accueil" },
++{ "running: tap to stop", "en cours : touchez pour arrêter" },
++{ "start the repeating demo", "lancer la démo en boucle" },
++{ "Stop DemoLoop", "Arrêter DemoLoop" },
++{ "stop and restore normal policies", "arrêter et rétablir les réglages normaux" },
++{ "stop a running demo", "arrêter une démo en cours" },
++{ "Power profile", "Profil d'énergie" },
++{ "Low power, screen off", "Basse consommation, écran éteint" },
++{ "Moderate", "Modéré" },
++{ "High", "Élevé" },
++{ "Nominal", "Nominal" },
++{ "Tickle", "Impulsion" },
++{ "Tickle now", "Impulsion immédiate" },
++{ "Plugged in", "Branché" },
++{ "Power saver profile", "Profil d'économie d'énergie" },
++{ "little %d MHz, big %d MHz, cores %s online", "little %d MHz, big %d MHz, cœurs %s en ligne" },
++{ "Limits now", "Limites actuelles" },
++{ "Daemon", "Service" },
++{ "zrnperfd running", "zrnperfd en marche" },
++{ "A multilayer perceptron trained on this phone's own use. Four times a second it reads the load, the clocks and the touch, and predicts the rung RapidBoost will reach in the next two seconds; in On it lifts the rung there at once, and leaves stepping down to the ladder.", "Un perceptron multicouche entraîné sur l'usage de ce téléphone. Quatre fois par seconde, il lit la charge, les fréquences et le toucher, et prédit le palier que RapidBoost atteindra dans les deux secondes ; activé, il monte aussitôt à ce palier et laisse la descente à l'échelle." },
++/* Settings : Wi-Fi */
++{ "deleting %.40s...", "suppression de %.40s..." },
++{ "disconnecting from %.40s...", "déconnexion de %.40s..." },
++{ "start", "accueil" },
++
++/* ==== Lot F, partie 2 (2026-11-23) : les autres programmes ==== */
++
++/* ---- Téléphone (phone/ztphone.c) ---- */
++{ "PHONE", "TÉLÉPHONE" },
++{ "history", "historique" },
++{ "speed dial", "numérotation rapide" },
++{ "Calls", "Appels" },
++{ "Calls you make or receive will appear here. Tap the keypad icon to call someone.", "Les appels passés ou reçus apparaîtront ici. Touchez l'icône du clavier pour appeler quelqu'un." },
++{ "Looking for quicker calling? Tap the plus sign to add someone to speed dial.", "Pour appeler plus vite, touchez le signe plus et ajoutez quelqu'un à la numérotation rapide." },
++{ "%s, Duration: %ld:%02ld", "%s, durée : %ld:%02ld" },
++{ "CALLING", "APPEL EN COURS" },
++{ "IN CALL", "EN COMMUNICATION" },
++{ "INCOMING CALL", "APPEL ENTRANT" },
++{ "CALL ENDED", "APPEL TERMINÉ" },
++{ "Incoming", "Entrant" },
++{ "Outgoing", "Sortant" },
++{ "incoming", "entrant" },
++{ "Missed call", "Appel manqué" },
++{ "Unknown number", "Numéro inconnu" },
++{ "answer", "répondre" },
++{ "end call", "raccrocher" },
++{ "mute", "muet" },
++{ "speaker", "haut-parleur" },
++{ "hide keypad", "masquer le clavier" },
++{ "text reply", "réponse par SMS" },
++{ "text", "SMS" },
++{ "Unlock to write a text reply", "Déverrouillez pour répondre par SMS" },
++{ "add to people", "ajouter aux contacts" },
++{ "add to speed dial", "ajouter à la numérotation rapide" },
++{ "remove from speed dial", "retirer de la numérotation rapide" },
++{ "Too many in speed dial", "Numérotation rapide pleine" },
++{ "move up", "monter" },
++{ "move down", "descendre" },
++{ "no contacts yet", "aucun contact pour l'instant" },
++{ "bring your contacts here", "importez vos contacts ici" },
++{ "sign in with Google", "se connecter avec Google" },
++
++/* ---- Messagerie (messages/ztmessages.c) ---- */
++{ "MESSAGING", "MESSAGERIE" },
++{ "threads", "conversations" },
++{ "new", "nouveau" },
++{ "select", "sélectionner" },
++{ "type a text message", "tapez un SMS" },
++{ "No messages.", "Aucun message." },
++{ "you: ", "vous : " },
++{ "not sent: ", "non envoyé : " },
++{ "  sending...", "  envoi..." },
++{ "  not sent, tap to try again", "  non envoyé, touchez pour réessayer" },
++{ "Not sent. Send again when ready.", "Non envoyé. Renvoyez-le quand vous voulez." },
++{ "Nothing to send yet.", "Rien à envoyer pour l'instant." },
++{ "Modem unavailable. Your draft is kept.", "Modem indisponible. Votre brouillon est gardé." },
++{ "This sender cannot take replies.", "Cet expéditeur ne peut pas recevoir de réponse." },
++{ "Choose a person or enter a phone number.", "Choisissez un contact ou entrez un numéro." },
++{ "To: a number, or a name from People", "À : un numéro, ou un nom des contacts" },
++{ "Who to? Type a number, or pick a name.", "À qui ? Tapez un numéro, ou choisissez un nom." },
++{ "delete conversation", "supprimer la conversation" },
++{ "discard draft", "abandonner le brouillon" },
++{ "Test send: %zu bytes; modem untouched.", "Envoi d'essai : %zu octets ; modem non utilisé." },
++
++/* ---- Contacts (contacts/ztcontacts.c) ---- */
++{ "PEOPLE", "CONTACTS" },
++{ "%s people", "%s contacts" },
++{ "Nobody here yet.", "Personne pour l'instant." },
++{ "Nobody by that name.", "Personne de ce nom." },
++{ "No number.", "Aucun numéro." },
++{ "A name is needed.", "Un nom est nécessaire." },
++{ "The list is full.", "La liste est pleine." },
++{ "Changes made here stay on this phone.", "Les changements faits ici restent sur ce téléphone." },
++{ "Name", "Nom" },
++{ "Name, number or e-mail", "Nom, numéro ou e-mail" },
++{ "Mobile", "Mobile" },
++{ "Other number", "Autre numéro" },
++{ "E-mail", "E-mail" },
++{ "call mobile", "appeler le mobile" },
++{ "call other", "appeler l'autre numéro" },
++{ "profile", "profil" },
++{ "From Google", "Depuis Google" },
++{ "google", "google" },
++{ "Not set up", "Non configuré" },
++{ "Last try", "Dernier essai" },
++{ "Why", "Pourquoi" },
++{ "retry", "réessayer" },
++{ "sign out", "se déconnecter" },
++{ "opens the browser", "ouvre le navigateur" },
++{ "every half hour otherwise", "sinon toutes les demi-heures" },
++{ "tap again", "touchez encore" },
++{ "the people stay here", "les contacts restent ici" },
++{ "tap again: the people stay here", "touchez encore : les contacts restent ici" },
++{ "This phone needs an OAuth client first. See CONTACTS-SYNC.md.", "Ce téléphone a d'abord besoin d'un client OAuth. Voir CONTACTS-SYNC.md." },
++
++/* ---- Appareil photo (camera/ztcamera.c) ---- */
++{ "camera roll", "pellicule" },
++{ "camera roll (%d)", "pellicule (%d)" },
++{ "no photos yet", "aucune photo pour l'instant" },
++{ "nothing in the roll yet", "la pellicule est vide" },
++{ "front", "avant" },
++{ "rear", "arrière" },
++{ "front ", "avant · " },
++{ "%s camera", "caméra %s" },
++{ "framing grid: %s", "grille de cadrage : %s" },
++{ "self-timer: %s", "retardateur : %s" },
++{ "source: %s", "source : %s" },
++{ "camera: %s", "caméra : %s" },
++{ "exposure", "exposition" },
++{ "white balance", "balance des blancs" },
++{ "iso", "iso" },
++{ "shutter speed", "vitesse d'obturation" },
++{ "focus", "mise au point" },
++{ "aperture F%s", "ouverture F%s" },
++{ "only the rear camera has an aperture", "seule la caméra arrière a une ouverture" },
++{ "the aperture did not move", "l'ouverture n'a pas bougé" },
++{ "drag round the arc", "faites glisser le long de l'arc" },
++{ "test scene", "scène d'essai" },
++{ "%s test scene", "scène d'essai %s" },
++{ "test scene 640x480", "scène d'essai 640x480" },
++{ "file replay", "relecture de fichier" },
++{ "replay %dx%d", "relecture %dx%d" },
++{ "no replay file", "aucun fichier à relire" },
++{ "no frame yet", "aucune image pour l'instant" },
++{ "no other source (try --replay or --device)", "aucune autre source (essayez --replay ou --device)" },
++{ "front/rear selection is available in test scene only", "le choix avant/arrière n'existe que dans la scène d'essai" },
++{ "stop recording before changing source", "arrêtez l'enregistrement avant de changer de source" },
++{ "IR camera: the sensor does not answer yet", "caméra IR : le capteur ne répond pas encore" },
++{ "%s raw, no ISP", "%s brut, sans ISP" },
++{ "taking a photo", "prise de la photo" },
++{ "could not take a photo", "impossible de prendre la photo" },
++{ "saving", "enregistrement" },
++{ "still saving the last photo", "la photo précédente s'enregistre encore" },
++{ "saved %s", "enregistrée : %s" },
++{ "could not save (%s)", "enregistrement impossible (%s)" },
++{ "cap reached", "limite atteinte" },
++{ "too many captures this second", "trop de prises en une seconde" },
++{ "recording failed", "l'enregistrement a échoué" },
++{ "cannot record: %s", "enregistrement impossible : %s" },
++{ "photos: ~/Pictures/ztCamera (PNG)", "photos : ~/Pictures/ztCamera (PNG)" },
++{ "video: the raw frames, bgra, for ffmpeg", "vidéo : les images brutes, bgra, pour ffmpeg" },
++{ "Lumia Camera's controls, over a phone with no", "Les commandes de Lumia Camera, sur un téléphone sans" },
++{ "camera driver yet — see camera/CAMERA-DRIVERS.md.", "pilote de caméra pour l'instant (voir camera/CAMERA-DRIVERS.md)." },
++{ "the dials drive the test scene; a real camera,", "les molettes pilotent la scène d'essai ; une vraie caméra," },
++{ "when one arrives, is driven through V4L2.", "quand il y en aura une, passera par V4L2." },
++
++/* ---- Store (store/) ---- */
++{ "APP STORE", "STORE" },
++{ "App Store", "Store" },
++{ "top", "populaires" },
++{ "categories", "catégories" },
++{ "groups", "groupes" },
++{ "updates", "mises à jour" },
++{ "installed", "installées" },
++{ "repos", "dépôts" },
++{ "see all", "tout voir" },
++{ "update all", "tout mettre à jour" },
++{ "check for updates", "rechercher des mises à jour" },
++{ "apps you installed", "les applications que vous avez installées" },
++{ "package groups", "groupes de paquets" },
++{ "whole sets that install together", "des ensembles qui s'installent d'un coup" },
++{ "AppStream categories · your repos", "catégories AppStream · vos dépôts" },
++{ "your repos and the AUR", "vos dépôts et l'AUR" },
++{ "your repos, through the system updater", "vos dépôts, par la mise à jour du système" },
++{ "search your repos and the AUR", "chercher dans vos dépôts et l'AUR" },
++{ "from your repos", "de vos dépôts" },
++{ "from the AUR", "de l'AUR" },
++{ "from %s", "de %s" },
++{ "AUR · %s", "AUR · %s" },
++{ "BUILT ON THIS PHONE", "COMPILÉES SUR CE TÉLÉPHONE" },
++{ "built again on this phone, one at a time", "recompilées sur ce téléphone, une à la fois" },
++{ "built", "compilée" },
++{ "on this phone", "sur ce téléphone" },
++{ "TOP OF “%s”", "POPULAIRES DANS « %s »" },
++{ "%d package", "%d paquet" },
++{ "%d packages", "%d paquets" },
++{ "%.0f vote", "%.0f vote" },
++{ "%.0f votes", "%.0f votes" },
++{ "votes", "votes" },
++{ "popularity", "popularité" },
++{ "Version", "Version" },
++{ "version %s", "version %s" },
++{ "you have %s", "vous avez %s" },
++{ "installed size", "taille installée" },
++{ "licence", "licence" },
++{ "needs", "dépend de" },
++{ "updated", "mis à jour" },
++{ "website", "site web" },
++{ "no maintainer", "aucun mainteneur" },
++{ "read the recipe", "lire la recette" },
++{ "%s download", "%s à télécharger" },
++{ "%s ready to install", "%s prêtes à installer" },
++{ "installing", "installation" },
++{ "installing…", "installation…" },
++{ "removing", "suppression" },
++{ "removing…", "suppression…" },
++{ "installing (asks your password)", "installation (votre mot de passe sera demandé)" },
++{ "removing (asks your password)", "suppression (votre mot de passe sera demandé)" },
++{ "starting (asks your password)", "démarrage (votre mot de passe sera demandé)" },
++{ "installing what it needs", "installation de ce dont elle dépend" },
++{ "fetching the recipe", "téléchargement de la recette" },
++{ "building (this can take a while)", "compilation (cela peut être long)" },
++{ "could not start the build", "impossible de lancer la compilation" },
++{ "the build script stopped", "le script de compilation s'est arrêté" },
++{ "it needs these from the AUR first: %s", "il faut d'abord ceux-ci, depuis l'AUR : %s" },
++{ "could not ask the system to install", "impossible de demander l'installation au système" },
++{ "could not ask the system to remove it", "impossible de demander la suppression au système" },
++{ "built, but no package came out", "compilée, mais aucun paquet n'en est sorti" },
++{ "the system said no (was the password given?)", "le système a refusé (le mot de passe a-t-il été donné ?)" },
++{ "the system service did not answer", "le service système n'a pas répondu" },
++{ "it did not work", "cela n'a pas marché" },
++{ "That did not work.", "Cela n'a pas marché." },
++{ "That did not work: %s", "Cela n'a pas marché : %s" },
++{ "Nothing here.", "Rien ici." },
++{ "Nothing here yet.", "Rien ici pour l'instant." },
++{ "Nothing yet.", "Rien pour l'instant." },
++{ "Not checked yet.", "Pas encore vérifié." },
++{ "No lists to show.", "Aucune liste à afficher." },
++{ "No lists set up: %s is missing.", "Aucune liste configurée : %s manque." },
++{ "No repos found in %s.", "Aucun dépôt trouvé dans %s." },
++{ "No app data on this phone yet. Installing archlinux-appstream-data adds names, icons and categories.", "Aucune donnée d'application sur ce téléphone. Installer archlinux-appstream-data ajoute les noms, les icônes et les catégories." },
++{ "no app data on this phone: install archlinux-appstream-data", "aucune donnée d'application sur ce téléphone : installez archlinux-appstream-data" },
++{ "unknown source in the sections file", "source inconnue dans le fichier des sections" },
++{ "Type two letters or more.", "Tapez au moins deux lettres." },
++{ "could not reach pkgstats.archlinux.org", "impossible de joindre pkgstats.archlinux.org" },
++{ "could not reach the AUR", "impossible de joindre l'AUR" },
++{ "Could not reach the AUR.", "Impossible de joindre l'AUR." },
++{ "Reading your repos…", "Lecture de vos dépôts…" },
++{ "Reading…", "Lecture…" },
++{ "Checking…", "Vérification…" },
++{ "Everything is up to date.", "Tout est à jour." },
++{ "Updating now…", "Mise à jour en cours…" },
++{ "Asking the AUR…", "Interrogation de l'AUR…" },
++{ "Searching…", "Recherche…" },
++{ "Getting the details…", "Lecture des détails…" },
++{ "Nothing in your repos.", "Rien dans vos dépôts." },
++{ "Nothing in the AUR.", "Rien dans l'AUR." },
++{ "and %d more: search to find them.", "et %d de plus : cherchez pour les trouver." },
++{ "Built on this phone from a recipe (a PKGBUILD) that anyone can publish to the AUR. Read it before you install. The build runs as you, and installing it asks your password.", "Compilée sur ce téléphone à partir d'une recette (un PKGBUILD) que n'importe qui peut publier sur l'AUR. Lisez-la avant d'installer. La compilation tourne sous votre compte, et l'installation demande votre mot de passe." },
++{ "within the hour", "dans l'heure" },
++{ "%ld hour%s ago", "il y a %ld heure%s" },
++{ "%ld day%s ago", "il y a %ld jour%s" },
++{ "%ld months ago", "il y a %ld mois" },
++{ "%ld years ago", "il y a %ld ans" },
++
++/* ---- Fichiers (files/ztfiles.c) ---- */
++{ "YOUR FILES", "VOS FICHIERS" },
++{ "parent folder", "dossier parent" },
++{ "more files  ", "plus de fichiers  " },
++{ "files %d to %d of %d", "fichiers %d à %d sur %d" },
++{ "open with %s", "ouvrir avec %s" },
++{ "always use %s", "toujours utiliser %s" },
++{ "No app found for this file", "Aucune application pour ce fichier" },
++{ "Android", "Android" },
++{ "Android apps' storage", "stockage des applications Android" },
++{ "Install with Waydroid", "Installer avec Waydroid" },
++{ "Install with ztOS runtime (ATL)", "Installer avec le runtime ztOS (ATL)" },
++{ "Installing with ztOSAndroidRuntimeV1", "Installation avec ztOSAndroidRuntimeV1" },
++{ "Waydroid, remember as default", "Waydroid, retenir par défaut" },
++{ "ATL, remember as default", "ATL, retenir par défaut" },
++{ "installation failed", "l'installation a échoué" },
++
++/* ---- Son (sound/ztsound.c) ---- */
++{ "SOUND", "SON" },
++{ "Sound", "Son" },
++{ "effects", "effets" },
++{ "equalizer", "égaliseur" },
++{ "output", "sortie" },
++{ "editing", "modification" },
++{ "now playing", "en cours de lecture" },
++{ "PLAY THROUGH", "SORTIE AUDIO" },
++{ "PRESETS", "PRÉRÉGLAGES" },
++{ "PROFILES", "PROFILS" },
++{ "TONE", "TONALITÉ" },
++{ "SPACE", "ESPACE" },
++{ "MUSIC", "MUSIQUE" },
++{ "Sound effects", "Effets sonores" },
++{ "Speakers", "Haut-parleurs" },
++{ "headphones", "casque" },
++{ "automatic", "automatique" },
++{ "  (chosen)", "  (choisie)" },
++{ "%s%s profile%s%s", "%sprofil %s%s%s" },
++{ "chosen by you, ", "choisie par vous, " },
++{ " (set by you)", " (réglé par vous)" },
++{ ", playing", ", en lecture" },
++{ "best available output now: %s", "meilleure sortie disponible : %s" },
++{ "Profile for %s", "Profil pour %s" },
++{ "Editing the sound of", "Réglage du son de" },
++{ "Editing the %s profile. Off passes the sound through untouched.", "Modification du profil %s. Désactivé, le son passe sans changement." },
++{ "Each kind of output keeps its own equalizer and effects. They switch by themselves when you plug in headphones or connect Bluetooth.", "Chaque type de sortie garde son égaliseur et ses effets. Ils changent d'eux-mêmes quand vous branchez un casque ou connectez du Bluetooth." },
++{ "Flat", "Neutre" },
++{ "Classical", "Classique" },
++{ "Jazz", "Jazz" },
++{ "Rock", "Rock" },
++{ "Pop", "Pop" },
++{ "Vocal", "Voix" },
++{ "Bass", "Basses" },
++{ "Custom", "Personnalisé" },
++{ "My preset", "Mon préréglage" },
++{ "Name this preset", "Nommez ce préréglage" },
++{ "+ save", "+ enregistrer" },
++{ "delete this preset", "supprimer ce préréglage" },
++{ "band %d", "bande %d" },
++{ "reset band", "par défaut" },
++{ "preamp   %+.1f dB", "préampli   %+.1f dB" },
++{ "Drag a square: up and down is gain, sideways is frequency. Drag the empty plot to change Q.", "Faites glisser un carré : en haut et en bas pour le gain, sur le côté pour la fréquence. Faites glisser le fond pour changer le Q." },
++{ "Bass boost", "Renfort des basses" },
++{ "Treble", "Aigus" },
++{ "Loudness", "Loudness" },
++{ "Amount", "Intensité" },
++{ "Strength", "Force" },
++{ "Width", "Largeur" },
++{ "Surround", "Surround" },
++{ "Advanced surround", "Surround avancé" },
++{ "virtual 5.1", "5.1 virtuel" },
++{ "virtual 7.1", "7.1 virtuel" },
++{ "Virtual speakers around you, for headphones (HRTF).", "Des haut-parleurs virtuels autour de vous, pour casque (HRTF)." },
++{ "An Atmos-style height layer, made by ztOS from the same HRTF. It is ztOS's own and not Dolby Atmos.", "Une couche de hauteur façon Atmos, faite par ztOS avec la même HRTF. C'est celle de ztOS, pas Dolby Atmos." },
++{ "Headphone comfort", "Confort au casque" },
++{ "Crossfeed: a little of each side reaches the other ear, as from speakers.", "Crossfeed : un peu de chaque côté atteint l'autre oreille, comme avec des enceintes." },
++{ "Volume leveler", "Égaliseur de volume" },
++{ "Evens out loud and quiet parts. A limiter always keeps the sound from clipping.", "Égalise les passages forts et faibles. Un limiteur empêche toujours le son de saturer." },
++{ "Crossfade", "Fondu enchaîné" },
++{ "Crossfade length", "Durée du fondu" },
++{ "The Music app overlaps the end of a song with the next. Other apps keep their own gaps.", "L'application Musique fait se chevaucher la fin d'un morceau et le suivant. Les autres applications gardent leurs silences." },
++{ "sound engine running", "moteur audio en marche" },
++{ "sound engine not running", "moteur audio arrêté" },
++
++/* ---- Power (power/ztpower.c) ---- */
++{ "POWER MANAGEMENT", "GESTION DE L'ÉNERGIE" },
++{ "Power Management", "Gestion de l'énergie" },
++{ "Today %s", "Aujourd'hui %s" },
++{ "Current state", "État actuel" },
++{ "Asleep", "En veille" },
++{ "SoC asleep", "SoC en veille" },
++{ "Active (Eligible for deep sleep)", "Actif (veille profonde possible)" },
++{ "Awake (%s)", "Éveillé (%s)" },
++{ "Awake (Audio active)", "Éveillé (audio actif)" },
++{ "Awake (Screen active)", "Éveillé (écran allumé)" },
++{ "Awake (USB cable connected)", "Éveillé (câble USB branché)" },
++{ "Awake (Voice call in progress)", "Éveillé (appel en cours)" },
++{ "Disabled (sleep daemon switched off)", "Désactivé (service de veille arrêté)" },
++{ "Automatic sleep", "Veille automatique" },
++{ "Sleep now (5s test)", "Mettre en veille (essai de 5 s)" },
++{ "Refresh readings", "Actualiser les relevés" },
++{ "SOC DEEP SLEEP CONTROL", "VEILLE PROFONDE DU SOC" },
++{ "SLEEP PERFORMANCE", "QUALITÉ DE LA VEILLE" },
++{ "Total time asleep", "Temps total en veille" },
++{ "Average sleep duration", "Durée moyenne de veille" },
++{ "%s (%.0f%% of the time, %d sleeps)", "%s (%.0f%% du temps, %d veilles)" },
++{ "%s (%d cycles • %.1f%% of uptime)", "%s (%d cycles • %.1f%% du temps de fonctionnement)" },
++{ "LAST SLEEP SESSION", "DERNIÈRE VEILLE" },
++{ "Wake reason & duration", "Cause et durée du réveil" },
++{ "Wake timestamp", "Heure du réveil" },
++{ "No wake recorded", "Aucun réveil enregistré" },
++{ "Hardware Wake", "Réveil matériel" },
++{ "RTC Alarm", "Alarme RTC" },
++{ "Power Key", "Touche marche" },
++{ "Charger Plug", "Branchement du chargeur" },
++{ "Cellular Modem", "Modem cellulaire" },
++{ "Daemon Started", "Service démarré" },
++{ "Sleep Aborted", "Veille annulée" },
++{ "Sleep Failed", "Veille échouée" },
++{ "Sleep Refused", "Veille refusée" },
++{ "SLEEP & WAKE LOG (NEWEST FIRST)", "JOURNAL VEILLE ET RÉVEIL (RÉCENTS D'ABORD)" },
++{ "No sleep events recorded yet.", "Aucun événement de veille pour l'instant." },
++{ "Events %d–%d of %d", "Événements %d–%d sur %d" },
++{ "Newer events", "Plus récents" },
++{ "Older events", "Plus anciens" },
++{ "%s • %ld cycles recorded", "%s • %ld cycles enregistrés" },
++{ "BATTERY & HARDWARE", "BATTERIE ET MATÉRIEL" },
++{ "Power supply", "Alimentation" },
++{ "Charging (+%ld mA) • %.2f V • %.1f °C", "En charge (+%ld mA) • %.2f V • %.1f °C" },
++{ "Discharging (%ld mA) • %.2f V • %.1f °C", "Sur batterie (%ld mA) • %.2f V • %.1f °C" },
++{ "Disconnected (running on battery)", "Débranché (sur batterie)" },
++{ "Disconnected", "Débranché" },
++{ "Connected (%s mode, %ld mA limit)", "Branché (mode %s, limite %ld mA)" },
++{ "Power IC hardware", "Circuit d'alimentation" },
++{ "%s • Backend ready", "%s • backend prêt" },
++{ "Battery health & cycles", "Santé et cycles de la batterie" },
++{ "Good", "Bonne" },
++{ "Normal", "Normale" },
++{ "%.0f mAh (%ld → %ld mAh)", "%.0f mAh (%ld → %ld mAh)" },
++{ "History", "Historique" },
++{ "Recent", "Récent" },
++{ "Drain rate", "Consommation" },
++{ "drain", "consommation" },
++{ "sleep", "veille" },
++{ "Charge used", "Charge utilisée" },
++{ "used", "utilisée" },
++{ "used on battery", "utilisée sur batterie" },
++{ "%s since %s, %s", "%s depuis %s, %s" },
++{ "%.1f %%/h • %.0f mA average", "%.1f %%/h • %.0f mA en moyenne" },
++{ "Left", "Restant" },
++{ "%s at this rate", "%s à ce rythme" },
++{ "Collecting samples: one a minute since the charger came out.", "Relevés en cours : un par minute depuis le débranchement." },
++{ "On the charger. The graph starts when the phone is unplugged.", "Sur le chargeur. Le graphique commence quand le téléphone est débranché." },
++
++/* ---- Devices (devices/ztdevices.c) ---- */
++{ "DEVICES AND SERVICES", "APPAREILS ET SERVICES" },
++{ "Devices and Services", "Appareils et services" },
++{ "Everything is running.", "Tout fonctionne." },
++{ "Kind", "Type" },
++{ "State", "État" },
++{ "What it is doing", "Ce qu'il fait" },
++{ "At boot", "Au démarrage" },
++{ "turn on at boot", "activer au démarrage" },
++{ "turn off at boot", "désactiver au démarrage" },
++{ "Log, newest first", "Journal, récents d'abord" },
++{ "nothing logged", "rien dans le journal" },
++{ "asking systemd", "interrogation de systemd" },
++{ "running", "en marche" },
++{ "not running", "arrêté" },
++{ "not running (%s)", "arrêté (%s)" },
++{ "starting%s", "démarrage%s" },
++{ "crashed", "planté" },
++{ "crashed, restarting", "planté, redémarrage" },
++{ "%s (%s, exit %d)%s", "%s (%s, code %d)%s" },
++{ ", restarted %d time", ", redémarré %d fois" },
++{ ", restarted %d times", ", redémarré %d fois" },
++{ "finished", "terminé" },
++{ "working", "fonctionne" },
++{ "reading", "lecture" },
++{ "load", "charger" },
++{ "masked", "masqué" },
++{ "missing", "absent" },
++{ "not installed", "non installé" },
++{ "switched off", "éteint" },
++{ "not supported yet", "pas encore pris en charge" },
++{ "not supported: held by the secure world", "non pris en charge : réservé au monde sécurisé" },
++{ "%s: done", "%s : fait" },
++{ "%s failed%s%s", "%s a échoué%s%s" },
++{ "service", "service" },
++{ "services", "services" },
++{ "system service", "service système" },
++{ "service of your session", "service de votre session" },
++{ "program of your session", "programme de votre session" },
++{ "running in your session", "en marche dans votre session" },
++{ "kernel module", "module du noyau" },
++{ "kernel module, loaded", "module du noyau, chargé" },
++{ "kernel module, not loaded", "module du noyau, non chargé" },
++{ "ztMETRO shell", "interface ztMETRO" },
++{ "Session manager", "Gestionnaire de session" },
++{ "Display", "Écran" },
++{ "Display brightness", "Luminosité de l'écran" },
++{ "Display self mask", "Masque de l'écran" },
++{ "Touch screen", "Écran tactile" },
++{ "Graphics (Mali-G72)", "Graphismes (Mali-G72)" },
++{ "Graphics (Mali-G76)", "Graphismes (Mali-G76)" },
++{ "Audio (PipeWire)", "Audio (PipeWire)" },
++{ "Audio for PulseAudio programs", "Audio des programmes PulseAudio" },
++{ "Audio policy (WirePlumber)", "Règles audio (WirePlumber)" },
++{ "Bluetooth (BlueZ)", "Bluetooth (BlueZ)" },
++{ "Bluetooth controller", "Contrôleur Bluetooth" },
++{ "Bluetooth address", "Adresse Bluetooth" },
++{ "Bluetooth status", "État du Bluetooth" },
++{ "Networking", "Réseau" },
++{ "USB networking", "Réseau USB" },
++{ "Mobile network", "Réseau mobile" },
++{ "Charger", "Chargeur" },
++{ "Fingerprint", "Empreinte digitale" },
++{ "Notification light", "Voyant de notification" },
++{ "Notifications", "Notifications" },
++{ "Sensors", "Capteurs" },
++{ "Processor idle states", "États de repos du processeur" },
++{ "Crash log keeper", "Gardien des journaux de plantage" },
++{ "Update check", "Recherche de mises à jour" },
++{ "cores only wait for interrupts", "les cœurs attendent seulement les interruptions" },
++{ "no GPU driver", "aucun pilote GPU" },
++{ "no LED driver", "aucun pilote de LED" },
++{ "no Wi-Fi interface", "aucune interface Wi-Fi" },
++{ "no backlight device: dimmed in software", "pas de rétroéclairage : atténué par logiciel" },
++{ "no charger driver", "aucun pilote de chargeur" },
++{ "no controller", "aucun contrôleur" },
++{ "no flash driver", "aucun pilote de flash" },
++{ "no fuel gauge", "aucune jauge" },
++{ "no haptics driver", "aucun pilote de vibreur" },
++{ "no modem driver", "aucun pilote de modem" },
++{ "no panel driver", "aucun pilote d'écran" },
++{ "no sensor hub", "aucun hub de capteurs" },
++{ "no sound card", "aucune carte son" },
++{ "no touch driver", "aucun pilote tactile" },
++
++/* ---- ztOSIAL (osial/ztosial.c) ---- */
++{ "OSIAL MANAGEMENT", "GESTION D'OSIAL" },
++{ "OSIAL Management", "Gestion d'OSIAL" },
++{ "ztOSIAL is the Zerone Technologies Operating System Interface Abstraction Layer: the one way ztOS reaches this phone's hardware, whatever the phone.", "ztOSIAL est la couche d'abstraction des interfaces du système de Zerone Technologies : le seul chemin de ztOS vers le matériel de ce téléphone, quel que soit le téléphone." },
++{ "asking ztOSIAL", "interrogation de ztOSIAL" },
++{ "ztOSIAL isn't running", "ztOSIAL n'est pas lancé" },
++{ "ztos-ial is not installed", "ztos-ial n'est pas installé" },
++{ "ztos-iald did not answer.", "ztos-iald n'a pas répondu." },
++{ "restart ztOSIAL", "redémarrer ztOSIAL" },
++{ "Apps fall back to looking for the hardware themselves while it is down.", "Pendant son arrêt, les applications cherchent elles-mêmes le matériel." },
++{ "%d of %d interfaces connected%s", "%d interfaces connectées sur %d%s" },
++{ ", some not answering", ", certaines ne répondent pas" },
++{ "%s · %s backend · %d properties", "%s · backend %s · %d propriétés" },
++{ "%s · %s backend · not answering", "%s · backend %s · ne répond pas" },
++{ "device", "appareil" },
++{ "interface", "interface" },
++{ "interfaces", "interfaces" },
++{ "capabilities", "capacités" },
++{ "properties", "propriétés" },
++{ "Device", "Appareil" },
++{ "Codename", "Nom de code" },
++{ "Form factor", "Format" },
++{ "Interface", "Interface" },
++{ "Interface scale", "Échelle de l'interface" },
++{ "Backend", "Backend" },
++{ "Device layer manifest", "Manifeste de la couche appareil" },
++{ "System image (GSI)", "Image système (GSI)" },
++{ "Needed by the GSI", "Requis par la GSI" },
++{ "None declared.", "Aucun déclaré." },
++{ "none: generic backends only", "aucun : backends génériques seulement" },
++{ "not answering", "ne répond pas" },
++{ "not on this phone", "absent de ce téléphone" },
++{ "optional", "facultatif" },
++{ "no, optional", "non, facultatif" },
++{ "required, missing", "requis, absent" },
++{ "required, but not on this phone", "requis, mais absent de ce téléphone" },
++{ "test", "tester" },
++{ "test: %s", "essai : %s" },
++{ "test every interface", "tester chaque interface" },
++{ "Acceleration", "Accélération" },
++{ "Audio devices", "Périphériques audio" },
++{ "Battery and power", "Batterie et alimentation" },
++{ "Call audio", "Audio des appels" },
++{ "Lights", "Voyants" },
++{ "Sleep", "Veille" },
++{ "the phone's name, codename and what it can do", "le nom du téléphone, son nom de code et ce qu'il sait faire" },
++{ "charge, voltage, current and the charger", "charge, tension, courant et chargeur" },
++{ "processor clusters, clock limits and temperatures", "groupes de cœurs, limites de fréquence et températures" },
++{ "the backlight and its brightness", "le rétroéclairage et sa luminosité" },
++{ "suspending the phone and what wakes it", "la mise en veille et ce qui réveille" },
++{ "light, motion and the other sensors", "lumière, mouvement et autres capteurs" },
++{ "the vibration motor", "le moteur de vibration" },
++{ "the notification light and the torch", "le voyant de notification et la lampe torche" },
++{ "the modem, SIM and signal", "le modem, la SIM et le signal" },
++{ "where a call's sound goes", "où va le son d'un appel" },
++{ "speakers, earpiece, microphones and headsets", "haut-parleurs, écouteur, micros et casques" },
++{ "the GPU and video hardware", "le GPU et le matériel vidéo" },
++{ "what Android apps (Waydroid) need from the kernel", "ce que les applications Android (Waydroid) demandent au noyau" },
++
++/* ---- ZrnDevTest (devtest/zrndevtest.c) ---- */
++{ "waiting for the first lines", "attente des premières lignes" },
++{ "(the log ended)", "(le journal s'est arrêté)" },
++{ "kernel, memory, storage, load", "noyau, mémoire, stockage, charge" },
++{ "battery, charger, heat, clocks: live", "batterie, chargeur, chaleur, fréquences : en direct" },
++{ "what this kernel drives, and what it does not", "ce que ce noyau pilote, et ce qu'il ne pilote pas" },
++{ "Windows Phone 8.1's transitions, from the Lumia 530's firmware", "transitions de Windows Phone 8.1 (Lumia 530)" },
++{ "systemd's log as it is written", "le journal de systemd en direct" },
++{ "kernel log", "journal du noyau" },
++{ "the kernel's messages as they come", "les messages du noyau en direct" },
++{ "shell log", "journal de l'interface" },
++{ "ztMETRO's own log", "le journal de ztMETRO" },
++{ "Device tree model", "Modèle (device tree)" },
++{ "Memory", "Mémoire" },
++{ "%.0f MB free of %.0f MB, %.0f MB swap used", "%.0f Mo libres sur %.0f Mo, %.0f Mo de swap utilisés" },
++{ "Tasks", "Tâches" },
++{ "%d processes", "%d processus" },
++{ "Load", "Charge" },
++{ "Root file system", "Système de fichiers racine" },
++{ "Kernel command line", "Ligne de commande du noyau" },
++{ "Session", "Session" },
++{ "%ld %% (zbatt), %s", "%ld %% (zbatt), %s" },
++{ "%.3f V, %+.0f mA now, %+.0f mA average", "%.3f V, %+.0f mA maintenant, %+.0f mA en moyenne" },
++{ "Cell", "Cellule" },
++{ "Battery temperature", "Température de la batterie" },
++{ "%s (%s), input limit %ld mA, charge %ld mA", "%s (%s), entrée limitée à %ld mA, charge %ld mA" },
++{ "Heat: %s", "Chaleur : %s" },
++{ "little %ld MHz, big %ld MHz, cores %s", "little %ld MHz, big %ld MHz, cœurs %s" },
++{ "no driver, cores %s", "aucun pilote, cœurs %s" },
++{ "Processor clocks", "Fréquences du processeur" },
++{ "GPU clock", "Fréquence du GPU" },
++{ "%ld MHz (%s)", "%ld MHz (%s)" },
++{ "IIO sensor", "Capteur IIO" },
++{ "Accelerometer: x y z", "Accéléromètre : x y z" },
++{ "Gyroscope: x y z", "Gyroscope : x y z" },
++{ "Light: lux, colour K, red green blue clear", "Lumière : lux, couleur K, rouge vert bleu clair" },
++{ "Pressure (raw)", "Pression (brute)" },
++{ "Proximity", "Proximité" },
++{ "Sensor hub", "Hub de capteurs" },
++{ "no readings: ztoscsf-sensord is not running", "aucun relevé : ztoscsf-sensord n'est pas lancé" },
++{ "Display (DECON, DSI)", "Écran (DECON, DSI)" },
++{ "no panel", "aucun écran" },
++{ "GPU (Mali-G72, Panfrost)", "GPU (Mali-G72, Panfrost)" },
++{ "GPU (Mali-G76, Panfrost)", "GPU (Mali-G76, Panfrost)" },
++{ "no GPU", "aucun GPU" },
++{ "Touch (s6sy761)", "Tactile (s6sy761)" },
++{ "no touch", "aucun tactile" },
++{ "Wi-Fi (brcmfmac)", "Wi-Fi (brcmfmac)" },
++{ "Battery gauge (MAX77705)", "Jauge de batterie (MAX77705)" },
++{ "no gauge", "aucune jauge" },
++{ "Sound card", "Carte son" },
++{ "none: no codec or audio DSP driver", "aucune : pas de pilote de codec ni de DSP audio" },
++{ "Backlight device", "Rétroéclairage" },
++{ "none: brightness is done by the shell", "aucun : la luminosité est faite par l'interface" },
++{ "Light and motion sensors", "Capteurs de lumière et de mouvement" },
++{ "none: no sensor hub driver", "aucun : pas de pilote de hub de capteurs" },
++{ "Vibrator", "Vibreur" },
++{ "none: no haptics driver", "aucun : pas de pilote de vibreur" },
++{ "Modem", "Modem" },
++{ "none: no modem driver", "aucun : pas de pilote de modem" },
++{ "none: cores only wait for interrupts", "aucun : les cœurs attendent seulement les interruptions" },
++{ "turnstile forward in", "tourniquet, entrée avant" },
++{ "turnstile forward out", "tourniquet, sortie avant" },
++{ "turnstile backward in", "tourniquet, entrée arrière" },
++{ "turnstile backward out", "tourniquet, sortie arrière" },
++{ "swivel in", "pivot, entrée" },
++{ "swivel out", "pivot, sortie" },
++{ "continuum forward hide", "continuum, masquer" },
++{ "continuum forward show", "continuum, afficher" },
++{ "readerboard in", "tableau, entrée" },
++{ "readerboard out", "tableau, sortie" },
++{ "slide up, fade in", "glissement vers le haut, fondu" },
++{ "rotate 90", "rotation de 90" },
++{ "fade in", "fondu d'entrée" },
++{ "fade out", "fondu de sortie" },
++{ "0 to 50 about Y, 128 ms, rows 33 ms apart (TurnstileFeatherForwardOut)", "0 à 50 autour de Y, 128 ms, lignes décalées de 33 ms (TurnstileFeatherForwardOut)" },
++{ "50 to 0 about Y, the way back", "50 à 0 autour de Y, le retour" },
++{ "0 to -80 about Y, the way back", "0 à -80 autour de Y, le retour" },
++{ "0 to 60 about X, 0.2 s, Exp 150: the jump grid, a dialog or a toast going", "0 à 60 autour de X, 0,2 s, Exp 150 : la grille de saut, un dialogue ou une bulle qui part" },
++{ "the tapped row tips back 80 and drops, Exp 60, 0.12 s", "la ligne touchée bascule de 80 et tombe, Exp 60, 0,12 s" },
++{ "0 to 90 about X, 0.166 s per row, rows feathered", "0 à 90 autour de X, 0,166 s par ligne, lignes décalées" },
++{ "24 points up, Exp 150, 0.24 s (SlideUpFadeIn)", "24 points vers le haut, Exp 150, 0,24 s (SlideUpFadeIn)" },
++{ "90 about Z, 0.167 s (a page turned with the phone)", "90 autour de Z, 0,167 s (une page tournée avec le téléphone)" },
++{ "alpha 0 to 1, Exp 150, 0.35 s", "alpha 0 à 1, Exp 150, 0,35 s" },
++{ "alpha 1 to 0, Log 150, 0.15 s", "alpha 1 à 0, Log 150, 0,15 s" },
++/* états mis de côté puis dessinés (Store, Power, ZrnDevTest) */
++{ "downloading", "téléchargement" },
++{ "checking", "vérification" },
++{ "refused", "refusée" },
++{ "ready", "prêt" },
++{ "your repos", "vos dépôts" },
++{ "%s · by %s", "%s · par %s" },
++{ "%s on %s", "%s sur %s" },
++
++/* ==== Lot F, partie 3 (2026-11-23) : finitions ; les clés venues de fichiers
++ * de données (store/data/sections, csf/components, dossiers des fonds
++ * d'écran), que le relevé du code ne voit pas ==== */
++/* Store : les sections de la page « populaires » (store/data/sections) */
++{ "popular apps in your repos", "applis populaires de vos dépôts" },
++{ "popular in the AUR", "populaires dans l'AUR" },
++{ "most voted in the AUR", "les plus votées de l'AUR" },
++{ "new to the AUR", "nouvelles dans l'AUR" },
++{ "recently built", "compilées récemment" },
++{ "your repos · most installed on Arch", "vos dépôts · les plus installées sur Arch" },
++{ "your repos · newest builds", "vos dépôts · compilations récentes" },
++{ "AUR · by popularity", "AUR · par popularité" },
++{ "AUR · by votes", "AUR · par votes" },
++{ "AUR · newest first", "AUR · récentes d'abord" },
++{ "installed (one package)", "installé" },
++{ "Install Android application", "Installer l'application Android" },
++{ "Uninstalled", "Désinstallée" },
++{ "Requires your attention", "Demande votre attention" },
++{ "Enter your password to finish.", "Entrez votre mot de passe pour terminer." },
++/* Devices : les composants de csf/components */
++{ "App list", "Liste des applications" },
++{ "Core power", "Alimentation des cœurs" },
++{ "Vibration motor", "Moteur de vibration" },
++{ "ztOSCoreSensorFramework: sensor hub", "ztOSCoreSensorFramework : hub de capteurs" },
++{ "ztOSCoreSensorFramework: sensors", "ztOSCoreSensorFramework : capteurs" },
++{ "ztOSCoreNetworking: modem", "ztOSCoreNetworking : modem" },
++{ "ztOSCoreNetworking: calls, messages, data", "ztOSCoreNetworking : appels, messages, données" },
++{ "Welcome", "Bienvenue" },
++{ "Updates", "Mises à jour" },
++/* Son, ZrnDevTest, Appareil photo : retouches */
++{ "%s: %s", "%s : %s" },
++{ "devtest", "tests" },
++{ "logs", "journaux" },
++{ "sensors", "capteurs" },
++{ "hardware", "matériel" },
++{ "animations", "animations" },
++{ "camera", "caméra" },
++{ "ISO", "ISO" },
++{ "%s%s · %s · %d fps", "%s%s · %s · %d i/s" },
++/* Paramètres : textes que le relevé du code n'avait pas vus */
++{ "3.5x (Compact)", "3.5x (compact)" },
++{ "4.0x (Standard S9)", "4.0x (standard S9)" },
++{ "4.5x (Large)", "4.5x (grand)" },
++{ "Apple Color Emoji is not installed, so Google's emoji are shown.", "Apple Color Emoji n'est pas installé : les emoji de Google sont affichés." },
++{ "Apps that are not in front are paused, and let run for a moment in every pulse. Apps playing or recording sound, and ztMETRO's own, are never paused.", "Les applications qui ne sont pas au premier plan sont mises en pause, et tournent un instant à chaque impulsion. Celles qui jouent ou enregistrent du son, et celles de ztMETRO, ne sont jamais mises en pause." },
++{ "Background photo", "Photo d'arrière-plan" },
++{ "Bluetooth, rotation lock, the flashlight and location have no driver on this phone yet: they are shown faint and do nothing.", "Le Bluetooth, le verrouillage de la rotation, la lampe torche et la localisation n'ont pas encore de pilote sur ce téléphone : ils sont grisés et ne font rien." },
++{ "Both clusters and the GPU are held at their lowest speeds until the screen comes back. Cores stay online: this kernel cannot bring one back.", "Les deux groupes de cœurs et le GPU restent à leur fréquence la plus basse jusqu'au retour de l'écran. Les cœurs restent en ligne : ce noyau ne sait pas en rallumer un." },
++{ "Caps both clusters at about half speed and the GPU at 455 MHz.", "Limite les deux groupes de cœurs à environ la moitié de leur fréquence, et le GPU à 455 MHz." },
++{ "Choose the quick actions in the action centre, in the order they stand: four across, two rows.", "Choisissez les actions rapides du centre de notifications, dans leur ordre : quatre par ligne, deux lignes." },
++{ "Clusters and GPU held at full speed. Smoothest, and the warmest.", "Cœurs et GPU à pleine fréquence. Le plus fluide, et le plus chaud." },
++{ "Full range, with the governor changing frequency less often: every change stalls this SoC for about 3 ms.", "Toute la plage, avec un gouverneur qui change de fréquence moins souvent : chaque changement bloque ce SoC environ 3 ms." },
++{ "Nominal: after 30 s, paused 500 ms, running 100 ms. Moderate: after 15 s, 1 s and 50 ms. High: after 5 s, 2 s and 20 ms. The power saver profile wins over the other two.", "Nominal : après 30 s, en pause 500 ms, actif 100 ms. Modéré : après 15 s, 1 s et 50 ms. Élevé : après 5 s, 2 s et 20 ms. Le profil d'économie d'énergie l'emporte sur les deux autres." },
++{ "Nothing is felt anywhere while this is off.", "Aucune vibration nulle part tant que c'est désactivé." },
++{ "Tap a box to type in it. Most networks need only the APN; yours gives it with the SIM or on its website (Dialog: dialogbb).", "Touchez une case pour y écrire. La plupart des réseaux ne demandent que l'APN ; le vôtre le donne avec la SIM ou sur son site (Dialog : dialogbb)." },
++{ "Tap a network to connect. Tap and hold one for more: details, or deleting it from the phone.", "Touchez un réseau pour vous connecter. Maintenez le doigt dessus pour plus : détails, ou le supprimer du téléphone." },
++{ "Turn Wi-Fi on to see the networks around you.", "Activez le Wi-Fi pour voir les réseaux autour de vous." },
++{ "forget this network and its password", "oublier ce réseau et son mot de passe" },
++{ "join this network now", "rejoindre ce réseau maintenant" },
++{ "stay off this network until asked again", "ne plus rejoindre ce réseau sans demande" },
++{ "Vibrate on ring", "Vibrer avec la sonnerie" },
++{ "Vibrate on silent", "Vibrer en mode silencieux" },
++{ "ringer + media", "sonnerie + média" },
++{ "a project by", "un projet de" },
++{ "clear all", "tout effacer" },
++{ "Koinot", "Espace" },
++{ "Koʻllar", "Lacs" },
++{ "Oʻrmonlar", "Forêts" },
++{ "Oʻzbekiston", "Ouzbékistan" },
++{ "Qirgʻoqlar", "Côtes" },
++{ "Quyosh botishi", "Couchers de soleil" },
++{ "Shaharlar", "Villes" },
++{ "Sharsharalar", "Cascades" },
++{ "Togʻlar", "Montagnes" },
++/* Téléphone, Messagerie, Contacts, Appareil photo */
++{ "No calls yet. Swipe to the keypad to make one.", "Aucun appel pour l'instant. Faites glisser vers le clavier pour appeler." },
++{ "Missed, %s", "Manqué, %s" },
++{ "Outgoing, no answer", "Sortant, sans réponse" },
++{ "calling", "appel" },
++{ "dialling…", "numérotation…" },
++{ "decline", "refuser" },
++{ "Call audio is not routed yet. Neither side can hear.", "Le son des appels n'est pas encore branché. Personne ne s'entend." },
++{ "The sound of a call is not connected on this phone yet: the call is made, and neither side hears the other.", "Le son des appels n'est pas encore branché sur ce téléphone : l'appel passe, mais personne n'entend l'autre." },
++{ "keep this number under a name", "enregistrer ce numéro sous un nom" },
++{ "No messages. Tap new to write one.", "Aucun message. Touchez nouveau pour en écrire un." },
++{ "Nothing yet. Type below and send.", "Rien pour l'instant. Écrivez en dessous et envoyez." },
++{ "Attachments need MMS; text messages only.", "Les pièces jointes demandent le MMS ; SMS seulement." },
++{ "The modem is not answering: it will show as not sent.", "Le modem ne répond pas : le message apparaîtra comme non envoyé." },
++{ "  not sent", "  non envoyé" },
++{ "type a text message  %zu/%d", "tapez un SMS  %zu/%d" },
++{ "conversation", "conversation" },
++{ "No number yet: tap edit to add one.", "Pas encore de numéro : touchez modifier pour en ajouter un." },
++{ "Nobody here yet. Tap new to add someone; their name then shows in Phone and Messaging instead of their number.", "Personne pour l'instant. Touchez nouveau pour ajouter quelqu'un ; son nom s'affichera alors dans Téléphone et Messagerie au lieu de son numéro." },
++{ "No photos in Pictures.", "Aucune photo dans Images." },
++{ "no camera driver (/dev/zrn-cam)", "aucun pilote de caméra (/dev/zrn-cam)" },
++/* le navigateur */
++{ "New tab", "Nouvel onglet" },
++{ "new tab", "nouvel onglet" },
++{ "new inprivate tab", "nouvel onglet InPrivate" },
++{ "tabs", "onglets" },
++{ "favourites", "favoris" },
++{ "no favourites", "aucun favori" },
++{ "add/remove favourite", "ajouter/retirer des favoris" },
++{ "downloads", "téléchargements" },
++{ "no downloads", "aucun téléchargement" },
++{ "no history", "aucun historique" },
++{ "nothing found", "rien trouvé" },
++{ "search duckduckgo", "rechercher sur DuckDuckGo" },
++{ "copy", "copier" },
++{ "paste", "coller" },
++{ "select all", "tout sélectionner" },
+--- a/core/ztlang-uz.h
++++ b/core/ztlang-uz.h
+@@ -8,6 +8,8 @@
+  * Lower case where the English is, as Windows Phone wrote its titles.
+  * Modified for ztOS (Galaxy S10), 2026-11-22: the boot screen's "built on ztOS"
+  *   and the about page's two new credits (at the end; not checked by a speaker).
++ * Modified for ztOS (Galaxy S10), 2026-11-23: the selection bar's four labels, which
++ *   ztmetro.c wrote in Uzbek, as keys (at the end; the Uzbek is ztmetro.c's own).
+  */
+ 
+ /* ---- shell: Start, the app list, the action centre, the lock screen ---- */
+@@ -1207,3 +1209,9 @@
+ { "built on ztOS", "ztOS asosida" },
+ { "ported to the Galaxy S10 5G (omonullOS) by", "Galaxy S10 5G uçun moslaştirgan (omonullOS)" },
+ { "this version, for the Galaxy S10, by", "bu versiya, Galaxy S10 uçun, muallifi" },
++
++/* ---- ztOS (Galaxy S10), 2026-11-23: the selection bar (ztmetro.c wrote these in Uzbek) ---- */
++{ "Copy", "Nusxalash" },
++{ "Copied", "Nusxalandi" },
++{ "Paste", "Joylash" },
++{ "Close", "Yopish" },
+--- a/core/ztlang.c
++++ b/core/ztlang.c
+@@ -5,8 +5,12 @@
+  * Added for OmonullOS, October 2026.
+  * Modified for ztOS (Galaxy S10), 2026-11-22: English when the config names
+  * no language (or one this table does not know); Uzbek only on "uz".
++ * Modified for ztOS (Galaxy S10), 2026-11-23: French ("fr", ztlang-fr.h, its
++ *   days and months); LANG when the config has no language line;
++ *   ZTLANG_PSEUDO=1.
+  */
+ #define _GNU_SOURCE
++#include <search.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -19,6 +23,11 @@
+ };
+ #define N_UZ (sizeof(UZ) / sizeof(UZ[0]))
+ 
++static const struct zt_pair FR[] = {
++#include "ztlang-fr.h"
++};
++#define N_FR (sizeof(FR) / sizeof(FR[0]))
++
+ static const char *const UZ_DAYS[] = { "Yakşanba", "Duşanba", "Seşanba", "Çorşanba",
+ 	"Payşanba", "Juma", "Şanba" };
+ static const char *const UZ_DAYS_SHORT[] = { "Ya", "Du", "Se", "Ço", "Pa", "Ju", "Şa" };
+@@ -26,13 +35,22 @@
+ 	"iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr" };
+ static const char *const UZ_MONTHS_SHORT[] = { "yan", "fev", "mar", "apr", "may", "iyn",
+ 	"iyl", "avg", "sen", "okt", "noy", "dek" };
++static const char *const FR_DAYS[] = { "dimanche", "lundi", "mardi", "mercredi", "jeudi",
++	"vendredi", "samedi" };
++static const char *const FR_DAYS_SHORT[] = { "dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam." };
++static const char *const FR_MONTHS[] = { "janvier", "février", "mars", "avril", "mai", "juin",
++	"juillet", "août", "septembre", "octobre", "novembre", "décembre" };
++static const char *const FR_MONTHS_SHORT[] = { "janv.", "févr.", "mars", "avr.", "mai", "juin",
++	"juil.", "août", "sept.", "oct.", "nov.", "déc." };
+ 
+ static enum zt_lang current = ZT_EN;
+ static int loaded;
+-static int log_missing;	/* ZTLANG_MISSING=1: each English with no Uzbek goes to stderr */
++static int log_missing;	/* ZTLANG_MISSING=1: each English with no translation goes to stderr */
++static int pseudo;	/* ZTLANG_PSEUDO=1: every text between ⟦ and ⟧ */
+ 
+-/* the table sorted by its English, found by bsearch */
++/* the tables sorted by their English, found by bsearch */
+ static const struct zt_pair *sorted[N_UZ];
++static const struct zt_pair *sorted_fr[N_FR];
+ 
+ static int by_en(const void *a, const void *b) {
+ 	return strcmp((*(const struct zt_pair *const *)a)->en, (*(const struct zt_pair *const *)b)->en);
+@@ -42,16 +60,26 @@
+ 	char path[512], line[256], value[32];
+ 	const char *home = getenv("HOME");
+ 	enum zt_lang lang = ZT_EN;
++	int found = 0;
+ 	snprintf(path, sizeof(path), "%s/.config/ztmetro/config", home ? home : "");
+ 	FILE *f = fopen(path, "r");
+ 	while (f && fgets(line, sizeof(line), f)) {
+ 		if (sscanf(line, " language = %31s", value) == 1) {
+ 			lang = strcmp(value, "uz") == 0 ? ZT_UZ : ZT_EN;
++			if (strcmp(value, "fr") == 0) lang = ZT_FR;
++			found = 1;
+ 		}
+ 	}
+ 	if (f) {
+ 		fclose(f);
+ 	}
++	/* no language line: the system's (LANG), for what runs without a home
++	 * (the boot screen); English when LANG is neither French nor Uzbek */
++	const char *env = getenv("LANG");
++	if (!found && env) {
++		if (strncmp(env, "fr", 2) == 0) lang = ZT_FR;
++		else if (strncmp(env, "uz", 2) == 0) lang = ZT_UZ;
++	}
+ 	return lang;
+ }
+ 
+@@ -63,8 +91,13 @@
+ 		sorted[i] = &UZ[i];
+ 	}
+ 	qsort(sorted, N_UZ, sizeof(sorted[0]), by_en);
++	for (size_t i = 0; i < N_FR; i++) {
++		sorted_fr[i] = &FR[i];
++	}
++	qsort(sorted_fr, N_FR, sizeof(sorted_fr[0]), by_en);
+ 	current = read_config();
+ 	log_missing = getenv("ZTLANG_MISSING") != NULL;
++	pseudo = getenv("ZTLANG_PSEUDO") != NULL;
+ 	loaded = 1;
+ }
+ 
+@@ -81,7 +114,36 @@
+ }
+ 
+ const char *zt_lang_code(enum zt_lang lang) {
+-	return lang == ZT_EN ? "en" : "uz";
++	return lang == ZT_FR ? "fr" : lang == ZT_UZ ? "uz" : "en";
++}
++
++/* ZTLANG_PSEUDO=1: the text between ⟦ and ⟧, kept for the life of the
++ * program (a tree of the texts already marked; for the tests only). A text
++ * already marked is given back as it is: a drawing function may pass a text
++ * through again. */
++static void *pseudo_seen;
++
++static int by_str(const void *a, const void *b) {
++	return strcmp(a, b);
++}
++
++static const char *pseudo_mark(const char *s) {
++	if (strncmp(s, "⟦", 3) == 0) {
++		return s;
++	}
++	char *m = NULL;
++	if (asprintf(&m, "⟦%s⟧", s) < 0) {
++		return s;
++	}
++	char **at = tsearch(m, &pseudo_seen, by_str);
++	if (!at) {
++		free(m);
++		return s;
++	}
++	if (*at != m) {
++		free(m);
++	}
++	return *at;
+ }
+ 
+ const char *zt_tr(const char *en) {
+@@ -90,21 +152,25 @@
+ 	}
+ 	load();
+ 	if (current == ZT_EN) {
+-		return en;
++		return pseudo ? pseudo_mark(en) : en;
+ 	}
+ 	struct zt_pair key = { en, NULL };
+ 	const struct zt_pair *k = &key;
+-	const struct zt_pair *const *hit = bsearch(&k, sorted, N_UZ, sizeof(sorted[0]), by_en);
++	const struct zt_pair *const *hit = current == ZT_FR ?
++		bsearch(&k, sorted_fr, N_FR, sizeof(sorted_fr[0]), by_en) :
++		bsearch(&k, sorted, N_UZ, sizeof(sorted[0]), by_en);
+ 	if (!hit && log_missing) {
+ 		fprintf(stderr, "ztlang: missing \"%s\"\n", en);
+ 	}
+-	return hit ? (*hit)->tr : en;
++	const char *tr = hit ? (*hit)->tr : en;
++	return pseudo ? pseudo_mark(tr) : tr;
+ }
+ 
+ size_t zt_strftime(char *out, size_t size, const char *format, const struct tm *tm) {
+ 	if (zt_lang() == ZT_EN) {
+ 		return strftime(out, size, format, tm);
+ 	}
++	int fr = zt_lang() == ZT_FR;
+ 	/* the names put in first (with any % in them doubled), then strftime */
+ 	char fmt[256];
+ 	size_t n = 0;
+@@ -112,10 +178,10 @@
+ 		const char *name = NULL;
+ 		if (p[0] == '%' && p[1]) {
+ 			switch (p[1]) {
+-			case 'A': name = UZ_DAYS[tm->tm_wday % 7]; break;
+-			case 'a': name = UZ_DAYS_SHORT[tm->tm_wday % 7]; break;
+-			case 'B': name = UZ_MONTHS[tm->tm_mon % 12]; break;
+-			case 'b': case 'h': name = UZ_MONTHS_SHORT[tm->tm_mon % 12]; break;
++			case 'A': name = (fr ? FR_DAYS : UZ_DAYS)[tm->tm_wday % 7]; break;
++			case 'a': name = (fr ? FR_DAYS_SHORT : UZ_DAYS_SHORT)[tm->tm_wday % 7]; break;
++			case 'B': name = (fr ? FR_MONTHS : UZ_MONTHS)[tm->tm_mon % 12]; break;
++			case 'b': case 'h': name = (fr ? FR_MONTHS_SHORT : UZ_MONTHS_SHORT)[tm->tm_mon % 12]; break;
+ 			}
+ 		}
+ 		if (name) {
+--- a/core/ztlang.h
++++ b/core/ztlang.h
+@@ -4,6 +4,9 @@
+  *
+  * Added for OmonullOS, October 2026: Uzbek (Latin) beside English.
+  * Modified for ztOS (Galaxy S10), 2026-11-22: English by default.
++ * Modified for ztOS (Galaxy S10), 2026-11-23: French (ztlang-fr.h); with no
++ *   language line, LANG=fr* or uz* chooses (for what runs without a home:
++ *   the boot screen); ZTLANG_PSEUDO=1 marks every drawn text.
+  *
+  * The English text is the key: ZT_("settings") is "sozlamalar" when the
+  * language is Uzbek, and "settings" otherwise, or when there is no
+@@ -12,10 +15,15 @@
+  * string literal needs nothing else. A string put together with snprintf
+  * passes its format through ZT_() where it is made.
+  *
+- * The language is "language = uz | en" in ~/.config/ztmetro/config; when
+- * the line is not there (or names another language) it is English.
++ * The language is "language = fr | uz | en" in ~/.config/ztmetro/config;
++ * when the line is not there, LANG (fr..., uz...) chooses; otherwise, or
++ * when it names another language, it is English.
+  *
+- * ZTLANG_MISSING=1 in the environment: each English that has no Uzbek is
++ * ZTLANG_PSEUDO=1 (tests): every text is drawn between ⟦ and ⟧ (the
++ * translation, or the English), so a text drawn without them has not been
++ * through ZT_() or a drawing function.
++ *
++ * ZTLANG_MISSING=1 in the environment: each English that has no translation is
+  * written to stderr as it is drawn, to find what the table lacks (a page
+  * drawn with --render, then sort -u).
+  */
+@@ -25,14 +33,14 @@
+ #include <stddef.h>
+ #include <time.h>
+ 
+-enum zt_lang { ZT_EN, ZT_UZ };
++enum zt_lang { ZT_EN, ZT_UZ, ZT_FR };
+ 
+ /* English in, the translation out (or the English, if there is none) */
+ const char *zt_tr(const char *en) __attribute__((format_arg(1)));
+ #define ZT_(s) zt_tr(s)
+ 
+ enum zt_lang zt_lang(void);
+-const char *zt_lang_code(enum zt_lang lang);	/* "en", "uz" */
++const char *zt_lang_code(enum zt_lang lang);	/* "en", "uz", "fr" */
+ /* Read the config again; true when the language changed. */
+ int zt_lang_reload(void);
+ 
+--- a/devices/ztdevices.c
++++ b/devices/ztdevices.c
+@@ -20,6 +20,7 @@
+  * Modified for ztOS (Galaxy S10), 2026-11-22: the Exynos 9820's GPU named
+  * Mali-G76 ("no driver"), the S10's DRM connector as the display, zbatt's
+  * /run/zbatt as a battery.
++ * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
+@@ -422,9 +423,9 @@
+ 		*nl = 0;
+ 	}
+ 	if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+-		snprintf(job_result, sizeof(job_result), "%s: done", job.what);
++		snprintf(job_result, sizeof(job_result), ZT_("%s: done"), job.what);
+ 	} else {
+-		snprintf(job_result, sizeof(job_result), "%s failed%s%s", job.what,
++		snprintf(job_result, sizeof(job_result), ZT_("%s failed%s%s"), job.what,
+ 			job.said[0] ? ": " : "", job.said);
+ 	}
+ 	job_result_item = job.item;
+--- a/devtest/zrndevtest.c
++++ b/devtest/zrndevtest.c
+@@ -10,6 +10,7 @@
+  * Mali-G76; a connected DRM connector counts as the display.
+  * Modified for ztOS (Galaxy S10), 2026-11-23: the battery's state from
+  * /run/zbatt/status when power_supply has none.
++ * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
+  */
+ #define _GNU_SOURCE
+ #include <dirent.h>
+@@ -162,24 +163,24 @@
+ 	if (sysinfo(&si) == 0) {
+ 		snprintf(value, sizeof(value), "%ld h %ld min", si.uptime / 3600, (si.uptime % 3600) / 60);
+ 		y = zmc_field(cr, y, "Uptime", value);
+-		snprintf(value, sizeof(value), "%.0f MB free of %.0f MB, %.0f MB swap used",
++		snprintf(value, sizeof(value), ZT_("%.0f MB free of %.0f MB, %.0f MB swap used"),
+ 			si.freeram * (double)si.mem_unit / 1e6, si.totalram * (double)si.mem_unit / 1e6,
+ 			(si.totalswap - si.freeswap) * (double)si.mem_unit / 1e6);
+ 		y = zmc_field(cr, y, "Memory", value);
+-		snprintf(value, sizeof(value), "%d processes", si.procs);
++		snprintf(value, sizeof(value), ZT_("%d processes"), si.procs);
+ 		y = zmc_field(cr, y, "Tasks", value);
+ 	}
+ 	zmc_read_file("/proc/loadavg", a, sizeof(a));
+ 	y = zmc_field(cr, y, "Load", a);
+ 	struct statvfs fs;
+ 	if (statvfs("/", &fs) == 0) {
+-		snprintf(value, sizeof(value), "%.1f GB free of %.1f GB",
++		snprintf(value, sizeof(value), ZT_("%.1f GB free of %.1f GB"),
+ 			(double)fs.f_bavail * fs.f_frsize / 1e9, (double)fs.f_blocks * fs.f_frsize / 1e9);
+ 		y = zmc_field(cr, y, "Root file system", value);
+ 	}
+ 	zmc_read_file("/proc/cmdline", value, sizeof(value));
+ 	y = zmc_field(cr, y, "Kernel command line", value);
+-	snprintf(value, sizeof(value), "%s on %s", getenv("XDG_SESSION_TYPE") ? getenv("XDG_SESSION_TYPE") : "?",
++	snprintf(value, sizeof(value), ZT_("%s on %s"), getenv("XDG_SESSION_TYPE") ? getenv("XDG_SESSION_TYPE") : "?",
+ 		getenv("WAYLAND_DISPLAY") ? getenv("WAYLAND_DISPLAY") : "?");
+ 	y = zmc_field(cr, y, "Session", value);
+ 	return y + 10;
+@@ -238,7 +239,7 @@
+ 	double y = zmc_header(cr, "sensors");
+ 	if (has_file(hw_file(hw_battery(), "capacity"))) {
+ 		zmc_read_file(hw_file(hw_battery(), "status"), a, sizeof(a));
+-		snprintf(value, sizeof(value), "%ld %%, %s", read_long(hw_file(hw_battery(), "capacity")), a[0] ? a : "status unknown");
++		snprintf(value, sizeof(value), "%ld %%, %s", read_long(hw_file(hw_battery(), "capacity")), a[0] ? a : ZT_("status unknown"));
+ 	} else if (has_file(ZT_HW_ROOT "/run/zbatt/capacity")) {	/* zbatt (lot E) */
+ 		zmc_read_file(ZT_HW_ROOT "/run/zbatt/status", a, sizeof(a));	/* 0004 */
+ 		a[strcspn(a, "\r\n")] = 0;
+@@ -249,7 +250,7 @@
+ 	}
+ 	y = zmc_field(cr, y, "Battery", value);
+ 	if (has_file(hw_file(hw_battery(), "voltage_now"))) {
+-		snprintf(value, sizeof(value), "%.3f V, %+.0f mA now, %+.0f mA average",
++		snprintf(value, sizeof(value), ZT_("%.3f V, %+.0f mA now, %+.0f mA average"),
+ 			read_long(hw_file(hw_battery(), "voltage_now")) / 1e6, read_long(hw_file(hw_battery(), "current_now")) / 1e3,
+ 			read_long(hw_file(hw_battery(), "current_avg")) / 1e3);
+ 	} else {
+@@ -265,7 +266,7 @@
+ 	if (has_file(hw_file(hw_charger(), "status"))) {
+ 		zmc_read_file(hw_file(hw_charger(), "status"), a, sizeof(a));
+ 		zmc_read_file(hw_file(hw_charger(), "charge_type"), b, sizeof(b));
+-		snprintf(value, sizeof(value), "%s (%s), input limit %ld mA, charge %ld mA", a, b,
++		snprintf(value, sizeof(value), ZT_("%s (%s), input limit %ld mA, charge %ld mA"), a, b,
+ 			read_long(hw_file(hw_charger(), "input_current_limit")) / 1000, read_long(hw_file(hw_charger(), "constant_charge_current")) / 1000);
+ 	} else {
+ 		snprintf(value, sizeof(value), "no driver");
+@@ -280,7 +281,7 @@
+ 			break;
+ 		}
+ 		snprintf(path, sizeof(path), "/sys/class/thermal/thermal_zone%d/temp", zone);
+-		snprintf(caption, sizeof(caption), "Heat: %s", a);
++		snprintf(caption, sizeof(caption), ZT_("Heat: %s"), a);
+ 		snprintf(value, sizeof(value), "%.1f C", read_long(path) / 1000.0);
+ 		y = zmc_field(cr, y, caption, value);
+ 	}
+@@ -288,11 +289,11 @@
+ 	zmc_read_file(ZT_HW_ROOT "/sys/devices/system/cpu/online", a, sizeof(a));
+ 	if (!a[0]) snprintf(a, sizeof(a), "unknown");
+ 	if (has_file(ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")) {
+-		snprintf(value, sizeof(value), "little %ld MHz, big %ld MHz, cores %s",
++		snprintf(value, sizeof(value), ZT_("little %ld MHz, big %ld MHz, cores %s"),
+ 			read_long(ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq") / 1000,
+ 			read_long(ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq") / 1000, a);
+ 	} else {
+-		snprintf(value, sizeof(value), "no driver, cores %s", a);
++		snprintf(value, sizeof(value), ZT_("no driver, cores %s"), a);
+ 	}
+ 	y = zmc_field(cr, y, "Processor clocks", value);
+ 	if (has_file(hw_file(hw_gpu(), "cur_freq"))) {
+--- a/power/ztpower.c
++++ b/power/ztpower.c
+@@ -7,6 +7,7 @@
+  * Modified for OmonullOS, October 2026: the lines put together with snprintf
+  * go through ZT_().
+  * Modified for OmonullOS, November 2026: the drain page's lines too.
++ * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
+@@ -236,7 +237,7 @@
+ 		 tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday);
+ 
+ 	if (strcmp(date_part, today_str) == 0) {
+-		snprintf(ev->time_str, sizeof(ev->time_str), "Today %s", time_part);
++		snprintf(ev->time_str, sizeof(ev->time_str), ZT_("Today %s"), time_part);
+ 	} else {
+ 		snprintf(ev->time_str, sizeof(ev->time_str), "%s %s", date_part + 5, time_part);
+ 	}
+@@ -542,7 +543,7 @@
+ 		else if (strcmp(pdata.sleepd_why, "call") == 0)
+ 			snprintf(state_buf, sizeof(state_buf), "Awake (Voice call in progress)");
+ 		else
+-			snprintf(state_buf, sizeof(state_buf), "Awake (%s)", pdata.sleepd_why);
++			snprintf(state_buf, sizeof(state_buf), ZT_("Awake (%s)"), pdata.sleepd_why);
+ 	} else {
+ 		snprintf(state_buf, sizeof(state_buf), "Active (Eligible for deep sleep)");
+ 	}
+@@ -592,7 +593,7 @@
+ 
+ 	char chg_buf[64];
+ 	if (charging)
+-		snprintf(chg_buf, sizeof(chg_buf), "Connected (%s mode, %ld mA limit)", pdata.charge_type, pdata.input_limit_ma);
++		snprintf(chg_buf, sizeof(chg_buf), ZT_("Connected (%s mode, %ld mA limit)"), pdata.charge_type, pdata.input_limit_ma);
+ 	else
+ 		snprintf(chg_buf, sizeof(chg_buf), "Disconnected (running on battery)");
+ 	y = zmc_field(cr, y, "Power supply", chg_buf);
+@@ -771,7 +772,7 @@
+ 	int end = first + EVENTS_PER_PAGE;
+ 	if (end > pdata.n_events) end = pdata.n_events;
+ 	char range[64];
+-	snprintf(range, sizeof(range), "Events %d–%d of %d", first + 1, end, pdata.n_events);
++	snprintf(range, sizeof(range), ZT_("Events %d–%d of %d"), first + 1, end, pdata.n_events);
+ 	y = zmc_field(cr, y, "History", range);
+ 	for (int i = first; i < end; i++) {
+ 		const struct sleep_event *ev = &pdata.events[i];
+@@ -782,7 +783,7 @@
+ 			snprintf(detail, sizeof(detail), "%s • %s", ev->time_str, ev->wake_stat);
+ 		} else if (strcmp(ev->reason, "backend") == 0) {
+ 			snprintf(title, sizeof(title), "Daemon Started");
+-			snprintf(detail, sizeof(detail), "%s • Backend ready", ev->time_str);
++			snprintf(detail, sizeof(detail), ZT_("%s • Backend ready"), ev->time_str);
+ 		} else {
+ 			if (ev->duration_s > 0)
+ 				snprintf(title, sizeof(title), "%s (%s)", ev->reason_label, ev->duration_str);
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -29,6 +29,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-11-23: the battery's state and voltage from /run/zbatt
+  *   when power_supply has none, the state read on the main page (no "discharging" written
+  *   in), the three load averages only on the processor page.
++ * Modified for ztOS (Galaxy S10), 2026-11-23: French in the language list (third line), the lines put
++ *   together with snprintf passed through ZT_().
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -1251,7 +1253,8 @@
+ 
+ /* Keep it in the config (the shell is told by config_save), then speak it. */
+ static void language_set(int lang) {
+-	language_picked = lang == ZT_EN ? ZT_EN : ZT_UZ;
++	/* ztOS (Galaxy S10), 0005: French too (the picker's third line) */
++	language_picked = lang == ZT_FR ? ZT_FR : lang == ZT_UZ ? ZT_UZ : ZT_EN;
+ 	config_save();
+ 	zt_lang_reload();
+ 	language_picked = -1;
+@@ -1615,7 +1618,8 @@
+ 		bright_now > 0 ? bright_now : app.brightness, ZT_(app.timeout_idx == 4 ? "Never" : "1 min"));
+ 	y = zmc_entry(cr, y, "display", detail, ACT_OPEN_PAGE, PAGE_DISPLAY);
+ 
+-	y = zmc_entry(cr, y, "language", zt_lang() == ZT_EN ? "English" : "\u00d6zbek\u00e7a", ACT_OPEN_PAGE, PAGE_LANGUAGE);
++	y = zmc_entry(cr, y, "language", zt_lang() == ZT_FR ? "Fran\u00e7ais" : zt_lang() == ZT_UZ ? "\u00d6zbek\u00e7a" : "English",
++		ACT_OPEN_PAGE, PAGE_LANGUAGE);
+ 
+ 	wifi_summary(wifi, sizeof(wifi));
+ 	y = zmc_entry(cr, y, "Wi-Fi", wifi, ACT_OPEN_PAGE, PAGE_WIFI);
+@@ -1665,13 +1669,13 @@
+ 	y = zmc_entry(cr, y, "processor", detail, ACT_OPEN_PAGE, PAGE_CPU);
+ 
+ 	if (dev()->ram) {
+-		snprintf(detail, sizeof(detail), "%s, swappiness %d", dev()->ram, app.swappiness);
++		snprintf(detail, sizeof(detail), ZT_("%s, swappiness %d"), dev()->ram, app.swappiness);
+ 	} else {
+ 		long kb = meminfo_kb("MemTotal");	/* kB of 1024 bytes, shown in GB as sysinfo's page does */
+ 		char ram[32];
+ 		if (kb > 0) snprintf(ram, sizeof(ram), ZT_("%.1f GB RAM"), kb * 1024.0 / 1e9);
+ 		else snprintf(ram, sizeof(ram), "%s", ZT_("RAM unknown"));
+-		snprintf(detail, sizeof(detail), "%s, swappiness %d", ram, app.swappiness);
++		snprintf(detail, sizeof(detail), ZT_("%s, swappiness %d"), ram, app.swappiness);
+ 	}
+ 	y = zmc_entry(cr, y, "virtual memory", detail, ACT_OPEN_PAGE, PAGE_VM);
+ 
+@@ -2868,7 +2872,7 @@
+ 	}
+ 	for (int i = 0; i < bt.n; i++) {
+ 		if (bt.dev[i].connected) {
+-			snprintf(out, size, "connected to %s", bt.dev[i].name);
++			snprintf(out, size, ZT_("connected to %s"), bt.dev[i].name);
+ 			return;
+ 		}
+ 	}
+@@ -2916,7 +2920,7 @@
+ 		zmc_text_line(cr, d->name, FONT_SEMILIGHT, 26, MARGIN, y, zmc.width - 2 * MARGIN);
+ 		char line[64];
+ 		if (d->connected && battery >= 0) {
+-			snprintf(line, sizeof(line), "Connected, battery %d%%", battery);
++			snprintf(line, sizeof(line), ZT_("Connected, battery %d%%"), battery);
+ 		} else {
+ 			snprintf(line, sizeof(line), "%s", d->connected ? "Connected" : d->paired ? "Not connected" :
+ 				"Tap to pair");
+@@ -3905,7 +3909,7 @@
+ 	for (int g = 0; g < N_HAPTIC_GROUPS; g++) {
+ 		char caption[64];
+ 		if (app.haptic_group[g] > 0) {
+-			snprintf(caption, sizeof(caption), "%s: %d%%", ZT_(HAPTIC_GROUPS[g].title), app.haptic_group[g]);
++			snprintf(caption, sizeof(caption), ZT_("%s: %d%%"), ZT_(HAPTIC_GROUPS[g].title), app.haptic_group[g]);
+ 		} else {
+ 			snprintf(caption, sizeof(caption), ZT_("%s: off"), ZT_(HAPTIC_GROUPS[g].title));
+ 		}
+@@ -4148,9 +4152,10 @@
+ /* OmonullOS: the language the shell and our apps speak (core/ztlang.h). The
+  * names are each in its own language, so they are not translated. */
+ static double draw_language(cairo_t *cr) {
+-	static const char *const names[] = { "English", "\u00d6zbek\u00e7a" };
++	/* in the order of enum zt_lang: the picker gives the index (0005: French) */
++	static const char *const names[] = { "English", "\u00d6zbek\u00e7a", "Fran\u00e7ais" };
+ 	double y = zmc_header(cr, "language");
+-	y = picker(cr, y, "Display language", names, 2, zt_lang() == ZT_EN ? 0 : 1, ACT_LANGUAGE);
++	y = picker(cr, y, "Display language", names, 3, (int)zt_lang(), ACT_LANGUAGE);
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	y += zmc_text(cr, "Apps that are open now change language when they are opened again.",
+ 		FONT_REGULAR, 13, MARGIN, y + 6, zmc.width - 2 * MARGIN) + 20;
+@@ -4406,7 +4411,7 @@
+ 			if (!bg_set(id, on)) {
+ 				int error = errno;
+ 				bg_reload();
+-				snprintf(background_error, sizeof(background_error), "Could not save background apps: %s", strerror(error));
++				snprintf(background_error, sizeof(background_error), ZT_("Could not save background apps: %s"), strerror(error));
+ 			} else {
+ 				background_error[0] = 0;
+ 				char ctl[768];
+@@ -4526,19 +4531,19 @@
+ 		char cmd[400];
+ 		if (action == ACT_BT_FORGET) {
+ 			snprintf(cmd, sizeof(cmd), "bluetoothctl remove %s >/dev/null 2>&1", d->mac);
+-			snprintf(bt.status, sizeof(bt.status), "forgot %.60s", d->name);
++			snprintf(bt.status, sizeof(bt.status), ZT_("forgot %.60s"), d->name);
+ 		} else if (d->connected) {
+ 			snprintf(cmd, sizeof(cmd), "bluetoothctl disconnect %s >/dev/null 2>&1", d->mac);
+-			snprintf(bt.status, sizeof(bt.status), "disconnecting %.60s…", d->name);
++			snprintf(bt.status, sizeof(bt.status), ZT_("disconnecting %.60s…"), d->name);
+ 		} else if (d->paired) {
+ 			snprintf(cmd, sizeof(cmd), "bluetoothctl connect %s >/dev/null 2>&1", d->mac);
+-			snprintf(bt.status, sizeof(bt.status), "connecting to %.60s…", d->name);
++			snprintf(bt.status, sizeof(bt.status), ZT_("connecting to %.60s…"), d->name);
+ 		} else {
+ 			/* headsets pair with "just works": no code to compare */
+ 			snprintf(cmd, sizeof(cmd), "bluetoothctl --agent NoInputNoOutput pair %s >/dev/null 2>&1 && "
+ 				"bluetoothctl trust %s >/dev/null 2>&1 && bluetoothctl connect %s >/dev/null 2>&1",
+ 				d->mac, d->mac, d->mac);
+-			snprintf(bt.status, sizeof(bt.status), "pairing with %.60s…", d->name);
++			snprintf(bt.status, sizeof(bt.status), ZT_("pairing with %.60s…"), d->name);
+ 		}
+ 		bt_refresh(cmd);
+ 		zmc_redraw();
+@@ -5186,6 +5191,7 @@
+ 	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
+ 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
+ 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
++	{ "language", PAGE_LANGUAGE },	/* ztOS (Galaxy S10), 0005: for the language's renders */
+ 	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
+ };
+ 
+--- a/sound/ztsound.c
++++ b/sound/ztsound.c
+@@ -14,6 +14,7 @@
+  *
+  * Modified for OmonullOS, October 2026: the lines put together with snprintf
+  * go through ZT_(), and the on/off word ends where the switch begins.
++ * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -449,7 +450,7 @@
+ 	char line[200];
+ 	/* which profile is being edited, and the master switch */
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	snprintf(line, sizeof(line), "%s: %s", kind_label(), ZT_(curname()));
++	snprintf(line, sizeof(line), ZT_("%s: %s"), kind_label(), ZT_(curname()));
+ 	zmc_text(cr, line, FONT_REGULAR, 13, MARGIN, y - 2, 0);
+ 	zmc_add_hit(0, y - 6, zmc.width - 90, 26, A_EDIT_CYCLE, 0);
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+@@ -640,7 +641,7 @@
+ 		if (S.out[cur_out].pinned) {
+ 			for (int i = 0; i < 3; i++) if (!strcmp(S.out[cur_out].profile, prof_opts[i])) sel = i + 1;
+ 		}
+-		snprintf(line, sizeof(line), "Profile for %s", S.out[cur_out].desc);
++		snprintf(line, sizeof(line), ZT_("Profile for %s"), S.out[cur_out].desc);
+ 		y = picker_row(cr, y, line, dev_opts, 4, sel, A_DEV_PROFILE) + 10;
+ 	}
+ 	cairo_set_source_rgb(cr, 0.5, 0.5, 0.5);
+--- a/splash/ztos-splash.c
++++ b/splash/ztos-splash.c
+@@ -1,4 +1,6 @@
+ /* Modified for ztOS (Galaxy S10), 2026-11-22: the name drawn is "ztOS". */
++/* Modified for ztOS (Galaxy S10), 2026-11-23: "Powered by Linux" through ztlang (French by
++ * default: LANG, as the boot screen has no home). */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <stdint.h>
+@@ -10,6 +12,7 @@
+ #include <linux/fb.h>
+ #include <cairo.h>
+ #include <pango/pangocairo.h>
++#include "ztlang.h"
+ 
+ int main(int argc, char **argv) {
+ 	const char *png_path = NULL;
+@@ -72,7 +75,7 @@
+ 	desc = pango_font_description_from_string("Segoe WP, Selawik, Open Sans, sans-serif");
+ 	pango_font_description_set_absolute_size(desc, 14.0 * PANGO_SCALE);
+ 	pango_layout_set_font_description(layout, desc);
+-	pango_layout_set_text(layout, "Powered by Linux", -1);
++	pango_layout_set_text(layout, ZT_("Powered by Linux"), -1);
+ 	pango_layout_get_pixel_size(layout, &tw, &th);
+ 	cairo_move_to(cr, 0, 740.0 - 80.0 + (30.0 - th) / 2.0);
+ 	pango_cairo_show_layout(cr, layout);
+--- a/store/install.c
++++ b/store/install.c
+@@ -1,6 +1,9 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
++/* Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed
++ * through ZT_() (French). */
+ #define _GNU_SOURCE
+ #include "install.h"
++#include "ztlang.h"
+ 
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -310,7 +313,7 @@
+ 	if (st.step == S_PREPARE) {
+ 		if (inst.aur_needs[0]) {
+ 			char why[300];
+-			snprintf(why, sizeof(why), "it needs these from the AUR first: %s", inst.aur_needs);
++			snprintf(why, sizeof(why), ZT_("it needs these from the AUR first: %s"), inst.aur_needs);
+ 			finish(false, why);
+ 			return;
+ 		}
+--- a/store/sections.c
++++ b/store/sections.c
+@@ -1,6 +1,14 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
++/* Modified for ztOS (Galaxy S10), 2026-11-23: the lines shown passed through ZT_() (French);
++ * ztlang only when core is on the include path (make check-store builds this file
++ * alone, and keeps the English). */
+ #define _GNU_SOURCE
+ #include "sections.h"
++#if defined(__has_include) && __has_include("ztlang.h")
++#include "ztlang.h"
++#else
++#define ZT_(s) (s)
++#endif
+ 
+ #include <ctype.h>
+ #include <stdio.h>
+@@ -51,7 +59,7 @@
+ 			s->caption = xstrdup(field[4]);
+ 		} else {
+ 			char cap[160];
+-			snprintf(cap, sizeof(cap), "%s · by %s", !strcmp(s->source, "aur") ? "AUR" : "your repos", s->sort);
++			snprintf(cap, sizeof(cap), ZT_("%s · by %s"), !strcmp(s->source, "aur") ? "AUR" : ZT_("your repos"), s->sort);
+ 			s->caption = xstrdup(cap);
+ 		}
+ 		vec_push(out, s);
+--- a/store/util.c
++++ b/store/util.c
+@@ -1,6 +1,14 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
++/* Modified for ztOS (Galaxy S10), 2026-11-23: the lines shown passed through ZT_() (French);
++ * ztlang only when core is on the include path (make check-store builds this file
++ * alone, and keeps the English). */
+ #define _GNU_SOURCE
+ #include "util.h"
++#if defined(__has_include) && __has_include("ztlang.h")
++#include "ztlang.h"
++#else
++#define ZT_(s) (s)
++#endif
+ 
+ #include <ctype.h>
+ #include <errno.h>
+@@ -281,16 +289,16 @@
+ void human_age(char *out, size_t size, long when) {
+ 	long d = (long)time(NULL) - when;
+ 	if (when <= 0) {
+-		snprintf(out, size, "unknown");
++		snprintf(out, size, "%s", ZT_("unknown"));
+ 	} else if (d < 3600) {
+-		snprintf(out, size, "within the hour");
++		snprintf(out, size, "%s", ZT_("within the hour"));
+ 	} else if (d < 86400) {
+-		snprintf(out, size, "%ld hour%s ago", d / 3600, d / 3600 == 1 ? "" : "s");
++		snprintf(out, size, ZT_("%ld hour%s ago"), d / 3600, d / 3600 == 1 ? "" : "s");
+ 	} else if (d < 86400 * 60) {
+-		snprintf(out, size, "%ld day%s ago", d / 86400, d / 86400 == 1 ? "" : "s");
++		snprintf(out, size, ZT_("%ld day%s ago"), d / 86400, d / 86400 == 1 ? "" : "s");
+ 	} else if (d < 86400 * 730) {
+-		snprintf(out, size, "%ld months ago", d / (86400 * 30));
++		snprintf(out, size, ZT_("%ld months ago"), d / (86400 * 30));
+ 	} else {
+-		snprintf(out, size, "%ld years ago", d / (86400 * 365));
++		snprintf(out, size, ZT_("%ld years ago"), d / (86400 * 365));
+ 	}
+ }
+--- a/store/ztstore.c
++++ b/store/ztstore.c
+@@ -14,6 +14,7 @@
+  * Modified for OmonullOS, November 2026: the lists' notes, the vote and package
+  * counts and the top tile's caption go through ZT_() (the caption put in capitals
+  * with glib, so ö ğ ş ç are too).
++ * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -180,13 +181,15 @@
+ 	if (has_update(p)) {
+ 		snprintf(out, size, "%s → %s", p->installed_version, p->version);
+ 	} else if (p->installed) {
+-		snprintf(out, size, "installed");
++		/* ztOS (Galaxy S10), 0005: one package, so its own key (the tab
++		 * "installed" is plural in French) */
++		snprintf(out, size, "%s", zt_lang() == ZT_FR ? ZT_("installed (one package)") : ZT_("installed"));
+ 	} else if (pkg_is_aur(p)) {
+ 		snprintf(out, size, p->votes == 1 ? ZT_("%.0f vote") : ZT_("%.0f votes"), p->votes);
+ 	} else if (p->csize > 0) {
+ 		char s[32];
+ 		human_size(s, sizeof(s), p->csize);
+-		snprintf(out, size, "%s download", s);
++		snprintf(out, size, ZT_("%s download"), s);
+ 	} else {
+ 		out[0] = 0;
+ 	}
+@@ -751,7 +754,7 @@
+ 	const char *s = update_status;
+ 	if (starts_with(s, "available")) {
+ 		char line[96];
+-		snprintf(line, sizeof(line), "%s ready to install", s + 10);
++		snprintf(line, sizeof(line), ZT_("%s ready to install"), s + 10);
+ 		white(cr);
+ 		y += zmc_text(cr, line, FONT_REGULAR, 16, MARGIN, y, 0) + 8;
+ 		grey(cr);
+@@ -761,7 +764,7 @@
+ 		}
+ 		if (update_lines.n > 8) {
+ 			char more[48];
+-			snprintf(more, sizeof(more), "and %d more", update_lines.n - 8);
++			snprintf(more, sizeof(more), ZT_("and %d more"), update_lines.n - 8);
+ 			zmc_text(cr, more, FONT_REGULAR, 13, MARGIN, y, 0);
+ 			y += 20;
+ 		}
+@@ -778,7 +781,7 @@
+ 		} else if (starts_with(s, "done")) {
+ 			say = "Updated.";
+ 		} else if (starts_with(s, "failed")) {
+-			snprintf(buf, sizeof(buf), "That did not work: %s", s + 7);
++			snprintf(buf, sizeof(buf), ZT_("That did not work: %s"), s + 7);
+ 			say = buf;
+ 		}
+ 		y = note(cr, y, say);
+@@ -875,7 +878,7 @@
+ 	}
+ 	if (list_items.n > LIST_MAX) {
+ 		char more[96];
+-		snprintf(more, sizeof(more), "and %d more: search to find them.", list_items.n - LIST_MAX);
++		snprintf(more, sizeof(more), ZT_("and %d more: search to find them."), list_items.n - LIST_MAX);
+ 		y = note(cr, y, more);
+ 	}
+ 	return y + 20;
+@@ -894,15 +897,15 @@
+ 	grey(cr);
+ 	char line[256];
+ 	if (pkg_is_aur(p)) {
+-		snprintf(line, sizeof(line), "AUR · %s", p->packager ? p->packager : "no maintainer");
++		snprintf(line, sizeof(line), ZT_("AUR · %s"), p->packager ? p->packager : ZT_("no maintainer"));
+ 	} else {
+-		snprintf(line, sizeof(line), "from %s", p->repo);
++		snprintf(line, sizeof(line), ZT_("from %s"), p->repo);
+ 	}
+ 	zmc_text_line(cr, line, FONT_REGULAR, 13, x, y + 30, w);
+-	snprintf(line, sizeof(line), "version %s", p->version ? p->version : "?");
++	snprintf(line, sizeof(line), ZT_("version %s"), p->version ? p->version : "?");
+ 	zmc_text_line(cr, line, FONT_REGULAR, 13, x, y + 50, w);
+ 	if (p->installed && p->installed_version && has_update(p)) {
+-		snprintf(line, sizeof(line), "you have %s", p->installed_version);
++		snprintf(line, sizeof(line), ZT_("you have %s"), p->installed_version);
+ 		zmc_text_line(cr, line, FONT_REGULAR, 13, x, y + 70, w);
+ 	}
+ 	y += 116;
+@@ -1002,7 +1005,7 @@
+ 			char first[128];
+ 			sscanf(inst.aur_needs, "%127s", first);
+ 			char label[160];
+-			snprintf(label, sizeof(label), "find %s", first);
++			snprintf(label, sizeof(label), ZT_("find %s"), first);
+ 			y = button(cr, MARGIN, y, bw, label, ACT_FIND, 0) + 12;
+ 		}
+ 	} else {
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -71,6 +71,8 @@
+  *   inside the camera hole's box (seen in screenshots only; ~/.config/ztmetro/no-cutout-pill).
+  * Modified for ztOS (Galaxy S10), 2026-11-22: the boot screen's foot says "built on ztOS",
+  *   through the language table (Uzbek: "ztOS asosida", as before).
++ * Modified for ztOS (Galaxy S10), 2026-11-23: French by default (core/ztlang-fr.h); Start drawn in --render too;
++ *   the selection bar's labels are English keys (Uzbek kept in core/ztlang-uz.h).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -1814,7 +1816,12 @@
+ 	cairo_surface_flush(buffer->surface);
+ 	if (g_dump_dir && g_dump_name) {
+ 		char path[512];
+-		snprintf(path, sizeof(path), "%s/%s.png", g_dump_dir, g_dump_name);
++		/* ztOS (Galaxy S10), 0005: Start is a layer per tile, so each is numbered */
++		static int start_n;
++		if (!strcmp(g_dump_name, "start"))
++			snprintf(path, sizeof(path), "%s/start-%02d.png", g_dump_dir, start_n++);
++		else
++			snprintf(path, sizeof(path), "%s/%s.png", g_dump_dir, g_dump_name);
+ 		/* only the part that was drawn on, without the texture padding */
+ 		cairo_surface_t *part = cairo_surface_create_for_rectangle(buffer->surface, 0, 0,
+ 			buffer->pw, buffer->ph);
+@@ -11480,11 +11487,11 @@
+ 	set_rgb(cr, server->accent);
+ 	cairo_paint(cr);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	const char *labels[] = { server->selbar_done ? "Nusxalandi" : "Nusxalash", "Joylash", "Yopish" };
++	const char *labels[] = { server->selbar_done ? "Copied" : "Copy", "Paste", "Close" };
+ 	int n = server->selbar_buttons ? 3 : 1;
+ 	double w = (double)server->width / n;
+ 	if (!server->selbar_buttons) {
+-		labels[0] = "Nusxalandi";
++		labels[0] = "Copied";
+ 	}
+ 	for (int k = 0; k < n; k++) {
+ 		double tw = text_width(labels[k], FONT_SEMIBOLD, 14);
+@@ -16947,6 +16954,9 @@
+ 	g_dump_name = "hyperscan-query";
+ 	draw_hyper(server);
+ 	server->hyper = false;
++	/* ztOS (Galaxy S10), 0005: Start as well, for the language's renders */
++	g_dump_name = "start";
++	draw_start(server);
+ 	g_dump_name = "nav";
+ 	draw_nav(server);
+ 	g_dump_name = "splash";

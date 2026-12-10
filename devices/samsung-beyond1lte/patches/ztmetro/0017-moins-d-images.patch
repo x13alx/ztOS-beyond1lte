@@ -1,0 +1,236 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0017 de ztMETRO (moins d'images :
+tuiles animées espacées, lignes de la liste construites après le mouvement).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0013
+(et après 0014, 0015 : aucune fonction commune). Licence : celle des fichiers
+modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-03,
+d'après le lot 1 de etude-amont-integration.md (éléments F1 et F2) : repris
+du commit amont 582c62c (0.2.3, 2026-11-22), avec la garde de live_tick de
+fbc5521 sur laquelle il s'appuie.
+- shell_in_motion (nouvelle) : quelque chose bouge dans le shell (liste qui
+  glisse ou se pose, page qui change, doigt qui tient Start ou la liste, ou
+  toute animation sauf les icônes de la barre d'état et le « peek »). Celle
+  de fbc5521, sans ce que beyondx n'a pas (rotation, drag_until).
+- anim_stop (nouvelle, de 582c62c) : arrête les animations d'une valeur.
+- F2, tuiles animées :
+  - live_tick : rien n'est peint pendant un mouvement (fbc5521) ; une seule
+    rotation de tuile à la fois, et aucune dans les 12 s qui suivent la
+    précédente (LIVE_FLIP_GAP_MS ; amont : « 410 images par minute au
+    repos ») ; la face à montrer, si elle est périmée, est peinte au repos
+    et la rotation vient au tic suivant (900 ms) ;
+  - tile_faces : une tuile qui change pendant un mouvement est repeinte au
+    repos suivant (par live_tick) ;
+  - power_tick : la tuile d'énergie lit la batterie toutes les 5 s au lieu
+    de 2 s ;
+  - net_tick : le clignotement de la prise (en charge) est posé, plus par
+    snap (animation de 1 ms, donc une image de plus chaque seconde).
+- F1, list_prepare : aucune ligne de la liste construite d'avance pendant
+  les 250 ms qui suivent un mouvement, ni pendant un mouvement quand la
+  liste est cachée. Les lignes à l'écran restent dessinées tout de suite
+  (inchangé). Non repris : ce qui dépend de la rotation et du verrouillage
+  (rot_phase, lock_y) et LIST_ROWS_MOVING (fbc5521).
+- Pas de ligne dans l'en-tête de ztmetro.c : 0014 et 0015 y ajoutent la
+  leur au même endroit (contexte exact, --fuzz=0) ; les commentaires
+  « ztOS (Galaxy S10), 0017 » sont au fil du code.
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -1376,6 +1376,16 @@ static bool animating(struct zt_server *
+ 	return false;
+ }
+ 
++/* ztOS (Galaxy S10), 2026-12-03 (0017), from ztOS 582c62c: every animation of
++ * *value stopped where it is, queued ones too. */
++static void anim_stop(struct zt_server *server, float *value) {
++	for (int i = 0; i < MAX_ANIMS; i++) {
++		if (server->anims[i].active && server->anims[i].value == value) {
++			server->anims[i].active = false;
++		}
++	}
++}
++
+ /* Advance every animation to `now`, by clock and never by frame count.
+  * Returns whether any is still running. */
+ static bool anims_step(struct zt_server *server, uint32_t now) {
+@@ -4370,6 +4380,7 @@ static bool tile_on_screen(struct zt_ser
+ /* A tile's faces drawn again after its signal changed, if it is looked at;
+  * if not, they are remembered as out of date (and the first back is always
+  * made, for the tile to turn to). Under DotMatrix there are no tiles to draw. */
++static bool shell_in_motion(struct zt_server *server);
+ static void tile_faces(struct zt_server *server, int i) {
+ 	struct tile *t = &server->tiles[i];
+ 	if (server->width <= 0) {
+@@ -4383,7 +4394,11 @@ static void tile_faces(struct zt_server
+ 		damage(server);
+ 		return;
+ 	}
+-	bool seen = tile_on_screen(server, t);
++	/* ztOS (Galaxy S10), 0017, from ztOS 582c62c: while Start moves it
++	 * waits, stale, for the next tick at rest (live_tick): a chat's traffic
++	 * rewrote a live tile's signal several times a second, and each repaint
++	 * (two faces, 4-7 ms) made the motion's frames late (2026-11-22) */
++	bool seen = tile_on_screen(server, t) && !shell_in_motion(server);
+ 	bool has_back = t->size != TILE_SMALL && t->live;
+ 	if (has_back && (seen || !t->back_layer.tex)) {
+ 		draw_tile_back(server, i);
+@@ -4764,7 +4779,10 @@ static void power_tick(struct zt_server
+ 		server->power_ms = 0;		/* the next time it is wanted: at once */
+ 		return;
+ 	}
+-	if (!force && server->power_ms && now - server->power_ms < 1900) {
++	/* ztOS (Galaxy S10), 0017, from ztOS 582c62c: every 5 s, not 2 s: each
++	 * new reading repaints the tile and costs Start two whole frames, and
++	 * at rest that was most of the idle redraws (2026-11-22) */
++	if (!force && server->power_ms && now - server->power_ms < 4900) {
+ 		return;
+ 	}
+ 	server->power_ms = now ? now : 1;
+@@ -4816,6 +4834,7 @@ static void tile_flip_to(struct zt_serve
+  * back gets its up-to-date faces, the power draw is read when it is looked
+  * at, at most one tile turns, and signal files are looked for only if the
+  * directory could not be watched. */
++#define LIVE_FLIP_GAP_MS	12000
+ static void live_tick(struct zt_server *server) {
+ 	static int ticks;
+ 	if (server->live_fd < 0 && ++ticks % 3 == 0) {
+@@ -4825,6 +4844,14 @@ static void live_tick(struct zt_server *
+ 		server->live_started = true;
+ 		live_read(server);
+ 	}
++	if (shell_in_motion(server)) {
++		/* ztOS (Galaxy S10), 0017, from ztOS fbc5521: nothing painted
++		 * while Start moves: the power tile's two faces (2-4 ms each) and
++		 * a stale tile repainted each second landed in the first swipe
++		 * after the screen came on (2026-11-21); the next tick after it
++		 * stops does it */
++		return;
++	}
+ 	power_tick(server, false);
+ 	if (server->shown || !server->screen_on || server->locked || server->editing) {
+ 		return;
+@@ -4842,12 +4869,37 @@ static void live_tick(struct zt_server *
+ 			}
+ 		}
+ 	}
++	/* ztOS (Galaxy S10), 0017, from ztOS 582c62c: one turn on Start at a
++	 * time, and none within LIVE_FLIP_GAP_MS of the last: each turn is ~43
++	 * frames of the whole of Start, and with every live tile on its own
++	 * 4-10 s clock they came every few seconds, most of Start's idle cost
++	 * (2026-11-22: 410 frames a minute at rest) */
++	static uint32_t last_flip;
++	if (last_flip && now - last_flip < LIVE_FLIP_GAP_MS) {
++		return;
++	}
+ 	for (int i = 0; i < server->n_tiles; i++) {
+ 		struct tile *t = &server->tiles[i];
+ 		if (!t->live || !t->back_layer.tex || now < t->next_flip_ms) {
+ 			continue;
+ 		}
+-		tile_flip_to(server, t, t->flip < 90.0f);
++		bool to_back = t->flip < 90.0f;
++		if ((to_back && t->back_stale) || (!to_back && t->front_stale)) {
++			/* the face it turns to painted now, at rest, and the turn on
++			 * the next tick: painted (3-5 ms) and uploaded in the turn's
++			 * first frame, it missed a vblank (30 ms, 2026-11-22) */
++			if (to_back) {
++				draw_tile_back(server, i);	/* (back_stale cleared there) */
++			} else {
++				draw_tile(server, i);
++				t->front_stale = false;
++			}
++			t->next_flip_ms = now + 900;
++			damage(server);
++			break;
++		}
++		tile_flip_to(server, t, to_back);
++		last_flip = now ? now : 1;
+ 		break;
+ 	}
+ }
+@@ -5431,6 +5483,7 @@ static int list_pinned(struct zt_server
+ /* Rows near the screen have their textures, the rest do not: all of the first
+  * that are in sight at once, and two a frame of those about to be, so that no
+  * frame waits for more than that. Returns whether there is more to do. */
++static bool shell_in_motion(struct zt_server *server);
+ static bool list_prepare(struct zt_server *server) {
+ 	if (!server->n_items || server->width <= 0) {
+ 		return false;
+@@ -5439,6 +5492,24 @@ static bool list_prepare(struct zt_serve
+ 	double top = server->list_scroll, bottom = top + visible;
+ 	bool in_sight = server->page > 0.001f, more = false;
+ 	int built = 0, n_drop = 0;
++	/* ahead of need, a couple of rows a frame */
++	int ahead = server->board_state == 3 ? 1 : 2;
++	/* ztOS (Galaxy S10), 2026-12-03 (0017), from ztOS 582c62c: none in the
++	 * first 250 ms after anything stopped moving: that frame is the
++	 * motion's last one, and two rows painted in it (3-4 ms) made it miss
++	 * its vblank (2026-11-22); nor while Start moves with the list out of
++	 * sight (2026-11-21). Rows wanted in sight are still drawn at once. */
++	static uint32_t moved_at;
++	uint32_t now = now_ms();
++	bool in_motion = shell_in_motion(server);
++	if (in_motion) {
++		moved_at = now ? now : 1;
++	} else if (moved_at && now - moved_at < 250) {
++		ahead = 0;
++	}
++	if (!in_sight && in_motion) {
++		ahead = 0;
++	}
+ 	GLuint drop[16];
+ 	float pin_y;
+ 	int pinned = list_pinned(server, &pin_y);	/* its texture stays, wherever its row is */
+@@ -5450,7 +5521,7 @@ static bool list_prepare(struct zt_serve
+ 			/* the letters leaving over a list that has just jumped: a little
+ 			 * each frame under them, or their first frames wait for it all */
+ 			bool now_needed = on && (server->board_state != 3 || i == pinned);
+-			if (now_needed || built < (server->board_state == 3 ? 1 : 2)) {
++			if (now_needed || built < ahead) {
+ 				draw_item(server, i);
+ 				built += !now_needed;
+ 			} else {
+@@ -5530,6 +5601,28 @@ static bool scroll_held(struct zt_server
+ 	return false;
+ }
+ 
++/* ztOS (Galaxy S10), 2026-12-03 (0017): whether anything on the shell is on
++ * its way: a list coasting or settling, the page changing, a finger holding
++ * Start or the list, or any animation but the status row's own icons (and
++ * the peek), whose fades go on through rest. After ztOS fbc5521's
++ * shell_in_motion, without what beyondx b05e159 does not have (the turn,
++ * drag_until). */
++static bool shell_in_motion(struct zt_server *server) {
++	if (server->moving || server->page_moving || animating(server, &server->page) ||
++			scroll_held(server, false) || scroll_held(server, true)) {
++		return true;
++	}
++	for (int i = 0; i < MAX_ANIMS; i++) {
++		const struct zt_anim *a = &server->anims[i];
++		if (a->active && a->value != &server->st_wifi && a->value != &server->st_tech &&
++				a->value != &server->st_arrow && a->value != &server->st_plug &&
++				a->value != &server->peek) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ /* Whether a finger has hold of the action centre's list. */
+ static bool note_held(struct zt_server *server) {
+ 	for (int i = 0; i < MAX_TOUCH; i++) {
+@@ -7015,7 +7108,11 @@ static int net_tick(void *data) {
+ 		redraw = true;
+ 	} else if (charging && battery < 100) {
+ 		/* Instant blink: toggle between fully visible (1.0f) and fully invisible (0.0f) with no after-image */
+-		snap(server, &server->st_plug, server->st_plug > 0.5f ? 0.0f : 1.0f);
++		/* ztOS (Galaxy S10), 0017, from ztOS 582c62c: set, not snapped: a
++		 * snap is a 1 ms animation, and its second frame of the whole of
++		 * Start each second was half the idle redraws on the charger */
++		anim_stop(server, &server->st_plug);
++		server->st_plug = server->st_plug > 0.5f ? 0.0f : 1.0f;
+ 		damage(server);
+ 	}
+ 	if (redraw) {

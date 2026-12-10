@@ -1,0 +1,221 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0009 du modem (zcell : sélection du
+réseau pour Paramètres ; type de réseau 9 par défaut, « 3g » seulement choisi).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier modem/ril/ (s'applique dans ce dossier, patch -p1),
+après 0001 à 0008.
+Licence : celle du dépôt d'origine pour ces fichiers, GPL-3.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-07
+(branche reseau-051), d'après les réponses de x13alx du 2026-12-07 (points 2 et
+6). Contrat : docs/contrat-reseau.md. Les demandes sont celles de zreseau.py
+(shell 2). Rien n'est activé dans l'image ; jamais essayé sur le téléphone.
+- Sur le tube : « plmn scan » (48, QUERY_AVAILABLE_NETWORKS), « plmn auto »
+  (46), « plmn manual MCCMNC » (47, la chaîne MCCMNC par rawz ; 5 ou 6
+  chiffres, sinon rien n'est envoyé). 46 et 47 changent un réglage que le
+  modem garde. La radio n'est pas mise en service ici (demande 23).
+- État : « selection=auto|manual », lu par 45 toutes les 30 s et juste après
+  la réponse à 46 ou 47 ; absent tant que le modem n'a pas répondu.
+- /run/ztoscorenetworking/networks : « scan=running » écrit tout de suite,
+  « scan=done » et une ligne « net= » par réseau à la réponse, « scan=failed »
+  si elle est refusée, pendant un appel, ou sans réponse après 240 s (la
+  recherche peut durer 3 minutes). Nom : celui de la RIL (long, sinon court),
+  sinon la table NET_NAMES, sinon le code. Technologie : le cinquième champ de
+  la RIL s'il existe, sinon vide. Le réseau où le téléphone est inscrit
+  devient « current ». Fichier effacé à l'arrêt. La réponse 48 n'est une liste
+  de chaînes qu'avec le correctif 0007 de rild-lite.
+- Type de réseau (constat de x13alx : le modem avait le type 0 au lieu de 9).
+  Cause : sans choix gardé, net_mode() rendait « 3g » sur tout réseau hors
+  LTE_BY_DEFAULT (43408 seul), et net_tick écrivait alors de lui-même le type
+  0 (GSM/WCDMA) par la demande 73. Maintenant : sans choix, « lte », type 9
+  (2G, 3G et 4G permis) sur tout réseau ; « 3g » (type 0) seulement depuis
+  /var/lib/zmodem/net_mode, écrit par la commande « net 3g », donc par un
+  toucher dans Paramètres. Attention : ztOS n'a pas la VoLTE ; en 4G un appel
+  dépend du repli du réseau vers la 3G ou la 2G.
+- GET_IMSI (0008) : demandé une fois sur deux sans donnée (raw0 11), comme
+  zreseau.py, l'autre fois avec une application vide (raws 11 -).
+
+--- a/zcell.py
++++ b/zcell.py
+@@ -683,7 +683,11 @@ def net_mode():
+ 	if nettype['chosen']:
+ 		return nettype['chosen']
+ 	plmn = now['plmn'] or attach['plmn']
+-	return '' if not plmn else 'lte' if plmn in LTE_BY_DEFAULT else '3g'
++	# ztOS (modem 0009): without a choice, LTE on every network (type 9: 2G, 3G
++	# and 4G allowed). It was "3g" outside LTE_BY_DEFAULT, so that zcell wrote
++	# type 0 (GSM/WCDMA) into the modem by itself on any other network. "3g" now
++	# comes from NET_FILE only, written by "net 3g": a touch in Settings.
++	return 'lte' if plmn else ''
+ 
+ def net_choose(mode):
+ 	try:
+@@ -717,6 +721,113 @@ def net_answer(req, ok, rest):
+ 		attach.update(sent=None, due=0, tries=0)	# LTE again: it needs its access point again
+ 		print('net: modem set to %d' % nettype['have'], flush=True)
+ 
++# ztOS (modem 0009): the network chosen by the phone or by hand (Settings >
++# cellular + SIM, ztMETRO 0068; the contract is docs/contrat-reseau.md).
++#   on CTL    "plmn scan", "plmn auto", "plmn manual MCCMNC"
++#   STATUS    selection=auto|manual, once the modem has said which (45)
++#   NETS      scan=idle|running|done|failed, then a line per network found:
++#             net=MCCMNC<TAB>name<TAB>technology<TAB>available|current|forbidden
++# The search (48) can take three minutes: NETS says "running" at once, and
++# "failed" after SCAN_WAIT without an answer. The name is the RIL's, else
++# NET_NAMES', else the code. The technology is the RIL's fifth string where it
++# gives one (the standard has four), else empty. 46 and 47 change a setting
++# the modem keeps. The radio is not switched on here (request 23).
++NETS = '/run/ztoscorenetworking/networks'
++SCAN_WAIT = 240	# s
++SEL_EVERY = 30	# s between two readings of the mode
++SEL_MODES = {0: 'auto', 1: 'manual'}
++NET_STATES = ('unknown', 'available', 'current', 'forbidden')
++NET_NAMES = {'20801': 'Orange', '20810': 'SFR', '20815': 'Free', '20820': 'Bouygues Telecom'}
++sel = {'mode': '', 'due': 0, 'scan': 'idle', 'since': 0, 'nets': None, 'written': None}
++
++def nets_of(rest):
++	"""[(plmn, name, technology, state)] from QUERY_AVAILABLE_NETWORKS' strings:
++	long name, short name, MCC-MNC, status, and a fifth where the RIL adds one"""
++	c = re.findall(r'\[([^\]]*)\]', rest)
++	g = next((g for g in (4, 5) if c and len(c) % g == 0 and
++		all(c[i + 3] in NET_STATES for i in range(0, len(c), g))), 0)
++	clean = lambda v, n: re.sub(r'[\t\r\n]', ' ', v)[:n]
++	out = []
++	for i in range(0, len(c), g) if g else ():
++		lname, sname, plmn, state = c[i:i + 4]
++		if not re.fullmatch(r'\d{5,6}', plmn):
++			continue
++		name = next((n for n in (lname, sname) if n and n != '-'), '') or NET_NAMES.get(plmn, plmn)
++		tech = c[i + 4] if g == 5 and c[i + 4] != '-' else ''
++		out.append((plmn, clean(name, 39), clean(tech, 7), state))
++	return out
++
++def nets_text():
++	"""NETS' lines: the search's states, corrected by the network the phone is on now"""
++	on = now['plmn'] if 'home' in (REG.get(now['voice']), REG.get(now['data'])) \
++		or 'roaming' in (REG.get(now['voice']), REG.get(now['data'])) else ''
++	lines = ['scan=%s' % sel['scan']]
++	for plmn, name, tech, state in (sel['nets'] or ()) if sel['scan'] == 'done' else ():
++		if state == 'unknown':
++			state = 'available'
++		if on:
++			state = 'current' if plmn == on else 'available' if state == 'current' else state
++		lines.append('net=%s\t%s\t%s\t%s' % (plmn, name, tech, state))
++	return '\n'.join(lines) + '\n'
++
++def nets_write(again=False):
++	"""again: written even if nothing changed (Settings waits for the file's new time)"""
++	text = nets_text()
++	if text == sel['written'] and not again:
++		return
++	os.makedirs(os.path.dirname(NETS), exist_ok=True)
++	with open(NETS + '.new', 'w') as f:
++		f.write(text)
++	os.chmod(NETS + '.new', 0o644)
++	os.rename(NETS + '.new', NETS)
++	sel['written'] = text
++
++def sel_command(cmd):
++	manual = re.fullmatch(r'plmn manual (\d{5,6})', cmd)
++	if cmd == 'plmn scan':
++		if sel['scan'] == 'running':
++			return
++		if call['state']:	# not during a call
++			sel.update(scan='failed', nets=None)
++			nets_write(again=True)
++			return
++		sel.update(scan='running', since=time.time(), nets=None)
++		nets_write(again=True)
++		s.sendall(b'raw0 48\n')
++		print('plmn: searching', flush=True)
++	elif cmd == 'plmn auto':
++		s.sendall(b'raw0 46\n')
++		print('plmn: automatic asked', flush=True)
++	elif manual:
++		s.sendall(('rawz 47 %s\n' % manual.group(1)).encode())
++		print('plmn: %s asked' % manual.group(1), flush=True)
++
++def sel_answer(req, ok, rest):
++	global due
++	if req == 45:
++		m = re.match(r'(\d+)\b', rest) if ok else None
++		mode = SEL_MODES.get(int(m.group(1)), '') if m else ''
++		if mode and mode != sel['mode']:
++			sel['mode'] = mode
++			publish()
++	elif req in (46, 47):
++		print('plmn: request %d %s' % (req, 'accepted' if ok else 'refused'), flush=True)
++		sel['due'] = 0	# the mode read again, and the registration soon
++		due = min(due, time.time() + 2)
++	elif req == 48 and sel['scan'] == 'running':
++		sel.update(scan='done' if ok else 'failed', nets=nets_of(rest) if ok else None)
++		nets_write(again=True)
++		print('plmn: search %s' % ('done, %d networks' % len(sel['nets']) if ok else 'refused'), flush=True)
++
++def sel_tick(t):
++	if sel['scan'] == 'running' and t - sel['since'] > SCAN_WAIT:
++		sel.update(scan='failed', nets=None)
++		print('plmn: search not answered', flush=True)
++	if t >= sel['due']:
++		sel['due'] = t + SEL_EVERY
++		s.sendall(b'raw0 45\n')
++	nets_write()
++
+ def attach_tick(t):
+ 	"""LTE asks for its access point while attaching; without one the modem
+ 	gives up after ~20 s and stays on 3G"""
+@@ -934,6 +1045,7 @@ def data_tick():
+ 	data['tick'] = t + 1
+ 	screen_tick(t)
+ 	net_tick(t)
++	sel_tick(t)	# ztOS (modem 0009)
+ 	attach_tick(t)
+ 	st, wanted = data['state'], os.path.exists(WISH)
+ 	if st == 'idle':
+@@ -1092,6 +1204,8 @@ def command(cmd):
+ 		data.update(fails=0, retry=0, tick=0)
+ 	elif cmd == 'apn':
+ 		data_safe(data_apn)
++	elif cmd.startswith('plmn '):	# ztOS (modem 0009): the network selection
++		data_safe(sel_command, cmd)
+ 	elif cmd in ('net lte', 'net 3g'):
+ 		net_choose(cmd[4:])
+ 		data['tick'] = 0
+@@ -1246,6 +1360,8 @@ def publish():
+ 		'data=%d\ndata_on=%d\ncall=%s\ncall_number=%s\nnet_mode=%s\n' % (now['operator'], bars, reg,
+ 		tech_of(now['rat']) if ps else '', data['state'] == 'up', os.path.exists(WISH),
+ 		call['state'] or 'idle', call['number'], net_mode()))
++	if sel['mode']:	# ztOS (modem 0009): once the modem has said which
++		text += 'selection=%s\n' % sel['mode']
+ 	try:
+ 		with open(STATUS) as f:
+ 			if f.read() == text:
+@@ -1276,7 +1392,7 @@ def gone(*_):
+ 		ear_mode(0)
+ 	stop(keeper)
+ 	imei_drop()	# ztOS (modem 0004)
+-	for f in (STATUS, CTL):
++	for f in (STATUS, CTL, NETS):
+ 		try:
+ 			os.unlink(f)
+ 		except OSError:
+@@ -1312,7 +1428,9 @@ try:
+ 		if time.time() >= due:
+ 			s.sendall(b'raw0 19\nraw0 22\nraw0 20\nraw0 21\n')
+ 			if not sim['plmn']:	# ztOS (modem 0008): GET_IMSI, no application named
+-				s.sendall(b'raws 11 -\n')
++				# (modem 0009: without data every other time, the way zreseau.py asks)
++				sim['asks'] = sim.get('asks', 0) + 1
++				s.sendall(b'raws 11 -\n' if sim['asks'] % 2 else b'raw0 11\n')
+ 			due = time.time() + 30
+ 		if snaps and time.time() >= snaps[0][0]:
+ 			snapshot(snaps.pop(0)[1])
+@@ -1361,6 +1479,9 @@ try:
+ 				data_safe(data_answer, req, ok, rest)
+ 			if req == 111:
+ 				data_safe(attach_answer, ok, m.group(2))
++			if req in (45, 46, 47, 48):	# ztOS (modem 0009): the network selection
++				data_safe(sel_answer, req, ok, rest)
++				continue
+ 			if req in (73, 74):
+ 				data_safe(net_answer, req, ok, rest)
+ 			if req == SCREEN_REQ:

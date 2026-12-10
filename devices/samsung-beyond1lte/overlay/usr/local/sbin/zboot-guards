@@ -1,0 +1,29 @@
+#!/bin/sh
+# Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx, GPL-3.0), commit b05e159, rootfs/overlay-beyondx/usr/local/sbin/zboot-guards
+# Galaxy S10 (beyond1lte) : après switch_root, relance les gardes que
+# l'initramfs faisait tourner, depuis les mêmes scripts (kernel/beyond1lte,
+# installés par devices/samsung-beyond1lte/layer.sh) : wdt-pet.sh (chien de
+# garde d'uniLoader, et toutes les 20 s celui du chargeur, 0x69:0xbd bits
+# 1:0 = 01, accord de x13alx), zthermal et zchg. pre-switch.sh a arrêté ceux
+# de l'initramfs. touch /run/zboot.nopet arrête toujours la relance.
+# Adapté pour ztOS beyond1lte, 2026-11-22 : ZBIN pointe sur
+# /usr/local/lib/zboot/guards, où « zchg » refuse le mode on (seule la
+# SIMULATION tourne dans cette image, étape 7 non faite).
+# ztOS 0.4.1 (2026-11-26) : avec zboot.chg=man, wdt-pet.sh ne lance pas zchg
+# et relance le chien de garde du chargeur jusqu'à ce que zchg, lancé à la
+# main, écrive /run/zchg.pid ; ensuite c'est zchg seul, définitivement.
+# ztOS 0.4.5 (2026-12-04) : zboot.chg=reel, de même, mais zchg est lancé par
+# zchg-b1lte.service au démarrage (charge réelle d'office).
+
+log() {
+	echo "zboot| $*" > /dev/kmsg 2>/dev/null
+}
+
+arg() {
+	sed -n "s/.*\b$1=\([^ ]*\).*/\1/p" /proc/cmdline
+}
+
+ZBIN=/usr/local/lib/zboot/guards
+. /usr/local/lib/zboot/wdt-pet.sh
+# les boucles tournent en arrière-plan ; ce script reste leur processus principal
+wait

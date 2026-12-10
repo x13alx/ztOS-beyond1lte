@@ -1,0 +1,29 @@
+#!/bin/sh
+# Galaxy S10 (beyond1lte) : zchg pour zboot-guards. Écrit pour ztOS
+# beyond1lte, 2026-11-22 ; mode man le 2026-11-26 (ztOS 0.4.1) ; mode reel
+# le 2026-12-04 (ztOS 0.4.5, décision de x13alx).
+#   zboot.chg=dry  : lance zchg en SIMULATION (aucune écriture).
+#   zboot.chg=man  : ne lance RIEN ; zchg (/usr/local/bin/zchg) est lancé à
+#                    la main seulement, pour l'essai de la charge.
+#   zboot.chg=reel : ne lance RIEN ; zchg est lancé par zchg-b1lte.service
+#                    (charge réelle d'office, BOOT normal de la 0.4.5).
+#   zboot.chg=on   : refusé dans cette image ; rien n'est écrit.
+#   zboot.chg=afc  : refusé aussi (étude de la charge rapide, 0.5 : simulation
+#                    seulement, docs/etudes/etude-charge-rapide.md).
+# wdt-pet.sh ne l'appelle déjà ni en off, ni en man, ni en reel ; ceci est
+# une 2e barrière.
+case " $(cat /proc/cmdline) " in
+*" zboot.chg=on "*)
+	echo "zboot| zchg: zboot.chg=on refuse dans cette image" > /dev/kmsg 2>/dev/null
+	exit 1 ;;
+*" zboot.chg=afc "*)
+	echo "zboot| zchg: zboot.chg=afc refuse dans cette image (simulation seulement)" > /dev/kmsg 2>/dev/null
+	exit 1 ;;
+*" zboot.chg=man "*)
+	echo "zboot| zchg: zboot.chg=man, rien n'est lance ici (zchg a la main seulement)" > /dev/kmsg 2>/dev/null
+	exit 0 ;;
+*" zboot.chg=reel "*)
+	echo "zboot| zchg: zboot.chg=reel, rien n'est lance ici (zchg-b1lte.service)" > /dev/kmsg 2>/dev/null
+	exit 0 ;;
+esac
+exec /usr/local/bin/zchg "$@"

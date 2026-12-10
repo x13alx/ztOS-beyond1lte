@@ -1,0 +1,99 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0010 du modem (zcell : le nom de
+l'opérateur au lieu du code ; présence de la carte dans l'état).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier modem/ril/ (s'applique dans ce dossier, patch -p1),
+après 0001 à 0009.
+Licence : celle du dépôt d'origine pour ces fichiers, GPL-3.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-07
+(branche reseau-051), d'après les réponses de x13alx du 2026-12-07. Rien n'est
+activé dans l'image ; jamais essayé sur le téléphone.
+- « operator= » : le nom long de la RIL, sinon le court, sinon la table
+  NET_NAMES (0009), sinon le code. Avant : la première chaîne non vide de la
+  réponse OPERATOR (22), donc le code quand la RIL n'a pas de nom, ou le met
+  à la place du nom.
+- « sim= » : il valait toujours « ready ». GET_SIM_STATUS (1) est demandé avec
+  les questions périodiques ; sa réponse commence par RIL_CardState (0 absent,
+  1 présent, 2 erreur), lue comme rild-lite la donne (entiers, ou octets en
+  hexadécimal) : « sim=absent » ou « sim=error », pour la marque « pas de
+  carte » du shell (ztMETRO 0070) et « Pas de SIM » dans Paramètres. Tant que
+  la RIL n'a pas répondu, ou si la réponse n'est pas lisible : « ready »,
+  comme avant. Lecture seule ; la forme de la réponse est à vérifier sur le
+  téléphone.
+
+--- a/zcell.py
++++ b/zcell.py
+@@ -532,6 +532,32 @@ def sim_plmn_of(rest):
+ 	head = m.group(1)
+ 	return head if head in APNS else head[:5]
+ 
++# ztOS (modem 0010): what the shell and Settings show.
++# - The network's name, not its code: the RIL's long name, else its short one
++#   (a RIL without a name for a network gives its code there: not taken), else
++#   NET_NAMES', else the code.
++# - Whether there is a card: GET_SIM_STATUS (1) starts with RIL_CardState
++#   (0 absent, 1 present, 2 error); rild-lite gives the answer as its ints, or
++#   as bytes in hexadecimal. "ready" as before until the RIL has answered.
++def operator_name(names, plmn):
++	return next((n for n in names if n and n != '-' and not re.fullmatch(r'\d{5,6}', n)), '') \
++		or NET_NAMES.get(plmn, plmn)
++
++def card_of(rest):
++	"""'ready', 'absent' or 'error' from GET_SIM_STATUS' answer; '' if it is not one"""
++	m = re.match(r'(\d+) ', rest) or re.match(r'([0-9a-f]{8})', rest)
++	if not m:
++		return ''
++	v = int(m.group(1)) if ' ' in rest else int.from_bytes(bytes.fromhex(m.group(1)), 'little')
++	return {0: 'absent', 1: 'ready', 2: 'error'}.get(v, '')
++
++def card_answer(ok, rest):
++	card = card_of(rest) if ok else ''
++	if card and card != sim.get('card', 'ready'):
++		sim['card'] = card
++		print('sim: card %s' % card, flush=True)
++		publish()
++
+ def sim_answer(ok, rest):
+ 	"""Never a value in the journal: an error is told by its kind only."""
+ 	try:
+@@ -1356,8 +1382,9 @@ def publish():
+ 	if bars <= 0 and reg in ('home', 'roaming'):
+ 		bars = 3
+ 	ps = now['data'] in (1, 5)
+-	text = ('sim=ready\noperator=%s\nbars=%d\nregistered=%s\ntech=%s\nairplane=0\n'
+-		'data=%d\ndata_on=%d\ncall=%s\ncall_number=%s\nnet_mode=%s\n' % (now['operator'], bars, reg,
++	# (ztOS, modem 0010: "sim=absent" or "sim=error" once the RIL has said so; "ready" as before until then)
++	text = ('sim=%s\noperator=%s\nbars=%d\nregistered=%s\ntech=%s\nairplane=0\n'
++		'data=%d\ndata_on=%d\ncall=%s\ncall_number=%s\nnet_mode=%s\n' % (sim.get('card', 'ready'), now['operator'], bars, reg,
+ 		tech_of(now['rat']) if ps else '', data['state'] == 'up', os.path.exists(WISH),
+ 		call['state'] or 'idle', call['number'], net_mode()))
+ 	if sel['mode']:	# ztOS (modem 0009): once the modem has said which
+@@ -1426,7 +1453,7 @@ try:
+ 		if not call['state'] and not os.path.exists(VSS_STARTED) and uptime() > VSS_AT:
+ 			start_vss()
+ 		if time.time() >= due:
+-			s.sendall(b'raw0 19\nraw0 22\nraw0 20\nraw0 21\n')
++			s.sendall(b'raw0 19\nraw0 22\nraw0 20\nraw0 21\nraw0 1\n')	# (ztOS, modem 0010: 1, the card)
+ 			if not sim['plmn']:	# ztOS (modem 0008): GET_IMSI, no application named
+ 				# (modem 0009: without data every other time, the way zreseau.py asks)
+ 				sim['asks'] = sim.get('asks', 0) + 1
+@@ -1479,6 +1506,9 @@ try:
+ 				data_safe(data_answer, req, ok, rest)
+ 			if req == 111:
+ 				data_safe(attach_answer, ok, m.group(2))
++			if req == 1:	# ztOS (modem 0010): GET_SIM_STATUS, is there a card
++				data_safe(card_answer, ok, rest)
++				continue
+ 			if req in (45, 46, 47, 48):	# ztOS (modem 0009): the network selection
+ 				data_safe(sel_answer, req, ok, rest)
+ 				continue
+@@ -1510,8 +1540,8 @@ try:
+ 				now['bars'] = bars_of(struct.unpack('<%di' % (len(b) // 4), b[:len(b) // 4 * 4]))
+ 			elif req == 22:
+ 				names = re.findall(r'\[([^\]]*)\]', rest)
+-				now['operator'] = next((n for n in names if n and n != '-'), '')
+ 				plmn = next((n for n in names if re.fullmatch(r'\d{5,6}', n)), '')
++				now['operator'] = operator_name(names, plmn)	# ztOS (modem 0010): a name, not the code
+ 				if plmn != now['plmn']:
+ 					now['plmn'] = plmn
+ 					data_safe(apn_file_sync)

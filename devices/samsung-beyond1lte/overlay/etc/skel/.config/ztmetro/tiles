@@ -1,0 +1,12 @@
+# ztMETRO Start: size | colour | label | icon | command
+# Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx, GPL-3.0), commit b05e159, os/overlay/etc/skel/.config/ztmetro/tiles
+# Modifié pour ztOS (Galaxy S10), 2026-12-04 (point 4, demande de x13alx du
+# 2026-11-24) : notre fichier remplace celui de beyondx dans l'image, au lieu
+# de le corriger ensuite. Terminal lance foot ; ni Bienvenue ni Mises à jour
+# (programmes de beyondx jamais construits pour ztOS) ; le reste inchangé.
+# 2026-12-06 (ztOS 0.5, correctif ztMETRO 0047) : la tuile de l'Enregistreur.
+medium | accent | Settings | gear | ztsettings
+medium | accent | Terminal | terminal | foot
+wide | steel | ZrnDevTest | code | zrndevtest
+medium | accent | People | @ztcontacts | ztcontacts
+medium | accent | Recorder | @ztrecorder | ztrecorder

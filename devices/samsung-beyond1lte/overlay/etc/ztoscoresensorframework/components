@@ -1,0 +1,23 @@
+# ztOSCoreSensorFramework, Galaxy S10 (beyond1lte, SM-G973F) : les services
+# du S10 que « Appareils et services » (ztdevices) surveille. Même format que
+# ztmetro/csf/components de omonullos-beyondx b05e159 (liste du Galaxy S9),
+# qu'il remplace dans l'image (la surcouche est copiée après lui) :
+#   kind|id|argument|title, title en anglais (traduit par ztlang, correctif 0012)
+# Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-11-26.
+#
+# AUCUNE ligne « module » : ztoscsf (non installé) ferait modprobe de chacune,
+# hors de nos lanceurs (zwlan-b1lte, zgpu-b1lte, zson-b1lte). Seulement des
+# unités qui existent dans l'image (controle_components de layer.sh) ; une
+# unité n'y entre que lorsque son matériel marche pour de vrai.
+unit|zufs-root.service||UFS lock (read-only)
+unit|zboot-guards.service||Boot guards (watchdogs, temperature, charge)
+unit|zvendor-firmware.service||Firmware from VENDOR
+unit|ztouch.service||Touch screen
+unit|zbatt-pub.service||Battery reading
+unit|zlowbatt.service||Low battery shutdown
+unit|zwlan-b1lte.service||Wi-Fi
+unit|NetworkManager.service||Networking
+unit|zwifi-signal.service||Wi-Fi signal for the status bar
+unit|zgpu-b1lte.service||Graphics (Mali-G76)
+unit|zson-b1lte.service||Sound (two CS35L40 amplifiers)
+session|ztapps||App list

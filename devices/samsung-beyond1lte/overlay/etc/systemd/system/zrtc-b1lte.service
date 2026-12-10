@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-07, ztOS 0.5.1
+# Galaxy S10 (beyond1lte) : la RTC du PMIC par le noyau (/dev/rtc0 et son
+# alarme, module zrtc-b1lte), ecrire_heure=0 toujours : l'heure n'est jamais
+# écrite par ce module (elle reste à zclock-b1lte). Réel (mode=alarme) avec
+# /etc/ztos/rtc.on (posé dans l'image par layer.sh) ; sans lui, mode=dry.
+# Coupure : /etc/ztos/rtc.off ou zboot.rtc=off (rien n'est chargé),
+# zboot.rtc=dry (simulation). Après zclock-b1lte : l'heure du système est déjà
+# posée. Activé par layer.sh (lien dans multi-user.target.wants), pas par
+# [Install].
+[Unit]
+Description=zrtc-b1lte (Galaxy S10) : RTC du PMIC et son alarme
+ConditionPathExists=!/etc/ztos/rtc.off
+After=zclock-b1lte.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zrtc-b1lte charger
+TimeoutStartSec=60

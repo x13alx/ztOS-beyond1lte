@@ -1,0 +1,540 @@
+#!/bin/bash
+# zson-b1lte : le son du Galaxy S10 (beyond1lte : ABOX, deux CS35L40) au
+# démarrage de ztOS 0.4. Écrit pour ztOS beyond1lte par x13alx, avec Claude
+# (Anthropic), 2026-11-24, d'après docs/etudes/son-etude.md (sections 0.1 et 5.2) et
+# sur le modèle de zwlan-b1lte. Exception à la règle 11 décidée par x13alx
+# (décision 3) : pas de simulation avant, le pilote se charge pour de vrai
+# (dry=0), avec ses garde-fous (protection obligatoire, plafond vol_max) et
+# ceux d'ici.
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-02, ztOS 0.4.2:
+# un noyau autre que celui de l'image ne bloque plus le son (décision de x13alx).
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-06, ztOS 0.5:
+# (branche micro-05, docs/etudes/etude-micro.md) le mode des micros passé au pilote
+# (mic_mode), simulation par défaut (règle 11) ; voir micro_mode.
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-26, ztOS 0.4.1:
+# calibrage de la protection au démarrage, avant PipeWire, borné partout
+# (décisions de x13alx du 2026-11-26, d'après les marches S4 et S5 du journal) ;
+# échec ou lenteur : plafond -24 dB (vol_cap du pilote) et alerte, le son et
+# l'interface démarrent quand même ; contrôle « Speaker Playback Volume » au
+# plafond (le maximum du curseur de ztMETRO, qui règle PipeWire) ; volume de
+# session : 20 graduations sur 30.
+#
+#   zson-b1lte charger             (zson-b1lte.service, avant greetd ; greetd
+#                                   ne fait que l'attendre : aucun Requires=)
+#     1. interrupteur : rien si « zboot.son=off » est sur la ligne de commande
+#        du noyau, ou si /etc/ztos/son.off existe ; noyau (ztOS 0.4.2) : rien
+#        pour CE démarrage si le noyau qui tourne n'est pas celui de l'image
+#        (ZTOS_KERNEL d'os-release), avec un message, SANS « bloque » ni
+#        « en-cours » (comme zgpu-b1lte et zwlan-b1lte) : le son revient seul
+#        au retour du noyau de l'image ;
+#     2. garde anti-boucle : rien si /var/lib/zson-b1lte/bloque existe (sa
+#        raison est dite) ; si « en-cours » est resté (un démarrage précédent
+#        n'est pas allé jusqu'au bout pendant que le son se chargeait), il
+#        devient « bloque » (raison : blocage) et rien n'est chargé. Reprise
+#        par x13alx seulement : rm /var/lib/zson-b1lte/bloque ;
+#     3. marque « en-cours » écrite et synchronisée sur le disque ;
+#     4. contrôles : les 16 micrologiciels du son dans /usr/lib/firmware
+#        (copiés de VENDOR par zvendor-firmware), le module est là, les options du
+#        module (/etc/modprobe.d/zson-b1lte.conf) donnent les trois gains de
+#        Samsung (1 à 20) et vol_max (-816 à -48 : jamais au-dessus de -6 dB),
+#        sans dry autre que 0 ;
+#     5. modprobe soundcore snd snd-timer snd-pcm i2c-algo-bit ;
+#     6. modprobe snd-zrn-abox-b1lte (ses options : zson-b1lte.conf), plus
+#        mic_mode (ztOS 0.5, micros, voir micro_mode) ;
+#     7. attente de la carte ZrnAboxB1lte dans /proc/asound/cards (20 s) ;
+#     8. CALIBRAGE (ztOS 0.4.1), chaque attente bornée :
+#        a. la protection chargée sur les deux amplis (« loaded » ou
+#           « running », ZS_ATTENTE_CHARGE s) : elle ne se charge que si rien
+#           ne joue, d'où l'attente AVANT le silence ;
+#        b. un flux de silence sur la carte (aplay, hw:ZrnAboxB1lte,0, les
+#           réglages de PipeWire ; PipeWire ne tourne pas encore : la carte
+#           est libre), lui-même borné (ZS_SILENCE_MAX s) : il tient les
+#           amplis allumés ;
+#        c. les deux amplis « running » (ZS_ATTENTE_RUN s) ;
+#        d. dsp_calibrate puis dsp_calibrate_rcv à 23 °C (chacun réessayé
+#           tant que le pilote répond « occupé », ZS_ATTENTE_CAL s) ; chacun
+#           accepté seulement si dsp_cal_result dit : ret 0, back 0, status 1,
+#           ambient 23, checksum (ok), cspl_state autre que 1, kept, et 5 à
+#           8 ohms ;
+#        e. le silence arrêté, dans tous les cas.
+#        Réussite : la mesure vaut jusqu'au redémarrage (rien n'est écrit dans
+#        /efs ni sur le disque). Échec ou lenteur : vol_cap = -192 (-24 dB,
+#        le pilote ne le laisse que descendre) et ALERTE au journal (niveau
+#        erreur) ; le son reste chargé, rien n'est bloqué ;
+#     9. « Speaker Playback Volume » au plafond : vol_max + 816 (720 pour
+#        -12 dB) après une réussite, 624 (-24 dB) sinon (ou le plafond, s'il
+#        est plus bas). Ce contrôle est le maximum du curseur de ztMETRO, qui
+#        ne règle que PipeWire. alsactl ne le touche plus (règle udev et
+#        alsa-restore/alsa-state neutralisés par layer.sh) ; pas d'alsactl
+#        store ;
+#    10. /run/zson-b1lte.charge, et le résultat du calibrage dans
+#        /run/zson-b1lte.calibrage.
+#   zson-b1lte interface-atteinte  (zson-b1lte-ok.service, après greetd) :
+#     attend que la protection des deux amplis soit chargée (dsp_state :
+#     « loaded » ou « running », 90 s au plus), puis retire « en-cours ». Si
+#     elle a échoué (« failed ») ou n'est toujours pas là : « bloque »
+#     (raison : protection).
+#   zson-b1lte session             (zson-b1lte-session.service, unité
+#     utilisateur, au début de chaque session ; décision 2 de x13alx, 2026-11-24) :
+#     « Earpiece Only » à off (les deux haut-parleurs), si la carte est là ; la
+#     sortie par défaut, elle, est « Haut-parleurs » par WirePlumber
+#     (52-zrn-sortie.conf : rien n'est restauré, la priorité choisit). ztOS
+#     0.4.1 : puis, une fois « Haut-parleurs » sortie par défaut (attente
+#     bornée, ZS_ATTENTE_SESSION s), son volume à 66 % (wpctl), comme
+#     ztMETRO à 20 graduations sur 30 (ztmetro-session y remet media_volume à
+#     chaque session). Ni modprobe, ni garde, ni marque.
+#   zson-b1lte etat : un résumé lisible (interrupteur, garde et raison,
+#     modules, carte, protection, calibrage, plafonds, gains), sans rien
+#     écrire.
+#
+# Un échec net (contrôle raté, module refusé, carte absente, protection en
+# erreur ; pas un autre noyau, voir 1) écrit « bloque » avec sa raison : le son est coupé au démarrage
+# suivant, jusqu'à la reprise par x13alx. Chaque étape va dans le journal de
+# l'unité et dans celui du noyau (journalctl -k | grep zson-b1lte). Jamais de
+# rmmod : on redémarre. Aucun accès direct au matériel ici (ni devmem, ni
+# i2c) : tout passe par le pilote (ses paramètres) et la carte ALSA.
+#
+# Variables de test (scripts/test-zson-b1lte.sh) : ZS_CMDLINE (/proc/cmdline),
+# ZS_OFF (/etc/ztos/son.off), ZS_ETAT (/var/lib/zson-b1lte), ZS_RUN (/run),
+# ZS_SYS (/sys), ZS_PROC (/proc), ZS_KREL (uname -r), ZS_MODULES
+# (/usr/lib/modules), ZS_FW (/usr/lib/firmware), ZS_CONF
+# (/etc/modprobe.d/zson-b1lte.conf), ZS_OSREL (/etc/os-release), ZS_MODPROBE
+# (modprobe), ZS_AMIXER (amixer), ZS_SYNC (sync), ZS_ATTENTE (20 s, la carte),
+# ZS_ATTENTE_DSP (90 s, la protection), ZS_KMSG (/dev/kmsg) ; 0.4.1 :
+# ZS_APLAY (aplay), ZS_TIMEOUT (timeout), ZS_WPCTL (wpctl), ZS_PAS (1 s par
+# tour d'attente), ZS_ATTENTE_CHARGE (30), ZS_ATTENTE_RUN (10), ZS_ATTENTE_CAL
+# (10), ZS_SILENCE_MAX (75), ZS_ATTENTE_SESSION (15) ; 0.5 : ZS_LIB
+# (/usr/local/lib/ztos/zgarde-b1lte), et ZGARDE_* de cette bibliothèque ;
+# ZS_ZTOS (/etc/ztos, les fichiers micro.*).
+#
+# ztOS 0.5 (2026-12-06, branche systeme-05, décision de x13alx après la 0.4.5) :
+# la garde ANTI-BOUCLE (point 2) est celle de zgarde-b1lte, commune avec
+# zgpu-b1lte et zwlan-b1lte : « en-cours » porte aussi la batterie lue au
+# chargement ; une marque restée avec une batterie presque vide est une
+# coupure d'alimentation, pas un échec ; « bloque » seulement au 2e échec de
+# suite. Les échecs NETS (contrôle raté, module refusé, carte absente,
+# protection des amplis en erreur) bloquent toujours tout de suite, comme
+# avant : la protection des amplis passe avant un nouvel essai. Son retenu à
+# ce démarrage : /run/zson-b1lte.bloque, dit dans ztMETRO par
+# zgardes-avertir-b1lte.service. Reprise : menu marche/arrêt, volet tenu 3 s
+# puis tiré vers le bas (correctif ztMETRO 0033).
+#
+# MICROS (ztOS 0.5, marches M3 à M5 de docs/etudes/etude-micro.md) : mic_mode du
+# pilote, choisi ici et passé à modprobe, jamais par zson-b1lte.conf (refusé
+# par les contrôles) ni par la ligne de commande du noyau
+# (snd_zrn_abox_b1lte.mic_mode : la valeur passée ici l'emporte) :
+#   off   (mic_mode=0) « zboot.micro=off » ou /etc/ztos/micro.off (l'emporte
+#         toujours) : mic_probe=1 et mic=1 refusés, comme en 0.4 ;
+#   dry   (1, DÉFAUT) : simulation, le pilote n'écrit rien et note tout ;
+#   probe (2) « zboot.micro=probe » ou /etc/ztos/micro.probe : mic_probe=1
+#         réel (M4, accord exprès de x13alx) ;
+#   on    (3) « zboot.micro=on » ou /etc/ztos/micro.on : mic=1 réel (M5,
+#         accord exprès de x13alx).
+#   La ligne de commande passe avant les fichiers. Rien n'est écrit au
+#   chargement dans aucun mode : seuls mic_probe=1 et mic=1, posés à la main,
+#   agissent.
+set -u
+ZS_CMDLINE=${ZS_CMDLINE:-/proc/cmdline}
+ZS_OFF=${ZS_OFF:-/etc/ztos/son.off}
+ZS_ETAT=${ZS_ETAT:-/var/lib/zson-b1lte}
+ZS_RUN=${ZS_RUN:-/run}
+ZS_SYS=${ZS_SYS:-/sys}
+ZS_PROC=${ZS_PROC:-/proc}
+ZS_KREL=${ZS_KREL:-$(uname -r)}
+ZS_MODULES=${ZS_MODULES:-/usr/lib/modules}
+ZS_FW=${ZS_FW:-/usr/lib/firmware}
+ZS_CONF=${ZS_CONF:-/etc/modprobe.d/zson-b1lte.conf}
+ZS_OSREL=${ZS_OSREL:-/etc/os-release}
+ZS_MODPROBE=${ZS_MODPROBE:-modprobe}
+ZS_AMIXER=${ZS_AMIXER:-amixer}
+ZS_SYNC=${ZS_SYNC:-sync}
+ZS_ATTENTE=${ZS_ATTENTE:-20}
+ZS_ATTENTE_DSP=${ZS_ATTENTE_DSP:-90}
+ZS_KMSG=${ZS_KMSG:-/dev/kmsg}
+ZS_APLAY=${ZS_APLAY:-aplay}
+ZS_TIMEOUT=${ZS_TIMEOUT:-timeout}
+ZS_WPCTL=${ZS_WPCTL:-wpctl}
+ZS_PAS=${ZS_PAS:-1}
+ZS_ATTENTE_CHARGE=${ZS_ATTENTE_CHARGE:-30}
+ZS_ATTENTE_RUN=${ZS_ATTENTE_RUN:-10}
+ZS_ATTENTE_CAL=${ZS_ATTENTE_CAL:-10}
+ZS_SILENCE_MAX=${ZS_SILENCE_MAX:-75}
+ZS_ATTENTE_SESSION=${ZS_ATTENTE_SESSION:-15}
+ZS_ZTOS=${ZS_ZTOS:-/etc/ztos}
+ZS_LIB=${ZS_LIB:-/usr/local/lib/ztos/zgarde-b1lte}
+ZGARDE_SYNC=$ZS_SYNC ZGARDE_KMSG=$ZS_KMSG
+# shellcheck source=/dev/null
+. "$ZS_LIB" || { echo "zson-b1lte: $ZS_LIB illisible : rien fait" >&2; exit 0; }
+REPRISE="pour réessayer : menu marche/arrêt, volet tenu 3 s puis tiré vers le bas (ou sudo rm $ZS_ETAT/bloque)"
+MOD=snd-zrn-abox-b1lte
+PAR=$ZS_SYS/module/snd_zrn_abox_b1lte/parameters
+CARTE=ZrnAboxB1lte
+# Le contrôle « Speaker Playback Volume » va de 0 (-102 dB) au plafond
+# vol_max, par pas de 0,125 dB : valeur = pas sous 0 dB + 816. Plafond de
+# secours (calibrage raté ou trop lent) : -24 dB = -192 = 624.
+VOL_SECOURS=-192
+# calibrage : la température donnée à la protection (marches S4 et S5 : 23 °C),
+# et la plage acceptée de la bobine, en 1/10000 ohm (5 à 8 ohms ; mesuré en
+# S4 : bot 6,06, rcv 6,43)
+CAL_AMB=23
+CAL_MIN=50000 CAL_MAX=80000
+# volume de session (ztOS 0.4.1, décision de x13alx) : 20 graduations sur 30 du
+# curseur de ztMETRO, qui envoie « wpctl set-volume … N% » avec N =
+# graduations * 100 / 30 (entier) : 66 %
+VOL_SESSION=66%
+# les micrologiciels du son (zvendor-firmware-b1lte : ABOX puis CS35L40)
+FWS="calliope_sram.bin calliope_sram_2.bin calliope_dram.bin calliope_dram_2.bin calliope2.dt
+SoundBoosterParam.bin APDV_AUDIO_SLSI.bin txse1.bin rxse.bin txse2.bin
+cs35l40-bot-dsp1-spk-prot.wmfw cs35l40-rcv-dsp1-spk-prot.wmfw
+cs35l40-bot-dsp1-spk-prot.bin cs35l40-rcv-dsp1-spk-prot.bin
+cs35l40-bot-dsp1-spk-prot-calib.bin cs35l40-rcv-dsp1-spk-prot-calib.bin"
+
+dit() {	# dans le journal de l'unité, et dans celui du noyau
+	echo "zson-b1lte: $*"
+	{ echo "zson-b1lte: $*" >> "$ZS_KMSG"; } 2>/dev/null || true
+}
+alerte() {	# niveau « erreur » (<3>) dans le journal de l'unité et celui du noyau
+	echo "<3>zson-b1lte: ALERTE : $*"
+	{ echo "<3>zson-b1lte: ALERTE : $*" >> "$ZS_KMSG"; } 2>/dev/null || true
+}
+marque() {	# marque NOM [RAISON] : écrite (date et raison) puis synchronisée
+	mkdir -p "$ZS_ETAT" && echo "$(date '+%F %T') ${2:-}" > "$ZS_ETAT/$1" && $ZS_SYNC
+}
+bloque() {	# un échec net : le son coupé jusqu'à la reprise par x13alx
+	rm -f "$ZS_ETAT/en-cours" "$ZS_ETAT/echecs"
+	marque bloque "$*" || true
+	dit "ÉCHEC : $* ; son coupé aux démarrages suivants ; $REPRISE"
+	exit 0
+}
+# opt CLÉ : la valeur de CLÉ dans les lignes « options snd-zrn-abox-b1lte … »
+# actives de zson-b1lte.conf (la dernière si plusieurs), vide si absente
+opt() {
+	sed -n 's/^[[:space:]]*options[[:space:]]\{1,\}snd[-_]zrn[-_]abox[-_]b1lte[[:space:]]\{1,\}//p' "$ZS_CONF" 2>/dev/null |
+		tr -s ' \t' '\n\n' | sed -n "s/^$1=//p" | tail -n 1
+}
+entier() { case $1 in ''|-|*[!0-9-]*|?*-*) return 1 ;; esac; }	# entier [-]N
+
+controles() {	# rien sur la sortie si tout va ; sinon la raison
+	local f g v k
+	for f in $FWS; do
+		[ -s "$ZS_FW/$f" ] || { echo "micrologiciel absent : $ZS_FW/$f (zvendor-firmware ?)"; return; }
+	done
+	[ -e "$ZS_MODULES/$ZS_KREL/extra/$MOD.ko" ] || { echo "module absent : $ZS_MODULES/$ZS_KREL/extra/$MOD.ko"; return; }
+	[ -f "$ZS_CONF" ] || { echo "options absentes : $ZS_CONF"; return; }
+	for g in gain_dual_bot gain_dual_rcv gain_handset_rcv; do
+		v=$(opt "$g")
+		if ! entier "$v" || [ "$v" -lt 1 ] || [ "$v" -gt 20 ]; then
+			echo "option $g « $v » : absente ou hors de 1 à 20 ($ZS_CONF)"; return
+		fi
+	done
+	v=$(opt vol_max)
+	if ! entier "$v" || [ "$v" -lt -816 ] || [ "$v" -gt -48 ]; then
+		echo "option vol_max « $v » : absente ou hors de -816 à -48 (jamais au-dessus de -6 dB) ($ZS_CONF)"; return
+	fi
+	v=$(opt dry)
+	[ -z "$v" ] || [ "$v" = 0 ] || { echo "option dry=$v dans $ZS_CONF : seulement à la main"; return; }
+	v=$(opt mic_mode)
+	[ -z "$v" ] || { echo "option mic_mode=$v dans $ZS_CONF : interdite (zboot.micro ou $ZS_ZTOS/micro.*)"; return; }
+}
+
+# micro_mode : « NOM VALEUR » du mode des micros (voir MICROS en tête)
+micro_mode() {
+	local m
+	if [ -e "$ZS_ZTOS/micro.off" ]; then echo "off 0"; return; fi
+	m=$(tr ' ' '\n' < "$ZS_CMDLINE" 2>/dev/null | sed -n 's/^zboot\.micro=//p' | tail -n 1)
+	if [ -z "$m" ]; then
+		if [ -e "$ZS_ZTOS/micro.on" ]; then m=on
+		elif [ -e "$ZS_ZTOS/micro.probe" ]; then m=probe
+		else m=dry
+		fi
+	fi
+	case $m in
+	off) echo "off 0" ;;
+	probe) echo "probe 2" ;;
+	on) echo "on 3" ;;
+	*) echo "dry 1" ;;	# dry, ou une valeur inconnue : la simulation
+	esac
+}
+
+# --- calibrage (ztOS 0.4.1) ---
+# etat_amplis ÉTAT… : dsp_state donne, pour les deux amplis, l'un des ÉTATS
+etat_amplis() {
+	local s p n=0 e ok
+	s=$(cat "$PAR/dsp_state" 2>/dev/null) || return 1
+	for p in $s; do
+		ok=
+		for e in "$@"; do
+			case $p in bot:"$e"|rcv:"$e") ok=1 ;; esac
+		done
+		[ -n "$ok" ] || return 1
+		n=$((n + 1))
+	done
+	[ "$n" = 2 ]
+}
+# attend SECONDES ÉTAT… : au plus SECONDES tours (ZS_PAS s chacun) ; code 2 si
+# un ampli est en échec (« failed »), 1 au bout du délai
+attend() {
+	local max=$1 t=0; shift
+	while :; do
+		etat_amplis "$@" && return 0
+		case $(cat "$PAR/dsp_state" 2>/dev/null) in *failed*) return 2 ;; esac
+		[ "$t" -lt "$max" ] || return 1
+		sleep "$ZS_PAS"; t=$((t + 1))
+	done
+}
+# cal_ok AMPLI RÉSULTAT : le calibrage d'AMPLI est bon (ret 0, back 0,
+# status 1, ambient 23, checksum (ok), cspl_state pas 1, kept, 5 à 8 ohms) ;
+# écrit la résistance (« 6.0600 »)
+cal_ok() {
+	local re="^$1: ret 0 back 0 status 1 r [0-9]+ \(([0-9]+)\.([0-9]{4}) ohm\) ambient $CAL_AMB checksum [0-9]+ \(ok\) cspl_state ([0-9]+) kept( |$)" o
+	[[ $2 =~ $re ]] || return 1
+	[ "${BASH_REMATCH[3]}" != 1 ] || return 1
+	o=$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]}))
+	[ "$o" -ge "$CAL_MIN" ] && [ "$o" -le "$CAL_MAX" ] || return 1
+	echo "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+}
+# calibre AMPLI PARAMÈTRE : écrit 23 dans PARAMÈTRE (dsp_calibrate ou
+# dsp_calibrate_rcv ; le pilote mesure environ 1,5 s), chaque écriture bornée
+# par timeout (ZS_ATTENTE_CAL s). Réessayé chaque ZS_PAS s seulement si le
+# pilote répond « occupé » (-EBUSY : ampli pas encore allumé), ZS_ATTENTE_CAL
+# tours au plus ; toute autre erreur est un échec tout de suite. Écrit la
+# résistance, ou la raison de l'échec.
+calibre() {
+	local t=0 r o e
+	until e=$($ZS_TIMEOUT "$ZS_ATTENTE_CAL" bash -c 'echo "$1" > "$2"' _ "$CAL_AMB" "$PAR/$2" 2>&1); do
+		case $e in
+		*[Bb]usy*) ;;
+		*) echo "$1 : $2 en erreur ou trop lent (${ZS_ATTENTE_CAL} s) : « ${e:0:120} »"; return 1 ;;
+		esac
+		if [ "$t" -ge "$ZS_ATTENTE_CAL" ]; then
+			echo "$1 : $2 « occupé » pendant $t s (ampli éteint ?)"; return 1
+		fi
+		sleep "$ZS_PAS"; t=$((t + 1))
+	done
+	r=$(cat "$PAR/dsp_cal_result" 2>/dev/null)
+	if o=$(cal_ok "$1" "$r"); then
+		echo "$o"
+	else
+		echo "$1 : résultat refusé (attendu status 1, ambient $CAL_AMB, checksum ok, kept, 5 à 8 ohms) : « ${r:0:160} »"
+		return 1
+	fi
+}
+# calibrage : les étapes 8a à 8e ; écrit « ok bot X rcv Y » ou la raison
+SILENCE=
+silence_stop() {
+	[ -n "$SILENCE" ] || return 0
+	kill "$SILENCE" 2>/dev/null
+	wait "$SILENCE" 2>/dev/null
+	SILENCE=
+}
+calibrage() {
+	local rb rr
+	attend "$ZS_ATTENTE_CHARGE" loaded running
+	case $? in
+	0) ;;
+	2) echo "protection en échec avant le calibrage ($(cat "$PAR/dsp_state" 2>/dev/null))"; return 1 ;;
+	*) echo "protection pas chargée après $ZS_ATTENTE_CHARGE s ($(cat "$PAR/dsp_state" 2>/dev/null))"; return 1 ;;
+	esac
+	$ZS_TIMEOUT "$ZS_SILENCE_MAX" $ZS_APLAY -q -D "hw:$CARTE,0" -t raw -f S16_LE -r 48000 -c 2 \
+		--period-size=1920 --buffer-size=7680 /dev/zero </dev/null >/dev/null 2>&1 &
+	SILENCE=$!
+	if ! attend "$ZS_ATTENTE_RUN" running; then
+		echo "amplis pas « running » après $ZS_ATTENTE_RUN s de silence ($(cat "$PAR/dsp_state" 2>/dev/null))"
+		silence_stop; return 1
+	fi
+	if ! kill -0 "$SILENCE" 2>/dev/null; then
+		echo "le flux de silence (aplay) s'est arrêté"; SILENCE=; return 1
+	fi
+	rb=$(calibre bot dsp_calibrate) || { echo "$rb"; silence_stop; return 1; }
+	rr=$(calibre rcv dsp_calibrate_rcv) || { echo "$rr"; silence_stop; return 1; }
+	silence_stop
+	echo "ok bot $rb rcv $rr"
+}
+
+charger() {
+	local t raison v cal plafond ctrl
+	# 1. interrupteur
+	if grep -qw 'zboot\.son=off' "$ZS_CMDLINE" 2>/dev/null; then
+		dit "désactivé : zboot.son=off sur la ligne de commande du noyau"; exit 0
+	fi
+	if [ -e "$ZS_OFF" ]; then
+		dit "désactivé : $ZS_OFF existe"; exit 0
+	fi
+	if [ -e "$ZS_SYS/module/snd_zrn_abox_b1lte" ]; then
+		# déjà chargé dans CE démarrage (à la main, ou par un lancement
+		# précédent du service) : pas de rmmod
+		dit "rien fait : $MOD déjà chargé (dry=$(cat "$PAR/dry" 2>/dev/null))"; exit 0
+	fi
+	# noyau (ztOS 0.4.2, décision de x13alx du 2026-12-02) : un autre noyau que
+	# celui de l'image (BOOT d'essai, retour à un ancien BOOT) n'est pas un
+	# échec du son. Rien chargé pour CE démarrage, ni « en-cours » ni
+	# « bloque » : le son revient seul avec le noyau de l'image (comme
+	# zgpu-b1lte et zwlan-b1lte, qui ne trouvent pas leurs modules).
+	k=$(sed -n 's/^ZTOS_KERNEL="\{0,1\}\([^" ]*\).*/\1/p' "$ZS_OSREL" 2>/dev/null)
+	if [ "$k" != "$ZS_KREL" ]; then
+		dit "NON chargé pour ce démarrage : noyau $ZS_KREL, pas celui de l'image (ZTOS_KERNEL ${k:-absent}) ; rien n'est bloqué, le son revient avec le noyau de l'image"
+		exit 0
+	fi
+	# 2. garde anti-boucle
+	#    (0.5 : coupure d'alimentation et 1er échec : nouvel essai ; son
+	#    retenu : /run/zson-b1lte.bloque pour zgardes-avertir-b1lte)
+	if [ -e "$ZS_ETAT/bloque" ]; then
+		: > "$ZS_RUN/zson-b1lte.bloque"
+		dit "NON chargé : bloqué depuis $(head -n 1 "$ZS_ETAT/bloque" 2>/dev/null) ; $REPRISE"
+		exit 0
+	fi
+	if [ -e "$ZS_ETAT/en-cours" ]; then
+		local avant
+		avant=$(paste -sd ' ' "$ZS_ETAT/en-cours" 2>/dev/null)
+		raison="blocage : le démarrage du $(head -n 1 "$ZS_ETAT/en-cours" 2>/dev/null | cut -d' ' -f1,2) n'est pas allé jusqu'au bout pendant que le son se chargeait"
+		case $(zgarde_reste "$ZS_ETAT" "$raison") in
+		alim)
+			dit "le démarrage précédent s'est arrêté pendant le chargement, batterie presque vide ($avant) : coupure d'alimentation, pas un échec ; nouvel essai" ;;
+		essai)
+			dit "$raison ($avant) : 1er échec, nouvel essai ; au 2e de suite, le son sera retenu" ;;
+		*)
+			: > "$ZS_RUN/zson-b1lte.bloque"
+			dit "NON chargé : $raison, 2e échec de suite ; $REPRISE"
+			exit 0 ;;
+		esac
+	fi
+	# 3. la marque (date et batterie), sur le disque avant le premier modprobe
+	zgarde_marque "$ZS_ETAT" || { dit "marque impossible dans $ZS_ETAT : rien chargé"; exit 0; }
+	dit "chargement (noyau $ZS_KREL)"
+	# 4. contrôles
+	raison=$(controles)
+	[ -z "$raison" ] || bloque "contrôle : $raison"
+	dit "contrôles : 16 micrologiciels, noyau de l'image, module, gains $(opt gain_dual_bot)/$(opt gain_dual_rcv) (haut-parleurs) et $(opt gain_handset_rcv) (écouteur), plafond vol_max $(opt vol_max)"
+	# 5. le cœur du son
+	for v in soundcore snd snd-timer snd-pcm i2c-algo-bit; do
+		dit "modprobe $v"
+		$ZS_MODPROBE "$v" || bloque "modprobe $v a échoué"
+	done
+	# 6. le pilote, réel (dry=0 : décision 3)
+	set -- $(micro_mode)
+	dit "modprobe $MOD (options de $ZS_CONF ; micros : $1, mic_mode=$2)"
+	$ZS_MODPROBE "$MOD" "mic_mode=$2" || bloque "module refusé : modprobe $MOD a échoué (journalctl -k | grep $MOD)"
+	# 7. la carte
+	t=0
+	while ! grep -q "\[$CARTE *\]" "$ZS_PROC/asound/cards" 2>/dev/null && [ "$t" -lt "$ZS_ATTENTE" ]; do
+		sleep 1; t=$((t + 1))
+	done
+	grep -q "\[$CARTE *\]" "$ZS_PROC/asound/cards" 2>/dev/null || bloque "carte absente : pas de $CARTE dans /proc/asound/cards après ${ZS_ATTENTE} s"
+	dit "carte : $(grep "\[$CARTE *\]" "$ZS_PROC/asound/cards" | sed 's/^ *//; s/  */ /g')"
+	# 8. calibrage (0.4.1), borné ; un échec ne bloque ni le son ni l'interface
+	plafond=$(cat "$PAR/vol_max" 2>/dev/null)
+	entier "$plafond" || plafond=$VOL_SECOURS
+	dit "calibrage de la protection à $CAL_AMB C (avant PipeWire ; silence sur hw:$CARTE,0)"
+	if cal=$(calibrage); then
+		dit "calibrage réussi : $cal ohms (jusqu'au redémarrage)"
+		echo "$(date '+%F %T') $cal" > "$ZS_RUN/zson-b1lte.calibrage"
+	else
+		[ "$plafond" -le "$VOL_SECOURS" ] || plafond=$VOL_SECOURS
+		if echo "$VOL_SECOURS" > "$PAR/vol_cap" 2>/dev/null; then
+			alerte "calibrage raté : $cal ; plafond ramené à -24 dB (vol_cap $VOL_SECOURS) jusqu'au redémarrage"
+		else
+			alerte "calibrage raté : $cal ; ET vol_cap $VOL_SECOURS refusé par le pilote : seul le contrôle ALSA tient -24 dB"
+		fi
+		echo "$(date '+%F %T') ECHEC $cal" > "$ZS_RUN/zson-b1lte.calibrage"
+	fi
+	# 9. le contrôle ALSA au plafond : le maximum du curseur de ztMETRO
+	ctrl=$((plafond + 816))
+	if $ZS_AMIXER -q -c "$CARTE" cset name='Speaker Playback Volume' "$ctrl" >/dev/null 2>&1; then
+		dit "Speaker Playback Volume : $ctrl (plafond $plafond, soit $((plafond / 8)) dB) ; vol_max $(cat "$PAR/vol_max" 2>/dev/null), vol_cap $(cat "$PAR/vol_cap" 2>/dev/null)"
+	else
+		alerte "Speaker Playback Volume non réglé par amixer (le pilote reste à -40 dB) ; vol_cap $(cat "$PAR/vol_cap" 2>/dev/null)"
+	fi
+	# 10. fait
+	: > "$ZS_RUN/zson-b1lte.charge"
+	dit "son chargé ; protection : $(cat "$PAR/dsp_state" 2>/dev/null)"
+}
+
+# protection_prete ÉTAT : les deux amplis (bot, rcv) « loaded » ou « running »
+protection_prete() {
+	local p n=0
+	for p in $1; do
+		case $p in bot:loaded|bot:running|rcv:loaded|rcv:running) n=$((n + 1)) ;; *) return 1 ;; esac
+	done
+	[ "$n" = 2 ]
+}
+
+interface_atteinte() {
+	local t=0 s=""
+	[ -e "$ZS_RUN/zson-b1lte.charge" ] && [ -e "$ZS_ETAT/en-cours" ] || exit 0
+	# la protection des deux amplis (amp_dsp=3) se charge en arrière-plan,
+	# quand rien ne joue depuis 5 s : on attend qu'elle ait fini
+	while :; do
+		s=$(cat "$PAR/dsp_state" 2>/dev/null)
+		case $s in *loading*) ;; *) [ -n "$s" ] && break ;; esac
+		[ "$t" -lt "$ZS_ATTENTE_DSP" ] || break
+		sleep 1; t=$((t + 1))
+	done
+	protection_prete "$s" ||
+		bloque "protection : « ${s:-dsp_state illisible} » après ${t} s (attendu : loaded ou running sur les deux amplis)"
+	zgarde_leve "$ZS_ETAT"
+	dit "interface graphique atteinte, son chargé, protection « $s » : garde levée"
+	exit 0
+}
+
+session() {
+	local t=0
+	# au début de chaque session : les deux haut-parleurs, jamais l'écouteur
+	# seul d'une session précédente (ztMETRO le remet à la demande)
+	if ! grep -q "\[$CARTE *\]" "$ZS_PROC/asound/cards" 2>/dev/null; then
+		echo "zson-b1lte: session : pas de carte $CARTE, rien à régler"
+		exit 0
+	fi
+	if $ZS_AMIXER -q -c "$CARTE" cset name='Earpiece Only' off >/dev/null 2>&1; then
+		echo "zson-b1lte: session : Earpiece Only à off (Haut-parleurs)"
+	else
+		echo "zson-b1lte: session : Earpiece Only non réglé par amixer"
+	fi
+	# ztOS 0.4.1 : le volume de départ, 20 graduations sur 30 de ztMETRO,
+	# quand « Haut-parleurs » est la sortie par défaut (attente bornée)
+	until $ZS_TIMEOUT 5 $ZS_WPCTL inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node\.name = "zrn-speakers"'; do
+		if [ "$t" -ge "$ZS_ATTENTE_SESSION" ]; then
+			echo "zson-b1lte: session : Haut-parleurs pas sortie par défaut après $t s, volume laissé"
+			exit 0
+		fi
+		sleep "$ZS_PAS"; t=$((t + 1))
+	done
+	if $ZS_TIMEOUT 5 $ZS_WPCTL set-volume @DEFAULT_AUDIO_SINK@ "$VOL_SESSION" >/dev/null 2>&1; then
+		echo "zson-b1lte: session : Haut-parleurs à $VOL_SESSION (20 graduations sur 30)"
+	else
+		echo "zson-b1lte: session : volume non réglé par wpctl"
+	fi
+	exit 0
+}
+
+etat() {
+	local m
+	echo "== zson-b1lte : état"
+	if grep -qw 'zboot\.son=off' "$ZS_CMDLINE" 2>/dev/null; then echo "interrupteur : zboot.son=off (son coupé)"
+	elif [ -e "$ZS_OFF" ]; then echo "interrupteur : $ZS_OFF existe (son coupé)"
+	else echo "interrupteur : son permis"; fi
+	echo "micros (prochain chargement) : $(micro_mode)"
+	if [ -e "$ZS_ETAT/bloque" ]; then echo "garde : BLOQUÉ depuis $(cat "$ZS_ETAT/bloque" 2>/dev/null) ; reprise : rm $ZS_ETAT/bloque"
+	elif [ -e "$ZS_ETAT/en-cours" ]; then echo "garde : en cours depuis $(cat "$ZS_ETAT/en-cours" 2>/dev/null)"
+	else echo "garde : rien"; fi
+	[ -e "$ZS_RUN/zson-b1lte.charge" ] && echo "chargé : oui (ce démarrage)" || echo "chargé : non"
+	echo "calibrage : $(cat "$ZS_RUN/zson-b1lte.calibrage" 2>/dev/null || echo 'aucun (ce démarrage)')"
+	for m in soundcore snd snd_timer snd_pcm i2c_algo_bit snd_zrn_abox_b1lte; do
+		[ -e "$ZS_SYS/module/$m" ] && printf 'module %s : chargé\n' "$m" || printf 'module %s : absent\n' "$m"
+	done
+	echo "carte : $(grep "\[$CARTE *\]" "$ZS_PROC/asound/cards" 2>/dev/null | sed 's/^ *//; s/  */ /g' || true)"
+	if [ -d "$PAR" ]; then
+		for m in dry dsp_state dsp_cal_result vol_max vol_cap gain_dual_bot gain_dual_rcv gain_handset_rcv amp_mask amp_dsp mic_mode mic_probe; do
+			printf '%s : %s\n' "$m" "$(cat "$PAR/$m" 2>/dev/null)"
+		done
+	fi
+	echo "options : $(grep -v '^[[:space:]]*#' "$ZS_CONF" 2>/dev/null | grep . | tr '\n' ' ')"
+	exit 0
+}
+
+case ${1:-} in
+charger) charger ;;
+interface-atteinte) interface_atteinte ;;
+session) session ;;
+etat) etat ;;
+*) echo "usage : zson-b1lte charger | interface-atteinte | session | etat" >&2; exit 2 ;;
+esac

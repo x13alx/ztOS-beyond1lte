@@ -1,0 +1,188 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-04
+# (lot 4, marche E1 de docs/etudes/etude-amont-integration.md, section 5).
+# Dans l'image : /usr/local/sbin/zenergie-b1lte (surcouche),
+# zenergie-b1lte.service lié dans multi-user.target.wants par layer.sh
+# (controle_energie).
+#
+# zenergie-b1lte : le « Mode d'énergie » du Galaxy S10 (beyond1lte) : Économie,
+# Standard ou Performance. Il prend la place de zrnperfd (écrit pour le S9 :
+# cpufreq, branchement des cœurs, LED ; rien de cela n'existe sur le S10) en
+# gardant SON PROTOCOLE, pour que Paramètres et le shell n'aient presque rien à
+# changer :
+#   - il lit le tube $ZE_RUN/zrnperfd.ctl (ouvert à tous, 0666, comme celui de
+#     zrnperfd chez beyondx) ;
+#   - il écrit un $ZE_RUN/zrnperfd.status compatible (profile=, deepsleep=,
+#     screen= : ce que lisent Paramètres et ztoscsf-sensord) ;
+#   - il garde le mode dans $ZE_ETAT/mode (Standard par défaut) ;
+#   - il le PUBLIE dans $ZE_RUN/zenergie-b1lte (lisible par tous), pour
+#     zgov-b1lte (bornes de fréquence, marche E3) et le shell (plafond de 30
+#     images/s en Économie, correctif ztMETRO 0023).
+# Il ne parle JAMAIS au matériel : ni devmem, ni i2c, ni /sys, ni zacpm-b1lte.
+# Son unité le prive des périphériques (PrivateDevices=yes) et de toute
+# capacité (CapabilityBoundingSet= vide).
+#
+# Messages acceptés (une ligne chacun, 255 caractères au plus ; le reste est
+# ignoré et noté une fois par mot) :
+#   profile powersave|balanced|performance   le mode (Paramètres) : Économie,
+#                                            Standard, Performance
+#   screen on|off                            l'écran (le shell)
+#   motion MS                                une animation du shell, tenue MS
+#                                            ms (1 à 3000, borné à 3000)
+#   focus PID APP                            l'application devant (le shell) :
+#                                            vérifiée, rien n'en est gardé
+#   shell PID                                le pid du shell : vérifié, noté
+# Ignorés (zrnperfd du S9 seulement) : deepsleep, tickle, ib, policy, compile,
+# background.
+#
+# Publication ($ZE_RUN/zenergie-b1lte, 0644, remplacée d'un coup) :
+#   mode=economie|standard|performance
+#   screen=on|off
+#   mouvement=MS    fin de la dernière animation annoncée, en ms depuis le
+#                   démarrage (/proc/uptime, qui ne saute pas quand l'heure
+#                   change) ; 0 sans animation
+#
+#   zenergie-b1lte run    le démon (zenergie-b1lte.service, ou à la main)
+#   zenergie-b1lte mode   affiche le mode gardé
+#
+# Variables de test (scripts/test-zenergie-b1lte.sh) : ZE_RUN (/run), ZE_ETAT
+# (/var/lib/zenergie-b1lte), ZE_UPTIME (/proc/uptime), ZE_KMSG (/dev/kmsg).
+# Messages en ASCII (console sans UTF-8).
+set -u
+ZE_RUN=${ZE_RUN:-/run}
+ZE_ETAT=${ZE_ETAT:-/var/lib/zenergie-b1lte}
+ZE_UPTIME=${ZE_UPTIME:-/proc/uptime}
+ZE_KMSG=${ZE_KMSG:-/dev/kmsg}
+CTL=$ZE_RUN/zrnperfd.ctl
+STATUS=$ZE_RUN/zrnperfd.status
+PUB=$ZE_RUN/zenergie-b1lte
+MOTION_MAX=3000		# ms (comme zrnperfd : « at most 3 s »)
+LIGNE_MAX=255
+umask 022
+
+MODE=standard ECRAN=on MOUVEMENT=0
+declare -A DEJA=()	# mots ignorés déjà notés
+NOTES=0
+
+dit() {
+	echo "zenergie-b1lte: $*"
+	{ echo "zenergie-b1lte: $*" > "$ZE_KMSG"; } 2>/dev/null || true
+}
+
+# maintenant : ms depuis le démarrage
+maintenant() {
+	local u
+	read -r u _ < "$ZE_UPTIME" 2>/dev/null || u=0
+	[[ $u =~ ^([0-9]+)\.([0-9]{2}) ]] || { echo 0; return; }
+	echo $((10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} * 10))
+}
+
+# lire_mode : le mode gardé, standard s'il manque ou ne se lit pas
+lire_mode() {
+	local m=
+	[ -f "$ZE_ETAT/mode" ] && read -r m < "$ZE_ETAT/mode" 2>/dev/null
+	case $m in
+	economie|standard|performance) echo "$m" ;;
+	*) echo standard ;;
+	esac
+}
+
+garder() {
+	mkdir -p "$ZE_ETAT" 2>/dev/null &&
+		echo "$MODE" > "$ZE_ETAT/mode.tmp" && mv -f "$ZE_ETAT/mode.tmp" "$ZE_ETAT/mode" ||
+		dit "mode $MODE non garde dans $ZE_ETAT (il vaut jusqu'au prochain demarrage)"
+}
+
+publier() {
+	local p
+	case $MODE in economie) p=powersave ;; performance) p=performance ;; *) p=balanced ;; esac
+	printf 'profile=%s\ndeepsleep=off\nscreen=%s\n' "$p" "$ECRAN" > "$STATUS.new" &&
+		mv -f "$STATUS.new" "$STATUS"
+	printf 'mode=%s\nscreen=%s\nmouvement=%s\n' "$MODE" "$ECRAN" "$MOUVEMENT" > "$PUB.new" &&
+		mv -f "$PUB.new" "$PUB"
+}
+
+# ignore MOT RAISON : noté une fois par mot, 32 mots au plus (tube ouvert à tous)
+ignore() {
+	local m=${1:0:24}
+	[ -n "${DEJA[$m]:-}" ] && return 0
+	[ "$NOTES" -lt 32 ] || return 0
+	NOTES=$((NOTES + 1))
+	DEJA[$m]=1
+	dit "message ignore : ${m//[^a-zA-Z0-9_.:-]/?} ($2) ; note une seule fois"
+}
+
+# commande LIGNE : 0 publié, 1 rien à publier
+commande() {
+	local l=$1 quoi val extra m t
+	read -r quoi val extra _ <<<"$l"
+	case $quoi in
+	profile)
+		case $val in
+		powersave) m=economie ;; balanced) m=standard ;; performance) m=performance ;;
+		*) ignore "profile:$val" "profil inconnu"; return 1 ;;
+		esac
+		[ "$m" = "$MODE" ] && return 1
+		dit "mode $MODE -> $m"
+		MODE=$m
+		garder ;;
+	screen)
+		case $val in on|off) ;; *) ignore "screen:$val" "ni on ni off"; return 1 ;; esac
+		[ "$val" = "$ECRAN" ] && return 1
+		ECRAN=$val ;;
+	motion)
+		[[ $val =~ ^[0-9]{1,6}$ ]] && [ "$((10#$val))" -gt 0 ] || { ignore "motion:${val:0:8}" "duree illisible"; return 1; }
+		val=$((10#$val)); [ "$val" -gt $MOTION_MAX ] && val=$MOTION_MAX
+		t=$(( $(maintenant) + val ))
+		[ "$t" -gt "$MOUVEMENT" ] || return 1
+		MOUVEMENT=$t ;;
+	focus)
+		[[ $val =~ ^[0-9]{1,7}$ ]] || ignore "focus:${val:0:8}" "pid illisible"
+		return 1 ;;
+	shell)
+		if [[ $val =~ ^[0-9]{1,7}$ ]] && [ "$((10#$val))" -gt 0 ]; then dit "shell $((10#$val))"
+		else ignore "shell:${val:0:8}" "pid illisible"; fi
+		return 1 ;;
+	"") return 1 ;;
+	*) ignore "$quoi" "zrnperfd du S9 seulement, ou inconnu"; return 1 ;;
+	esac
+	publier
+}
+
+fin() {
+	rm -f "$CTL" "$STATUS" "$STATUS.new" "$PUB.new"
+	dit "arret ($1)"
+	exit 0
+}
+
+run() {
+	local l
+	MODE=$(lire_mode)
+	[ -f "$ZE_ETAT/mode" ] || dit "pas de mode garde : standard"
+	rm -f "$CTL"
+	mkfifo -m 0666 "$CTL" || { dit "impossible de creer $CTL"; exit 1; }
+	chmod 0666 "$CTL"
+	# lecture et écriture : sans écrivain, un tube ouvert en lecture seule se lit comme fermé
+	exec 3<>"$CTL" || { dit "impossible d'ouvrir $CTL"; exit 1; }
+	trap 'fin TERM' TERM
+	trap 'fin INT' INT
+	publier
+	dit "depart : mode $MODE ; tube $CTL ; publie dans $PUB ; aucun acces au materiel"
+	while :; do
+		IFS= read -r -n $LIGNE_MAX l <&3 || { sleep 1; continue; }
+		if [ "${#l}" -ge $LIGNE_MAX ]; then
+			ignore "trop-long" "ligne de plus de $((LIGNE_MAX - 1)) caracteres"
+			# le reste de la ligne
+			while [ "${#l}" -ge $LIGNE_MAX ]; do IFS= read -r -n $LIGNE_MAX l <&3 || break; done
+			continue
+		fi
+		commande "$l" || true
+	done
+}
+
+case ${1:-} in
+run) run ;;
+mode) lire_mode ;;
+*) echo "usage : zenergie-b1lte run | mode" >&2; exit 2 ;;
+esac

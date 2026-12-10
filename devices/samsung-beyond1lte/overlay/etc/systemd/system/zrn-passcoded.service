@@ -1,0 +1,38 @@
+# ztOS (Galaxy S10, beyond1lte) : l'unité de zrn-passcoded, reprise de ztOS
+# (Zerone Laboratories), commit 582c62c, ztmetro/passcoded/zrn-passcoded.service,
+# sans changement de [Service] ; Description et Documentation à nous. Lot 3 de
+# docs/etudes/etude-amont-integration.md, 2026-12-04. Relue par controle_passcoded
+# (layer.sh) : liée dans multi-user.target.wants, protections gardées.
+[Unit]
+Description=zrn-passcoded : le code de l'écran de verrouillage (coffre LUKS2)
+# Rien n'est demandé tant que la personne n'a pas choisi un code dans
+# Paramètres. Le shell déverrouille d'un glissement si ce service ne tourne pas
+# ou ne répond pas. Secours : root sur la console série (ttyGS0),
+# « sudo zrn-passcode recover ».
+Documentation=file:///usr/local/share/doc/ztos/zrn-passcode.md
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/zrn-passcoded
+Restart=on-failure
+RestartSec=1
+StateDirectory=zrn-passcode
+StateDirectoryMode=0700
+UMask=0077
+# Argon2id prend 64 Mio par vérification ; de la marge, et jamais de clé en swap
+MemoryMax=256M
+MemorySwapMax=0
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/zrn-passcode /run
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

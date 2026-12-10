@@ -1,0 +1,28 @@
+# Sauvegardes sensibles : ne jamais versionner (IMEI, calibration)
+backups/
+efs/
+*efs*.img
+*.tar.md5
+
+# Images et firmwares (volumineux, propriétaires)
+firmware/
+*.img
+*.tar
+*.zip
+*.bin
+*.xz
+*.lz4
+
+# Sorties de build
+build/
+out/
+*.o
+*.ko
+
+# Divers
+.DS_Store
+Thumbs.db
+
+# Relevés bruts du téléphone (identifiants)
+releves/
+*.dtb

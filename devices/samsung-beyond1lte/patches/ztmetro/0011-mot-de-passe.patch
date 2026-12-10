@@ -1,0 +1,183 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0011 de ztMETRO, ztOS 0.4 (le mot de
+passe de l'installation).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0010.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-11-24,
+d'après les décisions de x13alx (point 7 du lot du Store) : l'image pose pour
+metro le mot de passe connu « beyond1lte », sans compte expiré, et le marqueur
+~/.config/ztos/mot-de-passe-a-changer ; ztmetro-session ouvre Paramètres sur
+la page « mot de passe » à chaque session tant qu'il existe.
+- Paramètres (settings/ztsettings.c) : quand ztos-passwd a changé le mot de
+  passe, le marqueur est effacé (s'il ne peut pas l'être, la page le dit) ;
+  tant qu'il existe, la page « mot de passe » dit que c'est encore celui de
+  l'installation, à changer avant d'utiliser le Store.
+- Store (store/ztstore.c) : tant que le marqueur existe, rien n'est installé,
+  mis à jour ni supprimé (aucun systemctl, donc aucune demande de mot de
+  passe) ; la page dit « Changez d'abord votre mot de passe (Paramètres > mot
+  de passe). » et Paramètres s'ouvre sur cette page (launch par ztmetro.ctl,
+  la même commande que ztmetro-session : la fenêtre déjà ouverte revient
+  devant).
+- Pas de règle polkit sur le marqueur (décision de x13alx) : c'est un garde-fou
+  contre l'oubli, pas une protection ; la personne peut l'effacer elle-même.
+- Traductions françaises (core/ztlang-fr.h) des trois textes.
+- Une ligne « Modified for ztOS (Galaxy S10), 2026-11-24 (0011) » dans chaque
+  fichier C modifié.
+
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -43,6 +43,9 @@
+  *   French). Sounds and vibration: "not available yet" while the phone has no driver for them.
+  * Modified for ztOS (Galaxy S10), 2026-11-24 (0008): no "equalizer + effects" entry, and nothing
+  *   launches the Sound app (ztsound, hidden from the app list): not part of ztOS 0.4's sound.
++ * Modified for ztOS (Galaxy S10), 2026-11-24 (0011): the password set at install is to be changed:
++ *   while ~/.config/ztos/mot-de-passe-a-changer exists, the password page says so, and the
++ *   file is removed once ztos-passwd has changed the password.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -3266,6 +3269,21 @@
+ static char pw_out[256];
+ static size_t pw_len;
+ 
++/* ztOS 0011: the mark left by the image while the password is still the one
++ * set at install (ztmetro-session opens this page at each session while it is
++ * there; the Store installs nothing). */
++static void pw_initial_path(char *out, size_t size) {
++	const char *home = getenv("HOME");
++	snprintf(out, size, "%s/.config/ztos/mot-de-passe-a-changer", home && home[0] ? home : "/nonexistent");
++}
++
++static bool pw_initial(void) {
++	char path[4200];
++	struct stat st;
++	pw_initial_path(path, sizeof(path));
++	return lstat(path, &st) == 0;
++}
++
+ static void pw_clear(void) {
+ 	explicit_bzero(pw_field, sizeof(pw_field));
+ 	pw_focus = -1;
+@@ -3289,6 +3307,13 @@
+ 	if (nl) *nl = 0;
+ 	if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+ 		snprintf(pw_note, sizeof(pw_note), "%s", ZT_("password changed"));
++		/* ztOS 0011: changed, so no longer the one set at install */
++		char mark[4200];
++		pw_initial_path(mark, sizeof(mark));
++		if (unlink(mark) != 0 && errno != ENOENT) {
++			snprintf(pw_note, sizeof(pw_note), ZT_("password changed, but %.80s could not be removed: %.60s"),
++				"~/.config/ztos/mot-de-passe-a-changer", strerror(errno));
++		}
+ 	} else {
+ 		snprintf(pw_note, sizeof(pw_note), ZT_("not changed: the current password is wrong, or the new one was refused (%.80s)"),
+ 			pw_out);
+@@ -3335,6 +3360,11 @@
+ static double draw_password(cairo_t *cr) {
+ 	static const char *const captions[] = { "Current password", "New password", "New password again" };
+ 	double y = zmc_header(cr, "password");
++	if (pw_initial()) {	/* (ztOS 0011) */
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		y += zmc_text(cr, "This is still the password set at install: change it before using the Store.",
++			FONT_REGULAR, 13, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
++	}
+ 	for (int i = 0; i < 3; i++) {
+ 		char shown[128];
+ 		if (pw_show) {
+--- a/store/ztstore.c
++++ b/store/ztstore.c
+@@ -19,6 +19,9 @@
+  *   (a page drawn ahead no longer takes the place of the rows of the page in front); the
+  *   button that opens an app has its own key in French; the system updates section says
+  *   "Not available yet." (no ztos-update in this ztOS), with no button.
++ * Modified for ztOS (Galaxy S10), 2026-11-24 (0011): nothing is installed, updated or removed
++ *   while the password is still the one set at install (~/.config/ztos/mot-de-passe-a-changer):
++ *   the page says to change it first, and Settings opens on its password page.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -27,6 +30,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/stat.h>
+ #include <sys/timerfd.h>
+ #include <unistd.h>
+ 
+@@ -177,6 +181,31 @@
+  * Wi-Fi's adjective there: « ouvert ») */
+ #define OPEN_LABEL	(zt_lang() == ZT_FR ? "open (an app)" : "open")
+ 
++/* ztOS 0011: while the password is still the one set at install (the image
++ * leaves this mark; Settings removes it once the password is changed), no
++ * package is installed, updated or removed: the page says why, and Settings
++ * opens on its password page. */
++#define PW_SETTINGS	"launch /usr/local/bin/ztsettings password"
++static bool pw_refused;
++
++static bool pw_initial(void) {
++	const char *home = getenv("HOME");
++	char path[4200];
++	struct stat st;
++	snprintf(path, sizeof(path), "%s/.config/ztos/mot-de-passe-a-changer", home && home[0] ? home : "/nonexistent");
++	return lstat(path, &st) == 0;
++}
++
++static bool pw_must_change(void) {
++	if (!pw_initial()) {
++		return false;
++	}
++	pw_refused = true;
++	shell_ctl(PW_SETTINGS);
++	zmc_redraw();
++	return true;
++}
++
+ /* the phone's plain button: a white outline with its label in the middle */
+ static double button(cairo_t *cr, double x, double y, double w, const char *label, int action, int arg) {
+ 	white(cr);
+@@ -909,6 +938,10 @@
+ 	} else {
+ 		y = button(cr, MARGIN, y, bw, "install", ACT_INSTALL, 0);
+ 	}
++	if (pw_refused && pw_initial()) {	/* (ztOS 0011) */
++		y += 14;
++		y = note(cr, y, "Change your password first (Settings > password).") - 18;
++	}
+ 	y += 22;
+ 	white(cr);
+ 	if (p->summary && p->desc && strcmp(p->summary, p->desc)) {
+@@ -1159,13 +1192,13 @@
+ 	}
+ 	case ACT_INSTALL:
+ 	case ACT_UPDATE:
+-		if (shown && inst_start(shown->name, pkg_is_aur(shown), false)) {
++		if (shown && !pw_must_change() && inst_start(shown->name, pkg_is_aur(shown), false)) {
+ 			go(P_PROGRESS);
+ 			zmc_every(500, tick);
+ 		}
+ 		break;
+ 	case ACT_REMOVE:
+-		if (shown && inst_start(shown->name, false, true)) {
++		if (shown && !pw_must_change() && inst_start(shown->name, false, true)) {
+ 			go(P_PROGRESS);
+ 			zmc_every(500, tick);
+ 		}
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -462,6 +462,13 @@
+ { "password changed", "mot de passe modifié" },
+ { "not changed: the current password is wrong, or the new one was refused (%.80s)",
+   "non modifié : le mot de passe actuel est faux, ou le nouveau a été refusé (%.80s)" },
++/* ztOS 0011 : le mot de passe de l'installation, à changer avant le Store */
++{ "password changed, but %.80s could not be removed: %.60s",
++  "mot de passe modifié, mais %.80s n'a pas pu être supprimé : %.60s" },
++{ "This is still the password set at install: change it before using the Store.",
++  "C'est encore le mot de passe de l'installation : changez-le avant d'utiliser le Store." },
++{ "Change your password first (Settings > password).",
++  "Changez d'abord votre mot de passe (Paramètres > mot de passe)." },
+ 
+ /* ---- settings: applications, background apps, Files' folders ---- */
+ { "Background app", "Application en arrière-plan" },

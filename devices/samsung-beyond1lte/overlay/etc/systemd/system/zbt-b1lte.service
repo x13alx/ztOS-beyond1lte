@@ -1,0 +1,17 @@
+# Galaxy S10 (beyond1lte) : le Bluetooth au démarrage (ztOS 0.5, branche
+# bluetooth-05). SIMULATION par défaut (règle 11) : rien n'est lu ni écrit dans
+# le matériel tant que /etc/ztos/bt.on n'existe pas (marche B3, accord de x13alx) ;
+# interrupteur de secours zboot.bt=off ou /etc/ztos/bt.off ; garde anti-boucle
+# commune (zgarde-b1lte). Voir /usr/local/sbin/zbt-b1lte. Écrit pour ztOS
+# beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06. Activé par
+# layer.sh (lien dans multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zbt-b1lte (Galaxy S10) : Bluetooth au démarrage
+After=zvendor-firmware.service systemd-udevd.service systemd-modules-load.service
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zbt-b1lte charger
+TimeoutStartSec=90

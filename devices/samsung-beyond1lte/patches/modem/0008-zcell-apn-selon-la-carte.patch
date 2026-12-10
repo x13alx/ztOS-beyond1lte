@@ -1,0 +1,122 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0008 du modem (zcell : le point
+d'accès d'après l'opérateur de la carte SIM ; Free Mobile, 20815 : « free »).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier modem/ril/ (s'applique dans ce dossier, patch -p1),
+après 0001 à 0007 (0007 : rild-lite, liste des réseaux, branche seance-auto-051).
+Licence : celle du dépôt d'origine pour ces fichiers, GPL-3.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-07
+(branche reseau-051), à la demande de x13alx du 2026-12-07. Rien n'est activé
+dans l'image ; jamais essayé sur le téléphone (le modem n'y démarre pas
+encore).
+- Table APNS : 20815 (Free Mobile) → « free », sans nom ni mot de passe. Avant,
+  une carte Free tombait sur le défaut « internet », écrit dans
+  /etc/ztoscorenetworking/apn et montré par Paramètres.
+- Le point d'accès suit la carte, plus le réseau où le téléphone est
+  enregistré (réponse OPERATOR, 22) : à l'étranger, ou sur un réseau choisi à
+  la main (correctif ztMETRO 0068), le défaut du réseau visité remplaçait
+  celui de la carte. L'opérateur de la carte est la tête de l'IMSI : GET_IMSI
+  (11, « raws 11 - ») demandé avec les questions périodiques tant qu'il n'a
+  pas répondu, et redemandé après un redémarrage de la radio (1000 : la carte
+  a pu changer). rild-lite (0001) ne donne cette réponse qu'à zcell et la
+  masque dans le journal.
+- Seule la tête est gardée (sim['plmn'] : 5 chiffres, 6 si la table APNS les
+  connaît) ; l'IMSI n'est ni gardé, ni écrit, ni publié dans l'état (règle 3).
+  Une erreur n'est dite que par son type (« sim: … »).
+- Sans réponse (ou réponse qui n'est pas un IMSI) : le PLMN du réseau, comme
+  avant. apn_of_operator, apn_file_sync (la marque de première ligne) et
+  sim_operator (gsm.sim.operator.numeric, à l'attachement LTE) prennent la
+  carte d'abord.
+
+--- a/zcell.py
++++ b/zcell.py
+@@ -514,7 +514,33 @@ APNS = {	# stock apns-conf.xml's internet entries: apn, user, password, auth
+ 	'43406': ('default', '', '', 0),
+ 	'43407': ('net.ums.uz', '', '', 0),
+ 	'43408': ('internet.uzmobile.uz', '', '', 0),
++	'20815': ('free', '', '', 0),	# ztOS (modem 0008): Free Mobile (France)
+ }
++# ztOS (modem 0008): the access point follows the SIM, not the network the
++# phone is on: abroad, or on a network chosen by hand, the visited network's
++# default ("internet") was written over the SIM's. The SIM's operator is the
++# head of the IMSI, asked until answered; only that head is kept (5 digits, 6
++# when APNS knows them), never the IMSI, and nothing of it is printed or
++# published (ztOS rule 3). Without an answer: the network's PLMN, as before.
++sim = {'plmn': ''}
++
++def sim_plmn_of(rest):
++	"""'20815' from GET_IMSI's answer as rild-lite gives it (' "20815..."')"""
++	m = re.match(r'\s*"(\d{6})\d{0,9}"\s*$', rest)
++	if not m:
++		return ''
++	head = m.group(1)
++	return head if head in APNS else head[:5]
++
++def sim_answer(ok, rest):
++	"""Never a value in the journal: an error is told by its kind only."""
++	try:
++		if ok and not sim['plmn']:
++			sim['plmn'] = sim_plmn_of(rest)
++			if sim['plmn']:
++				apn_file_sync()
++	except Exception as e:
++		print('sim: %s' % type(e).__name__, flush=True)
+ DATA_STATE = '/run/zcell-data'	# "CID", the context a restarted zcell takes back
+ DATA_METRIC = 700		# Wi-Fi has 600
+ DATA_WAIT, ADOPT_WAIT = 60, 15	# s for the RIL's answers
+@@ -572,15 +598,16 @@ def data_entries(text):
+ 		for e in DATA_ENTRY.findall(text)]
+ 
+ def apn_of_operator(plmn=None):
+-	return APNS.get(plmn or now['plmn'], ('internet', '', '', 0))
++	return APNS.get(sim['plmn'] or plmn or now['plmn'], ('internet', '', '', 0))	# ztOS (modem 0008): the SIM first
+ 
+ def apn_file_sync():
+ 	"""Settings shows and edits APN_FILE: keep the operator's APN there, for
+ 	the SIM in the phone, until the user saves one of their own (Settings
+ 	writes its own first line). The user's, so that Settings may overwrite it."""
+-	if not now['plmn']:
++	plmn = sim['plmn'] or now['plmn']	# ztOS (modem 0008): the SIM's operator, once known
++	if not plmn:
+ 		return
+-	mark = APN_AUTO + now['plmn'] + '\n'
++	mark = APN_AUTO + plmn + '\n'
+ 	try:
+ 		first = open(APN_FILE).readline()
+ 		if first == mark or not first.startswith(APN_AUTO):
+@@ -701,7 +728,7 @@ def attach_tick(t):
+ 	conf = apn_conf(plmn)
+ 	if conf == attach['sent']:
+ 		return
+-	if not sim_operator(plmn):
++	if not sim_operator(sim['plmn'] or plmn):	# ztOS (modem 0008): the SIM's, once known
+ 		attach['due'] = t + ATTACH_RETRY
+ 		return
+ 	q = lambda v: v or '""'
+@@ -1284,6 +1311,8 @@ try:
+ 			start_vss()
+ 		if time.time() >= due:
+ 			s.sendall(b'raw0 19\nraw0 22\nraw0 20\nraw0 21\n')
++			if not sim['plmn']:	# ztOS (modem 0008): GET_IMSI, no application named
++				s.sendall(b'raws 11 -\n')
+ 			due = time.time() + 30
+ 		if snaps and time.time() >= snaps[0][0]:
+ 			snapshot(snaps.pop(0)[1])
+@@ -1310,6 +1339,7 @@ try:
+ 				due = min(due, time.time() + 2)	# let the change settle
+ 				if line.startswith('! 1000 '):	# the radio restarted: tell it again
+ 					screen['told'] = None
++					sim['plmn'] = ''	# ztOS (modem 0008): the SIM may be another one
+ 				continue
+ 			if line.startswith('! 1001 '):	# CALL_STATE_CHANGED
+ 				poll = time.time()
+@@ -1324,6 +1354,9 @@ try:
+ 			if req in (38, 39, 98):	# ztOS (modem 0004): the IMEI, for ztphone only
+ 				imei_safe(imei_answer, s.sendall, req, ok, rest, time.time())
+ 				continue
++			if req == 11:	# ztOS (modem 0008): the SIM's operator; the rest of the answer is dropped
++				sim_answer(ok, rest)
++				continue
+ 			if req in (27, 57):
+ 				data_safe(data_answer, req, ok, rest)
+ 			if req == 111:

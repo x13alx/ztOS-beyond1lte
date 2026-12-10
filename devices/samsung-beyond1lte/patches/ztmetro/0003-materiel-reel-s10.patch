@@ -1,0 +1,744 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0003 de ztMETRO, le matériel réel du S10.
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/ (settings/ztsettings.c, devtest/zrndevtest.c,
+devices/ztdevices.c), lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 et 0002.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés) ;
+le dépôt omonullos-beyondx est sous GPL-3.0.
+Valeurs relevées sur le téléphone sous notre noyau 7.1 (2026-11-22, lot D) :
+compatible samsung,beyond1lte / samsung,exynos9820 ; 4 x Cortex-A55,
+2 x Cortex-A75, 2 x Samsung M4 ; ni cpufreq, ni devfreq, ni nœud GPU (Mali-G76
+MP12 sans pilote) ; MemTotal 7425532 kB ; disque sda TOSHIBA THGAF8T0T43BAIRA ;
+écran card0-Unknown-1 connecté en 1440x3040 ; batterie 3400 mAh, aucune
+source de niveau tant que /run/zbatt n'est pas publié (lot E).
+But :
+- Settings : une table S10 choisie quand compatible contient
+  « samsung,exynos9820 » (beyondx, aussi Exynos 9820, est reconnu avant ;
+  S9 et S10 5G inchangés) ; cœurs, RAM, modèle du disque et mode de l'écran
+  lus en direct ;
+- « no driver » pour les fréquences et gouverneurs CPU et GPU absents,
+  « unknown » pour la batterie (niveau, état, tension, santé) : plus de 51 %,
+  3.80 V, 260 MHz, schedutil ni simple_ondemand inventés ; le niveau vient
+  de power_supply, sinon de /run/zbatt/capacity ;
+- un gouverneur sans son fichier sysfs : ligne grisée, sans zone de toucher,
+  et l'action ne lance aucun ztos-auth (le libellé ne change pas) ;
+- ZrnDevTest et Devices : « Mali-G76 » sur l'Exynos 9820, « no driver » /
+  « unknown » au lieu de 0, le connecteur DRM du S10 compte comme écran,
+  /run/zbatt comme batterie.
+Aucune écriture nouvelle : seulement des lectures (fichiers, sysfs, procfs).
+ZT_HW_ROOT (vide sur le téléphone) préfixe les nouvelles lectures, pour le test
+(scripts/test-ztmetro-patches.sh, faux /proc, /sys et /run). Les nouvelles
+chaînes sont des clés de ztlang ; la table ouzbèke ne les exige pas (la clé
+anglaise est affichée sans traduction).
+Appliqué par scripts/build-b1lte-image.sh : patch -p1 --forward --fuzz=0, dans ztmetro/.
+
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -21,6 +21,11 @@
+  * Modified for ztOS (Galaxy S10), 2026-11-22: the phone and the system on the about page and
+  *   the main page read from /proc/device-tree/model and /etc/os-release ("unknown" when
+  *   missing), the three credits (ztOS, omonullOS, this version), the ringtone named "ztOS".
++ * Modified for ztOS (Galaxy S10), 2026-11-22: the Galaxy S10's facts (Exynos 9820 without
++ *   the "beyondx" compatible); cores, RAM, storage and the screen read where the kernel
++ *   has them; "no driver" or "unknown" where it has nothing (no made-up 51 %, 3.80 V,
++ *   260 MHz, schedutil or simple_ondemand); a governor without its sysfs file is
++ *   shown faint and its row does nothing.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -770,6 +775,103 @@
+ 	}
+ }
+ 
++/* ztOS (Galaxy S10), 2026-11-22: where the hardware is read. ZT_HW_ROOT is
++ * empty on the phone; scripts/test-ztmetro-patches.sh puts a fake /proc,
++ * /sys and /run under it. Everything here only reads. */
++#ifndef ZT_HW_ROOT
++#define ZT_HW_ROOT ""
++#endif
++#define ZT_CPU_GOV0	ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy0/scaling_governor"
++
++static bool hw_exists(const char *path) {
++	return access(path, F_OK) == 0;
++}
++
++/* a governor's name, or "no driver" when its file was not there */
++static const char *gov_shown(const char *gov) {
++	return gov[0] ? gov : ZT_("no driver");
++}
++
++/* the cores the kernel brought up (/sys/devices/system/cpu/online, "0-7"),
++ * -1 when it cannot be read */
++static int cpu_count(void) {
++	char text[64];
++	read_sys_file(ZT_HW_ROOT "/sys/devices/system/cpu/online", text, sizeof(text));
++	if (!text[0]) return -1;
++	int n = 0;
++	for (char *p = text; *p;) {
++		char *end;
++		long a = strtol(p, &end, 10), b = a;
++		if (end == p) return -1;
++		if (*end == '-') {
++			p = end + 1;
++			b = strtol(p, &end, 10);
++			if (end == p || b < a) return -1;
++		}
++		n += (int)(b - a + 1);
++		p = *end == ',' ? end + 1 : end;
++		if (*end && *end != ',') return -1;
++	}
++	return n > 0 ? n : -1;
++}
++
++/* a line of /proc/meminfo, in kB, or -1 */
++static long meminfo_kb(const char *key) {
++	char line[128];
++	long kb = -1;
++	size_t len = strlen(key);
++	FILE *f = fopen(ZT_HW_ROOT "/proc/meminfo", "r");
++	while (f && fgets(line, sizeof(line), f)) {
++		if (strncmp(line, key, len) == 0 && line[len] == ':') {
++			kb = strtol(line + len + 1, NULL, 10);
++			break;
++		}
++	}
++	if (f) fclose(f);
++	return kb;
++}
++
++/* the first disk's maker and model, as sysfs pads them ("TOSHIBA  "), or "" */
++static void storage_model(char *out, size_t size) {
++	char vendor[32], model[48];
++	read_sys_file(ZT_HW_ROOT "/sys/class/block/sda/device/vendor", vendor, sizeof(vendor));
++	read_sys_file(ZT_HW_ROOT "/sys/class/block/sda/device/model", model, sizeof(model));
++	out[0] = 0;
++	if (model[0]) {
++		char *v = trim(vendor), *m = trim(model);
++		snprintf(out, size, "%s%s%s", v, v[0] ? " " : "", m);
++	}
++}
++
++/* the mode of the first connected DRM connector ("1440x3040"), or "" */
++static void drm_mode(char *out, size_t size) {
++	out[0] = 0;
++	DIR *d = opendir(ZT_HW_ROOT "/sys/class/drm");
++	struct dirent *e;
++	while (d && !out[0] && (e = readdir(d))) {
++		if (strncmp(e->d_name, "card", 4) != 0 || !strchr(e->d_name, '-')) continue;
++		char path[320], status[32];
++		snprintf(path, sizeof(path), ZT_HW_ROOT "/sys/class/drm/%s/status", e->d_name);
++		read_sys_file(path, status, sizeof(status));
++		if (strcmp(status, "connected") != 0) continue;
++		snprintf(path, sizeof(path), ZT_HW_ROOT "/sys/class/drm/%s/modes", e->d_name);
++		read_sys_file(path, out, size);
++	}
++	if (d) closedir(d);
++}
++
++/* the battery's charge in percent: the gauge's driver, else what zbatt
++ * publishes (/run/zbatt, lot E), else -1 (unknown) */
++static int battery_level(void) {
++	char cap[32];
++	read_sys_file(hw_file(hw_battery(), "capacity"), cap, sizeof(cap));
++	if (!cap[0]) read_sys_file(ZT_HW_ROOT "/run/zbatt/capacity", cap, sizeof(cap));
++	if (!cap[0]) return -1;
++	char *end;
++	long v = strtol(cap, &end, 10);
++	return end != cap && v >= 0 && v <= 100 ? (int)v : -1;
++}
++
+ /* The whole UI's animation speed, percent of what was measured on the Lumia */
+ static const int menu_speeds[] = { 50, 75, 100, 125, 150, 200 };
+ #define N_MENU_SPEEDS 6
+@@ -904,13 +1006,13 @@
+ 	zmc.accent = ACCENTS[app.accent].color;
+ 
+ 	char buf[64];
+-	read_sys_file("/sys/devices/system/cpu/cpufreq/policy0/scaling_governor", buf, sizeof(buf));
+-	if (buf[0]) snprintf(app.cpu_gov, sizeof(app.cpu_gov), "%s", buf);
+-	else snprintf(app.cpu_gov, sizeof(app.cpu_gov), "schedutil");
++	/* ztOS (Galaxy S10): no file, no governor ("no driver" is drawn), never
++	 * one made up */
++	read_sys_file(ZT_CPU_GOV0, buf, sizeof(buf));
++	snprintf(app.cpu_gov, sizeof(app.cpu_gov), "%s", buf);
+ 
+ 	read_sys_file(hw_file(hw_gpu(), "governor"), buf, sizeof(buf));
+-	if (buf[0]) snprintf(app.gpu_gov, sizeof(app.gpu_gov), "%s", buf);
+-	else snprintf(app.gpu_gov, sizeof(app.gpu_gov), "simple_ondemand");
++	snprintf(app.gpu_gov, sizeof(app.gpu_gov), "%s", buf);
+ 
+ 	read_sys_file("/proc/sys/vm/swappiness", buf, sizeof(buf));
+ 	if (buf[0]) app.swappiness = atoi(buf);
+@@ -1389,6 +1491,11 @@
+ 	int gpu_max;
+ 	const char *display;
+ 	const char *battery;
++	/* ztOS (Galaxy S10), 2026-11-22: a table that reads what it can (cores,
++	 * RAM, storage, the screen's mode) instead of saying it; soc_entry then
++	 * takes the cores and the governor */
++	bool live;
++	const char *gauge;	/* the battery page's fuel gauge (NULL: the S9's) */
+ };
+ 
+ static const struct dev_facts DEV_S9 = {
+@@ -1415,13 +1522,60 @@
+ 	"Dynamic AMOLED 1440x3040 @ 60.00 Hz", "4500 mAh Li-Ion, Health Good",
+ };
+ 
++/* ztOS (Galaxy S10, SM-G973F), 2026-11-22: what was read on the phone under
++ * our kernel 7.1 (releves, lot D): 4 x Cortex-A55, 2 x Cortex-A75,
++ * 2 x Samsung M4; no cpufreq, no devfreq, no GPU node (the SoC's Mali-G76
++ * MP12 has no driver); 3400 mAh. RAM, storage and the screen are read live;
++ * nothing here is a reading. */
++static const struct dev_facts DEV_S10 = {
++	"Exynos 9820 (%d cores), %s", "Samsung Exynos 9820 (8nm)",
++	{ { "LITTLE Cluster (Cores 0-3, Cortex-A55)", ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq",
++	    0, NULL, 0 },
++	  { "MIDDLE Cluster (Cores 4-5, Cortex-A75)", ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq",
++	    0, NULL, 0 },
++	  { "BIG Cluster (Cores 6-7, Exynos M4)", ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy6/scaling_cur_freq",
++	    0, NULL, 0 } },
++	NULL, "Physical Memory (LPDDR4X)", NULL,
++	"Mali-G76 MP12 (%s)", "ARM Mali-G76 MP12", NULL, 0,
++	"Dynamic AMOLED", "3400 mAh Li-ion, health unknown",
++	true, "Maxim MAX77705",
++};
++
++/* one of the device tree's compatible strings, exactly */
++static bool dt_compatible(const char *want) {
++	char compat[512];
++	size_t n = 0;
++	FILE *f = fopen(ZT_HW_ROOT "/proc/device-tree/compatible", "r");
++	if (f) {
++		n = fread(compat, 1, sizeof(compat) - 1, f);
++		fclose(f);
++	}
++	compat[n] = 0;
++	for (size_t i = 0; i < n; i += strlen(compat + i) + 1) {
++		if (strcmp(compat + i, want) == 0) return true;
++	}
++	return false;
++}
++
+ static const struct dev_facts *dev(void) {
+ 	static const struct dev_facts *facts;
+ 	if (!facts) {
+-		facts = about_beyondx() ? &DEV_S10_5G : &DEV_S9;
++		/* the S10 5G (beyondx) is an Exynos 9820 too: asked first */
++		facts = about_beyondx() ? &DEV_S10_5G : dt_compatible("samsung,exynos9820") ? &DEV_S10 : &DEV_S9;
+ 	}
+ 	return facts;
+ }
++
++/* the main page's processor line: "Exynos 9820 (8 cores), no driver" */
++static void soc_line(char *out, size_t size) {
++	if (dev()->live) {
++		int cores = cpu_count();
++		if (cores > 0) snprintf(out, size, ZT_(dev()->soc_entry), cores, gov_shown(app.cpu_gov));
++		else snprintf(out, size, "Exynos 9820, %s", gov_shown(app.cpu_gov));
++	} else {
++		snprintf(out, size, ZT_(dev()->soc_entry), gov_shown(app.cpu_gov));
++	}
++}
+ static int brightness_now(void);
+ 
+ static double draw_main(cairo_t *cr) {
+@@ -1471,19 +1625,31 @@
+ 		ZT_(QUICK_NAMES[app.quick[1]]), ZT_(QUICK_NAMES[app.quick[2]]), ZT_(QUICK_NAMES[app.quick[3]]));
+ 	y = zmc_entry(cr, y, "notifications + actions", detail, ACT_OPEN_PAGE, PAGE_QUICK);
+ 
+-	char bat_buf[32];
+-	read_sys_file(hw_file(hw_battery(), "capacity"), bat_buf, sizeof(bat_buf));
+-	int bat = bat_buf[0] ? atoi(bat_buf) : 51;
+-	snprintf(detail, sizeof(detail), "%d%%, %s", bat, ZT_(app.battery_saver ? "battery saver on" : "discharging"));
++	/* ztOS (Galaxy S10): no gauge and nothing from zbatt: "level unknown" */
++	int bat = battery_level();
++	if (bat >= 0) {
++		snprintf(detail, sizeof(detail), "%d%%, %s", bat, ZT_(app.battery_saver ? "battery saver on" : "discharging"));
++	} else {
++		snprintf(detail, sizeof(detail), "%s, %s", ZT_("level unknown"),
++			ZT_(app.battery_saver ? "battery saver on" : "battery saver off"));
++	}
+ 	y = zmc_entry(cr, y, "battery saver", detail, ACT_OPEN_PAGE, PAGE_BATTERY);
+ 
+-	snprintf(detail, sizeof(detail), ZT_(dev()->soc_entry), app.cpu_gov);
++	soc_line(detail, sizeof(detail));
+ 	y = zmc_entry(cr, y, "processor", detail, ACT_OPEN_PAGE, PAGE_CPU);
+ 
+-	snprintf(detail, sizeof(detail), "%s, swappiness %d", dev()->ram, app.swappiness);
++	if (dev()->ram) {
++		snprintf(detail, sizeof(detail), "%s, swappiness %d", dev()->ram, app.swappiness);
++	} else {
++		long kb = meminfo_kb("MemTotal");	/* kB of 1024 bytes, shown in GB as sysinfo's page does */
++		char ram[32];
++		if (kb > 0) snprintf(ram, sizeof(ram), ZT_("%.1f GB RAM"), kb * 1024.0 / 1e9);
++		else snprintf(ram, sizeof(ram), "%s", ZT_("RAM unknown"));
++		snprintf(detail, sizeof(detail), "%s, swappiness %d", ram, app.swappiness);
++	}
+ 	y = zmc_entry(cr, y, "virtual memory", detail, ACT_OPEN_PAGE, PAGE_VM);
+ 
+-	snprintf(detail, sizeof(detail), dev()->gpu_entry, app.gpu_gov);
++	snprintf(detail, sizeof(detail), dev()->gpu_entry, gov_shown(app.gpu_gov));
+ 	y = zmc_entry(cr, y, "graphics", detail, ACT_OPEN_PAGE, PAGE_GPU);
+ 
+ 	y = zmc_entry(cr, y, "date + region", "date, time zone and regional formats", ACT_OPEN_PAGE, PAGE_DATE);
+@@ -3449,22 +3615,25 @@
+ static double draw_battery(cairo_t *cr) {
+ 	double y = zmc_header(cr, "battery saver");
+ 
+-	char cap[32], stat[32], volt[32];
+-	read_sys_file(hw_file(hw_battery(), "capacity"), cap, sizeof(cap));
++	/* ztOS (Galaxy S10): what is not read is "unknown", never 51 % or 3.80 V */
++	char stat[32], volt[32];
+ 	read_sys_file(hw_file(hw_battery(), "status"), stat, sizeof(stat));
+ 	read_sys_file(hw_file(hw_battery(), "voltage_now"), volt, sizeof(volt));
+-	int pct = cap[0] ? atoi(cap) : 51;
+-	double v = volt[0] ? atoi(volt) / 1000000.0 : 3.80;
++	int pct = battery_level();
+ 
+-	char big_str[16];
+-	snprintf(big_str, sizeof(big_str), "%d%%", pct);
++	char big_str[32];
++	if (pct >= 0) snprintf(big_str, sizeof(big_str), "%d%%", pct);
++	else snprintf(big_str, sizeof(big_str), "%s", ZT_("unknown"));
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	zmc_text(cr, big_str, FONT_LIGHT, 56, MARGIN, y, 0);
+ 	y += 64;
+ 
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	char est[64];
+-	snprintf(est, sizeof(est), "%s, %.2f V, Maxim MAX17055", ZT_(stat[0] ? stat : "Discharging"), v);
++	char est[96], v_str[32];
++	if (volt[0]) snprintf(v_str, sizeof(v_str), "%.2f V", atoi(volt) / 1000000.0);
++	else snprintf(v_str, sizeof(v_str), "%s", ZT_("voltage unknown"));
++	snprintf(est, sizeof(est), "%s, %s, %s", stat[0] ? ZT_(stat) : ZT_("status unknown"), v_str,
++		dev()->gauge ? dev()->gauge : "Maxim MAX17055");
+ 	zmc_text(cr, est, FONT_REGULAR, 14, MARGIN, y, 0);
+ 	y += 36;
+ 
+@@ -3500,13 +3669,18 @@
+ 		const struct dev_cluster *c = &dev()->cl[i];
+ 		char f[32], line[64];
+ 		read_sys_file(c->freq, f, sizeof(f));
+-		if (c->range) {
+-			/* the S9's line: its reading, or its top speed */
+-			snprintf(line, sizeof(line), "%.0f MHz (%s)", f[0] ? atoi(f) / 1000.0 : c->fallback, c->range);
+-		} else if (f[0]) {
++		/* ztOS (Galaxy S10): a reading, or what the cluster can do, or "no
++		 * driver"; c->fallback (the S9's top speed as if read) is not shown */
++		if (f[0] && c->range) {
++			snprintf(line, sizeof(line), "%.0f MHz (%s)", atoi(f) / 1000.0, c->range);
++		} else if (f[0] && c->max_mhz) {
+ 			snprintf(line, sizeof(line), ZT_("%.0f MHz (up to %d MHz)"), atoi(f) / 1000.0, c->max_mhz);
+-		} else {
++		} else if (f[0]) {
++			snprintf(line, sizeof(line), "%.0f MHz", atoi(f) / 1000.0);
++		} else if (c->max_mhz) {
+ 			snprintf(line, sizeof(line), ZT_("up to %d MHz"), c->max_mhz);
++		} else {
++			snprintf(line, sizeof(line), "%s", ZT_("no driver"));
+ 		}
+ 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 		zmc_text(cr, c->label, FONT_REGULAR, 13, MARGIN, y, 0);
+@@ -3515,17 +3689,24 @@
+ 		y += 52;
+ 	}
+ 
++	/* ztOS (Galaxy S10): without cpufreq the row is faint and does nothing */
++	bool gov_ok = hw_exists(ZT_CPU_GOV0);
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	zmc_text(cr, "CPU Governor (tap to switch)", FONT_REGULAR, 13, MARGIN, y, 0);
+-	zmc_set_rgb(cr, ACCENTS[app.accent].color);
+-	zmc_text(cr, app.cpu_gov, FONT_SEMILIGHT, 22, MARGIN, y + 20, 0);
+-	zmc_add_hit(0, y - 4, zmc.width, 54, ACT_CPU_GOVERNOR, 0);
++	zmc_text(cr, gov_ok ? "CPU Governor (tap to switch)" : "CPU Governor", FONT_REGULAR, 13, MARGIN, y, 0);
++	if (gov_ok) {
++		zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		zmc_text(cr, gov_shown(app.cpu_gov), FONT_SEMILIGHT, 22, MARGIN, y + 20, 0);
++		zmc_add_hit(0, y - 4, zmc.width, 54, ACT_CPU_GOVERNOR, 0);
++	} else {
++		cairo_set_source_rgb(cr, 0.4, 0.4, 0.4);
++		zmc_text(cr, ZT_("no driver"), FONT_SEMILIGHT, 22, MARGIN, y + 20, 0);
++	}
+ 	y += 62;
+ 
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, "System Load Average", FONT_REGULAR, 13, MARGIN, y, 0);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text(cr, load[0] ? load : "0.05 0.10 0.08", FONT_REGULAR, 14, MARGIN, y + 20, 0);
++	zmc_text(cr, load[0] ? load : ZT_("unknown"), FONT_REGULAR, 14, MARGIN, y + 20, 0);
+ 
+ 	return y + 60;
+ }
+@@ -3538,6 +3719,14 @@
+ 	double total_ram = si.totalram * si.mem_unit / 1e9;
+ 	double free_ram = si.freeram * si.mem_unit / 1e9;
+ 	double used_ram = total_ram - free_ram;
++	if (dev()->live) {
++		/* ztOS (Galaxy S10): /proc/meminfo, the same source as the main page */
++		long total = meminfo_kb("MemTotal"), avail = meminfo_kb("MemAvailable");
++		if (total > 0 && avail >= 0) {
++			total_ram = total * 1024.0 / 1e9;
++			used_ram = (total - avail) * 1024.0 / 1e9;
++		}
++	}
+ 
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, dev()->ram_kind, FONT_REGULAR, 13, MARGIN, y, 0);
+@@ -3558,7 +3747,15 @@
+ 		double total_disk = (double)fs.f_blocks * fs.f_frsize / 1e9;
+ 		double free_disk = (double)fs.f_bavail * fs.f_frsize / 1e9;
+ 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-		zmc_text(cr, dev()->storage, FONT_REGULAR, 13, MARGIN, y, 0);
++		char disk[96];
++		if (dev()->storage) {
++			snprintf(disk, sizeof(disk), "%s", dev()->storage);
++		} else {
++			/* ztOS (Galaxy S10): the disk's own model, read */
++			storage_model(disk, sizeof(disk));
++			if (!disk[0]) snprintf(disk, sizeof(disk), "%s", ZT_("storage unknown"));
++		}
++		zmc_text(cr, disk, FONT_REGULAR, 13, MARGIN, y, 0);
+ 		char disk_str[64];
+ 		snprintf(disk_str, sizeof(disk_str), ZT_("%.1f GB free of %.1f GB"), free_disk, total_disk);
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+@@ -3574,7 +3771,7 @@
+ 
+ 	char cur_f[32];
+ 	read_sys_file(hw_file(hw_gpu(), "cur_freq"), cur_f, sizeof(cur_f));
+-	double mhz = cur_f[0] ? atoi(cur_f) / 1000000.0 : 260.0;
++	double mhz = cur_f[0] ? atoi(cur_f) / 1000000.0 : 0;	/* ztOS (Galaxy S10): not 260 made up */
+ 
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, "GPU Engine", FONT_REGULAR, 13, MARGIN, y, 0);
+@@ -3585,28 +3782,48 @@
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, "Clock frequency", FONT_REGULAR, 13, MARGIN, y, 0);
+ 	char f_str[64];
+-	if (dev()->gpu_freqs) {
++	if (cur_f[0] && dev()->gpu_freqs) {
+ 		snprintf(f_str, sizeof(f_str), "%.0f MHz (%s)", mhz, dev()->gpu_freqs);
+-	} else if (cur_f[0]) {
++	} else if (cur_f[0] && dev()->gpu_max) {
+ 		snprintf(f_str, sizeof(f_str), ZT_("%.0f MHz (up to %d MHz)"), mhz, dev()->gpu_max);
+-	} else {
++	} else if (cur_f[0]) {
++		snprintf(f_str, sizeof(f_str), "%.0f MHz", mhz);
++	} else if (dev()->gpu_max) {
+ 		snprintf(f_str, sizeof(f_str), ZT_("up to %d MHz"), dev()->gpu_max);
++	} else {
++		snprintf(f_str, sizeof(f_str), "%s", ZT_("no driver"));
+ 	}
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	zmc_text(cr, f_str, FONT_REGULAR, 16, MARGIN, y + 20, 0);
+ 	y += 52;
+ 
++	/* ztOS (Galaxy S10): without devfreq the row is faint and does nothing */
++	bool gov_ok = hw_exists(hw_file(hw_gpu(), "governor"));
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	zmc_text(cr, "Devfreq Governor (tap to switch)", FONT_REGULAR, 13, MARGIN, y, 0);
+-	zmc_set_rgb(cr, ACCENTS[app.accent].color);
+-	zmc_text(cr, app.gpu_gov, FONT_SEMILIGHT, 22, MARGIN, y + 20, 0);
+-	zmc_add_hit(0, y - 4, zmc.width, 54, ACT_GPU_GOVERNOR, 0);
++	zmc_text(cr, gov_ok ? "Devfreq Governor (tap to switch)" : "Devfreq Governor", FONT_REGULAR, 13, MARGIN, y, 0);
++	if (gov_ok) {
++		zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		zmc_text(cr, gov_shown(app.gpu_gov), FONT_SEMILIGHT, 22, MARGIN, y + 20, 0);
++		zmc_add_hit(0, y - 4, zmc.width, 54, ACT_GPU_GOVERNOR, 0);
++	} else {
++		cairo_set_source_rgb(cr, 0.4, 0.4, 0.4);
++		zmc_text(cr, ZT_("no driver"), FONT_SEMILIGHT, 22, MARGIN, y + 20, 0);
++	}
+ 	y += 62;
+ 
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, "Display Hardware", FONT_REGULAR, 13, MARGIN, y, 0);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text(cr, dev()->display, FONT_REGULAR, 15, MARGIN, y + 20, 0);
++	char disp[96];
++	if (dev()->live) {
++		/* ztOS (Galaxy S10): the panel's kind, and the mode the kernel drives */
++		char mode[48];
++		drm_mode(mode, sizeof(mode));
++		snprintf(disp, sizeof(disp), "%s, %s", dev()->display, mode[0] ? mode : ZT_("resolution unknown"));
++	} else {
++		snprintf(disp, sizeof(disp), "%s", dev()->display);
++	}
++	zmc_text(cr, disp, FONT_REGULAR, 15, MARGIN, y + 20, 0);
+ 	y += 52;
+ 
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+@@ -3690,7 +3907,7 @@
+ /* The S10 5G build names itself; the S9 keeps upstream's line. */
+ static bool about_beyondx(void) {
+ 	char compat[256] = "";
+-	FILE *f = fopen("/proc/device-tree/compatible", "r");
++	FILE *f = fopen(ZT_HW_ROOT "/proc/device-tree/compatible", "r");	/* ztOS (Galaxy S10): ZT_HW_ROOT, for the test */
+ 	if (f) {
+ 		size_t n = fread(compat, 1, sizeof(compat) - 1, f);
+ 		fclose(f);
+@@ -4589,6 +4806,9 @@
+ 		app.battery_saver = !app.battery_saver;
+ 		break;
+ 	case ACT_CPU_GOVERNOR:
++		/* ztOS (Galaxy S10): no cpufreq, nothing to switch: no command is
++		 * run, and the name shown stays as it is (the row has no hit then) */
++		if (!hw_exists(ZT_CPU_GOV0)) break;
+ 		if (strcmp(app.cpu_gov, "schedutil") == 0) {
+ 			snprintf(app.cpu_gov, sizeof(app.cpu_gov), "performance");
+ 		} else {
+@@ -4617,6 +4837,8 @@
+ 		app.comp_algo_idx = arg;
+ 		break;
+ 	case ACT_GPU_GOVERNOR:
++		/* ztOS (Galaxy S10): no devfreq, nothing to switch (as above) */
++		if (!hw_exists(hw_file(hw_gpu(), "governor"))) break;
+ 		if (strcmp(app.gpu_gov, "simple_ondemand") == 0) {
+ 			snprintf(app.gpu_gov, sizeof(app.gpu_gov), "userspace");
+ 		} else {
+--- a/devtest/zrndevtest.c
++++ b/devtest/zrndevtest.c
+@@ -4,6 +4,10 @@
+  * state, the sensor readings this kernel exposes as they change, and the
+  * systemd journal, the kernel log and the shell's own log as they are written.
+  * Built on ZrnMetroCore; nothing here draws a window or handles a finger.
++ *
++ * Modified for ztOS (Galaxy S10), 2026-11-22: a reading whose file is missing
++ * shows "unknown" or "no driver" instead of 0; the Exynos 9820's GPU named
++ * Mali-G76; a connected DRM connector counts as the display.
+  */
+ #define _GNU_SOURCE
+ #include <dirent.h>
+@@ -185,22 +189,82 @@
+ 	return text[0] ? atol(text) : 0;
+ }
+ 
++/* ztOS (Galaxy S10), 2026-11-22: ZT_HW_ROOT is empty on the phone; the test
++ * puts a fake /proc and /sys under it. A reading whose file is not there is
++ * "unknown" or "no driver", never a 0 read as if it were one. */
++#ifndef ZT_HW_ROOT
++#define ZT_HW_ROOT ""
++#endif
++static bool has_file(const char *path) {
++	return access(path, F_OK) == 0;
++}
++
++/* one of the device tree's compatible strings, exactly */
++static bool dt_compatible(const char *want) {
++	char compat[512];
++	size_t n = 0;
++	FILE *f = fopen(ZT_HW_ROOT "/proc/device-tree/compatible", "r");
++	if (f) {
++		n = fread(compat, 1, sizeof(compat) - 1, f);
++		fclose(f);
++	}
++	compat[n] = 0;
++	for (size_t i = 0; i < n; i += strlen(compat + i) + 1) {
++		if (strcmp(compat + i, want) == 0) return true;
++	}
++	return false;
++}
++
++/* a connector the kernel says is connected (the S10's is card0-Unknown-1) */
++static bool drm_connected(void) {
++	bool found = false;
++	DIR *d = opendir(ZT_HW_ROOT "/sys/class/drm");
++	struct dirent *e;
++	while (d && !found && (e = readdir(d))) {
++		char path[320], status[32];
++		if (strncmp(e->d_name, "card", 4) != 0 || !strchr(e->d_name, '-')) continue;
++		snprintf(path, sizeof(path), ZT_HW_ROOT "/sys/class/drm/%s/status", e->d_name);
++		zmc_read_file(path, status, sizeof(status));
++		found = strncmp(status, "connected", 9) == 0;
++	}
++	if (d) closedir(d);
++	return found;
++}
++
+ static double draw_sensors(cairo_t *cr) {
+ 	char value[256], a[64], b[64];
+ 	double y = zmc_header(cr, "sensors");
+-	zmc_read_file(hw_file(hw_battery(), "status"), a, sizeof(a));
+-	snprintf(value, sizeof(value), "%ld %%, %s", read_long(hw_file(hw_battery(), "capacity")), a);
++	if (has_file(hw_file(hw_battery(), "capacity"))) {
++		zmc_read_file(hw_file(hw_battery(), "status"), a, sizeof(a));
++		snprintf(value, sizeof(value), "%ld %%, %s", read_long(hw_file(hw_battery(), "capacity")), a[0] ? a : "status unknown");
++	} else if (has_file(ZT_HW_ROOT "/run/zbatt/capacity")) {	/* zbatt (lot E) */
++		snprintf(value, sizeof(value), "%ld %% (zbatt), status unknown", read_long(ZT_HW_ROOT "/run/zbatt/capacity"));
++	} else {
++		snprintf(value, sizeof(value), "unknown");
++	}
+ 	y = zmc_field(cr, y, "Battery", value);
+-	snprintf(value, sizeof(value), "%.3f V, %+.0f mA now, %+.0f mA average",
+-		read_long(hw_file(hw_battery(), "voltage_now")) / 1e6, read_long(hw_file(hw_battery(), "current_now")) / 1e3,
+-		read_long(hw_file(hw_battery(), "current_avg")) / 1e3);
++	if (has_file(hw_file(hw_battery(), "voltage_now"))) {
++		snprintf(value, sizeof(value), "%.3f V, %+.0f mA now, %+.0f mA average",
++			read_long(hw_file(hw_battery(), "voltage_now")) / 1e6, read_long(hw_file(hw_battery(), "current_now")) / 1e3,
++			read_long(hw_file(hw_battery(), "current_avg")) / 1e3);
++	} else {
++		snprintf(value, sizeof(value), "unknown");
++	}
+ 	y = zmc_field(cr, y, "Cell", value);
+-	snprintf(value, sizeof(value), "%.1f C", read_long(hw_file(hw_battery(), "temp")) / 10.0);
++	if (has_file(hw_file(hw_battery(), "temp"))) {
++		snprintf(value, sizeof(value), "%.1f C", read_long(hw_file(hw_battery(), "temp")) / 10.0);
++	} else {
++		snprintf(value, sizeof(value), "unknown");
++	}
+ 	y = zmc_field(cr, y, "Battery temperature", value);
+-	zmc_read_file(hw_file(hw_charger(), "status"), a, sizeof(a));
+-	zmc_read_file(hw_file(hw_charger(), "charge_type"), b, sizeof(b));
+-	snprintf(value, sizeof(value), "%s (%s), input limit %ld mA, charge %ld mA", a, b,
+-		read_long(hw_file(hw_charger(), "input_current_limit")) / 1000, read_long(hw_file(hw_charger(), "constant_charge_current")) / 1000);
++	if (has_file(hw_file(hw_charger(), "status"))) {
++		zmc_read_file(hw_file(hw_charger(), "status"), a, sizeof(a));
++		zmc_read_file(hw_file(hw_charger(), "charge_type"), b, sizeof(b));
++		snprintf(value, sizeof(value), "%s (%s), input limit %ld mA, charge %ld mA", a, b,
++			read_long(hw_file(hw_charger(), "input_current_limit")) / 1000, read_long(hw_file(hw_charger(), "constant_charge_current")) / 1000);
++	} else {
++		snprintf(value, sizeof(value), "no driver");
++	}
+ 	y = zmc_field(cr, y, "Charger", value);
+ 
+ 	for (int zone = 0; zone < 12; zone++) {
+@@ -216,13 +280,22 @@
+ 		y = zmc_field(cr, y, caption, value);
+ 	}
+ 
+-	zmc_read_file("/sys/devices/system/cpu/online", a, sizeof(a));
+-	snprintf(value, sizeof(value), "little %ld MHz, big %ld MHz, cores %s",
+-		read_long("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq") / 1000,
+-		read_long("/sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq") / 1000, a);
++	zmc_read_file(ZT_HW_ROOT "/sys/devices/system/cpu/online", a, sizeof(a));
++	if (!a[0]) snprintf(a, sizeof(a), "unknown");
++	if (has_file(ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")) {
++		snprintf(value, sizeof(value), "little %ld MHz, big %ld MHz, cores %s",
++			read_long(ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq") / 1000,
++			read_long(ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq") / 1000, a);
++	} else {
++		snprintf(value, sizeof(value), "no driver, cores %s", a);
++	}
+ 	y = zmc_field(cr, y, "Processor clocks", value);
+-	zmc_read_file(hw_file(hw_gpu(), "governor"), a, sizeof(a));
+-	snprintf(value, sizeof(value), "%ld MHz (%s)", read_long(hw_file(hw_gpu(), "cur_freq")) / 1000000, a);
++	if (has_file(hw_file(hw_gpu(), "cur_freq"))) {
++		zmc_read_file(hw_file(hw_gpu(), "governor"), a, sizeof(a));
++		snprintf(value, sizeof(value), "%ld MHz (%s)", read_long(hw_file(hw_gpu(), "cur_freq")) / 1000000, a);
++	} else {
++		snprintf(value, sizeof(value), "no driver");
++	}
+ 	y = zmc_field(cr, y, "GPU clock", value);
+ 
+ 	/* whatever the kernel has under IIO: light, motion, pressure */
+@@ -275,8 +348,9 @@
+ 
+ static bool check_part(size_t index) {
+ 	switch (index) {
+-	case 0: /* Display */
+-		return exists("/sys/class/drm/card0-DSI-1") || exists("/sys/class/drm/card1-DSI-1") || exists("/sys/class/graphics/fb0");
++	case 0: /* Display (ztOS, Galaxy S10: or any connected connector) */
++		return exists("/sys/class/drm/card0-DSI-1") || exists("/sys/class/drm/card1-DSI-1") || exists("/sys/class/graphics/fb0") ||
++			drm_connected();
+ 	case 1: /* GPU */
+ 		return exists(hw_gpu()) || exists("/sys/bus/platform/drivers/panfrost");
+ 	case 2: /* Touch */
+@@ -324,8 +398,12 @@
+ 		{ "Processor idle states", "none: cores only wait for interrupts" },
+ 	};
+ 	double y = zmc_header(cr, "hardware");
++	/* ztOS (Galaxy S10): the Exynos 9820's GPU is a Mali-G76 */
++	bool g76 = dt_compatible("samsung,exynos9820");
+ 	for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
+-		y = zmc_field(cr, y, parts[i].what, check_part(i) ? "present" : parts[i].missing);
++		const char *what = i == 1 && g76 ? "GPU (Mali-G76, Panfrost)" : parts[i].what;
++		const char *missing = i == 1 && g76 ? "no driver" : parts[i].missing;
++		y = zmc_field(cr, y, what, check_part(i) ? "present" : missing);
+ 	}
+ 	return y + 10;
+ }
+--- a/devices/ztdevices.c
++++ b/devices/ztdevices.c
+@@ -17,6 +17,9 @@
+  *
+  * Modified for OmonullOS, October 2026: what is put together with snprintf
+  * (a group's count, a service's state) goes through ZT_().
++ * Modified for ztOS (Galaxy S10), 2026-11-22: the Exynos 9820's GPU named
++ * Mali-G76 ("no driver"), the S10's DRM connector as the display, zbatt's
++ * /run/zbatt as a battery.
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
+@@ -621,20 +624,43 @@
+ 	return access(path, F_OK) == 0;
+ }
+ 
++/* ztOS (Galaxy S10), 2026-11-22: ZT_HW_ROOT is empty on the phone; the test
++ * puts a fake /proc and /sys under it. */
++#ifndef ZT_HW_ROOT
++#define ZT_HW_ROOT ""
++#endif
++
++/* one of the device tree's compatible strings, exactly */
++static bool dt_compatible(const char *want) {
++	char compat[512];
++	size_t n = 0;
++	FILE *f = fopen(ZT_HW_ROOT "/proc/device-tree/compatible", "r");
++	if (f) {
++		n = fread(compat, 1, sizeof(compat) - 1, f);
++		fclose(f);
++	}
++	compat[n] = 0;
++	for (size_t i = 0; i < n; i += strlen(compat + i) + 1) {
++		if (strcmp(compat + i, want) == 0) return true;
++	}
++	return false;
++}
++
+ /* unit: the service or module behind it, whose page a tap opens.
+  * radio: 1 Wi-Fi, 2 Bluetooth, switched on and off from the row. */
+ static const struct device {
+ 	const char *what, *paths[4], *missing, *unit;
+ 	int radio;
+ } devices[] = {
+-	{ "Display", { "/sys/class/drm/card0-DSI-1", "/sys/class/drm/card1-DSI-1", "/sys/class/graphics/fb0" }, "no panel driver" },
++	{ "Display", { "/sys/class/drm/card0-DSI-1", "/sys/class/drm/card1-DSI-1", "/sys/class/graphics/fb0",
++		ZT_HW_ROOT "/sys/class/drm/card0-Unknown-1" }, "no panel driver" },	/* ztOS: the S10's connector */
+ 	{ "Display brightness", { "/sys/class/backlight/s9p-panel/brightness" }, "no backlight device: dimmed in software" },
+ 	{ "Graphics (Mali-G72)", { "/sys/class/devfreq/17500000.gpu", "/sys/bus/platform/drivers/panfrost" }, "no GPU driver" },
+ 	{ "Touch screen", { "/sys/bus/i2c/drivers/s6sy761" }, "no touch driver" },
+ 	{ "Wi-Fi", { "/sys/class/net/wlp1s0", "/sys/class/net/wlan0" }, "no Wi-Fi interface", "NetworkManager.service", 1 },
+ 	{ "Bluetooth", { "/sys/class/bluetooth/hci0" }, "no controller", "zrn-bluetooth.service", 2 },
+ 	{ "Mobile network", { "/dev/umts_ipc0", "/sys/module/zrn_modem" }, "no modem driver", "ztoscorenetworking-modem.service" },
+-	{ "Battery", { "/sys/class/power_supply/max170xx_battery" }, "no fuel gauge" },
++	{ "Battery", { "/sys/class/power_supply/max170xx_battery", ZT_HW_ROOT "/run/zbatt/capacity" }, "no fuel gauge" },	/* ztOS: or zbatt (lot E) */
+ 	{ "Charger", { "/sys/class/power_supply/max77705-charger" }, "no charger driver", "zrn-charge.service" },
+ 	{ "Sound", { "/proc/asound/ZrnAbox", "/proc/asound/card0" }, "no sound card", "ztoscirrusaudio.service" },
+ 	{ "Sensors", { "/sys/module/zrn_bbd", "/run/ztoscsf-sensors/light" }, "no sensor hub", "ztoscsf-sensord.service" },
+@@ -736,18 +762,23 @@
+ 
+ static double draw_devices(cairo_t *cr) {
+ 	double y = zmc_pivot_next(cr, "devices", "services", ACT_OPEN, PAGE_SERVICES);
++	/* ztOS (Galaxy S10): the Exynos 9820's GPU is a Mali-G76 */
++	static int g76 = -1;
++	if (g76 < 0) g76 = dt_compatible("samsung,exynos9820");
+ 	for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
+ 		const struct device *d = &devices[i];
+ 		bool in = device_present(d);
+ 		int linked = item_named(d->unit);
+-		const char *detail = in ? "working" : d->missing;
++		bool gpu = g76 && strcmp(d->what, "Graphics (Mali-G72)") == 0;
++		const char *what = gpu ? "Graphics (Mali-G76)" : d->what;
++		const char *detail = in ? "working" : gpu ? "no driver" : d->missing;
+ 		if (d->radio == 1 && in && !wifi_on) {
+ 			detail = "switched off";
+ 		} else if (d->radio == 2 && in && !bluetooth_on()) {
+ 			detail = "switched off";
+ 		}
+ 		double top = y;
+-		y = row(cr, y, d->what, detail, in ? ST_RUNNING : ST_MISSING, 0, 0);
++		y = row(cr, y, what, detail, in ? ST_RUNNING : ST_MISSING, 0, 0);
+ 		double hit_w = zmc.width;
+ 		if (d->radio && in) {
+ 			bool on = d->radio == 1 ? wifi_on : bluetooth_on();

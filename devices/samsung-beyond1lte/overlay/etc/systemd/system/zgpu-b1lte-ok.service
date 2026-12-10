@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-24, ztOS 0.4
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-26, ztOS 0.4.1: garde levée seulement si l'interface tourne vraiment
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-04: GPU bloqué, notification dans ztMETRO
+# Galaxy S10 (beyond1lte) : garde anti-boucle du GPU. Après greetd, la marque
+# « en-cours » de zgpu-b1lte n'est retirée que si ztMETRO tourne vraiment
+# (même PID pendant 20 s ; en mode réel, sur le nœud de rendu de panfrost) ;
+# sinon « bloque » et une alerte au journal : le démarrage suivant ne charge
+# pas panfrost. Si la marque reste (blocage), même effet. Depuis le
+# 2026-12-04 : GPU retenu par la garde, une notification dans ztMETRO dit
+# comment lever le blocage (sudo rm /var/lib/zgpu-b1lte/bloque, puis
+# redémarrer) ; l'attente de sa file reste sous 180 s. Ne retient jamais
+# l'interface (rien ne l'attend). Activé par layer.sh (lien dans
+# graphical.target.wants).
+[Unit]
+Description=zgpu-b1lte (Galaxy S10) : interface atteinte, garde du GPU levée
+After=greetd.service zgpu-b1lte.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/zgpu-b1lte interface-atteinte
+TimeoutStartSec=180

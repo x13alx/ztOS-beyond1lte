@@ -1,0 +1,432 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0033 de ztMETRO (menu marche/arrêt :
+le volet tenu 3 s réinitialise les garde-fous du GPU, du Wi-Fi et du son, puis
+redémarre).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0032
+(0020 : aucun correctif de ce numéro) ; son en-tête de ztmetro.c suit celui
+de 0032, ses lignes de ztlang-fr.h celles de 0026.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06,
+d'après la demande de x13alx (0.5, branche systeme-05, point 2 c, puis le geste
+décidé par x13alx le même jour à la place d'une ligne de « restart to… » : un
+bouton ne sert plus quand l'affichage ou le tactile sont dégradés, le volet
+occupe tout le haut de l'écran).
+- Volet d'arrêt de 0024 : le doigt posé dessus et tenu PM_HOLD_MS (3 s) sans
+  le tirer, avec PM_HOLD_MM (5 mm) de jeu dans tous les sens, convertis en
+  points d'après la largeur de la dalle en mm (wlr_output phys_width ; 160
+  points par pouce sans elle) : le volet est armé. L'écran clignote deux fois
+  en noir (noir 250 ms, image 250 ms, noir 250 ms, image ; la dalle reste
+  allumée), le volet montre la flèche de redémarrage et « slide down to reset
+  and restart ». Tiré plus loin que le jeu avant les 3 s : le volet normal.
+- Armé, il le reste tant que le menu est ouvert ; tiré puis relâché avant la
+  moitié (le volet remonte), ou le menu fermé : le volet normal à nouveau.
+- Armé et tiré au-delà de la moitié : pm_reset_restart, « systemctl start
+  zgardes-reprise-b1lte.service » (unité root de la surcouche, qui ne retire
+  que les « bloque » et les comptes d'échecs de zgpu-b1lte, zwlan-b1lte et
+  zson-b1lte ; polkit laisse la session active la lancer, elle seule, sans
+  mot de passe : /etc/polkit-1/rules.d/50-zgardes-b1lte.rules), puis
+  « systemctl reboot » (ztOS) seulement si elle a réussi. Sans garde-fou
+  bloqué, c'est un simple redémarrage. Aucun sudo.
+- Sinon, la commande « power menu failed » revient par la file du shell : le
+  menu cesse d'attendre et se ferme ; une notification dit que rien n'a
+  redémarré (« Restart not done »).
+- --render : power-curtain-armed (le volet armé), puis le geste essayé cas par
+  cas sur les fonctions qu'appellent les touchers, sans minuterie, vibreur ni
+  commande ; chaque cas dans le journal du rendu (« render: power gesture: »).
+- Table française (core/ztlang-fr.h) : la légende armée et la notification ;
+  et celles des notifications de la surcouche 0.5 (zgardes-b1lte : « Wi-Fi
+  not loaded », « Sound not loaded » et les trois textes « … stays off » ;
+  zgpu-b1lte : l'interface non confirmée deux fois de suite).
+
+diff -ru a/core/ztlang-fr.h b/core/ztlang-fr.h
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1588,3 +1588,16 @@
+ { "IMEI, from the modem", "IMEI, donné par le modem" },
+ { "The modem gave no IMEI", "Le modem n'a pas donné l'IMEI" },
+ { "No answer from the modem", "Pas de réponse du modem" },
++/* ---- ztOS (Galaxy S10), 2026-12-06 (0033): the power curtain held 3 s lets the guards go ---- */
++{ "slide down to reset and restart", "glissez vers le bas pour réinitialiser et redémarrer" },
++{ "Restart not done", "Redémarrage non fait" },
++{ "The GPU, Wi-Fi and sound guards were not let go (zgardes-reprise-b1lte refused): nothing restarted.", "Les garde-fous du GPU, du Wi-Fi et du son n'ont pas été levés (refus de zgardes-reprise-b1lte) : rien n'a redémarré." },
++/* the notifications of zgardes-b1lte and zgpu-b1lte (ztOS 0.5) */
++{ "Wi-Fi not loaded", "Wi-Fi non chargé" },
++{ "Sound not loaded", "Son non chargé" },
++{ "C2 idle state off", "Repos C2 coupé" },
++{ "The processor's C2 idle state stays off: two starts in a row stopped while it ran. To try again: power menu, hold the curtain 3 s, then slide it down.", "Le repos C2 du processeur reste coupé : deux démarrages de suite se sont arrêtés pendant qu'il tournait. Pour réessayer : menu marche/arrêt, tenez le volet 3 s, puis tirez-le vers le bas." },
++{ "The GPU stays off: two starts in a row did not reach the interface with it (software rendering). To try again: power menu, hold the curtain 3 s, then slide it down.", "Le GPU reste éteint : deux démarrages de suite ne sont pas allés jusqu'à l'interface avec lui (rendu logiciel). Pour réessayer : menu marche/arrêt, tenez le volet 3 s, puis tirez-le vers le bas." },
++{ "The Wi-Fi stays off: two starts in a row did not reach the interface while it loaded. To try again: power menu, hold the curtain 3 s, then slide it down.", "Le Wi-Fi reste éteint : deux démarrages de suite ne sont pas allés jusqu'à l'interface pendant son chargement. Pour réessayer : menu marche/arrêt, tenez le volet 3 s, puis tirez-le vers le bas." },
++{ "The sound stays off: it was stopped at an earlier start (journalctl -u zson-b1lte). To try again: power menu, hold the curtain 3 s, then slide it down.", "Le son reste coupé : il a été arrêté à un démarrage précédent (journalctl -u zson-b1lte). Pour réessayer : menu marche/arrêt, tenez le volet 3 s, puis tirez-le vers le bas." },
++{ "The interface was not confirmed on the GPU twice in a row: it stays off from the next start. To try again: power menu, hold the curtain 3 s, then slide it down.", "L'interface n'a pas été confirmée sur le GPU deux fois de suite : il reste éteint dès le prochain démarrage. Pour réessayer : menu marche/arrêt, tenez le volet 3 s, puis tirez-le vers le bas." },
+diff -ru a/ztmetro.c b/ztmetro.c
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -100,6 +100,10 @@
+  *   SIGCHLD as default (glycin, gdk-pixbuf's loader, waits for its process: it failed before).
+  * Modified for ztOS (Galaxy S10), 2026-12-04 (0032): what the Bixby key does is a setting
+  *   (bixby_key: the action centre, the default; Start, as before; a screenshot; or an app).
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0033): the power curtain held 3 s without a pull
++ *   (about 5 mm of play) is armed: the screen blinks twice, it says "slide down to reset and
++ *   restart", and pulled down past half it lets go the guards of the GPU, Wi-Fi and sound
++ *   (zgardes-reprise-b1lte.service, root, by polkit), then restarts, instead of powering off.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -931,6 +935,13 @@
+ 	bool pm_sub;			/* "restart to…": the list of modes is up */
+ 	int pm_confirm;			/* the line tapped once (recovery, download), or 0 */
+ 	bool pm_busy;			/* restarting or powering off: taps do nothing */
++	/* ztOS (Galaxy S10), 0033: the curtain held PM_HOLD_MS without a pull is
++	 * armed; pulled down past half, it then lets the guards go and restarts */
++	bool pm_hold;			/* a finger on the curtain, still within PM_HOLD_MM */
++	bool pm_pulled;			/* that finger pulled it down past PM_HOLD_MM */
++	bool pm_armed;			/* held: "slide down to reset and restart" */
++	int pm_flash;			/* the blink as it arms: 1 and 3 black, 2 the picture, 0 done */
++	struct wl_event_source *pm_hold_timer, *pm_flash_timer;
+ 	struct zt_layer pm_layer, pm_curtain_layer;
+ 	struct wl_event_source *pwr_timer;
+ 	bool pwr_down, pwr_woke, pwr_menu, pwr_ignore;
+@@ -12807,6 +12818,19 @@
+ #define PM_ROW		56.0	/* a line of the "restart to…" list */
+ #define PM_WALL_SHADE	0.35	/* ztOS 0027: black over the curtain's photo */
+ #define PM_WALL_SHADE_TEXT 0.6	/* and over its caption and arrow, for white text */
++/* ztOS (Galaxy S10), 0033: a way back for the guards of the GPU, Wi-Fi and
++ * sound that a dim or broken screen cannot take away: the curtain spans the
++ * top of the screen. Held PM_HOLD_MS where it was touched (PM_HOLD_MM of play
++ * either way, the panel's millimetres in points: a finger is never still),
++ * it is armed: the screen blinks black twice (the panel stays on), the
++ * curtain says "slide down to reset and restart", and its pull lets the
++ * guards go and restarts instead of powering off. Pulled further before
++ * PM_HOLD_MS, it is the plain curtain, as before. Armed, it stays so while
++ * the menu is up; pulled and let back up short of half, or the menu put
++ * away, it is the plain curtain again. */
++#define PM_HOLD_MS	3000
++#define PM_HOLD_MM	5.0
++#define PM_FLASH_MS	250	/* each step of the blink */
+ 
+ /* what a touch on the power menu lands on */
+ enum { PMH_NONE, PMH_RESTART, PMH_RESTART_TO, PMH_CANCEL, PMH_SYSTEM, PMH_RECOVERY,
+@@ -12947,9 +12971,16 @@
+ 		cairo_pattern_destroy(shade);
+ 	}
+ 	cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+-	power_glyph(cr, w / 2.0, h - PM_CURTAIN_H + 34.0, 10.0);
+-	draw_text(cr, "slide down to power off", FONT_SEMILIGHT, 22.0,
+-		24.0, h - PM_CURTAIN_H + 56.0, w - 48.0, 32.0, true);
++	if (server->pm_armed) {
++		/* 0033: armed, the restart arrow; the caption may take two lines */
++		restart_glyph(cr, w / 2.0, h - PM_CURTAIN_H + 34.0, 10.0);
++		wrap_text(cr, "slide down to reset and restart", FONT_SEMILIGHT, 22.0,
++			24.0, h - PM_CURTAIN_H + 50.0, w - 48.0, true);
++	} else {
++		power_glyph(cr, w / 2.0, h - PM_CURTAIN_H + 34.0, 10.0);
++		draw_text(cr, "slide down to power off", FONT_SEMILIGHT, 22.0,
++			24.0, h - PM_CURTAIN_H + 56.0, w - 48.0, 32.0, true);
++	}
+ 	double ax = w / 2.0, ay = h - 40.0;
+ 	cairo_set_line_width(cr, 2.5);
+ 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+@@ -12963,6 +12994,118 @@
+ 	zt_buffer_show(server, &server->pm_curtain_layer, buffer, cr, w, h);
+ }
+ 
++/* ztOS (Galaxy S10), 0033: the play of a held finger, PM_HOLD_MM in points
++ * (the panel's width in millimetres, from the output; 160 points an inch
++ * without one, as in --render) */
++static double pm_hold_play(struct zt_server *server) {
++	int mm = server->output ? server->output->wlr_output->phys_width : 0;
++	double per_mm = mm > 0 && server->width > 0 ? server->width / mm : 160.0 / 25.4;
++	return PM_HOLD_MM * per_mm;
++}
++
++static void pm_hold_stop(struct zt_server *server) {
++	server->pm_hold = false;
++	if (server->pm_hold_timer) {
++		wl_event_source_timer_update(server->pm_hold_timer, 0);
++	}
++}
++
++/* a finger on the curtain: held PM_HOLD_MS, it arms it (not once armed) */
++static void pm_hold_begin(struct zt_server *server) {
++	server->pm_pulled = false;
++	server->pm_hold = !server->pm_armed;
++	if (server->pm_hold && server->pm_hold_timer) {
++		wl_event_source_timer_update(server->pm_hold_timer, PM_HOLD_MS);
++	}
++}
++
++/* the finger moved dx, dy from where it came down: past the play, it is not
++ * held any more, and pulled when that was downwards */
++static void pm_hold_move(struct zt_server *server, double dx, double dy) {
++	double play = pm_hold_play(server);
++	if (dx * dx + dy * dy <= play * play) {
++		return;
++	}
++	if (dy > play) {
++		server->pm_pulled = true;
++	}
++	if (server->pm_hold) {
++		pm_hold_stop(server);
++	}
++}
++
++/* each step of the blink: black, the picture, black, the picture */
++static int pm_flash_fired(void *data) {
++	struct zt_server *server = data;
++	server->pm_flash = server->pm_flash >= 1 && server->pm_flash < 3 ? server->pm_flash + 1 : 0;
++	if (server->pm_flash && server->pm_flash_timer) {
++		wl_event_source_timer_update(server->pm_flash_timer, PM_FLASH_MS);
++	}
++	damage(server);
++	return 0;
++}
++
++/* held PM_HOLD_MS: armed */
++static int pm_hold_fired(void *data) {
++	struct zt_server *server = data;
++	bool held = server->pm_hold;
++	server->pm_hold = false;
++	if (!held || !server->pm_open || server->pm_busy || server->pm_armed) {
++		return 0;
++	}
++	server->pm_armed = true;
++	wlr_log(WLR_INFO, "power menu: curtain held %d ms: armed, its pull lets the guards go and restarts", PM_HOLD_MS);
++	hap(server, HAP_HEAVY, HG_SYSTEM);
++	draw_pm_curtain(server);
++	server->pm_flash = 1;
++	if (server->pm_flash_timer) {
++		wl_event_source_timer_update(server->pm_flash_timer, PM_FLASH_MS);
++	}
++	activity(server);
++	damage(server);
++	return 0;
++}
++
++/* the curtain let go: back up, power off, or (armed) reset and restart */
++enum { PMR_BACK, PMR_OFF, PMR_RESET };
++static int pm_release(struct zt_server *server, bool cancelled) {
++	pm_hold_stop(server);
++	if (cancelled || !server->pm_open || server->pm_busy) {
++		return PMR_BACK;
++	}
++	if (server->pm_pull >= 0.5f * (float)pm_travel(server)) {
++		return server->pm_armed ? PMR_RESET : PMR_OFF;
++	}
++	if (server->pm_armed && server->pm_pulled) {
++		/* pulled, and let back up short of half: the plain curtain again */
++		server->pm_armed = false;
++		wlr_log(WLR_INFO, "power menu: curtain let back up: not armed any more");
++		draw_pm_curtain(server);
++	}
++	return PMR_BACK;
++}
++
++/* the guards of zgpu-b1lte, zwlan-b1lte and zson-b1lte let go, then a plain
++ * restart (ztOS); with no guard holding anything, just a restart.
++ * zgardes-reprise-b1lte.service runs as root and only removes their "bloque"
++ * and failure counts; polkit lets the active session start that one unit,
++ * without a password (/etc/polkit-1/rules.d/50-zgardes-b1lte.rules), so no
++ * sudo here. The restart follows only if the unit did its work; otherwise the
++ * shell is told back on its own pipe: the menu goes away and a notification
++ * says nothing restarted. */
++static void pm_reset_restart(struct zt_server *server) {
++	wlr_log(WLR_INFO, "power menu: reset and restart: the guards of the GPU, Wi-Fi and sound let go, then restarting");
++	hap(server, HAP_HEAVY, HG_SYSTEM);
++	server->pm_busy = true;
++	animate(server, &server->pm_pull, (float)pm_travel(server), 150, 0, false);
++	draw_power_menu(server);
++	damage(server);
++	run_detached("/bin/sh", "-c",
++		"systemctl start zgardes-reprise-b1lte.service && exec systemctl reboot; "
++		"printf 'power menu failed\nnotify %s\n' \"$0\" > \"$XDG_RUNTIME_DIR/ztmetro.ctl\"",
++		"Restart not done|The GPU, Wi-Fi and sound guards were not let go (zgardes-reprise-b1lte refused): nothing restarted.");
++}
++
+ static void pm_show(struct zt_server *server) {
+ 	if (server->pm_open || server->width == 0) {
+ 		return;
+@@ -12971,6 +13114,9 @@
+ 	server->pm_sub = false;
+ 	server->pm_confirm = 0;
+ 	server->pm_busy = false;
++	pm_hold_stop(server);	/* 0033: the plain curtain */
++	server->pm_armed = false;
++	server->pm_flash = 0;
+ 	draw_power_menu(server);
+ 	draw_pm_curtain(server);
+ 	server->pm_open = true;
+@@ -12987,6 +13133,9 @@
+ 	}
+ 	server->pm_open = false;
+ 	server->pm_busy = false;
++	pm_hold_stop(server);	/* 0033: put away, not armed any more */
++	server->pm_armed = false;
++	server->pm_flash = 0;
+ 	animate(server, &server->pm_a, 0.0f, 170, 0, false);
+ 	animate(server, &server->pm_pull, 0.0f, 170, 0, false);
+ 	damage(server);
+@@ -13050,6 +13199,75 @@
+ 	damage(server);
+ }
+ 
++/* ztOS (Galaxy S10), 0033, --render only: the curtain armed, drawn as
++ * power-curtain-armed, then the gesture tried case by case on the functions
++ * the touches call, without timers, haptics or commands; what each case did
++ * goes to the render's log ("render: power gesture: ...") */
++static void pm_try(struct zt_server *server, const char *name, double dx, double dy,
++		bool held, double pull) {
++	static const char *const let_go[] = { "back up", "power off", "reset and restart" };
++	bool before = server->pm_armed;
++	server->pm_pull0 = server->pm_pull = 0.0f;
++	pm_hold_begin(server);
++	pm_hold_move(server, dx, dy);
++	if (held) {
++		pm_hold_fired(server);	/* the PM_HOLD_MS gone by, finger still down */
++	}
++	if (pull > 0) {
++		pm_hold_move(server, dx, pull * pm_travel(server));	/* then the pull itself */
++	}
++	server->pm_pull = (float)(pull * pm_travel(server));
++	bool armed = server->pm_armed;
++	int r = pm_release(server, false);
++	fprintf(stderr, "render: power gesture: %s: %s before, %s while down, let go at %.0f%%: %s%s\n",
++		name, before ? "armed" : "not armed", armed ? "armed" : "not armed", pull * 100.0, let_go[r],
++		r != PMR_BACK ? "" : server->pm_armed ? ", then armed" : ", then not armed");
++	if (r != PMR_BACK) {
++		server->pm_armed = false;	/* the menu gone, as pm_close, without its animation */
++		server->pm_flash = 0;
++	}
++}
++
++static void pm_render_essays(struct zt_server *server) {
++	double play = pm_hold_play(server);
++	server->pm_open = true;
++	server->pm_busy = false;
++	server->pm_armed = false;
++	fprintf(stderr, "render: power gesture: hold %d ms, play %.1f mm = %.1f points\n",
++		PM_HOLD_MS, PM_HOLD_MM, play);
++	/* the curtain armed, drawn; then the blink, step by step */
++	g_dump_name = "power-curtain-armed";
++	server->pm_hold = true;
++	pm_hold_fired(server);
++	g_dump_name = NULL;
++	char steps[128] = "";
++	for (int i = 0; i < 6 && server->pm_flash; i++) {
++		size_t n = strlen(steps);
++		snprintf(steps + n, sizeof(steps) - n, "%s%s %d ms", n ? ", " : "",
++			server->pm_flash == 2 ? "picture" : "black", PM_FLASH_MS);
++		pm_flash_fired(server);
++	}
++	fprintf(stderr, "render: power gesture: blink: %s, then the picture\n", steps);
++	server->pm_armed = false;
++	pm_try(server, "held 3 s, still", 0, 0, true, 0.0);
++	pm_try(server, "armed, then pulled past half", 0, 0, false, 0.6);
++	pm_try(server, "held 3 s, moved within the play", 0.6 * play, -0.6 * play, true, 0.0);
++	server->pm_armed = false;
++	pm_try(server, "held 3 s, slid sideways past the play", 1.5 * play, 0, true, 0.0);
++	pm_try(server, "pulled down past the play before 3 s, let go past half", 0, 2.0 * play, true, 0.6);
++	pm_try(server, "held 3 s, then pulled past half in the same touch", 0, 0, true, 0.6);
++	pm_try(server, "held 3 s, then pulled short of half in the same touch", 0, 0, true, 0.3);
++	pm_try(server, "after that, pulled past half", 0, 0, false, 0.6);
++	pm_try(server, "held 3 s", 0, 0, true, 0.0);
++	pm_try(server, "armed, pulled short of half and let back up", 0, 0, false, 0.3);
++	pm_try(server, "held 3 s", 0, 0, true, 0.0);
++	pm_close(server);
++	fprintf(stderr, "render: power gesture: menu put away: %s\n", server->pm_armed ? "armed" : "not armed");
++	server->pm_open = false;
++	server->pm_pull = 0.0f;
++	server->pm_a = 0.0f;
++}
++
+ /* the power key held this long: the menu */
+ static int pwr_timer_fired(void *data) {
+ 	struct zt_server *server = data;
+@@ -14007,6 +14225,7 @@
+ 		if (y <= PM_CURTAIN_H + server->pm_pull + 12.0) {
+ 			server->pm_pull0 = server->pm_pull;
+ 			p->role = ROLE_POWER;
++			pm_hold_begin(server);	/* 0033: held 3 s, it is armed */
+ 			return;
+ 		}
+ 		if (pm_hit(server, x, y) != PMH_NONE) {
+@@ -14554,6 +14773,7 @@
+ 		float t = server->pm_pull0 + (float)(y - p->y0);
+ 		float travel = (float)pm_travel(server);
+ 		server->pm_pull = t < 0 ? 0 : t > travel ? travel : t;
++		pm_hold_move(server, x - p->x0, y - p->y0);	/* 0033 */
+ 		damage(server);
+ 		break;
+ 	}
+@@ -14943,12 +15163,19 @@
+ 	}
+ 	switch (p->role) {
+ 	case ROLE_POWER:
+-		/* 0024: past half the way down, off; short of it, the curtain goes back up */
+-		if (!cancelled && server->pm_open && !server->pm_busy &&
+-				server->pm_pull >= 0.5f * (float)pm_travel(server)) {
++		/* 0024: past half the way down, off; short of it, the curtain goes back
++		 * up. 0033: armed, past half resets the guards and restarts instead */
++		switch (pm_release(server, cancelled)) {
++		case PMR_OFF:
+ 			pm_power_off(server);
+-		} else if (!server->pm_busy) {
+-			animate(server, &server->pm_pull, 0.0f, 200, 0, false);
++			break;
++		case PMR_RESET:
++			pm_reset_restart(server);
++			break;
++		default:
++			if (!server->pm_busy) {
++				animate(server, &server->pm_pull, 0.0f, 200, 0, false);
++			}
+ 		}
+ 		break;
+ 	case ROLE_POWER_BTN:
+@@ -15710,6 +15937,13 @@
+ 				note_add_from(server, who, app, title, text);
+ 			}
+ 		}
++	} else if (!strcmp(line, "power menu failed")) {
++		/* ztOS (Galaxy S10), 0033: pm_reset_restart did not restart; the
++		 * menu stops waiting and goes away (its notification follows) */
++		if (server->pm_open && server->pm_busy) {
++			server->pm_busy = false;
++			pm_close(server);
++		}
+ 	} else if (strncmp(line, "notify ", 7) == 0) {
+ 		/* notify APP|TITLE|TEXT, or notify TITLE|TEXT from the system */
+ 		char *bar = strchr(line + 7, '|'), *second = bar ? strchr(bar + 1, '|') : NULL;
+@@ -17627,6 +17861,13 @@
+ 				server->pm_pull + (float)PM_CURTAIN_H * server->pm_a - (float)server->height, 1.0f);
+ 		}
+ 	}
++	if (server->pm_flash == 1 || server->pm_flash == 3) {
++		/* ztOS 0033: the curtain armed, the screen blinks black (the panel stays on) */
++		float m[16];
++		mat_identity(m);
++		mat_scale(m, server->width, server->height);
++		quad(server, GL_TEXTURE_2D, server->black_tex, m, 1.0f, false, false, 1.0f, 1.0f);
++	}
+ 	if (server->show_touches) {
+ 		for (int i = 0; i < MAX_TOUCH; i++) {
+ 			struct touch_point *p = &server->touches[i];
+@@ -18376,6 +18617,8 @@
+ 	server->pm_sub = false;
+ 	server->pm_confirm = 0;
+ 	server->pm_busy = false;
++	/* ztOS (Galaxy S10), 0033: the curtain armed, and the gesture tried */
++	pm_render_essays(server);
+     g_dump_name = "authentication";
+     server->auth_active = true;
+     snprintf(server->auth_status, sizeof(server->auth_status), "Enter your password");
+@@ -18671,6 +18914,8 @@
+ 	server.line_idle_timer = wl_event_loop_add_timer(server.loop, line_idle_fired, &server);
+ 	server.line_dim = 1.0f;
+ 	server.pwr_timer = wl_event_loop_add_timer(server.loop, pwr_timer_fired, &server);
++	server.pm_hold_timer = wl_event_loop_add_timer(server.loop, pm_hold_fired, &server);	/* 0033 */
++	server.pm_flash_timer = wl_event_loop_add_timer(server.loop, pm_flash_fired, &server);
+ 	server.hwkey_timer = wl_event_loop_add_timer(server.loop, hwkey_held_fired, &server);
+ 	server.press_timer = wl_event_loop_add_timer(server.loop, press_fired, &server);
+ 	server.key_repeat_timer = wl_event_loop_add_timer(server.loop, key_repeat_fired, &server);

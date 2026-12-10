@@ -1,0 +1,93 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-07, ztOS 0.5.1
+#
+# zlampe-b1lte : le pilote de la lampe (flash arrière, module
+# s2mpb02-flash-b1lte, docs/procedures/flash-b1lte.md) au démarrage, pour la tuile lampe
+# de ztMETRO (correctif 0041, niveau 4). Décision de x13alx du 2026-12-07.
+#
+#   zlampe-b1lte charger     (zlampe-b1lte.service)
+#   zlampe-b1lte etat
+#
+# Mode, dans l'ordre :
+#   off   /etc/ztos/lampe.off, ou zboot.lampe=off : rien n'est chargé (la
+#         tuile reste sans effet) ;
+#   dry   zboot.lampe=dry, ou pas de /etc/ztos/lampe.on : le module en dry=1
+#         (son défaut : il lit le S2MPB02 et journalise, AUCUNE écriture) ;
+#   on    /etc/ztos/lampe.on (posé dans l'image par layer.sh) : dry=0, la
+#         tuile allume vraiment la lampe.
+# Jamais sur un BOOT d'essai (zboot.essai=…, zboot.veille=essai) : les séances
+# prennent le module elles-mêmes. Sans le module (BOOT construit sans FLASH=1),
+# rien n'est chargé.
+#
+# Aucune écriture matérielle ici (ni devmem, ni i2c). Le module en dry=0
+# n'écrit que FLED_CTRL1 (0x12, bits 7:6 et 3) et FLED_CUR1 (0x14, bits 3:0) du
+# S2MPB02, quand la tuile écrit brightness, et il éteint la lampe quand on le
+# retire ou qu'on arrête le téléphone (scripts/test-flash-b1lte.sh, A4 à A6).
+# Le bus de la lampe (USI10) est relâché au démarrage par pre-usb.sh, sauf
+# zboot.usi10=off : alors le pilote ne répond pas, et c'est dit ici.
+#
+# Variables (tests) : ZL_CMDLINE, ZL_ZTOS, ZL_SYS, ZL_MODULES, ZL_KREL,
+# ZL_MODPROBE, ZL_KMSG.
+set -u
+ZL_CMDLINE=${ZL_CMDLINE:-/proc/cmdline}
+ZL_ZTOS=${ZL_ZTOS:-/etc/ztos}
+ZL_SYS=${ZL_SYS:-/sys}
+ZL_MODULES=${ZL_MODULES:-/usr/lib/modules}
+ZL_KREL=${ZL_KREL:-$(uname -r)}
+ZL_MODPROBE=${ZL_MODPROBE:-modprobe}
+ZL_KMSG=${ZL_KMSG:-/dev/kmsg}
+P=$ZL_SYS/module/s2mpb02_flash_b1lte/parameters
+
+dit() { echo "zlampe-b1lte: $*"; echo "zlampe-b1lte: $*" > "$ZL_KMSG" 2>/dev/null || true; }
+arg() { tr ' ' '\n' < "$ZL_CMDLINE" 2>/dev/null | sed -n "s/^zboot\\.$1=//p" | tail -n 1; }
+
+# mode : off, dry ou on
+mode() {
+	local m
+	if [ -e "$ZL_ZTOS/lampe.off" ]; then echo off; return; fi
+	m=$(arg lampe)
+	case $m in
+	off) echo off ;;
+	dry) echo dry ;;
+	*) if [ -e "$ZL_ZTOS/lampe.on" ]; then echo on; else echo dry; fi ;;
+	esac
+}
+essai() { [ -n "$(arg essai)" ] || [ "$(arg veille)" = essai ]; }
+torche() { [ -e "$ZL_SYS/class/leds/white:torch/brightness" ] && echo "white:torch present" || echo "PAS de white:torch (USI10 coupe ? journalctl -k | grep s2mpb02)"; }
+
+charger() {
+	local m
+	m=$(mode)
+	case $m in
+	off) dit "desactive ($ZL_ZTOS/lampe.off ou zboot.lampe=off) : rien n'est charge"; exit 0 ;;
+	esac
+	if essai; then dit "BOOT d'essai : rien n'est charge ici (les seances prennent le module)"; exit 0; fi
+	[ -e "$ZL_MODULES/$ZL_KREL/extra/s2mpb02-flash-b1lte.ko" ] ||
+		{ dit "rien a charger : pas de s2mpb02-flash-b1lte.ko pour le noyau $ZL_KREL (BOOT construit avec FLASH=1 ?)"; exit 0; }
+	[ ! -d "$ZL_SYS/module/s2mpb02_flash_b1lte" ] || { dit "module deja charge (dry $(cat "$P/dry" 2>/dev/null)) : rien n'est fait"; exit 0; }
+	if [ "$m" = dry ]; then
+		dit "SIMULATION (zboot.lampe=dry, ou pas de $ZL_ZTOS/lampe.on) : dry=1, aucune ecriture dans le PMIC"
+		$ZL_MODPROBE s2mpb02-flash-b1lte dry=1 || dit "modprobe dry=1 refuse (code $?)"
+		exit 0
+	fi
+	dit "MODE REEL ($ZL_ZTOS/lampe.on) : la tuile lampe allume vraiment la lampe"
+	if $ZL_MODPROBE s2mpb02-flash-b1lte dry=0; then
+		dit "module charge : $(torche)"
+	else
+		dit "chargement reel refuse (code $?) : pas de lampe a ce demarrage"
+	fi
+	exit 0
+}
+
+etat() {
+	echo "mode : $(mode)$(essai && echo ' (BOOT d'"'"'essai : rien au demarrage)')"
+	echo "module : $([ -d "$ZL_SYS/module/s2mpb02_flash_b1lte" ] && echo "charge, dry $(cat "$P/dry" 2>/dev/null)" || echo "pas charge")"
+	echo "lampe : $(torche)"
+}
+
+case ${1:-} in
+charger) charger ;;
+etat) etat ;;
+*) echo "usage : zlampe-b1lte charger | etat" >&2; exit 2 ;;
+esac

@@ -1,0 +1,161 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0022 de ztMETRO (Paramètres > mode
+d'énergie : Économie, Standard, Performance).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0018
+(0019 et 0021, sur d'autres branches, ne touchent pas ces lignes). Licence :
+celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après etude-amont-integration.md, section 5 (marche E2 du lot 4).
+- La page « performance » devient « mode d'énergie » : un choix Économie /
+  Standard / Performance (mêmes valeurs 0, 1, 2, même message « profile
+  powersave|balanced|performance » dans /run/zrnperfd.ctl, lu désormais par
+  zenergie-b1lte). L'entrée du centre (« applications ») montre le mode.
+- Retirés de la page (zrnperfd du S9 seulement) : « Low power, screen off »,
+  « Tickle » et ses trois choix, « Limits now » (cpufreq, absent du S10).
+- Ajoutés : une phrase sur ce que fait chaque mode ; « Fréquences demandées »
+  (lues dans /run/zgov-b1lte : little, mid, big, GPU ; « (simulation) » tant
+  que zgov-b1lte n'est pas en mode réel), ou « celles du démarrage » sans
+  zgov-b1lte ; « Service » nomme zenergie-b1lte.
+- Recherche du shell : l'entrée « perf » s'appelle « mode d'énergie ».
+- Français : Économie, Standard, Performance (« Performance » au singulier,
+  aussi pour la catégorie de ztOSIAL) ; « Power saver », « Balanced » et
+  « %s, low power when off: %s » restent dans la table (plus dessinées, mais
+  la table ouzbèke les a : test-ztlang-fr.sh veut leur français).
+- Aucune écriture matérielle.
+
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -126,8 +126,20 @@
+ { "vibrate on touch: off", "vibrer au toucher : désactivé" },
+ { "Power saver", "Économie d'énergie" },
+ { "Balanced", "Équilibré" },
+-{ "Performance", "Performances" },
+ { "%s, low power when off: %s", "%s, économie écran éteint : %s" },
++{ "Saver", "Économie" },
++{ "Performance", "Performance" },
++{ "power mode", "mode d'énergie" },
++{ "Power mode", "Mode d'énergie" },
++{ "Saver: lower clocks, and the screen drawn at 30 frames a second. Performance: higher clocks, and a warmer phone.",
++  "Économie : fréquences plus basses et écran à 30 images par seconde. Performance : fréquences plus hautes, téléphone plus chaud." },
++{ "Clocks", "Fréquences" },
++{ "Clocks asked for", "Fréquences demandées" },
++{ "Clocks asked for (simulation)", "Fréquences demandées (simulation)" },
++{ "little %s, mid %s, big %s, GPU %s MHz", "little %s, mid %s, big %s, GPU %s MHz" },
++{ "the ones the phone started with (zgov-b1lte is off)", "celles du démarrage (zgov-b1lte est coupé)" },
++{ "zenergie-b1lte running", "zenergie-b1lte en marche" },
++{ "zenergie-b1lte is not running", "zenergie-b1lte n'est pas lancé" },
+ { "performance", "performances" },
+ { "developer tests", "tests pour les développeurs" },
+ { "slow motion, ZrnDevTest", "ralenti, ZrnDevTest" },
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -46,6 +46,10 @@
+  * Modified for ztOS (Galaxy S10), 2026-11-24 (0011): the password set at install is to be changed:
+  *   while ~/.config/ztos/mot-de-passe-a-changer exists, the password page says so, and the
+  *   file is removed once ztos-passwd has changed the password.
++ * Modified for ztOS (Galaxy S10), 2026-12-04 (0022): the performance page is the power mode:
++ *   Saver, Standard or Performance, kept by zenergie-b1lte (through zrnperfd's pipe); no tickle,
++ *   no cpufreq limits and no "low power, screen off" (the S9's zrnperfd only); the clocks
++ *   zgov-b1lte asked for, from /run/zgov-b1lte.
+  * Modified for ztOS (Galaxy S10), 2026-11-26 (0013): no switch for demo tiles on Start and no
+  *   demo loop entries in the developer tests (ztos-demoloop is not in the image).
+  */
+@@ -1958,10 +1962,10 @@
+ 	y = zmc_entry(cr, y, "keyboard", app.haptics ? "vibrate on touch: on" : "vibrate on touch: off",
+ 		ACT_OPEN_PAGE, PAGE_KEYBOARD);
+ 
+-	static const char *const profiles[] = { "Power saver", "Balanced", "Performance" };
+-	snprintf(detail, sizeof(detail), ZT_("%s, low power when off: %s"), ZT_(profiles[app.perf_profile]),
+-		ZT_(app.perf_deepsleep ? "on" : "off"));
+-	y = zmc_entry(cr, y, "performance", detail, ACT_OPEN_PAGE, PAGE_PERF);
++	/* ztOS (0022): the power mode (zenergie-b1lte) */
++	static const char *const modes[] = { "Saver", "Standard", "Performance" };
++	snprintf(detail, sizeof(detail), "%s", modes[app.perf_profile < 0 || app.perf_profile > 2 ? 1 : app.perf_profile]);
++	y = zmc_entry(cr, y, "power mode", detail, ACT_OPEN_PAGE, PAGE_PERF);
+ 	y = zmc_entry(cr, y, "Dynamic Boost System", "RapidBoost and IntelligentBoost: what they do, live",
+ 		ACT_OPEN_PAGE, PAGE_BOOST);
+ 
+@@ -4471,32 +4475,46 @@
+ 	return y + 2;
+ }
+ 
+-/* zrnperfd's settings: it runs as root and does the work; this only asks. */
++/* ztOS (Galaxy S10), 2026-12-04 (0022): the power mode. zenergie-b1lte (root)
++ * keeps it and tells zgov-b1lte (the clocks) and the shell (30 frames a second
++ * in Saver); this only asks, through the pipe zrnperfd had. The S9's tickle,
++ * its cpufreq limits and its low power with the screen off are not on this
++ * phone: not shown. */
+ static double draw_perf(cairo_t *cr) {
+-	static const char *const profiles[] = { "Power saver", "Balanced", "Performance" };
+-	double y = zmc_header(cr, "performance");
+-	y = picker(cr, y, "Power profile", profiles, 3, app.perf_profile, ACT_PERF_PROFILE);
+-	y = zmc_switch(cr, y, "Low power, screen off", app.perf_deepsleep, ACT_PERF_DEEPSLEEP);
+-
+-	static const char *const tickle_modes[] = { "None", "Nominal", "Moderate", "High" };
+-	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text(cr, "Tickle", FONT_SEMILIGHT, 26, MARGIN, y, 0);
+-	y += 44;
+-	y = picker(cr, y, "On battery", tickle_modes, 4, app.tickle[0], ACT_TICKLE_BATTERY);
+-	y = picker(cr, y, "Plugged in", tickle_modes, 4, app.tickle[1], ACT_TICKLE_CHARGING);
+-	y = picker(cr, y, "Power saver profile", tickle_modes, 4, app.tickle[2], ACT_TICKLE_SAVER);
+-	y = zmc_field(cr, y, "Tickle now", app.tickle_now);
+-
+-	char value[160], a[32], b[32], online[32];
+-	read_sys_file("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", a, sizeof(a));
+-	read_sys_file("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", b, sizeof(b));
+-	read_sys_file("/sys/devices/system/cpu/online", online, sizeof(online));
+-	snprintf(value, sizeof(value), ZT_("little %d MHz, big %d MHz, cores %s online"),
+-		atoi(a) / 1000, atoi(b) / 1000, online);
+-	(void)0;
+-	y = zmc_field(cr, y, "Limits now", value);
++	static const char *const modes[] = { "Saver", "Standard", "Performance" };
++	int mode = app.perf_profile < 0 || app.perf_profile > 2 ? 1 : app.perf_profile;
++	double y = zmc_header(cr, "power mode");
++	y = picker(cr, y, "Power mode", modes, 3, mode, ACT_PERF_PROFILE);
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "Saver: lower clocks, and the screen drawn at 30 frames a second. "
++		"Performance: higher clocks, and a warmer phone.", FONT_REGULAR, 13, MARGIN, y,
++		zmc.width - 2 * MARGIN) + 24;
++
++	/* what zgov-b1lte asked for last (it publishes it; off by default) */
++	static const char *const keys[] = { "little=", "mid=", "big=", "g3d=" };
++	char line[96], gov[16] = "", mhz[4][64] = { "-", "-", "-", "-" }, value[320], a[32];
++	FILE *f = fopen("/run/zgov-b1lte", "r");
++	while (f && fgets(line, sizeof(line), f)) {
++		line[strcspn(line, "\n")] = 0;
++		if (strncmp(line, "mode=", 5) == 0) {
++			snprintf(gov, sizeof(gov), "%.15s", line + 5);
++		}
++		for (int i = 0; i < 4; i++) {
++			size_t n = strlen(keys[i]);
++			if (strncmp(line, keys[i], n) == 0 && line[n]) {
++				snprintf(mhz[i], sizeof(mhz[i]), "%.15s", line + n);
++			}
++		}
++	}
++	if (f) fclose(f);
++	if (gov[0]) {
++		snprintf(value, sizeof(value), ZT_("little %s, mid %s, big %s, GPU %s MHz"), mhz[0], mhz[1], mhz[2], mhz[3]);
++		y = zmc_field(cr, y, strcmp(gov, "on") == 0 ? "Clocks asked for" : "Clocks asked for (simulation)", value);
++	} else {
++		y = zmc_field(cr, y, "Clocks", "the ones the phone started with (zgov-b1lte is off)");
++	}
+ 	read_sys_file("/run/zrnperfd.status", a, sizeof(a));
+-	y = zmc_field(cr, y, "Daemon", a[0] ? "zrnperfd running" : "zrnperfd is not running");
++	y = zmc_field(cr, y, "Daemon", a[0] ? "zenergie-b1lte running" : "zenergie-b1lte is not running");
+ 	return y + 20;
+ }
+ 
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -9682,7 +9682,7 @@
+ 	{ "cpu", "processor", "cpu governor performance" },
+ 	{ "gpu", "graphics", "gpu governor" },
+ 	{ "vm", "memory", "ram zram swap" },
+-	{ "perf", "performance", "speed profile" },
++	{ "perf", "power mode", "energy saver standard performance battery" },	/* ztOS (0022) */
+ 	{ "dev", "developer", "debug touches slow motion" },
+ };
+ 

@@ -1,0 +1,105 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0052 de ZrnMetroCore (la fermeture
+des listes déroulantes bornée en images dessinées).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0051 (0020, 0043 et 0048 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-051, version corrective de la 0.5), d'après la décision de
+x13alx (point 1 de l'étude des écarts) : les listes « son de notification »,
+« son du câble » et « veille de l'écran » restaient dessinées ouvertes après
+un choix. zmc_picker (0029) se faisait redessiner jusqu'à une échéance fixe
+en temps d'horloge (picker_until = fin du mouvement + 1 s) ; un compositeur
+gelé plus longtemps (cause A, corrigée par 0051) la laissait passer sans
+aucune image, et la boucle de trame ne redessinait plus.
+- core/zrnmetrocore.h : picker_until (une heure) devient picker_frames (des
+  images à dessiner encore).
+- core/zrnmetrocore.c : tant que le mouvement n'est pas fini, chaque dessin
+  de la liste remet picker_frames à PICKER_SPARE_FRAMES (60, environ une
+  seconde à 60 Hz) ; frame_done en décompte une par image dessinée et
+  redessine la page tant qu'il en reste. Un gel ne fait rien perdre : la
+  première image après lui finit le mouvement (il se mesure toujours en
+  temps). La borne ne sert plus qu'à une page quittée au milieu du mouvement.
+
+diff --git a/core/zrnmetrocore.c b/core/zrnmetrocore.c
+index ba0ed18..fd73a37 100644
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -14,6 +14,9 @@
+  *   the page's end (a conversation opens on its newest message, not its oldest).
+  * Modified for ztOS (Galaxy S10), 2026-12-03 (0016): with GLES, the window takes the size
+  *   of each configure at once (zmg_size), so that the first frame is not 360x640 (ztOS 13617b7).
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0052): a list picker opening or closing is
++ *   drawn again until its motion ends, with a bound counted in frames drawn (60), not in
++ *   time: a compositor frozen past the old deadline left it drawn open.
+  */
+ #define _GNU_SOURCE
+ #include <pthread.h>
+@@ -762,7 +765,8 @@ static void frame_done(void *data, struct wl_callback *callback, uint32_t time)
+ 	}
+ 	double p = press_amount();
+ 	bool tilting = p != zmc.press_to;
+-	if (zmc.picker_until && (int32_t)(zmc.picker_until - now_ms()) > 0 && !zmc.anim_active) {
++	if (zmc.picker_frames > 0 && !zmc.anim_active) {
++		zmc.picker_frames--;	/* ztOS 0052: one more drawn */
+ 		zmc.cache_stale = true;	/* a list picker is opening or closing: draw the page again */
+ 		zmc.dirty = true;
+ 	}
+@@ -4613,6 +4617,7 @@ double zmc_choice(cairo_t *cr, double y, const char *title, const char *value, i
+  * takes the accent colour; it closes the same way backwards. */
+ #define PICKER_OPEN_MS	250
+ #define PICKER_CLOSE_MS	200
++#define PICKER_SPARE_FRAMES	60	/* ztOS 0052: about a second at 60 Hz */
+ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const *options,
+ 		int count, int selected, bool open, int action) {
+ 	static int moving;		/* the picker that is open, opening or closing */
+@@ -4639,7 +4644,7 @@ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const
+ 		if (p <= 0.001) {
+ 			moving = 0;
+ 			p = 0;
+-			zmc.picker_until = 0;	/* ztOS 0029: closed */
++			zmc.picker_frames = 0;	/* ztOS 0029: closed */
+ 		}
+ 	}
+ 	if (!zmc.configured) {
+@@ -4648,14 +4653,16 @@ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const
+ 	/* ztOS 0029: drawn again until the motion has ended, however long a frame
+ 	 * takes. A frame of 100 ms or more (a Settings page on the phone) let the
+ 	 * old deadline (now + 100) pass: the picker stayed half open, washed out,
+-	 * with only its box to tap, so a tap on a row closed it. A bound a
+-	 * second after the motion's end, should its page be left mid-way. */
++	 * with only its box to tap, so a tap on a row closed it.
++	 * ztOS 0052: the bound, should its page be left mid-way, is counted in
++	 * frames drawn after this one, not in time: the shell frozen for 1.5 s
++	 * (a SIGHUP) let the old deadline (the motion's end + 1 s) pass with no
++	 * frame drawn, and the picker stayed drawn open. */
+ 	if (moving == action) {
+ 		bool done = opening ? p >= 0.999 : moving == 0;
+-		zmc.picker_until = done ? 0 :
+-			since + (opening ? PICKER_OPEN_MS : PICKER_CLOSE_MS) + 1000;
+-	} else if (p > 0.001 && p < 0.999) {
+-		zmc.picker_until = now + 100;
++		zmc.picker_frames = done ? 0 : PICKER_SPARE_FRAMES;
++	} else if (p > 0.001 && p < 0.999 && zmc.picker_frames < 6) {
++		zmc.picker_frames = 6;
+ 	}
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, caption, FONT_REGULAR, 15, x, y, w);
+diff --git a/core/zrnmetrocore.h b/core/zrnmetrocore.h
+index 127b646..2f17dfa 100644
+--- a/core/zrnmetrocore.h
++++ b/core/zrnmetrocore.h
+@@ -155,7 +155,10 @@ struct zmc_state {
+ 	bool anim_back;		/* going back or closing: the old page turns away */
+ 	bool entrance;		/* the app's first page arriving: it also glides in */
+ 	double entrance_rate;	/* shell animation speed, including slow motion */
+-	uint32_t picker_until;	/* a list picker is opening or closing until then */
++	/* ztOS 0052: a list picker is opening or closing: frames still to draw
++	 * for it, counted in frames drawn, not in time (a frozen compositor
++	 * draws none) */
++	int picker_frames;
+ 	int anim_from, anim_to;
+ 	int anim_dir;
+ 	uint32_t anim_start;

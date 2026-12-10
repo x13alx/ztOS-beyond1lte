@@ -1,0 +1,59 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0059 de ztMETRO (le menu
+marche/arrêt depuis l'écran de verrouillage : premier écart du point 53).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0058 (0020, 0043 et 0048 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-052, version corrective 0.5.1), d'après la décision de x13alx
+du 2026-12-06 (points d'interface encore ouverts). Point 53 : « glissez vers
+le bas pour éteindre » sur l'écran de verrouillage ; 0024 ne l'ouvrait que
+par Power tenu.
+- Shell (ztmetro.c, touch_end, ROLE_LOCK) : sur l'écran de verrouillage, un
+  glissement vers le bas parti du quart haut de l'écran, plus long qu'un
+  cinquième de sa hauteur (le seuil du glissement vers le haut qui
+  déverrouille), ouvre le menu de 0024 (pm_show), comme Power tenu. Avant, ce
+  geste ne faisait rien (l'écran verrouillé ne descend pas). Rien ne s'éteint
+  à ce geste : il faut encore tirer le rideau « glissez vers le bas pour
+  éteindre », ou toucher un bouton. Le verrou reste dessous, intact ; le
+  pavé du code (0021), le bandeau de lecture (0046) et le glissement vers le
+  haut sont inchangés. Une ligne au journal du shell : « power menu: asked
+  from the lock screen ». Comme avec Power tenu, éteindre ou redémarrer ne
+  demande pas le code : rien n'est ouvert ni lu.
+  Le geste ne vaut pas pendant que le pavé du code est affiché.
+- Second écart du point 53 (pas d'entrée « bootloader ») : rien à coder. Sur
+  un Samsung, le chargeur d'amorçage se commande par le mode téléchargement
+  (Odin), déjà dans « redémarrer vers… » ; il n'y a pas de fastboot.
+
+diff --git a/ztmetro.c b/ztmetro.c
+index 12a4b90..ca72a05 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -144,6 +144,9 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0056): a quiet note taken again (a second
+  *   screenshot's card, a download's progress) takes the time of the update and goes back
+  *   to the top; it kept the time of the first one, in its old place.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0059): the power menu from the lock screen
++ *   (point 53): swiped down from its top quarter, the lock brings the menu of 0024 down,
++ *   as the power key held does; nothing is powered off before its curtain is pulled.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -16017,6 +16020,15 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool
+ 				break;
+ 			}
+ 		}
++		if (!retro_on(server) && !cancelled && p->y0 < server->height / 4.0 &&
++				p->y - p->y0 > server->height / 5.0) {
++			/* ztOS 0059 (point 53): swiped down from the top quarter, the
++			 * power menu, as the power key held brings it; the lock stays
++			 * under it, and only its curtain pulled powers off */
++			wlr_log(WLR_INFO, "power menu: asked from the lock screen");
++			pm_show(server);
++			break;
++		}
+ 		if (dm_swiped || (!retro_on(server) && !cancelled && p->y - p->y0 < -server->height / 5.0)) {
+ 			/* ztOS 0021: with a passcode on (and the daemon's word for it
+ 			 * fresh), the pad comes up; else the swipe opens it, as before */

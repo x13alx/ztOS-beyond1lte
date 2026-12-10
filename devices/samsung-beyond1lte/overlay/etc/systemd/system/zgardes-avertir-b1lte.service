@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-06, ztOS 0.5
+# Galaxy S10 (beyond1lte) : une notification dans ztMETRO pour chaque garde
+# (GPU, Wi-Fi, son) qui a retenu son pilote à ce démarrage, avec la façon de
+# le réactiver (menu marche/arrêt, correctif 0033). Voir
+# /usr/local/sbin/zgardes-b1lte. Ne retient jamais l'interface (rien ne
+# l'attend) ; file de ztMETRO attendue 120 s au plus, puis 20 s laissées à la
+# session. Activé par layer.sh (lien dans graphical.target.wants).
+# Complété le 2026-12-06 : aussi « Charging stopped » quand zchg a arrêté la
+# charge (/run/zchg.arret) ; zchg le lance lui-même (systemctl start --no-block).
+[Unit]
+Description=zgardes-b1lte (Galaxy S10) : avertir d'un GPU, Wi-Fi ou son retenu par sa garde, ou d'une charge arrêtée
+After=greetd.service zgpu-b1lte.service zwlan-b1lte.service zson-b1lte.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/zgardes-b1lte avertir
+TimeoutStartSec=240

@@ -1,0 +1,259 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0067 de ztMETRO (textes de l'écran
+de démarrage : « ZT Metro OS 0.5.1 », « Basé sur Arch Linux ARM »).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0066 (0020, 0043 et 0048 : aucun correctif de ce numéro
+ici). Numéro choisi le 2026-12-07 après relevé de toutes les branches
+d'origin et des branches locales : le plus haut pris était 0066.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-07
+(branche demarrage-051, version corrective 0.5.1), d'après la décision de x13alx
+du 2026-12-07.
+
+Ce qui change :
+- ztmetro.c, draw_splash (l'écran de démarrage de ztMETRO, celui que le
+  téléphone montre : la marque bleue au milieu, deux lignes au pied) :
+  - ligne principale, blanche et grande (22 points, soit 88 px sur le S10) :
+    « ZT Metro OS » suivi du seul numéro de version (« ZT Metro OS 0.5.1 »),
+    sans « alpha », sans numéro de BOOT ni noyau. Elle n'est pas traduite
+    (nom de marque) ;
+  - ligne secondaire, plus petite et grise (12 points, soit 48 px) :
+    « Based on Arch Linux ARM », par la table de langues (français : « Basé
+    sur Arch Linux ARM » ; allemand : « Basiert auf Arch Linux ARM »).
+  « Powered by Linux » et « built on ztOS » ne sont plus dessinés.
+- core/ztosver.h (nouveau) : zt_os_title() compose la ligne principale. Le
+  numéro est lu dans VERSION_ID d'os-release, que build-b1lte-image.sh
+  remplit à la construction depuis le fichier VERSION du dépôt
+  (« 0.5.1-alpha ») : seul le nombre est gardé. Sans os-release, ou si
+  VERSION_ID n'est pas un nombre X.Y ou X.Y.Z, le nom seul est dessiné
+  (« ZT Metro OS ») : rien n'est inventé.
+- splash/ztos-splash.c (installé, mais lancé par aucun service de notre
+  image) : mêmes textes, pour qu'aucun programme ne dise plus « Powered by
+  Linux ». Le nom passe de 56 à 34 points pour tenir sur une ligne.
+- core/ztlang-fr.h, core/ztlang-de.h : la clé « Based on Arch Linux ARM » à
+  la place de « Powered by Linux », dans la même section ; « built on ztOS »,
+  que plus rien ne dessine, est retirée des deux tables (« built on ztOS, a
+  project by », de la page « à propos », est gardée).
+- Makefile : ztmetro et ztos-splash dépendent de core/ztosver.h.
+
+La marque bleue (draw_boot_mark) et l'écran du style DotMatrix ne changent
+pas. Aucune écriture nouvelle : os-release est seulement lu.
+
+--- a/Makefile
++++ b/Makefile
+@@ -43,7 +43,7 @@
+ DM_WRAP = retro/dm-wrap.c
+ DM_WRAP_LDFLAGS = -Wl,--wrap=cairo_fill,--wrap=cairo_fill_preserve,--wrap=cairo_stroke,--wrap=cairo_stroke_preserve,--wrap=cairo_paint
+ 
+-ztmetro: ztmetro.c core/ztrotate.h auth/prompt.c xdg-shell-protocol.h passcoded/passcode-proto.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS)
++ztmetro: ztmetro.c core/ztrotate.h core/ztosver.h auth/prompt.c xdg-shell-protocol.h passcoded/passcode-proto.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS)
+ 	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) $(IAL_FLAGS) \
+ 		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(LANG_SRC) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
+ 
+@@ -178,7 +178,7 @@
+ csf/ztoscsf: csf/ztoscsf.c
+ 	$(CC) $(CFLAGS) $(WARN) -o $@ csf/ztoscsf.c
+ 
+-splash/ztos-splash: splash/ztos-splash.c $(LANG_DEPS)
++splash/ztos-splash: splash/ztos-splash.c core/ztosver.h $(LANG_DEPS)
+ 	$(CC) $(CFLAGS) $(WARN) -Icore $(shell pkg-config --cflags cairo pangocairo) -o $@ splash/ztos-splash.c $(LANG_SRC) \
+ 		$(shell pkg-config --libs cairo pangocairo)
+ 
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -89,7 +89,8 @@
+ { "Authentication cancelled or failed", "Authentifizierung abgebrochen oder fehlgeschlagen" },
+ 
+ /* ---- the boot screen ---- */
+-{ "Powered by Linux", "Läuft mit Linux" },
++/* (0067, 2026-12-07: in place of "Powered by Linux"; the name line is not translated) */
++{ "Based on Arch Linux ARM", "Basiert auf Arch Linux ARM" },
+ 
+ /* ---- settings: the hub ---- */
+ { "SETTINGS", "EINSTELLUNGEN" },
+@@ -615,7 +616,6 @@
+ { "No notifications", "Keine Benachrichtigungen" },
+ { "slide to power off", "zum Ausschalten wischen" },
+ { "Authenticate to change system settings", "Authentifizieren Sie sich, um Systemeinstellungen zu ändern" },
+-{ "built on ztOS", "basiert auf ztOS" },
+ { "Reboot", "Neu starten" },
+ { "Continue Anyway", "Trotzdem fortfahren" },
+ { "Sensor hub failed to initialize, please boot into twrp, go to reboot, and select system to hot-boot the sensor hub.", "Der Sensor-Hub konnte nicht starten: Starten Sie TWRP, öffnen Sie Reboot und wählen Sie System, um ihn im laufenden Betrieb neu zu starten." },
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -93,7 +93,8 @@
+ { "Authentication cancelled or failed", "Authentification annulée ou refusée" },
+ 
+ /* ---- the boot screen ---- */
+-{ "Powered by Linux", "Propulsé par Linux" },
++/* (0067, 2026-12-07: in place of "Powered by Linux"; the name line is not translated) */
++{ "Based on Arch Linux ARM", "Basé sur Arch Linux ARM" },
+ 
+ /* ---- settings: the hub ---- */
+ { "SETTINGS", "PARAMÈTRES" },
+@@ -638,7 +639,6 @@
+ { "No notifications", "Aucune notification" },
+ { "slide to power off", "faites glisser pour éteindre" },
+ { "Authenticate to change system settings", "Authentifiez-vous pour modifier les paramètres système" },
+-{ "built on ztOS", "basé sur ztOS" },
+ { "Reboot", "Redémarrer" },
+ { "Continue Anyway", "Continuer quand même" },
+ { "Sensor hub failed to initialize, please boot into twrp, go to reboot, and select system to hot-boot the sensor hub.", "Le hub de capteurs n'a pas démarré : démarrez sur TWRP, ouvrez Reboot et choisissez System pour le relancer à chaud." },
+--- /dev/null
++++ b/core/ztosver.h
+@@ -0,0 +1,63 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * ztOS (Galaxy S10, beyond1lte) 0067: the name line of the boot screen,
++ * "ZT Metro OS 0.5.1". Written for ztOS, 2026-12-07 (x13alx's decision).
++ *
++ * The number is the one of the VERSION file of the S10's repository, put in
++ * os-release when the image is built (VERSION_ID="0.5.1-alpha"): only the
++ * number is kept, without the stage ("alpha"), the BOOT number or the kernel.
++ * Without os-release, or with a VERSION_ID that is not a number, the name
++ * alone is given ("ZT Metro OS"): nothing is made up.
++ *
++ * The paths can be set at build time for the tests (scripts/
++ * test-ztmetro-patches.sh), as in settings/ztsettings.c.
++ */
++#ifndef ZTOSVER_H
++#define ZTOSVER_H
++
++#include <stdio.h>
++#include <string.h>
++
++#ifndef ZT_OS_RELEASE
++#define ZT_OS_RELEASE		"/etc/os-release"
++#endif
++#ifndef ZT_OS_RELEASE_LIB
++#define ZT_OS_RELEASE_LIB	"/usr/lib/os-release"
++#endif
++
++#define ZT_OS_NAME	"ZT Metro OS"
++
++/* "ZT Metro OS 0.5.1" in out (the name alone when the number cannot be
++ * read); the first of /etc/os-release and /usr/lib/os-release that exists
++ * counts, as os-release(5) says. Returns out. */
++static inline const char *zt_os_title(char *out, size_t size) {
++	static const char *const files[] = { ZT_OS_RELEASE, ZT_OS_RELEASE_LIB };
++	char line[256], num[16] = "";
++	for (int i = 0; i < 2; i++) {
++		FILE *f = fopen(files[i], "r");
++		if (!f) continue;
++		while (fgets(line, sizeof(line), f)) {
++			if (strncmp(line, "VERSION_ID=", 11)) continue;
++			const char *v = line + 11;
++			if (*v == '"' || *v == '\'') v++;
++			/* X.Y or X.Y.Z, then the end, the quote or "-stage" */
++			size_t n = 0, dots = 0;
++			while (((*v >= '0' && *v <= '9') || *v == '.') && n + 1 < sizeof(num)) {
++				if (*v == '.') dots++;
++				num[n++] = *v++;
++			}
++			num[n] = 0;
++			if (!n || num[0] == '.' || num[n - 1] == '.' || strstr(num, "..") || dots < 1 || dots > 2 ||
++					(*v && *v != '-' && *v != '"' && *v != '\'' && *v != '\n')) {
++				num[0] = 0;
++			}
++		}
++		fclose(f);
++		break;	/* only the first file that exists counts */
++	}
++	if (num[0]) snprintf(out, size, ZT_OS_NAME " %s", num);
++	else snprintf(out, size, "%s", ZT_OS_NAME);
++	return out;
++}
++
++#endif
+--- a/splash/ztos-splash.c
++++ b/splash/ztos-splash.c
+@@ -1,6 +1,9 @@
+ /* Modified for ztOS (Galaxy S10), 2026-11-22: the name drawn is "ztOS". */
+ /* Modified for ztOS (Galaxy S10), 2026-11-23: "Powered by Linux" through ztlang (French by
+  * default: LANG, as the boot screen has no home). */
++/* Modified for ztOS (Galaxy S10), 2026-12-07 (0067): the name drawn is "ZT Metro OS" and the
++ * number of the system (core/ztosver.h), smaller so that it fits on one line; the foot is
++ * "Based on Arch Linux ARM" (x13alx's decision; as ztmetro.c's boot screen). */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <stdint.h>
+@@ -13,6 +16,7 @@
+ #include <cairo.h>
+ #include <pango/pangocairo.h>
+ #include "ztlang.h"
++#include "ztosver.h"
+ 
+ int main(int argc, char **argv) {
+ 	const char *png_path = NULL;
+@@ -59,9 +63,10 @@
+ 	cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+ 	PangoLayout *layout = pango_cairo_create_layout(cr);
+ 	PangoFontDescription *desc = pango_font_description_from_string("Segoe WP Light, Selawik Light, Open Sans Light, sans-serif");
+-	pango_font_description_set_absolute_size(desc, 56.0 * PANGO_SCALE);
++	pango_font_description_set_absolute_size(desc, 34.0 * PANGO_SCALE);
+ 	pango_layout_set_font_description(layout, desc);
+-	pango_layout_set_text(layout, "ztOS", -1);
++	char title[48];
++	pango_layout_set_text(layout, zt_os_title(title, sizeof(title)), -1);
+ 	pango_layout_set_width(layout, (int)(360.0 * PANGO_SCALE));
+ 	pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+ 	int tw, th;
+@@ -70,12 +75,12 @@
+ 	cairo_move_to(cr, 0, y);
+ 	pango_cairo_show_layout(cr, layout);
+ 
+-	cairo_set_source_rgb(cr, 0.75, 0.75, 0.75);
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	pango_font_description_free(desc);
+ 	desc = pango_font_description_from_string("Segoe WP, Selawik, Open Sans, sans-serif");
+ 	pango_font_description_set_absolute_size(desc, 14.0 * PANGO_SCALE);
+ 	pango_layout_set_font_description(layout, desc);
+-	pango_layout_set_text(layout, ZT_("Powered by Linux"), -1);
++	pango_layout_set_text(layout, ZT_("Based on Arch Linux ARM"), -1);
+ 	pango_layout_get_pixel_size(layout, &tw, &th);
+ 	cairo_move_to(cr, 0, 740.0 - 80.0 + (30.0 - th) / 2.0);
+ 	pango_cairo_show_layout(cr, layout);
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -159,6 +159,10 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0066): a window that comes out wider than
+  *   the screen says so in the session log, with the scale it is shown at (app_fit), for
+  *   points 31 and 43 (Firefox cut on the right, GTK's file chooser tiny): measured first.
++ * Modified for ztOS (Galaxy S10), 2026-12-07 (0067): the boot screen's foot is the name and
++ *   the number of the system, large and white ("ZT Metro OS 0.5.1", core/ztosver.h), then
++ *   "Based on Arch Linux ARM", smaller and grey, in place of "Powered by Linux" and
++ *   "built on ztOS" (x13alx's decision).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -195,6 +199,7 @@
+ #include <time.h>
+ #include <unistd.h>
+ #include "core/ztrotate.h"	/* ztOS 0042: the automatic rotation */
++#include "core/ztosver.h"	/* ztOS 0067: the boot screen's name line */
+ 
+ #include <EGL/egl.h>
+ #include <GLES2/gl2.h>
+@@ -8621,12 +8626,15 @@
+ 		dm_screen_finish(&field);
+ 	} else {
+ 		/* OmonullOS: the boot screen's last picture (zsplash): the mark in the
+-		 * middle, "Powered by Linux" and "built on ztOS" at the foot, as Android does */
++		 * middle, two lines at the foot, as Android does.
++		 * ztOS 0067: the name and the number, large and white, then
++		 * "Based on Arch Linux ARM", smaller and grey */
++		char title[48];
+ 		draw_boot_mark(cr, server->width / 2.0, server->height / 2.0);
+-		cairo_set_source_rgb(cr, 0.75, 0.75, 0.75);
+-		draw_text(cr, "Powered by Linux", FONT_REGULAR, 14.0, 0, server->height - 80, server->width, 30, true);
+-		cairo_set_source_rgb(cr, 0.47, 0.47, 0.47);
+-		draw_text(cr, "built on ztOS", FONT_REGULAR, 10.0, 0, server->height - 54, server->width, 22, true);
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		draw_text(cr, zt_os_title(title, sizeof(title)), FONT_SEMILIGHT, 22.0, 0, server->height - 98, server->width, 36, true);
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		draw_text(cr, "Based on Arch Linux ARM", FONT_REGULAR, 12.0, 0, server->height - 58, server->width, 24, true);
+ 	}
+ 
+ 	zt_buffer_show(server, &server->splash_layer, buffer, cr, server->width, server->height);

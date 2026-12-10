@@ -1,0 +1,300 @@
+diff -ruN a/link_device_shmem.c b/link_device_shmem.c
+--- a/link_device_shmem.c	2026-11-19 19:47:55.000000000 +0100
++++ b/link_device_shmem.c	2026-12-06 14:21:08.153856500 +0100
+@@ -3580,6 +3580,9 @@
+ }
+ #endif
+ 
++/* ztOS beyond1lte: the uplink path table of the dual (S10 5G) driver; the
++ * S10's (a412cfa) has none */
++#ifdef CONFIG_SEC_SIPC_DUAL_MODEM_IF
+ static ssize_t ul_data_path_store(struct device *dev,
+ 		struct device_attribute *attr,
+ 		const char *buf, size_t count)
+@@ -3645,6 +3648,8 @@
+ 	return cnt;
+ }
+ 
++#endif /* CONFIG_SEC_SIPC_DUAL_MODEM_IF */
++
+ static DEVICE_ATTR_RW(tx_period_ms);
+ static DEVICE_ATTR_RW(rb_info);
+ #if defined(CONFIG_CP_ZEROCOPY)
+@@ -3652,7 +3657,9 @@
+ static DEVICE_ATTR_RW(zmc_count);
+ static DEVICE_ATTR_RW(force_use_memcpy);
+ #endif
++#ifdef CONFIG_SEC_SIPC_DUAL_MODEM_IF
+ static DEVICE_ATTR_RW(ul_data_path);
++#endif
+ 
+ static struct attribute *shmem_attrs[] = {
+ 	&dev_attr_tx_period_ms.attr,
+@@ -3662,7 +3669,9 @@
+ 	&dev_attr_zmc_count.attr,
+ 	&dev_attr_force_use_memcpy.attr,
+ #endif
++#ifdef CONFIG_SEC_SIPC_DUAL_MODEM_IF
+ 	&dev_attr_ul_data_path.attr,
++#endif
+ 	NULL,
+ };
+ 
+diff -ruN a/linux/modem_notifier.h b/linux/modem_notifier.h
+--- a/linux/modem_notifier.h	2026-11-19 19:47:55.000000000 +0100
++++ b/linux/modem_notifier.h	2026-12-06 14:21:08.130919200 +0100
+@@ -24,17 +24,15 @@
+ 
+ #if IS_ENABLED(CONFIG_SHM_IPC)
+ extern int register_modem_event_notifier(struct notifier_block *nb);
+-#ifdef CONFIG_SEC_SIPC_DUAL_MODEM_IF
++/* ztOS beyond1lte: the dual driver's form (modem_notifier.c, every caller),
++ * also without CONFIG_SEC_SIPC_DUAL_MODEM_IF */
+ extern void modem_notify_event(enum modem_event evt, void *mc);
+ #else
+-extern void modem_notify_event(enum modem_event evt);
+-#endif
+-#else
+ static inline int register_modem_event_notifier(struct notifier_block *nb)
+ {
+ 	return 0;
+ }
+-static inline void modem_notify_event(enum modem_event evt) {}
++static inline void modem_notify_event(enum modem_event evt, void *mc) {}
+ #endif
+ 
+ #endif/*__MODEM_NOTIFIER_H__*/
+diff -ruN a/mcu_ipc.h b/mcu_ipc.h
+--- a/mcu_ipc.h	2026-11-19 19:47:55.000000000 +0100
++++ b/mcu_ipc.h	2026-12-06 14:21:08.079183400 +0100
+@@ -51,9 +51,12 @@
+ 
+ static struct mcu_ipc_drv_data mcu_dat[MCU_MAX];
+ 
++/* ztOS beyond1lte: every mailbox write through zrn_sim.c (sim=1: logged,
++ * not written); the S10 has one region, MCU_CP, at 0x15920000 */
+ static inline void mcu_ipc_writel(enum mcu_ipc_region id, u32 val, long reg)
+ {
+-	writel(val, mcu_dat[id].ioaddr + reg);
++	zrn_hw_writel(val, mcu_dat[id].ioaddr + reg, ZRN_PHYS_MAILBOX + reg,
++		      "mailbox", reg == EXYNOS_MCU_IPC_INTCR1 || reg == EXYNOS_MCU_IPC_MCUCTLR);
+ }
+ 
+ static inline u32 mcu_ipc_readl(enum mcu_ipc_region id, long reg)
+diff -ruN a/modem_ctrl_s5000ap.c b/modem_ctrl_s5000ap.c
+--- a/modem_ctrl_s5000ap.c	2026-11-19 19:47:55.000000000 +0100
++++ b/modem_ctrl_s5000ap.c	2026-12-06 14:21:08.079183400 +0100
+@@ -359,9 +359,13 @@
+ 			mc->sbi_pda_active_mask, mc->sbi_pda_active_pos);
+ 	mif_info("ap_status:0x%08x\n", mbox_get_value(MCU_CP, mc->mbx_ap_status));
+ 
+-	if (mc->ap2cp_cfg_ioaddr) {
++	if (mc->ap2cp_cfg_ioaddr && zrn_sim) {
++		/* ztOS beyond1lte: neither written nor read in simulation */
++		zrn_sim_ap2cp_cfg(mc->ap2cp_cfg_addr, 1);
++	} else if (mc->ap2cp_cfg_ioaddr) {
+ 		mif_info("Before setting AP2CP_CFG:0x%08x\n",
+ 					__raw_readl(mc->ap2cp_cfg_ioaddr));
++		pr_info("zrn-modem: hw: AP2CP_CFG 0x%08x <- 0x1\n", mc->ap2cp_cfg_addr);
+ 		__raw_writel(1, mc->ap2cp_cfg_ioaddr);
+ 		ret = __raw_readl(mc->ap2cp_cfg_ioaddr);
+ 		if (ret != 1) {
+@@ -640,9 +644,13 @@
+ 	if (err)
+ 		return err;
+ 
+-	if (mc->ap2cp_cfg_ioaddr) {
++	if (mc->ap2cp_cfg_ioaddr && zrn_sim) {
++		/* ztOS beyond1lte: neither written nor read in simulation */
++		zrn_sim_ap2cp_cfg(mc->ap2cp_cfg_addr, 1);
++	} else if (mc->ap2cp_cfg_ioaddr) {
+ 		mif_info("Before setting AP2CP_CFG:0x%08x\n",
+ 					__raw_readl(mc->ap2cp_cfg_ioaddr));
++		pr_info("zrn-modem: hw: AP2CP_CFG 0x%08x <- 0x1\n", mc->ap2cp_cfg_addr);
+ 		__raw_writel(1, mc->ap2cp_cfg_ioaddr);
+ 		ret = __raw_readl(mc->ap2cp_cfg_ioaddr);
+ 		if (ret != 1) {
+diff -ruN a/zinc/linux/of_gpio.h b/zinc/linux/of_gpio.h
+--- a/zinc/linux/of_gpio.h	2026-11-19 19:47:55.000000000 +0100
++++ b/zinc/linux/of_gpio.h	2026-12-06 14:21:08.153856500 +0100
+@@ -5,10 +5,11 @@
+ #pragma once
+ #include <linux/gpio.h>
+ #include <linux/of.h>
+-int zrn_s5100_gpio_lookup(const struct device_node *np, const char *name);
++/* ztOS beyond1lte (Galaxy S10): no S5100, and the overlay's mif_pdata has
++ * no GPIOs (mkoverlay-b1lte.py drops them): every lookup finds none */
+ static inline int of_get_named_gpio(const struct device_node *np, const char *name, int index)
+ {
+-	return index ? -ENOENT : zrn_s5100_gpio_lookup(np, name);
++	return -ENOENT;
+ }
+ static inline int of_get_gpio(const struct device_node *np, int index)
+ {
+diff -ruN a/zrn_board.c b/zrn_board.c
+--- a/zrn_board.c	2026-11-19 19:47:55.000000000 +0100
++++ b/zrn_board.c	2026-12-06 14:21:08.116840900 +0100
+@@ -11,20 +11,19 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include "zrn_sim.h"
+ 
+ extern const u8 zrn_overlay[];
+ extern const u32 zrn_overlay_size;
+ static int overlay_id = -1;
+ 
+ extern struct platform_driver *zrn_mcu_ipc_driver, *zrn_shmem_driver, *zrn_modem_driver;
+-extern struct platform_driver *zrn_s5100_gpio_driver;
+ int zrn_shm_find_memory(void);
+-int zrn_spi_boot_init(void);
+-void zrn_spi_boot_exit(void);
+-void s5100pcie_exit(void);
+ 
++/* ztOS beyond1lte (Galaxy S10): no S5100, so neither its pins nor its SPI
++ * boot device nor its PCIe link */
+ static struct platform_driver **drivers[] = {
+-	&zrn_mcu_ipc_driver, &zrn_shmem_driver, &zrn_s5100_gpio_driver, &zrn_modem_driver,
++	&zrn_mcu_ipc_driver, &zrn_shmem_driver, &zrn_modem_driver,
+ };
+ 
+ static int __init zrn_modem_init(void)
+@@ -51,17 +50,13 @@
+ 			return ret;
+ 		}
+ 	}
+-	ret = zrn_spi_boot_init();
+-	if (ret)
+-		pr_err("zrn-modem: modem_boot_spi: %d\n", ret);
+-	pr_info("zrn-modem: drivers registered\n");
++	pr_info("zrn-modem: drivers registered (beyond1lte, %s)\n",
++		zrn_sim ? "simulation: no hardware write" : "hardware writes ON");
+ 	return 0;
+ }
+ 
+ static void __exit zrn_modem_exit(void)
+ {
+-	zrn_spi_boot_exit();
+-	s5100pcie_exit();
+ 	for (int i = ARRAY_SIZE(drivers) - 1; i >= 0; i--)
+ 		platform_driver_unregister(*drivers[i]);
+ 	if (overlay_id >= 0)
+@@ -70,5 +65,5 @@
+ 
+ module_init(zrn_modem_init);
+ module_exit(zrn_modem_exit);
+-MODULE_DESCRIPTION("Samsung Shannon modem interfaces (S5000AP LTE, S5100 5G; exynos9820 vendor kernel) for mainline");
++MODULE_DESCRIPTION("Samsung Shannon modem interface (S5000AP LTE; exynos9820 vendor kernel) for mainline, Galaxy S10");
+ MODULE_LICENSE("GPL");
+diff -ruN a/zrn_compat.h b/zrn_compat.h
+--- a/zrn_compat.h	2026-11-19 19:47:55.000000000 +0100
++++ b/zrn_compat.h	2026-12-06 14:21:08.116840900 +0100
+@@ -1,17 +1,17 @@
+ /* What Samsung's kernel had and mainline does not, for the modem driver. */
+ #pragma once
+ 
+-/* the stock S10 5G kernel's choices (exynos9820-beyondxks_defconfig): the LTE
+- * modem (S5000AP, shared memory) and the S5100 5G modem on PCIe */
++/* ztOS beyond1lte (Galaxy S10), 2026-12-06: the stock S10 kernel's choices
++ * (exynos9820-beyond1lte_defconfig, LineageOS a412cfa): the LTE modem
++ * (S5000AP, shared memory) only, single modem interface
++ * (CONFIG_SEC_SIPC_MODEM_IF), no S5100, no PCIe link, no SPI boot device */
+ #define CONFIG_SOC_EXYNOS9820 1
+ #define CONFIG_MCU_IPC 1
+ #define CONFIG_SHM_IPC 1
+-#define CONFIG_SEC_SIPC_DUAL_MODEM_IF 1
++#define CONFIG_SEC_SIPC_MODEM_IF 1
+ #define CONFIG_SEC_MODEM_S5000AP 1
+ #define CONFIG_UMTS_MODEM_S5000AP 1
+ #define CONFIG_LINK_DEVICE_SHMEM 1
+-#define CONFIG_UMTS_MODEM_S5100 1
+-#define CONFIG_LINK_DEVICE_PCIE 1
+ #define CONFIG_LINK_DEVICE_NAPI 1
+ #define CONFIG_CP_SECURE_BOOT 1
+ #define CONFIG_CP_PMUCAL 1
+@@ -33,10 +33,10 @@
+ #include <linux/types.h>
+ dma_addr_t shm_zmb_dma_addr(void *v);
+ #define CONFIG_MODEM_IF_QOS 1
+-/* the stock kernel had PCIe on (for the S5100), which shapes the shared
+- * memory map and the link/modem structures the LTE side uses too: kept so
+- * (link_device_memory.h, modem_prj.h), without the PCIe code itself */
+-#define ZRN_STOCK_LAYOUT 1
++/* ZRN_STOCK_LAYOUT (S10 5G: stock had PCIe on, which shapes the shared
++ * memory map) is NOT set for the S10: its stock kernel had no PCIe link, so
++ * the 4 MB map's header is reserved[4056] as in Samsung's S10 build
++ * (link_device_memory.h), the same size as the PCIe one */
+ #define CONFIG_MODEM_IF_NET_GRO 1
+ 
+ #include <linux/types.h>
+@@ -61,6 +61,21 @@
+ #define time_to_tm		time64_to_tm
+ #define cpu_clock(cpu)		local_clock()
+ 
++/* ---- gone in 7.3.7 (7.1 still had it): strncpy, same meaning (copies
++ * at most n bytes, pads with NULs, no NUL added when s is n bytes or more);
++ * ztOS beyond1lte, 2026-12-06 */
++static inline char *zrn_strncpy(char *d, const char *s, size_t n)
++{
++	size_t i = 0;
++
++	for (; i < n && s[i]; i++)
++		d[i] = s[i];
++	for (; i < n; i++)
++		d[i] = '\0';
++	return d;
++}
++#define strncpy			zrn_strncpy
++
+ /* ---- renamed */
+ #define strlcpy			strscpy
+ #define PDE_DATA		pde_data
+@@ -122,12 +137,12 @@
+ 
+ /* ---- the secure monitor: Samsung's call takes a command and three
+  * arguments and returns x0 (drivers/soc/samsung/exynos-smc.c) */
++#include "zrn_sim.h"
++/* ztOS beyond1lte: through zrn_sim.c, which logs it instead with sim=1 */
+ static inline int exynos_smc(unsigned long cmd, unsigned long arg1, unsigned long arg2,
+ 		unsigned long arg3)
+ {
+-	struct arm_smccc_res res;
+-	arm_smccc_smc(cmd, arg1, arg2, arg3, 0, 0, 0, 0, &res);
+-	return (int)res.a0;
++	return zrn_hw_smc(cmd, arg1, arg2, arg3);
+ }
+ 
+ /* ---- the CP's power sequences (zrn_cp_pmu.c) */
+diff -ruN a/zrn_cp_pmu.c b/zrn_cp_pmu.c
+--- a/zrn_cp_pmu.c	2026-11-19 19:47:55.000000000 +0100
++++ b/zrn_cp_pmu.c	2026-12-06 14:21:08.098114700 +0100
+@@ -8,6 +8,7 @@
+ #include <linux/delay.h>
+ #include <linux/io.h>
+ #include <linux/module.h>
++#include "zrn_sim.h"
+ 
+ #define PMU_BASE	0x15860000
+ #define GICD_BASE	0x10100000	/* unused on the 9820, kept for base_of() */
+@@ -110,7 +111,9 @@
+ 				if (ctrl_write(s->offset, s->mask, s->value))
+ 					return -EIO;
+ 			} else {
+-				writel((readl(reg) & ~s->mask) | s->value, reg);
++				/* ztOS beyond1lte: through zrn_sim.c */
++				zrn_hw_writel((readl(reg) & ~s->mask) | s->value, reg,
++					      s->base + s->offset, s->name, true);
+ 			}
+ 			break;
+ 		case OP_READ:
+@@ -125,6 +128,10 @@
+ 			break;
+ 		case OP_WAIT: {
+ 			int us = 0;
++			if (zrn_sim) {	/* nothing was written: nothing to wait for */
++				zrn_sim_wait(s->name, s->base + s->offset, s->mask, s->value);
++				break;
++			}
+ 			while ((readl(reg) & s->mask) != s->value) {
+ 				if (++us > 1000) {
+ 					pr_err("zrn-modem: pmu %s timed out (0x%08x)\n", s->name, readl(reg));

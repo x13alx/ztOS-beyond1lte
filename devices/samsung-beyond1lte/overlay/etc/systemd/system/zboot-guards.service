@@ -1,0 +1,26 @@
+# Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx, GPL-3.0), commit b05e159, rootfs/overlay-beyondx/etc/systemd/system/zboot-guards.service
+# Galaxy S10 (beyond1lte) : après switch_root, reprend les gardes de
+# l'initramfs (pre-switch.sh les arrête) : relance du chien de garde
+# d'uniLoader et du chargeur (wdt-pet.sh, accord de x13alx), zthermal, et zchg
+# en SIMULATION seulement (BOOT dry ; en reel, zchg-b1lte.service : voir
+# /usr/local/sbin/zboot-guards).
+# Adapté pour ztOS beyond1lte, 2026-11-22 : textes, rien d'autre.
+[Unit]
+Description=zboot (Galaxy S10) : chien de garde, garde thermique, zchg (simulation, BOOT dry)
+DefaultDependencies=no
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+ExecStart=/usr/local/sbin/zboot-guards
+# s'il s'arrête, la relance du chien de garde aussi : retour à la recovery
+# d'Evolution X en 30 s
+Restart=always
+RestartSec=1
+# à l'arrêt : une dernière relance au maximum (0xffff, ~82 s), reprise de
+# beyondx. ÉCRITURE MATÉRIELLE : WTCNT (0x10050008) du chien de garde du SoC,
+# le même registre que la relance de wdt-pet.sh ; consignée au journal.
+ExecStopPost=/usr/local/bin/devmem 0x10050008 32 0xffff
+
+[Install]
+WantedBy=sysinit.target

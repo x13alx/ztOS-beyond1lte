@@ -1,0 +1,75 @@
+# Paquets de l'image ztOS du Galaxy S10 (beyond1lte), scripts/build-b1lte-image.sh.
+# Reprise de image/beyondx/packages.txt d'omonullos-beyondx (b05e159), la liste
+# du S10 5G testée sur son téléphone, sans changement de contenu : Wi-Fi et
+# son sont installés mais rien ne les démarre au premier démarrage. Le noyau
+# est celui de l'image BOOT, jamais un paquet. 2026-11-22.
+
+base
+base-devel
+archlinuxarm-keyring
+sudo
+polkit
+which
+nano
+git
+openssh
+# réseau (USB : systemd-networkd ; Wi-Fi plus tard : NetworkManager)
+networkmanager
+wpa_supplicant
+iw
+wireless-regdb
+# son (plus tard)
+alsa-utils
+pipewire
+pipewire-alsa
+pipewire-pulse
+wireplumber
+rtkit
+libpulse
+# Bluetooth (ztOS 0.5, branche bluetooth-05) : bluetoothd, btattach, btmgmt ;
+# zbt-b1lte n'allume le BCM4375 qu'en mode réel (/etc/ztos/bt.on)
+bluez
+bluez-utils
+# la session (ztMETRO se construit avec ces paquets) ; mesa porte llvmpipe
+greetd
+wlroots0.20
+wayland-protocols
+mesa
+libinput
+libxkbcommon
+xkeyboard-config
+cairo
+pango
+pixman
+librsvg
+gdk-pixbuf2
+json-c
+gst-plugins-base-libs
+wl-clipboard
+grim
+foot
+foot-terminfo
+# polices
+noto-fonts
+noto-fonts-emoji
+ttf-dejavu
+# Python : applications du SDK ztOS, outils
+python
+python-pillow
+pyside6
+qt6-svg
+qt6-wayland
+# verrouillage par code (lot 3, 2026-12-04) : zrn-passcoded (libcryptsetup et
+# libcrypto : coffre LUKS2, Argon2id et AES en espace utilisateur ; cryptsetup
+# est déjà tiré par systemd, listé ici pour qu'il ne disparaisse pas)
+cryptsetup
+openssl
+# luminosité (2026-12-04, docs/etudes/etude-luminosite.md, voie A) : ztMETRO passe en
+# BL_CTL quand il trouve un périphérique backlight (bx-panel) ET
+# /usr/bin/brightnessctl ; relu par controle_luminosite (layer.sh)
+brightnessctl
+# lecture (ztOS 0.5, 2026-12-06, correctif 0046 de ztMETRO, choix-etudes-05.md
+# 1.6) : ztnotifyd lit les lecteurs MPRIS (Firefox, Brave…) par playerctl et le
+# shell les pilote par lui (playerctl -p) ; absent de l'image 0.4.5 (vérifié en
+# lecture seule) ; relu par controle_lecture (layer.sh)
+playerctl

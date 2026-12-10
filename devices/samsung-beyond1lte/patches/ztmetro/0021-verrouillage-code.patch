@@ -1,0 +1,1608 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0021 de ztMETRO (verrouillage par
+code : le pavé sur l'écran de verrouillage et Paramètres > code de
+verrouillage).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). Le code du verrouillage vient
+de ztOS 582c62c (0.2.3-BETA-1.3) : passcoded/passcode-proto.h,
+settings/passcodepage.h, les fonctions pc_* et lock_open de son ztmetro.c
+(passcoded/LOCKSCREEN-SPEC.md). S'applique après 0001 à 0018 (0019 et 0020
+sont au lot 2). Licence : celle des fichiers modifiés, GPL-2.0-or-later
+(en-têtes SPDX gardés) ; les deux fichiers nouveaux viennent du dépôt ztOS
+(GPL-3.0).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après le lot 3 de etude-amont-integration.md (élément S1 ; décision 2 de
+x13alx, 2026-12-03 : code fixe à 6 chiffres, secours par la console série).
+- passcoded/passcode-proto.h (nouveau) : le protocole de zrn-passcoded et son
+  petit client, tels qu'en 582c62c, plus PC_PIN_LEN (6) et pc_pin_ok(). Le
+  démon et son outil sont dans notre couche (devices/samsung-beyond1lte/
+  passcoded), compilés contre ce fichier par build-b1lte-image.sh.
+- ztmetro.c : lock_open (le corps du déverrouillage par glissement de b05e159,
+  tel quel, devenu la seule façon de lever le verrou) ; le pavé (pc_*) : un
+  statut demandé au verrouillage et au toucher, jamais bloquant (prise
+  SOCK_SEQPACKET non bloquante, minuteurs de 700 ms et 15 s) ; avec un code
+  actif, le glissement fait monter le pavé, six cases, le sixième chiffre
+  envoie la vérification ; erreur : secousse, « code incorrect », attente
+  comptée ; démon absent, muet ou réponse inattendue : le glissement ouvre,
+  comme avant (règle de l'amont, consignée dans le journal) ; un statut qui
+  ne dit pas « code de 6 chiffres » ouvre aussi au glissement. Retour ferme le
+  pavé. Horloge et notifications cachées sous le pavé. Chiffres effacés
+  après chaque envoi, jamais écrits dans le journal.
+- Pas repris : le bouton « appel d'urgence » (pas de modem sous ztOS sur le
+  S10, et notre ztphone n'a pas de mode --emergency) ; le trousseau
+  (zrn-keyring, 7ab78e6 : lot 4).
+- settings/passcodepage.h (nouveau) et ztsettings.c : Paramètres > code de
+  verrouillage (sous « mot de passe ») : activer, modifier, désactiver, la clé
+  de secours montrée une fois (copie pour root possible), l'attente après
+  erreurs. Seulement un code de 6 chiffres : six cases, envoi au sixième
+  chiffre, « exactement 6 chiffres » sinon ; plus de choix « mot de passe ».
+  Le clavier ne sert que pour l'ancien code ou la clé de secours d'un ancien
+  coffre.
+- core/ztlang-fr.h : les textes en français (clés anglaises, comme le reste).
+- Makefile : dépendances de ztmetro et de ztsettings sur les en-têtes.
+- Aucune écriture matérielle ; aucune option de noyau (Argon2id et AES en
+  espace utilisateur, dans le démon).
+
+diff -ruN a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -43,7 +43,7 @@
+ DM_WRAP = retro/dm-wrap.c
+ DM_WRAP_LDFLAGS = -Wl,--wrap=cairo_fill,--wrap=cairo_fill_preserve,--wrap=cairo_stroke,--wrap=cairo_stroke_preserve,--wrap=cairo_paint
+ 
+-ztmetro: ztmetro.c auth/prompt.c xdg-shell-protocol.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS)
++ztmetro: ztmetro.c auth/prompt.c xdg-shell-protocol.h passcoded/passcode-proto.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS)
+ 	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) $(IAL_FLAGS) \
+ 		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(LANG_SRC) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
+ 
+@@ -76,7 +76,7 @@
+ camera/ztcamera: camera/ztcamera.c $(CORE_DEPS)
+ 	$(APP_BUILD) -o $@ camera/ztcamera.c $(CORE) $(APP_LIBS)
+ 
+-settings/ztsettings: settings/ztsettings.c settings/boostpage.h $(CORE_DEPS)
++settings/ztsettings: settings/ztsettings.c settings/boostpage.h settings/passcodepage.h passcoded/passcode-proto.h $(CORE_DEPS)
+ 	$(APP_BUILD) $(shell pkg-config --cflags fontconfig) -o $@ settings/ztsettings.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs fontconfig)
+ 
+ devtest/zrndevtest: devtest/zrndevtest.c $(CORE_DEPS)
+diff -ruN a/core/ztlang-fr.h b/core/ztlang-fr.h
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -469,6 +469,59 @@
+   "C'est encore le mot de passe de l'installation : changez-le avant d'utiliser le Store." },
+ { "Change your password first (Settings > password).",
+   "Changez d'abord votre mot de passe (Paramètres > mot de passe)." },
++/* ztOS 0021 : le code de l'écran de verrouillage (zrn-passcoded), Paramètres et
++ * le pavé du verrouillage */
++{ "passcode", "code de verrouillage" },
++{ "lock screen passcode", "code de l'écran de verrouillage" },
++{ "on, 6-digit PIN", "activé, code à 6 chiffres" },
++{ "new PIN", "nouveau code" },
++{ "once more", "encore une fois" },
++{ "your passcode", "votre code" },
++{ "old vault", "ancien coffre" },
++{ "A passcode vault from before is on this phone. Enter its old passcode or its recovery key to keep what it holds.",
++  "Un ancien coffre est sur ce téléphone. Entrez son ancien code ou sa clé de secours pour garder ce qu'il contient." },
++{ "Old passcode or recovery key", "Ancien code ou clé de secours" },
++{ "checking...", "vérification..." },
++{ "keep the vault's data", "garder les données du coffre" },
++{ "start a new vault", "créer un nouveau coffre" },
++{ "the old one is put aside on the phone, not deleted", "l'ancien est mis de côté sur le téléphone, pas effacé" },
++{ "too many wrong tries: try again in %ld:%02ld", "trop d'erreurs : réessayez dans %ld:%02ld" },
++{ "too many wrong tries: try again in %ld s", "trop d'erreurs : réessayez dans %ld s" },
++{ "that's not it. %d more tries before a wait", "ce n'est pas le bon code. Encore %d essais avant une attente" },
++{ "that's not it. 1 more try before a wait", "ce n'est pas le bon code. Encore 1 essai avant une attente" },
++{ "that's not it", "ce n'est pas le bon code" },
++{ "the passcode service is not running", "le service du code ne tourne pas" },
++{ "exactly 6 digits", "exactement 6 chiffres" },
++{ "that didn't work", "cela n'a pas marché" },
++{ "those didn't match. Start again", "les deux codes sont différents. Recommencez" },
++{ "ok", "ok" },
++{ "recovery key", "clé de secours" },
++{ "Write this down and keep it somewhere safe. If you forget your passcode, it opens the passcode vault. It won't be shown again.",
++  "Notez-la et gardez-la en lieu sûr. Si vous oubliez votre code, elle ouvre le coffre. Elle ne sera plus affichée." },
++{ "I wrote it down", "je l'ai notée" },
++{ "the key is forgotten by the phone", "le téléphone oublie la clé" },
++{ "also keep a copy on the phone", "en garder aussi une copie sur le téléphone" },
++{ "saving...", "enregistrement..." },
++{ "readable only by root, on the serial console, for recovery", "lisible par root seulement, sur la console série, pour le secours" },
++{ "asking...", "interrogation..." },
++{ "The passcode service (zrn-passcoded) is not running, so the phone unlocks with a swipe.",
++  "Le service du code (zrn-passcoded) ne tourne pas : le téléphone se déverrouille d'un glissement." },
++{ "Require a passcode", "Demander un code" },
++{ "change passcode", "modifier le code" },
++{ "6-digit PIN", "code à 6 chiffres" },
++{ "a copy is kept on this phone for root", "une copie est gardée sur ce téléphone pour root" },
++{ "not kept on this phone", "pas gardée sur ce téléphone" },
++{ "The passcode is the key of an encrypted vault on the phone; it is not stored anywhere. After five wrong tries the phone makes you wait, longer each time; it never erases anything.",
++  "Le code est la clé d'un coffre chiffré sur le téléphone ; il n'est enregistré nulle part. Après cinq erreurs, le téléphone vous fait attendre, plus longtemps à chaque fois ; il n'efface jamais rien." },
++{ "It keeps people out of the phone in your hand. It does not stop someone who has root or a copy of the storage from guessing a short PIN.",
++  "Il protège le téléphone que vous avez en main. Il n'empêche pas quelqu'un qui a root, ou une copie du stockage, de deviner un code court." },
++{ "Forgotten: on the serial console, sudo zrn-passcode recover takes it off; the vault is kept.",
++  "Oublié : sur la console série, sudo zrn-passcode recover le retire ; le coffre est gardé." },
++{ "enter PIN", "entrez le code" },
++{ "try again in %ld:%02ld", "réessayez dans %ld:%02ld" },
++{ "wrong PIN. 1 more try before a wait", "code incorrect. Encore 1 essai avant une attente" },
++{ "wrong PIN. %d more tries before a wait", "code incorrect. Encore %d essais avant une attente" },
++{ "wrong PIN", "code incorrect" },
+ 
+ /* ---- settings: applications, background apps, Files' folders ---- */
+ { "Background app", "Application en arrière-plan" },
+diff -ruN a/passcoded/passcode-proto.h b/passcoded/passcode-proto.h
+--- /dev/null
++++ b/passcoded/passcode-proto.h
+@@ -0,0 +1,154 @@
++/*
++ * zrn-passcoded's protocol, and a small client for it (the shell, Settings
++ * and the zrn-passcode tool all use this header).
++ *
++ * One SOCK_SEQPACKET connection per request, on /run/zrn-passcoded.sock. The
++ * client sends one packet:
++ *
++ *     COMMAND\nkey=value\nkey=value...
++ *
++ * and gets one packet back:
++ *
++ *     ok\nkey=value...            or
++ *     error\ncode=CODE\nkey=value...
++ *
++ * Values run to the end of their line; a secret may hold any byte but NUL and
++ * newline. The daemon checks the caller with SO_PEERCRED (see README.md).
++ *
++ * A client never waits long: pc_request() gives up after its timeout and says
++ * so (-ETIMEDOUT), and a shell that gets no answer unlocks with a swipe.
++ *
++ * ztOS (Galaxy S10, beyond1lte), 2026-12-04 (0021): taken from ztOS
++ * (Zerone Laboratories) 582c62c, ztmetro/passcoded/passcode-proto.h, as it
++ * was; added PC_PIN_LEN and pc_pin_ok() (decision of x13alx, 2026-12-03: the
++ * passcode is a PIN of exactly six digits; the daemon, its tool, Settings and
++ * the lock screen all check it here). The daemon and its tool are in our
++ * device layer (devices/samsung-beyond1lte/passcoded), built against this
++ * file by scripts/build-b1lte-image.sh.
++ */
++#pragma once
++#include <errno.h>
++#include <poll.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <time.h>
++#include <unistd.h>
++
++#define PC_SOCKET	"/run/zrn-passcoded.sock"
++#define PC_MAX		4096	/* the largest packet either way */
++
++/* how long each command may take, at most, before the client gives up:
++ * status is answered at once; a passcode check runs Argon2id (about 1-2 s on
++ * the S9) and may queue behind another one */
++#define PC_TIMEOUT_STATUS_MS	700
++#define PC_TIMEOUT_CHECK_MS	15000
++#define PC_TIMEOUT_SET_MS	30000
++
++/* ztOS (Galaxy S10): the passcode is a PIN of exactly this many digits */
++#define PC_PIN_LEN	6
++
++static inline bool pc_pin_ok(const char *p)
++{
++	size_t n = 0;
++	for (; p[n]; n++) {
++		if (p[n] < '0' || p[n] > '9') return false;
++	}
++	return n == PC_PIN_LEN;
++}
++
++static inline const char *pc_socket_path(void)
++{
++	const char *s = getenv("ZRN_PASSCODE_SOCKET");
++	return s && s[0] ? s : PC_SOCKET;
++}
++
++/* the value of KEY in a reply (or request), copied into out; false if absent */
++static inline bool pc_get(const char *msg, const char *key, char *out, size_t size)
++{
++	size_t kl = strlen(key);
++	const char *p = msg;
++	while (p && *p) {
++		if (strncmp(p, key, kl) == 0 && p[kl] == '=') {
++			const char *v = p + kl + 1, *e = strchr(v, '\n');
++			size_t n = e ? (size_t)(e - v) : strlen(v);
++			if (out && size) {
++				if (n >= size) n = size - 1;
++				memcpy(out, v, n);
++				out[n] = 0;
++			}
++			return true;
++		}
++		p = strchr(p, '\n');
++		if (p) p++;
++	}
++	if (out && size) out[0] = 0;
++	return false;
++}
++
++static inline long pc_get_long(const char *msg, const char *key, long fallback)
++{
++	char v[32];
++	return pc_get(msg, key, v, sizeof(v)) ? strtol(v, NULL, 10) : fallback;
++}
++
++static inline bool pc_ok(const char *reply)
++{
++	return strncmp(reply, "ok", 2) == 0 && (reply[2] == 0 || reply[2] == '\n');
++}
++
++/* Send REQUEST (len bytes) and read the reply into reply (NUL-terminated).
++ * Returns the reply's length, or -errno: -ENOENT/-ECONNREFUSED the daemon is
++ * not there, -ETIMEDOUT no answer in time. Never blocks past timeout_ms. */
++static inline int pc_request(const char *request, size_t len, char *reply, size_t size, int timeout_ms)
++{
++	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++	if (fd < 0) return -errno;
++	struct sockaddr_un a = { .sun_family = AF_UNIX };
++	snprintf(a.sun_path, sizeof(a.sun_path), "%s", pc_socket_path());
++	struct timespec t0;
++	clock_gettime(CLOCK_MONOTONIC, &t0);
++	int r = connect(fd, (struct sockaddr *)&a, sizeof(a));
++	if (r < 0 && errno != EINPROGRESS && errno != EAGAIN) {
++		r = -errno;
++		close(fd);
++		return r;
++	}
++	struct pollfd p = { .fd = fd, .events = POLLOUT };
++	if (poll(&p, 1, timeout_ms) <= 0) { close(fd); return -ETIMEDOUT; }
++	if (send(fd, request, len, MSG_NOSIGNAL) < 0) { r = -errno; close(fd); return r; }
++	for (;;) {
++		struct timespec t;
++		clock_gettime(CLOCK_MONOTONIC, &t);
++		long left = timeout_ms - ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
++		if (left <= 0) { close(fd); return -ETIMEDOUT; }
++		p.events = POLLIN;
++		int n = poll(&p, 1, (int)left);
++		if (n < 0 && errno == EINTR) continue;
++		if (n <= 0) { close(fd); return -ETIMEDOUT; }
++		ssize_t got = recv(fd, reply, size - 1, 0);
++		if (got < 0 && (errno == EAGAIN || errno == EINTR)) continue;
++		r = got < 0 ? -errno : got == 0 ? -ECONNRESET : (int)got;
++		if (got > 0) reply[got] = 0;
++		close(fd);
++		return r;
++	}
++}
++
++/* Build "COMMAND\nk=v\n..." from pairs; secrets are wiped by the caller
++ * (explicit_bzero) after the request. Returns the length, or -1 if too long
++ * or a value holds a newline. */
++static inline int pc_build(char *out, size_t size, const char *command, const char *const *pairs, int n_pairs)
++{
++	int len = snprintf(out, size, "%s", command);
++	for (int i = 0; i + 1 < 2 * n_pairs; i += 2) {
++		if (strchr(pairs[i + 1], '\n')) return -1;
++		int w = snprintf(out + len, size - len, "\n%s=%s", pairs[i], pairs[i + 1]);
++		if (w < 0 || (size_t)(len + w) >= size) return -1;
++		len += w;
++	}
++	return len;
++}
+diff -ruN a/settings/passcodepage.h b/settings/passcodepage.h
+--- /dev/null
++++ b/settings/passcodepage.h
+@@ -0,0 +1,613 @@
++/* Settings > passcode: the lock screen's passcode, kept by zrn-passcoded in a
++ * LUKS2 vault. Off until the owner turns it on here.
++ *
++ * Three pages:
++ *   passcode        on or off, change it, the recovery key, a wait after
++ *                   wrong attempts (counting down), and a line on what it
++ *                   protects and what it does not;
++ *   (entry)         the passcode typed on a number pad drawn on the page:
++ *                   new, again to confirm, the current one to change it or
++ *                   turn it off; or, on the shell's keyboard, the old
++ *                   passcode or the recovery key for a vault kept from before;
++ *   recovery key    shown once after setup: write it down, and keep a copy
++ *                   for root on the phone only if the owner chooses that.
++ *
++ * Every request to the daemon is a non-blocking socket watched by the main
++ * loop: the page never waits on Argon2 (about 1-2 s) and the loading dots run
++ * meanwhile. What is typed is wiped (explicit_bzero) once it has been sent.
++ *
++ * ZT_PC_STATUS="enabled=1\nkind=pin\nlength=6..." fakes the daemon's status
++ * for --render reviews. Included by ztsettings.c after perf_tell().
++ *
++ * ztOS (Galaxy S10, beyond1lte), 2026-12-04 (0021): taken from ztOS (Zerone
++ * Laboratories) 582c62c, ztmetro/settings/passcodepage.h, and changed for the
++ * S10 (lot 3 of docs/etude-amont-integration.md; decision of x13alx, 2026-12-03):
++ * - the passcode is a PIN of exactly PC_PIN_LEN (6) digits: six boxes, the
++ *   sixth digit sends it (as the lock screen does), anything shorter is
++ *   refused with "exactly 6 digits"; no password (the kind switch is gone);
++ * - the recovery key's copy is for root on the serial console (no SSH);
++ * - the notes keep their kind in pc.note_wait instead of matching their
++ *   English text (they are translated: ZT_ on every format);
++ * - the text colour is the shell's white (no light theme here);
++ * - not taken: the keyring (zrn-keyring, upstream 7ab78e6), lot 4.
++ */
++#include "../passcoded/passcode-proto.h"
++
++enum pc_step {
++	PC_NEW, PC_CONFIRM,			/* turning it on */
++	PC_OLD, PC_CHANGE_NEW, PC_CHANGE_CONFIRM,	/* changing it */
++	PC_DISABLE,				/* turning it off */
++	PC_UNLOCK_OLD,				/* a vault from before: its old passcode or recovery key */
++};
++
++static struct {
++	/* the daemon's last status */
++	bool known;		/* it answered */
++	bool enabled, vault, recovery_file;
++	char kind[8];
++	int length, failures;
++	long locked_until, now_skew;	/* the daemon's clock minus ours */
++	/* the entry page */
++	enum pc_step step;
++	char typed[72], first[72], old[100];
++	char note[160];
++	bool note_wait;		/* the note is the wait's countdown */
++	bool typing;		/* the box has the keyboard (PC_UNLOCK_OLD) */
++	/* the request in flight */
++	int fd;
++	void (*done)(const char *reply);
++	char key[80];		/* the recovery key while its page is up */
++	bool key_saving;
++} pc = { .fd = -1 };
++
++static void pc_wipe(void)
++{
++	explicit_bzero(pc.typed, sizeof(pc.typed));
++	explicit_bzero(pc.first, sizeof(pc.first));
++	explicit_bzero(pc.old, sizeof(pc.old));
++}
++
++static void pc_status_parse(const char *reply)
++{
++	pc.known = pc_ok(reply);
++	if (!pc.known) return;
++	pc.enabled = pc_get_long(reply, "enabled", 0) == 1;
++	pc.vault = pc_get_long(reply, "vault", 0) == 1;
++	pc.recovery_file = pc_get_long(reply, "recovery_file", 0) == 1;
++	pc_get(reply, "kind", pc.kind, sizeof(pc.kind));
++	pc.length = (int)pc_get_long(reply, "length", 0);
++	pc.failures = (int)pc_get_long(reply, "failures", 0);
++	pc.locked_until = pc_get_long(reply, "locked_until", 0);
++	pc.now_skew = pc_get_long(reply, "now", (long)time(NULL)) - (long)time(NULL);
++}
++
++/* seconds left of a wait after wrong attempts, 0 none */
++static long pc_wait_left(void)
++{
++	long now = (long)time(NULL) + pc.now_skew;
++	return pc.locked_until > now ? pc.locked_until - now : 0;
++}
++
++static void pc_wait_text(char *out, size_t size)
++{
++	long s = pc_wait_left();
++	if (s >= 60) snprintf(out, size, ZT_("too many wrong tries: try again in %ld:%02ld"), s / 60, s % 60);
++	else snprintf(out, size, ZT_("too many wrong tries: try again in %ld s"), s);
++}
++
++static void pc_note_set(const char *text)
++{
++	snprintf(pc.note, sizeof(pc.note), "%s", text);
++	pc.note_wait = false;
++}
++
++static void pc_note_wait(void)
++{
++	pc_wait_text(pc.note, sizeof(pc.note));
++	pc.note_wait = true;
++}
++
++static void pc_ready(int fd, void *data)
++{
++	char reply[PC_MAX];
++	(void)data;
++	ssize_t n = recv(fd, reply, sizeof(reply) - 1, MSG_DONTWAIT);
++	if (n < 0 && errno == EAGAIN) return;
++	zmc_watch_fd(fd, NULL, NULL);
++	close(fd);
++	pc.fd = -1;
++	zmc_busy(false);
++	if (n <= 0) snprintf(reply, sizeof(reply), "error\ncode=down\nmessage=no answer");
++	else reply[n] = 0;
++	void (*done)(const char *) = pc.done;
++	pc.done = NULL;
++	if (done) done(reply);
++	explicit_bzero(reply, sizeof(reply));
++	zmc_redraw();
++}
++
++/* send a request; done(reply) runs from the main loop with the answer, or
++ * with code=down if zrn-passcoded is not there */
++static void pc_send(const char *command, const char *const *pairs, int n, void (*done)(const char *))
++{
++	char req[PC_MAX];
++	if (pc.fd >= 0) return;	/* one at a time */
++	int len = pc_build(req, sizeof(req), command, pairs, n);
++	int fd = len < 0 ? -1 : socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++	struct sockaddr_un a = { .sun_family = AF_UNIX };
++	snprintf(a.sun_path, sizeof(a.sun_path), "%s", pc_socket_path());
++	if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0 ||
++	    send(fd, req, len, MSG_NOSIGNAL) != len) {
++		if (fd >= 0) close(fd);
++		explicit_bzero(req, sizeof(req));
++		if (done) done("error\ncode=down\nmessage=the passcode service is not running");
++		zmc_redraw();
++		return;
++	}
++	explicit_bzero(req, sizeof(req));
++	pc.fd = fd;
++	pc.done = done;
++	zmc_busy(true);
++	zmc_watch_fd(fd, pc_ready, NULL);
++}
++
++static void pc_status_done(const char *reply)
++{
++	pc_status_parse(reply);
++}
++
++static void pc_refresh(void)
++{
++	const char *fake = getenv("ZT_PC_STATUS");
++	if (fake) {	/* a review render */
++		char buf[512] = "ok\n";
++		size_t o = 3;
++		for (const char *f = fake; *f && o + 1 < sizeof(buf); f++) {
++			if (f[0] == '\\' && f[1] == 'n') { buf[o++] = '\n'; f++; }	/* a literal \n from the shell */
++			else buf[o++] = *f;
++		}
++		buf[o] = 0;
++		pc_status_parse(buf);
++		return;
++	}
++	pc_send("status", NULL, 0, pc_status_done);
++}
++
++/* the line under "passcode" on the hub */
++static const char *pc_summary(void)
++{
++	if (!pc.known) return "lock screen passcode";
++	if (!pc.enabled) return "off";
++	return "on, 6-digit PIN";
++}
++
++/* ---- the entry page ---- */
++
++static const char *pc_step_title(void)
++{
++	switch (pc.step) {
++	case PC_NEW: case PC_CHANGE_NEW: return "new PIN";
++	case PC_CONFIRM: case PC_CHANGE_CONFIRM: return "once more";
++	case PC_OLD: case PC_DISABLE: return "your passcode";
++	case PC_UNLOCK_OLD: return "old vault";
++	}
++	return "passcode";
++}
++
++/* every step is the number pad but the old vault's (its recovery key has letters) */
++static bool pc_step_is_pin(void)
++{
++	return pc.step != PC_UNLOCK_OLD;
++}
++
++static void pc_begin(enum pc_step step)
++{
++	pc_wipe();
++	pc.step = step;
++	pc.note[0] = 0;
++	pc.note_wait = false;
++	pc.typing = !pc_step_is_pin();
++	zmc_keyboard(pc.typing);
++}
++
++static void pc_error_note(const char *reply)
++{
++	char code[24];
++	pc_get(reply, "code", code, sizeof(code));
++	pc.failures = (int)pc_get_long(reply, "failures", pc.failures);
++	pc.locked_until = pc_get_long(reply, "locked_until", pc.locked_until);
++	if (!strcmp(code, "locked")) pc_note_wait();
++	else if (!strcmp(code, "wrong")) {
++		int free_left = 5 - pc.failures;
++		if (pc_wait_left()) pc_note_wait();
++		else if (free_left > 1) {
++			snprintf(pc.note, sizeof(pc.note), ZT_("that's not it. %d more tries before a wait"), free_left);
++			pc.note_wait = false;
++		} else if (free_left == 1) pc_note_set(ZT_("that's not it. 1 more try before a wait"));
++		else pc_note_set(ZT_("that's not it"));
++	} else if (!strcmp(code, "down")) pc_note_set(ZT_("the passcode service is not running"));
++	else if (!strcmp(code, "bad-passcode")) pc_note_set(ZT_("exactly 6 digits"));
++	else pc_note_set(ZT_("that didn't work"));	/* (the daemon's message is English: in the journal) */
++}
++
++static void pc_finish(void)
++{
++	pc_wipe();
++	pc.typing = false;
++	zmc_keyboard(false);
++	pc_refresh();
++	zmc_go(PAGE_PASSCODE, -1);
++}
++
++static void pc_set_done(const char *reply)
++{
++	char code[24];
++	if (pc_ok(reply)) {
++		pc_wipe();
++		pc.typing = false;
++		zmc_keyboard(false);
++		pc.key_saving = false;
++		if (pc_get(reply, "recovery_key", pc.key, sizeof(pc.key))) {
++			pc_refresh();
++			zmc_go(PAGE_PASSCODE_KEY, 1);
++		} else pc_finish();	/* a vault from before keeps its recovery key */
++		return;
++	}
++	pc_get(reply, "code", code, sizeof(code));
++	if (!strcmp(code, "vault-exists")) {
++		/* keep the new passcode (pc.first) while the old one is asked for */
++		char keep[72];
++		memcpy(keep, pc.first, sizeof(keep));
++		pc_begin(PC_UNLOCK_OLD);
++		memcpy(pc.first, keep, sizeof(keep));
++		explicit_bzero(keep, sizeof(keep));
++		zmc_turn(1);
++		return;
++	}
++	if (pc.step == PC_UNLOCK_OLD) {
++		explicit_bzero(pc.typed, sizeof(pc.typed));
++		pc_error_note(reply);
++		return;
++	}
++	pc_begin(PC_NEW);
++	pc_error_note(reply);
++}
++
++static void pc_send_set(const char *unlock, bool archive)
++{
++	const char *pairs[8] = { "kind", "pin", "new", pc.first };
++	int n = 2;
++	if (unlock) { pairs[2 * n] = "unlock"; pairs[2 * n + 1] = unlock; n++; }
++	if (archive) { pairs[2 * n] = "archive"; pairs[2 * n + 1] = "1"; n++; }
++	pc_send("set", pairs, n, pc_set_done);
++}
++
++static void pc_change_done(const char *reply)
++{
++	if (pc_ok(reply)) { pc_finish(); return; }
++	pc_begin(PC_OLD);
++	pc_error_note(reply);
++}
++
++static void pc_old_done(const char *reply)
++{
++	explicit_bzero(pc.typed, sizeof(pc.typed));
++	if (!pc_ok(reply)) {
++		explicit_bzero(pc.old, sizeof(pc.old));
++		pc_error_note(reply);
++		return;
++	}
++	pc.step = PC_CHANGE_NEW;
++	pc.note[0] = 0;
++	pc.note_wait = false;
++	pc.typing = false;
++	zmc_keyboard(false);
++	zmc_turn(1);
++}
++
++static void pc_disable_done(const char *reply)
++{
++	if (pc_ok(reply)) { pc_finish(); return; }
++	explicit_bzero(pc.typed, sizeof(pc.typed));
++	pc_error_note(reply);
++}
++
++/* the typed passcode is complete (its sixth digit, "ok", or enter on the keyboard) */
++static void pc_submit(void)
++{
++	size_t n = strlen(pc.typed);
++	if (pc.fd >= 0) return;
++	if (pc_step_is_pin() && !pc_pin_ok(pc.typed)) {
++		pc_note_set(ZT_("exactly 6 digits"));
++		return;
++	}
++	if (n == 0) return;
++	switch (pc.step) {
++	case PC_NEW: case PC_CHANGE_NEW:
++		memcpy(pc.first, pc.typed, sizeof(pc.first));
++		explicit_bzero(pc.typed, sizeof(pc.typed));
++		pc.step = pc.step == PC_NEW ? PC_CONFIRM : PC_CHANGE_CONFIRM;
++		pc.note[0] = 0;
++		pc.note_wait = false;
++		zmc_turn(1);
++		break;
++	case PC_CONFIRM: case PC_CHANGE_CONFIRM:
++		if (strcmp(pc.first, pc.typed)) {
++			bool change = pc.step == PC_CHANGE_CONFIRM;
++			pc_begin(change ? PC_CHANGE_NEW : PC_NEW);
++			pc_note_set(ZT_("those didn't match. Start again"));
++			zmc_turn(-1);
++			break;
++		}
++		if (pc.step == PC_CONFIRM) pc_send_set(NULL, false);
++		else {
++			const char *pairs[] = { "old", pc.old, "new", pc.first, "kind", "pin" };
++			pc_send("change", pairs, 3, pc_change_done);
++		}
++		break;
++	case PC_OLD: {
++		/* checked now, so a wrong one is said before the new one is typed
++		 * twice; the change request checks it again */
++		memcpy(pc.old, pc.typed, sizeof(pc.typed));
++		const char *pairs[] = { "pass", pc.old };
++		pc_send("verify", pairs, 1, pc_old_done);
++		break;
++	}
++	case PC_DISABLE: {
++		const char *pairs[] = { "pass", pc.typed };
++		pc_send("disable", pairs, 1, pc_disable_done);
++		break;
++	}
++	case PC_UNLOCK_OLD:
++		memcpy(pc.old, pc.typed, sizeof(pc.typed));
++		pc_send_set(pc.old, false);
++		break;
++	}
++}
++
++static void pc_type(const char *text)
++{
++	size_t n = strlen(pc.typed);
++	bool pin = pc_step_is_pin();
++	size_t max = pin ? PC_PIN_LEN : sizeof(pc.typed) - 1;
++	if (pc.fd >= 0) return;	/* a check under way: nothing more until its answer */
++	if (text[0] == '\b') { if (n) pc.typed[n - 1] = 0; }
++	else if (text[0] == '\n') pc_submit();
++	else if (n < max && (pin ? text[0] >= '0' && text[0] <= '9' : text[0] >= ' ' && text[0] <= '~')) {
++		pc.typed[n] = text[0];
++		pc.typed[n + 1] = 0;
++		if (pc.note[0] && !pc.note_wait) pc.note[0] = 0;
++		if (pin && n + 1 == PC_PIN_LEN) pc_submit();	/* the sixth digit sends it, as on the lock */
++	}
++	zmc_redraw();
++}
++
++/* a key of the number pad: flat, filled grey, the accent while held */
++static void pc_key(cairo_t *cr, double x, double y, double w, double h, const char *label, int arg)
++{
++	if (zmc.style == ZMC_STYLE_DOTMATRIX) {	/* styles never mix: DotMatrix keys are dot frames */
++		zmc_button(cr, x, y, w, label, ACT_PC_KEY, arg);
++		return;
++	}
++	bool down = zmc.button_down && zmc.pressed.action == ACT_PC_KEY && zmc.pressed.arg == arg;
++	if (down) zmc_set_rgb(cr, ACCENTS[app.accent].color);
++	else cairo_set_source_rgba(cr, 1, 1, 1, 0.14);
++	cairo_rectangle(cr, x, y, w, h);
++	cairo_fill(cr);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	bool word = strlen(label) > 1;
++	zmc_text_centred(cr, label, word ? FONT_REGULAR : FONT_SEMILIGHT, word ? 17 : 30, x + w / 2, y + h / 2 - (word ? 12 : 21));
++	if (zmc.n_hits < ZMC_MAX_HITS) zmc.hits[zmc.n_hits++] = (struct zmc_hit){ x, y, w, h, ACT_PC_KEY, arg, false, true };
++}
++
++static double draw_passcode_entry(cairo_t *cr)
++{
++	double y = zmc_header(cr, pc_step_title());
++	double w = zmc.width - 2 * MARGIN;
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	if (pc.step == PC_UNLOCK_OLD)
++		y += zmc_text(cr, "A passcode vault from before is on this phone. Enter its old passcode or its "
++			"recovery key to keep what it holds.", FONT_REGULAR, 14, MARGIN, y, w) + 16;
++	size_t n = strlen(pc.typed);
++	if (pc_step_is_pin()) {
++		/* six boxes, filled as the digits come, as the lock screen draws them */
++		for (int i = 0; i < PC_PIN_LEN; i++) {
++			double bx = MARGIN + i * 32;
++			if ((size_t)i < n) {
++				zmc_set_rgb(cr, ACCENTS[app.accent].color);
++				cairo_rectangle(cr, bx, y + 2, 22, 30);
++				cairo_fill(cr);
++			} else {
++				cairo_set_source_rgb(cr, 1, 1, 1);
++				cairo_set_line_width(cr, 2);
++				cairo_rectangle(cr, bx + 1, y + 3, 20, 28);
++				cairo_stroke(cr);
++			}
++		}
++		y += 44;
++	} else {
++		char shown[80] = "";
++		for (size_t i = 0; i < n && i < 25; i++) strcat(shown, "•");
++		y = zmc_textbox(cr, y, "Old passcode or recovery key", shown, pc.typing, ACT_PC_BOX, 0);
++	}
++	zmc_set_rgb(cr, pc.note[0] && !pc.note_wait ? ACCENTS[app.accent].color : 0x999999);
++	y += zmc_text(cr, pc.note[0] ? pc.note : pc.fd >= 0 ? "checking..." : " ", FONT_REGULAR, 14, MARGIN, y, w) + 14;
++	if (pc_step_is_pin()) {
++		static const char *const labels[12] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "delete", "0", "ok" };
++		double gap = 6, kw = (w - 2 * gap) / 3, kh = zmc.style == ZMC_STYLE_DOTMATRIX ? 40 : 62;
++		for (int i = 0; i < 12; i++) {
++			double kx = MARGIN + (i % 3) * (kw + gap), ky = y + (i / 3) * (kh + gap);
++			pc_key(cr, kx, ky, kw, kh, labels[i], i);
++		}
++		y += 4 * (kh + gap);
++	} else {
++		y = zmc_entry(cr, y, "done", "keep the vault's data", ACT_PC_SUBMIT, 0);
++		y = zmc_entry(cr, y + 8, "start a new vault", "the old one is put aside on the phone, not deleted",
++			ACT_PC_ARCHIVE, 0);
++	}
++	return y + 20;
++}
++
++/* ---- the recovery key, once ---- */
++
++static void pc_save_done(const char *reply)
++{
++	pc.key_saving = false;
++	if (pc_ok(reply)) {
++		explicit_bzero(pc.key, sizeof(pc.key));
++		pc_finish();
++	} else pc_error_note(reply);
++}
++
++static double draw_passcode_key(cairo_t *cr)
++{
++	double y = zmc_header(cr, "recovery key");
++	double w = zmc.width - 2 * MARGIN;
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "Write this down and keep it somewhere safe. If you forget your passcode, it opens "
++		"the passcode vault. It won't be shown again.", FONT_REGULAR, 14, MARGIN, y, w) + 18;
++	/* five groups a line, in a typewriter face so 0 and O, 1 and I differ */
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	char line[32];
++	int groups = (int)(strlen(pc.key) + 1) / 5;
++	for (int g = 0; g < groups; g += 5) {
++		int k = 0;
++		for (int i = g; i < g + 5 && i < groups; i++) {
++			if (k) line[k++] = ' ';
++			memcpy(line + k, pc.key + 5 * i, 4);
++			k += 4;
++		}
++		line[k] = 0;
++		y += zmc_text(cr, line, FONT_MONO, 20, MARGIN, y, w) + 6;
++	}
++	explicit_bzero(line, sizeof(line));
++	y += 18;
++	if (pc.note[0]) {
++		zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		y += zmc_text(cr, pc.note, FONT_REGULAR, 14, MARGIN, y, w) + 12;
++	}
++	y = zmc_entry(cr, y, "I wrote it down", "the key is forgotten by the phone", ACT_PC_KEY_DONE, 0);
++	y = zmc_entry(cr, y, "also keep a copy on the phone", pc.key_saving ? "saving..." :
++		"readable only by root, on the serial console, for recovery", ACT_PC_KEY_SAVE, 0);
++	return y + 20;
++}
++
++/* ---- the passcode page ---- */
++
++static double draw_passcode(cairo_t *cr)
++{
++	double y = zmc_header(cr, "passcode");
++	double w = zmc.width - 2 * MARGIN;
++	if (!pc.known) {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		y += zmc_text(cr, pc.fd >= 0 ? "asking..." : "The passcode service (zrn-passcoded) is not running, so "
++			"the phone unlocks with a swipe.", FONT_REGULAR, 14, MARGIN, y, w) + 16;
++		return y + 20;
++	}
++	y = zmc_switch(cr, y, "Require a passcode", pc.enabled, ACT_PC_TOGGLE);
++	if (pc.enabled) y = zmc_entry(cr, y + 8, "change passcode", "6-digit PIN", ACT_PC_CHANGE, 0);
++	if (pc.vault)
++		y = zmc_entry(cr, y + (pc.enabled ? 0 : 8), "recovery key", pc.recovery_file ?
++			"a copy is kept on this phone for root" : "not kept on this phone", ACT_NONE, 0);
++	if (pc_wait_left()) {
++		char t[160];
++		pc_wait_text(t, sizeof(t));
++		zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		y += zmc_text(cr, t, FONT_REGULAR, 14, MARGIN, y + 6, w) + 18;
++	}
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "The passcode is the key of an encrypted vault on the phone; it is not stored anywhere. "
++		"After five wrong tries the phone makes you wait, longer each time; it never erases anything.",
++		FONT_REGULAR, 13, MARGIN, y + 10, w) + 22;
++	y += zmc_text(cr, "It keeps people out of the phone in your hand. It does not stop someone who has root "
++		"or a copy of the storage from guessing a short PIN.", FONT_REGULAR, 13, MARGIN, y, w) + 12;
++	y += zmc_text(cr, "Forgotten: on the serial console, sudo zrn-passcode recover takes it off; the vault "
++		"is kept.", FONT_REGULAR, 13, MARGIN, y + 10, w) + 22;
++	return y + 20;
++}
++
++static void pc_tick(void)
++{
++	if (pc_wait_left() || pc.locked_until) zmc_redraw();
++	if (pc.locked_until && !pc_wait_left()) {
++		pc.locked_until = 0;
++		if (pc.note_wait) { pc.note[0] = 0; pc.note_wait = false; }
++	} else if (pc_wait_left() && pc.note_wait) pc_note_wait();
++}
++
++/* from activate(); true if it was one of this page's */
++static bool pc_activate(int action, int arg)
++{
++	switch (action) {
++	case ACT_PC_TOGGLE:
++		if (pc.fd >= 0) return true;
++		pc_begin(pc.enabled ? PC_DISABLE : PC_NEW);
++		zmc_go(PAGE_PASSCODE_ENTRY, 1);
++		return true;
++	case ACT_PC_CHANGE:
++		pc_begin(PC_OLD);
++		zmc_go(PAGE_PASSCODE_ENTRY, 1);
++		return true;
++	case ACT_PC_KEY:
++		if (arg == 9) pc_type("\b");
++		else if (arg == 11) pc_submit();
++		else { char d[2] = { arg == 10 ? '0' : (char)('1' + arg), 0 }; pc_type(d); }
++		return true;
++	case ACT_PC_BOX:
++		pc.typing = true;
++		zmc_keyboard(true);
++		return true;
++	case ACT_PC_SUBMIT:
++		pc_submit();
++		return true;
++	case ACT_PC_ARCHIVE:
++		pc_send_set(NULL, true);
++		return true;
++	case ACT_PC_KEY_DONE:
++		explicit_bzero(pc.key, sizeof(pc.key));
++		pc_finish();
++		return true;
++	case ACT_PC_KEY_SAVE: {
++		if (pc.key_saving || pc.fd >= 0) return true;
++		pc.key_saving = true;
++		const char *pairs[] = { "key", pc.key };
++		pc_send("save-recovery", pairs, 1, pc_save_done);
++		return true;
++	}
++	}
++	return false;
++}
++
++/* from back(); true if handled */
++static bool pc_back(void)
++{
++	if (zmc.page == PAGE_PASSCODE_ENTRY) {
++		pc_wipe();
++		pc.typing = false;
++		zmc_keyboard(false);
++		zmc_go(PAGE_PASSCODE, -1);
++		return true;
++	}
++	if (zmc.page == PAGE_PASSCODE_KEY) {	/* as "I wrote it down": the key goes */
++		explicit_bzero(pc.key, sizeof(pc.key));
++		pc_finish();
++		return true;
++	}
++	return false;
++}
++
++/* --render: the status from ZT_PC_STATUS; the entry page as ZT_PC_STEP says
++ * (0 new PIN, 2 current, 6 old vault), two digits typed; the key page with a
++ * made-up key (all zeros: not a real one) */
++static void pc_render_prepare(int page)
++{
++	pc_refresh();
++	if (page == PAGE_PASSCODE_ENTRY) {
++		pc.step = getenv("ZT_PC_STEP") ? (enum pc_step)atoi(getenv("ZT_PC_STEP")) : PC_NEW;
++		pc.typing = !pc_step_is_pin();
++		snprintf(pc.typed, sizeof(pc.typed), "12");
++		if (getenv("ZT_PC_NOTE")) pc_note_set(getenv("ZT_PC_NOTE"));
++	}
++	if (page == PAGE_PASSCODE_KEY)
++		snprintf(pc.key, sizeof(pc.key), "0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0000");
++}
+diff -ruN a/settings/ztsettings.c b/settings/ztsettings.c
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -127,6 +127,10 @@
+ 	PAGE_NAVIGATION,
+ 	PAGE_BOOST,	/* Dynamic Boost System: RapidBoost and IntelligentBoost */
+ 	PAGE_WIFI_HIDDEN,	/* ztOS 0007: a hidden network, its name and password typed */
++	/* ztOS 0021, from ztOS 582c62c: the lock screen's passcode (zrn-passcoded), passcodepage.h */
++	PAGE_PASSCODE,
++	PAGE_PASSCODE_ENTRY,	/* typing one: new, confirm, current */
++	PAGE_PASSCODE_KEY,	/* the recovery key, shown once */
+ };
+ 
+ enum action {
+@@ -225,6 +229,15 @@
+ 	ACT_UPDATE_APPS,	/* ztOS 0006: check the apps' updates (pacman) */
+ 	ACT_IB_MODE,		/* arg: 0 off, 1 shadow, 2 on */
+ 	ACT_IB_ENGINE,		/* arg: 0 the processor, 1 SCORE */
++	/* ztOS 0021: the passcode's pages (passcodepage.h) */
++	ACT_PC_TOGGLE,
++	ACT_PC_CHANGE,
++	ACT_PC_KEY,		/* arg: the number pad's key, 0-8 the digits 1-9, 9 delete, 10 zero, 11 ok */
++	ACT_PC_BOX,
++	ACT_PC_SUBMIT,
++	ACT_PC_ARCHIVE,
++	ACT_PC_KEY_DONE,
++	ACT_PC_KEY_SAVE,
+ 	ACT_QUICK_SLOT,		/* then one for each of the eight places */
+ 	ACT_QUICK_LAST = ACT_QUICK_SLOT + 7,
+ };
+@@ -1175,6 +1188,7 @@
+ }
+ 
+ #include "boostpage.h"
++#include "passcodepage.h"	/* ztOS 0021 */
+ 
+ /* Auto brightness is sensord's: it has the light sensor. Without its status
+  * the phone has no light sensor to go by (the J5), and nothing is offered. */
+@@ -1796,6 +1810,7 @@
+ 
+ 	y = zmc_entry(cr, y, "date + region", "date, time zone and regional formats", ACT_OPEN_PAGE, PAGE_DATE);
+ 	y = zmc_entry(cr, y, "password", "the one sudo and other system prompts ask for", ACT_OPEN_PAGE, PAGE_PASSWORD);
++	y = zmc_entry(cr, y, "passcode", pc_summary(), ACT_OPEN_PAGE, PAGE_PASSCODE);	/* ztOS 0021 */
+ 
+ 	/* ztOS (Galaxy S10): the phone and the system as they name themselves */
+ 	char model[64], os_name[48];	/* both fit in detail[128] */
+@@ -3587,6 +3602,7 @@
+ }
+ 
+ static void typed(const char *text) {
++	if (zmc.page == PAGE_PASSCODE_ENTRY && pc.typing) { pc_type(text); return; }	/* ztOS 0021 */
+     if (zmc.page == PAGE_DATE && date_focus >= 0 && !date_pipe) {
+         char *field = date_fields[date_focus]; size_t len = strlen(field);
+         if (text[0] == '\b') { if (len) field[len-1] = 0; }
+@@ -4595,6 +4611,9 @@
+ 	case PAGE_WIFI_NET: return draw_wifi_net(cr);
+ 	case PAGE_WIFI_HIDDEN: return draw_wifi_hidden(cr);
+ 	case PAGE_LANGUAGE: return draw_language(cr);
++	case PAGE_PASSCODE: return draw_passcode(cr);	/* ztOS 0021 */
++	case PAGE_PASSCODE_ENTRY: return draw_passcode_entry(cr);
++	case PAGE_PASSCODE_KEY: return draw_passcode_key(cr);
+ 	}
+ 	return 0;
+ }
+@@ -4639,6 +4658,7 @@
+ 		return;
+ 	}
+ 	open_picker = 0;
++	if (pc_activate(action, arg)) return;	/* ztOS 0021: the passcode's pages */
+ 	if (action >= ACT_QUICK_SLOT && action <= ACT_QUICK_LAST) {
+ 		if (arg >= 0 && arg < N_QUICK) {
+ 			app.quick[action - ACT_QUICK_SLOT] = arg;
+@@ -5449,6 +5469,7 @@
+ 		return false;	/* either tab of the hub: back leaves the app */
+ 	}
+ 	if (zmc.page == PAGE_APP_DETAIL) { zmc_go(PAGE_INSTALLED_APPS, -1); return true; }
++	if (pc_back()) return true;	/* ztOS 0021: entry and key pages, back to the passcode page */
+ 	if (zmc.page == PAGE_INSTALLED_APPS) { zmc_go(PAGE_APPS, -1); return true; }
+ 	zmc_every(0, NULL);	/* the performance page's refresh, if it was running */
+ 	if (zmc.page == PAGE_WIFI && wifi_menu >= 0) {
+@@ -5532,6 +5553,9 @@
+ 	} else if (page == PAGE_THEME) {
+ 		media_watch();	/* a download under way, started now or before */
+ 	}
++	/* ztOS 0021: the hub's line and the page from the daemon; a wait counts down */
++	if (page == PAGE_MAIN || page == PAGE_PASSCODE) pc_refresh();
++	if (page == PAGE_PASSCODE || page == PAGE_PASSCODE_ENTRY) zmc_every(1000, pc_tick);
+ }
+ 
+ /* A finger held on something: a network's menu. */
+@@ -5565,6 +5589,7 @@
+ 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
+ 	{ "language", PAGE_LANGUAGE },	/* ztOS (Galaxy S10), 0005: for the language's renders */
+ 	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "wifihidden", PAGE_WIFI_HIDDEN },{ "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
++	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY },	/* ztOS 0021 */
+ };
+ 
+ static int page_named(const char *name) {
+@@ -5582,6 +5607,7 @@
+ 			}
+ 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
+ 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
++			if (pages[i].page >= PAGE_PASSCODE && pages[i].page <= PAGE_PASSCODE_KEY) pc_render_prepare(pages[i].page);
+ 			/* 664 points: the app area on the phone; ZT_RENDER_HEIGHT for a whole long page */
+ 			int height = getenv("ZT_RENDER_HEIGHT") ? atoi(getenv("ZT_RENDER_HEIGHT")) : 664;
+ 			return zmc_render_png(&settings, pages[i].page, height > 0 ? height : 664, path);
+diff -ruN a/ztmetro.c b/ztmetro.c
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -93,6 +93,7 @@
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
++#include "passcoded/passcode-proto.h"	/* ztOS 0021: zrn-passcoded, the code over the lock */
+ #ifdef HAVE_ZTOS_IAL
+ #include <ztos-ial.h>
+ #endif
+@@ -849,6 +850,22 @@
+ 	int menu_speed;			/* the whole UI's motion, percent of normal speed */
+ 	bool show_touches;
+ 	bool lock_enabled;
++	/* ztOS 0021, from ztOS 582c62c: zrn-passcoded (the passcode over the
++	 * lock; see pc_needed) */
++	bool pc_required;		/* the last status said enabled=1 */
++	uint32_t pc_status_ms;		/* when that status came */
++	int pc_length;			/* the PIN's length: as many boxes (6) */
++	char pc_typed[72];		/* wiped (explicit_bzero) after every send */
++	bool pc_pad, pc_checking, pc_note_err;
++	int pc_pressed;			/* the key lit, -1 none */
++	int pc_fd, pc_status_fd;	/* a verify / a status in flight, -1 none */
++	struct wl_event_source *pc_watch, *pc_status_watch;
++	struct wl_event_source *pc_verify_timer, *pc_status_timer, *pc_tick_timer;
++	long pc_locked_until, pc_skew;	/* the daemon's wait and clock skew */
++	int pc_failures;
++	char pc_note[160];		/* "wrong PIN", "try again in 0:30" (translated) */
++	float pc_shake;			/* the boxes' shake on a wrong PIN, 1 to 0 */
++	struct zt_layer pc_layer, pc_box_layer;
+ 	/* the volume keys' banner */
+ 	int volume;			/* 0..30, as the phone counts it */
+ 	float volume_y;			/* 0 shown, minus its height out of sight */
+@@ -7090,6 +7107,9 @@
+ 	sendto(server->key_sound_fd, packet, sizeof(packet), MSG_DONTWAIT, (struct sockaddr *)&addr, sizeof(addr));
+ }
+ 
++static void pc_status_refresh(struct zt_server *server);	/* ztOS 0021 */
++static void pc_pad_close(struct zt_server *server);
++
+ static void lock(struct zt_server *server) {
+ 	if (server->width == 0 || !server->lock_enabled) {
+ 		return;
+@@ -7097,10 +7117,12 @@
+ 	server->locked = true;
+ 	server->switcher = false;
+ 	server->switch_t = 0.0f;
++	pc_pad_close(server);	/* ztOS 0021: a pad left up (and its check) goes */
+ 	animate(server, &server->switch_t, 0.0f, 1, 0, true);
+ 	animate(server, &server->lock_y, 0.0f, 1, 0, true);
+ 	server->lock_y = 0.0f;
+ 	draw_lock(server);
++	pc_status_refresh(server);	/* ztOS 0021: whether a passcode is to be asked for */
+ 	wlr_log(WLR_INFO, "locked");
+ }
+ 
+@@ -11251,6 +11273,10 @@
+ 
+ /* A nav button, or the phone's own key for it, pressed and let go. */
+ static void nav_activate(struct zt_server *server, int index) {
++	if (server->locked && server->pc_pad) {	/* ztOS 0021: over the pad, only back, which closes it */
++		if (index == NAV_BACK) pc_pad_close(server);	/* the lock drops back */
++		return;
++	}
+ 	if (server->switcher) {
+ 		switcher_close(server);	/* any button: back to where we were */
+ 		return;
+@@ -13050,6 +13076,417 @@
+ 	return true;
+ }
+ 
++/* ztOS 0021, from ztOS 582c62c: the lock opens, by the swipe or a right
++ * passcode. The only place the lock is let go (its body is the swipe's of
++ * b05e159, as it was). */
++static void lock_open(struct zt_server *server) {
++	server->pc_pad = false;
++	server->pc_checking = false;
++	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
++	wl_event_source_timer_update(server->pc_tick_timer, 0);
++	server->locked = false;
++	if (!server->boot_logo_done) {
++		char marker[256];
++		if (access(runtime_file(marker, sizeof(marker), "ztmetro-logo-unlocked"), F_OK) == 0) server->boot_logo_done = true;
++		else if (!retro_on(server)) boot_logo_prepare(server);	/* (DotMatrix: its home's own) */
++	}
++	hap(server, HAP_TAP, HG_SLIDE);
++	ui_sound(server, UIS_UNLOCK);
++	animate(server, &server->lock_y, (float)-server->height, 200, 0, false);
++	if (retro_on(server) && server->shown) {
++		/* the app that was open lights up again, dot by dot */
++		server->app_angle = TURN_IN_DEG;
++		animate(server, &server->app_angle, 0.0f, 450, 0, false);
++	}
++	const char *shown_id = server->shown ? server->shown->xdg_toplevel->app_id : NULL;
++	if (waydroid_window(shown_id)) {
++		/* the Android app that was open is in front again */
++		waydroid_power_request("active");
++	}
++	wlr_log(WLR_INFO, "unlocked");
++}
++
++/* ---- ztOS 0021: the passcode over the lock (zrn-passcoded) ----
++ *
++ * Taken from ztOS 582c62c (LOCKSCREEN-SPEC.md, pc_* of its ztmetro.c). The
++ * shell never waits on the daemon: every request is a non-blocking
++ * SOCK_SEQPACKET connection watched from the event loop, with a timer. A
++ * passcode is asked for only while the last status (under 10 s old) said
++ * enabled=1; the daemon down, slow, or answering anything else lets the
++ * owner in with the swipe, as before (upstream's rule: never trapped; the
++ * way back in when the code is forgotten is root on the serial console,
++ * sudo zrn-passcode recover). The digits are wiped after every send and never
++ * logged. On the S10 the passcode is a PIN of exactly PC_PIN_LEN (6) digits:
++ * a status that says otherwise falls back to the swipe (logged). Not taken:
++ * the "emergency call" button (the S10 has no modem under ztOS yet, and our
++ * ztphone has no --emergency mode). The texts go through ztlang. */
++#define PC_STALE_MS	10000
++#define PC_KEYS		12	/* 1-9, delete, 0, ok */
++
++static int pc_cb_status(int fd, uint32_t mask, void *data);
++static int pc_cb_verify(int fd, uint32_t mask, void *data);
++static void draw_pc(struct zt_server *server);
++
++/* a request on a fresh non-blocking connection; the fd, or -1 */
++static int pc_send(const char *msg, size_t len) {
++	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++	if (fd < 0) return -1;
++	struct sockaddr_un addr = { .sun_family = AF_UNIX };
++	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", pc_socket_path());
++	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
++			send(fd, msg, len, MSG_NOSIGNAL | MSG_DONTWAIT) != (ssize_t)len) {
++		close(fd);
++		return -1;
++	}
++	return fd;
++}
++
++static void pc_drop(struct zt_server *server, bool verify) {
++	struct wl_event_source **w = verify ? &server->pc_watch : &server->pc_status_watch;
++	int *fd = verify ? &server->pc_fd : &server->pc_status_fd;
++	if (*w) { wl_event_source_remove(*w); *w = NULL; }
++	if (*fd >= 0) { close(*fd); *fd = -1; }
++	struct wl_event_source *t = verify ? server->pc_verify_timer : server->pc_status_timer;
++	if (t) wl_event_source_timer_update(t, 0);
++}
++
++static bool pc_needed(struct zt_server *server) {
++	return server->pc_required && server->pc_status_ms &&
++		now_ms() - server->pc_status_ms < PC_STALE_MS;
++}
++
++static void pc_status_refresh(struct zt_server *server) {
++	if (!server->pc_status_timer || server->pc_status_fd >= 0) return;	/* (one already on its way) */
++	const char *req = "status\n";
++	server->pc_status_fd = pc_send(req, strlen(req));
++	if (server->pc_status_fd < 0) {
++		if (server->pc_required) wlr_log(WLR_ERROR, "passcode: daemon unreachable, falling back to swipe");
++		server->pc_required = false;
++		return;
++	}
++	server->pc_status_watch = wl_event_loop_add_fd(server->loop, server->pc_status_fd,
++		WL_EVENT_READABLE, pc_cb_status, server);
++	wl_event_source_timer_update(server->pc_status_timer, PC_TIMEOUT_STATUS_MS);
++}
++
++static int pc_status_late(void *data) {
++	struct zt_server *server = data;
++	pc_drop(server, false);
++	if (server->pc_required) wlr_log(WLR_ERROR, "passcode: status timed out, falling back to swipe");
++	server->pc_required = false;
++	return 0;
++}
++
++static void pc_take_wait(struct zt_server *server, const char *reply) {
++	long until = pc_get_long(reply, "locked_until", 0), now = pc_get_long(reply, "now", 0);
++	server->pc_failures = (int)pc_get_long(reply, "failures", server->pc_failures);
++	if (now > 0) server->pc_skew = (long)time(NULL) - now;
++	server->pc_locked_until = until;
++}
++
++static long pc_wait_left(struct zt_server *server) {
++	if (!server->pc_locked_until) return 0;
++	long left = server->pc_locked_until - ((long)time(NULL) - server->pc_skew);
++	return left > 0 ? left : 0;
++}
++
++static void pc_note_wait(struct zt_server *server) {
++	long left = pc_wait_left(server);
++	if (left > 0) {
++		snprintf(server->pc_note, sizeof(server->pc_note), ZT_("try again in %ld:%02ld"), left / 60, left % 60);
++		server->pc_note_err = false;
++		wl_event_source_timer_update(server->pc_tick_timer, 1000);
++	}
++}
++
++static int pc_cb_status(int fd, uint32_t mask, void *data) {
++	struct zt_server *server = data;
++	char reply[PC_MAX + 1];
++	(void)mask;
++	ssize_t n = recv(fd, reply, PC_MAX, MSG_DONTWAIT);
++	pc_drop(server, false);
++	if (n <= 0) {
++		wlr_log(WLR_ERROR, "passcode: no status, falling back to swipe");
++		server->pc_required = false;
++		return 0;
++	}
++	reply[n] = 0;
++	char kind[16];
++	if (!pc_ok(reply)) {
++		wlr_log(WLR_ERROR, "passcode: status not ok, falling back to swipe");
++		server->pc_required = false;
++		return 0;
++	}
++	pc_get(reply, "kind", kind, sizeof(kind));
++	bool enabled = pc_get_long(reply, "enabled", 0) == 1;
++	server->pc_length = (int)pc_get_long(reply, "length", 0);
++	if (enabled && (strcmp(kind, "pin") || server->pc_length != PC_PIN_LEN)) {
++		wlr_log(WLR_ERROR, "passcode: kind %s, length %d: not a %d-digit PIN, falling back to swipe",
++			kind, server->pc_length, PC_PIN_LEN);
++		enabled = false;
++	}
++	server->pc_required = enabled;
++	server->pc_status_ms = now_ms() | 1;
++	pc_take_wait(server, reply);
++	if (!enabled && server->pc_pad) {
++		server->pc_pad = false;	/* turned off meanwhile: the plain lock again */
++		explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
++		animate(server, &server->lock_y, 0.0f, 220, 0, false);
++		damage(server);
++	} else if (server->pc_pad && pc_wait_left(server) > 0) {
++		pc_note_wait(server);
++		draw_pc(server);
++	}
++	return 0;
++}
++
++static void pc_pad_open(struct zt_server *server) {
++	server->pc_pad = true;
++	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
++	server->pc_note[0] = 0;
++	server->pc_pressed = -1;
++	pc_note_wait(server);
++	/* the lock settles back (the finger lifted it): only the photo shows
++	 * round the pad, never what is under the lock; the clock and the
++	 * notification row go while the pad is up */
++	animate(server, &server->lock_y, 0.0f, 220, 0, false);
++	draw_pc(server);
++	pc_status_refresh(server);	/* (a wait set meanwhile shows) */
++	wlr_log(WLR_INFO, "passcode: pad up");
++}
++
++static void pc_pad_close(struct zt_server *server) {
++	if (!server->pc_pad) return;
++	server->pc_pad = false;
++	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
++	pc_drop(server, true);
++	server->pc_checking = false;
++	animate(server, &server->lock_y, 0.0f, 220, 0, false);
++	damage(server);
++}
++
++/* the answer to a check: in, a shake, a wait, or (anything odd) the swipe */
++static void pc_verdict(struct zt_server *server, const char *reply) {
++	server->pc_checking = false;
++	char code[24] = "";
++	if (reply && pc_ok(reply)) {
++		wlr_log(WLR_INFO, "passcode ok");
++		server->pc_failures = 0;
++		server->pc_locked_until = 0;
++		lock_open(server);
++		return;
++	}
++	if (reply) pc_get(reply, "code", code, sizeof(code));
++	if (reply && (!strcmp(code, "wrong") || !strcmp(code, "locked"))) {
++		pc_take_wait(server, reply);
++		wlr_log(WLR_INFO, "passcode wrong (%d)", server->pc_failures);
++		server->pc_shake = 1.0f;
++		animate(server, &server->pc_shake, 0.0f, 300, 0, true);
++		hap(server, HAP_HEAVY, HG_SYSTEM);
++		server->pc_note_err = true;
++		if (!strcmp(code, "locked") || pc_wait_left(server) > 0) {
++			pc_note_wait(server);
++		} else if (server->pc_failures == 4) {
++			snprintf(server->pc_note, sizeof(server->pc_note), "%s", ZT_("wrong PIN. 1 more try before a wait"));
++		} else if (server->pc_failures == 3) {
++			snprintf(server->pc_note, sizeof(server->pc_note), ZT_("wrong PIN. %d more tries before a wait"),
++				5 - server->pc_failures);
++		} else {
++			snprintf(server->pc_note, sizeof(server->pc_note), "%s", ZT_("wrong PIN"));
++		}
++		draw_pc(server);
++		return;
++	}
++	wlr_log(WLR_ERROR, "passcode fallback: %s, falling back to swipe", reply ? (code[0] ? code : "bad reply") : "no reply");
++	lock_open(server);
++}
++
++static int pc_cb_verify(int fd, uint32_t mask, void *data) {
++	struct zt_server *server = data;
++	char reply[PC_MAX + 1];
++	(void)mask;
++	ssize_t n = recv(fd, reply, PC_MAX, MSG_DONTWAIT);
++	pc_drop(server, true);
++	if (n > 0) reply[n] = 0;
++	pc_verdict(server, n > 0 ? reply : NULL);
++	explicit_bzero(reply, sizeof(reply));
++	return 0;
++}
++
++static int pc_verify_late(void *data) {
++	struct zt_server *server = data;
++	pc_drop(server, true);	/* a late reply is ignored */
++	pc_verdict(server, NULL);
++	return 0;
++}
++
++static int pc_tick(void *data) {
++	struct zt_server *server = data;
++	if (!server->pc_pad) return 0;
++	if (pc_wait_left(server) > 0) {
++		pc_note_wait(server);
++	} else {
++		server->pc_locked_until = 0;
++		server->pc_note[0] = 0;
++	}
++	draw_pc(server);
++	return 0;
++}
++
++static void pc_submit(struct zt_server *server) {
++	char msg[128];
++	int len = snprintf(msg, sizeof(msg), "verify\npass=%s", server->pc_typed);
++	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
++	server->pc_fd = len > 0 && len < (int)sizeof(msg) ? pc_send(msg, (size_t)len) : -1;
++	explicit_bzero(msg, sizeof(msg));
++	if (server->pc_fd < 0) {
++		pc_verdict(server, NULL);	/* the daemon went: never trapped */
++		return;
++	}
++	server->pc_checking = true;
++	motion_lease(now_ms() + 2500);	/* Argon2 at the clocks of a moving screen, not idle ones */
++	server->pc_watch = wl_event_loop_add_fd(server->loop, server->pc_fd, WL_EVENT_READABLE, pc_cb_verify, server);
++	wl_event_source_timer_update(server->pc_verify_timer, PC_TIMEOUT_CHECK_MS);
++	snprintf(server->pc_note, sizeof(server->pc_note), "%s", ZT_("checking..."));
++	server->pc_note_err = false;
++	draw_pc(server);
++}
++
++/* the pad's geometry, in screen points */
++struct pc_geo { double top, box_y, note_y, keys_y, kw, kh, gap; };
++static struct pc_geo pc_geo(struct zt_server *server) {
++	struct pc_geo g;
++	g.top = server->height * 0.26;
++	g.box_y = g.top + 62;
++	g.note_y = g.box_y + 46;
++	g.keys_y = g.note_y + 28;
++	g.gap = 6;
++	g.kh = 62;
++	g.kw = (server->width - 2 * 24 - 2 * g.gap) / 3;
++	return g;
++}
++
++/* which key (0..11), or -1 */
++static int pc_hit(struct zt_server *server, double x, double y) {
++	struct pc_geo g = pc_geo(server);
++	if (y < g.keys_y || x < 24 || x >= server->width - 24) return -1;
++	int row = (int)((y - g.keys_y) / (g.kh + g.gap)), col = (int)((x - 24) / (g.kw + g.gap));
++	if (row > 3 || col > 2) return -1;
++	return row * 3 + col;
++}
++
++static void draw_pc(struct zt_server *server) {
++	if (!server->width) return;
++	struct pc_geo g = pc_geo(server);
++	double W = server->width, H = server->height;
++	double ar = ((server->accent >> 16) & 0xff) / 255.0, ag = ((server->accent >> 8) & 0xff) / 255.0,
++		ab = (server->accent & 0xff) / 255.0;
++	bool waiting = pc_wait_left(server) > 0, off = waiting || server->pc_checking;
++	cairo_t *cr;
++	struct zt_buffer *buffer = zt_buffer_create(server, W, H, &cr);
++	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++	cairo_set_source_rgba(cr, 0, 0, 0, 0);
++	cairo_paint(cr);
++	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++	cairo_set_source_rgba(cr, 0, 0, 0, 0.7);
++	cairo_rectangle(cr, 0, g.top, W, H - g.top);
++	cairo_fill(cr);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	draw_text(cr, "enter PIN", FONT_SEMILIGHT, 24, 24, g.top + 16, 0, 0, false);
++	if (server->pc_note[0]) {
++		if (server->pc_note_err) cairo_set_source_rgb(cr, ar, ag, ab);
++		else cairo_set_source_rgb(cr, 0.65, 0.65, 0.65);
++		draw_text(cr, server->pc_note, FONT_REGULAR, 14, 24, g.note_y, 0, 0, false);
++	}
++	static const char *labels[PC_KEYS] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "delete", "0", "ok" };
++	for (int i = 0; i < PC_KEYS; i++) {
++		double x = 24 + (i % 3) * (g.kw + g.gap), y = g.keys_y + (i / 3) * (g.kh + g.gap);
++		bool down = server->pc_pressed == i && !off;
++		if (down) cairo_set_source_rgb(cr, ar, ag, ab);
++		else cairo_set_source_rgba(cr, 1, 1, 1, off ? 0.14 * 0.4 : 0.14);
++		cairo_rectangle(cr, x, y, g.kw, g.kh);
++		cairo_fill(cr);
++		cairo_set_source_rgba(cr, 1, 1, 1, off ? 0.4 : 1.0);
++		bool word = strlen(labels[i]) > 1;
++		draw_text(cr, labels[i], word ? FONT_REGULAR : FONT_SEMILIGHT, word ? 17 : 30, x, y, g.kw, g.kh, true);
++	}
++	zt_buffer_show(server, &server->pc_layer, buffer, cr, W, H);
++	/* the boxes, a layer of their own: they shake without a redraw */
++	struct zt_buffer *bb = zt_buffer_create(server, W, 40, &cr);
++	int n = PC_PIN_LEN, typed = (int)strlen(server->pc_typed);
++	double bw = 22, bgap = 10, bx = 24;
++	for (int i = 0; i < n; i++) {
++		if (i < typed) {
++			cairo_set_source_rgb(cr, ar, ag, ab);
++			cairo_rectangle(cr, bx + i * (bw + bgap), 4, bw, 30);
++			cairo_fill(cr);
++		} else {
++			cairo_set_source_rgb(cr, 1, 1, 1);
++			cairo_set_line_width(cr, 2);
++			cairo_rectangle(cr, bx + i * (bw + bgap) + 1, 5, bw - 2, 28);
++			cairo_stroke(cr);
++		}
++	}
++	zt_buffer_show(server, &server->pc_box_layer, bb, cr, W, 40);
++	damage(server);
++}
++
++/* the pad drawn over the lock (render): the boxes shaken by pc_shake */
++static void pc_render(struct zt_server *server) {
++	if (!server->pc_pad || !server->locked || !server->pc_layer.tex) return;
++	layer_draw(server, &server->pc_layer, 0, 0, 1.0f);
++	if (server->pc_box_layer.tex) {
++		float s = server->pc_shake;
++		float dx = s > 0 ? 14.0f * s * sinf(s * 6.0f * (float)M_PI) : 0;
++		layer_draw(server, &server->pc_box_layer, dx, (float)pc_geo(server).box_y, 1.0f);
++	}
++}
++
++/* a finger on the pad (touch down): which key, lit at once */
++static void pc_touch_down(struct zt_server *server, struct touch_point *p, double x, double y) {
++	int k = pc_hit(server, x, y);
++	bool off = pc_wait_left(server) > 0 || server->pc_checking;
++	p->index = k >= 0 && !off ? 100 + k : -1;
++	if (p->index >= 0) {
++		server->pc_pressed = k;
++		ui_sound(server, UIS_KEY);
++		hap(server, HAP_TAP, HG_KEYS);
++		draw_pc(server);
++	}
++}
++
++/* the finger lifted: the key's action, or a swipe down closing the pad */
++static void pc_touch_up(struct zt_server *server, struct touch_point *p, bool cancelled) {
++	int k = p->index >= 100 ? p->index - 100 : -1;
++	bool was = server->pc_pressed >= 0;
++	server->pc_pressed = -1;
++	if (!cancelled && p->moved && p->y - p->y0 > server->height / 6.0) {
++		pc_pad_close(server);
++		return;
++	}
++	if (cancelled || k < 0 || p->moved) {
++		if (was) draw_pc(server);
++		return;
++	}
++	if (pc_wait_left(server) > 0 || server->pc_checking) return;
++	size_t len = strlen(server->pc_typed);
++	if (k == 9) {
++		if (len) server->pc_typed[len - 1] = 0;
++	} else if (k == 11) {
++		if ((int)len == PC_PIN_LEN) { pc_submit(server); return; }
++	} else if ((int)len < PC_PIN_LEN) {
++		server->pc_typed[len] = (char)(k == 10 ? '0' : '1' + k);
++		server->pc_typed[len + 1] = 0;
++		if (server->pc_note_err) server->pc_note[0] = 0;
++		if ((int)len + 1 == PC_PIN_LEN) {	/* the sixth digit: sent at once */
++			draw_pc(server);
++			pc_submit(server);
++			return;
++		}
++	}
++	draw_pc(server);
++}
++
+ static void touch_begin(struct zt_server *server, int32_t id, double x, double y, uint32_t time) {
+ 	if (server->boot_logo_stage) {
+ 		server->boot_logo_stage = 0;
+@@ -13267,6 +13704,11 @@
+ 	if (server->locked) {
+ 		p->role = ROLE_LOCK;	/* nothing under it can be reached */
+ 		p->index = -1;
++		if (server->pc_pad && !retro_on(server)) {	/* ztOS 0021: a key of the pad */
++			pc_touch_down(server, p, x, y);
++			return;
++		}
++		if (!retro_on(server)) pc_status_refresh(server);	/* fresh by the time the swipe ends */
+ 		if (retro_on(server)) {
+ 			/* the DotMatrix lock: only its box unlocks, swiped across */
+ 			float x0, y0, x1, y1;
+@@ -13683,6 +14125,13 @@
+ 			}
+ 			break;
+ 		}
++		if (p->moved && server->locked && server->pc_pad) {	/* ztOS 0021 */
++			if (server->pc_pressed >= 0) {	/* a key slid off: not pressed */
++				server->pc_pressed = -1;
++				draw_pc(server);
++			}
++			break;
++		}
+ 		if (p->moved && server->locked) {
+ 			/* it goes up with the finger, and no lower than where it sits */
+ 			server->lock_y = y < p->y0 ? (float)(y - p->y0) : 0.0f;
+@@ -14061,6 +14510,10 @@
+ 		if (!server->locked) {
+ 			break;
+ 		}
++		if (server->pc_pad && !retro_on(server)) {	/* ztOS 0021 */
++			pc_touch_up(server, p, cancelled);
++			break;
++		}
+ 		bool dm_swiped = false;
+ 		if (retro_on(server)) {
+ 			float x0, y0, x1, y1;
+@@ -14073,26 +14526,14 @@
+ 			}
+ 		}
+ 		if (dm_swiped || (!retro_on(server) && !cancelled && p->y - p->y0 < -server->height / 5.0)) {
+-			server->locked = false;
+-			if (!server->boot_logo_done) {
+-				char marker[256];
+-				if (access(runtime_file(marker, sizeof(marker), "ztmetro-logo-unlocked"), F_OK) == 0) server->boot_logo_done = true;
+-				else if (!retro_on(server)) boot_logo_prepare(server);	/* (DotMatrix: its home's own) */
+-			}
+-			hap(server, HAP_TAP, HG_SLIDE);
+-			ui_sound(server, UIS_UNLOCK);
+-			animate(server, &server->lock_y, (float)-server->height, 200, 0, false);
+-			if (retro_on(server) && server->shown) {
+-				/* the app that was open lights up again, dot by dot */
+-				server->app_angle = TURN_IN_DEG;
+-				animate(server, &server->app_angle, 0.0f, 450, 0, false);
+-			}
+-			const char *shown_id = server->shown ? server->shown->xdg_toplevel->app_id : NULL;
+-			if (waydroid_window(shown_id)) {
+-				/* the Android app that was open is in front again */
+-				waydroid_power_request("active");
++			/* ztOS 0021: with a passcode on (and the daemon's word for it
++			 * fresh), the pad comes up; else the swipe opens it, as before */
++			if (pc_needed(server) && !retro_on(server)) {
++				pc_pad_open(server);
++				break;
+ 			}
+-			wlr_log(WLR_INFO, "unlocked");
++			if (server->pc_required) wlr_log(WLR_ERROR, "passcode: status stale, falling back to swipe");
++			lock_open(server);
+ 		} else if (!p->moved) {
+ 			/* a tap: it lifts a little and drops, to show which way it goes */
+ 			server->lock_y = -26.0f;
+@@ -16555,15 +16996,17 @@
+ 		layer_draw(server, &server->lock_layer, 0, server->lock_y, 1.0f);
+ 		/* the clock block rises by LOCK_LIFT as the notification row comes in */
+ 		float lift = server->lock_lift < 0.0f ? 0.0f : server->lock_lift > 1.0f ? 1.0f : server->lock_lift;
+-		if (server->lock_clock_layer.tex) {
++		/* (ztOS 0021: the clock and the notification row go while the pad is up) */
++		if (server->lock_clock_layer.tex && !server->pc_pad) {
+ 			layer_draw(server, &server->lock_clock_layer, 0,
+ 				server->lock_y + (float)LOCK_CLOCK_Y(server) - LOCK_LIFT * lift, 1.0f);
+ 		}
+-		if (server->lock_note_layer.tex && lift > 0.0f) {
++		if (server->lock_note_layer.tex && lift > 0.0f && !server->pc_pad) {
+ 			layer_draw(server, &server->lock_note_layer, 0,
+ 				server->lock_y + (float)LOCK_NOTE_Y(server) + LOCK_LIFT * (1.0f - lift), lift);
+ 		}
+ 		plug_over(server, server->lock_y);
++		pc_render(server);	/* ztOS 0021: the pad over the lock */
+ 	}
+ 	if (server->call_over_lock && server->shown && server->shown->mapped &&
+ 			server->shown->xdg_toplevel->app_id &&
+@@ -17407,6 +17850,8 @@
+ 	server.app_alpha = 1.0f;
+ 	server.lock_enabled = true;
+ 	server.key_sound_fd = -1;
++	server.pc_fd = server.pc_status_fd = -1;	/* ztOS 0021 */
++	server.pc_pressed = -1;
+ 	server.volume = 24;
+ 	server.volume_y = -(VOLUME_H + MEDIA_H + OUTPUT_H);
+ 	server.toast_y = 0.0f;
+@@ -17595,6 +18040,10 @@
+ 	uevent_init(&server);
+ 	wl_event_loop_add_signal(server.loop, SIGHUP, reload, &server);
+ 	server.launch_timer = wl_event_loop_add_timer(server.loop, launch_timed_out, &server);
++	/* ztOS 0021: the passcode's answers and its wait's countdown */
++	server.pc_verify_timer = wl_event_loop_add_timer(server.loop, pc_verify_late, &server);
++	server.pc_status_timer = wl_event_loop_add_timer(server.loop, pc_status_late, &server);
++	server.pc_tick_timer = wl_event_loop_add_timer(server.loop, pc_tick, &server);
+ 	server.volume_timer = wl_event_loop_add_timer(server.loop, volume_hide, &server);
+ 	server.volume_repeat_timer = wl_event_loop_add_timer(server.loop, volume_repeat, &server);
+ 	server.volume_pip_timer = wl_event_loop_add_timer(server.loop, volume_pip, &server);

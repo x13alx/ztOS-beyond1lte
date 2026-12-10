@@ -1,0 +1,28 @@
+# Galaxy S10 (beyond1lte) : le pas de ligne des tampons en vrai d'office
+# (décision de x13alx, 2026-12-06, version corrective de la 0.5 : pitch_dry=0
+# redresse l'image ; docs/procedures/anciennes/procedure-05.md, E3). bx-decon reste en SIMULATION
+# par défaut (pitch_dry=1 du module) : l'initramfs, un BOOT de secours ou un
+# insmod à la main n'écrivent pas IDMA_SRC_SIZE. Ici, au démarrage de la
+# racine (sysinit, avant la session ztMETRO), pitch_dry passe à 0 : bx-decon
+# écrit le pas de ligne du tampon (IDMA_SRC_SIZE) quand il change, avant la
+# base, dans la même mise à jour. Aucune autre écriture que ce paramètre du
+# module.
+# Retour en simulation :
+#   - tout de suite : echo 1 > /sys/module/bx_decon/parameters/pitch_dry
+#     (root ; ne remet pas l'ancienne valeur du registre : redémarrer) ;
+#   - à chaque démarrage : touch /etc/ztos/pitch.dry (root), puis redémarrer ;
+#     ce service ne fait alors plus rien. Retrait : rm /etc/ztos/pitch.dry.
+# Sans bx-decon (simpledrm, zboot.decon=off) : rien.
+# Écrit pour ztOS beyond1lte, 2026-12-06.
+[Unit]
+Description=zboot (Galaxy S10) : pas de ligne des tampons en vrai (bx-decon, fin de la simulation)
+DefaultDependencies=no
+ConditionPathExists=!/etc/ztos/pitch.dry
+ConditionPathExists=/sys/module/bx_decon/parameters/pitch_dry
+After=systemd-remount-fs.service
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo 0 > /sys/module/bx_decon/parameters/pitch_dry'

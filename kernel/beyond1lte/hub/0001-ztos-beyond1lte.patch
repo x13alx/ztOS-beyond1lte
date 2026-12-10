@@ -1,0 +1,197 @@
+ztOS beyond1lte (S10, SM-G973F), 2026-12-06, marche H2b (docs/capteurs-hub.md).
+Correctif au pilote de B0 (pulpoff/linux-beyond0lte 9fe9e62,
+drivers/iio/common/bcm4775_shub/bcm4775-shub.c, GPL-2.0-only), conservé tel
+quel à côté. Appliqué par patch -p1 --fuzz=0 sur une copie, au moment de la
+construction ; le fichier d origine n est jamais modifié.
+
+- dry=1 par défaut : broches seulement cherchées (GPIOD_ASIS), correctif lu et
+  contrôlé, écritures prévues écrites au journal, arrêt avant E1 (-ENODEV) ;
+- gnss=0 par défaut : pas de /dev/bcm4775-gnss (etude-gps.md, E-G3) ;
+- RPC hors 28/30/31/32/33 : comptés, numéro et longueur au journal (E-G2) ;
+- table d initialisation du S10 à la place de celle du S10e (capteurs-hub.md 2).
+
+--- a/bcm4775-shub.c
++++ b/bcm4775-shub.c
+@@ -128,6 +128,21 @@
+ module_param(mcu_debug, bool, 0644);
+ MODULE_PARM_DESC(mcu_debug, "Log the hub firmware's debug text");
+ 
++/*
++ * ztOS (beyond1lte): nothing new runs by default. With dry=1 (the default)
++ * the probe touches no pin, no regulator and no SPI transfer: it reads the
++ * patch file, logs the writes it would make, and stops before powering the
++ * chip (step E1 of docs/etude-capteurs-2.md). gnss=0 (the default) leaves
++ * /dev/bcm4775-gnss out (docs/etude-gps.md, E-G3).
++ */
++static bool dry = true;
++module_param(dry, bool, 0444);
++MODULE_PARM_DESC(dry, "Log the planned writes and stop before powering the hub (default 1)");
++
++static bool gnss;
++module_param(gnss, bool, 0444);
++MODULE_PARM_DESC(gnss, "Register /dev/bcm4775-gnss (default 0)");
++
+ static bool ap_sleep_signal = true;
+ module_param(ap_sleep_signal, bool, 0644);
+ MODULE_PARM_DESC(ap_sleep_signal,
+@@ -144,7 +159,18 @@
+ 	[39] = 6, [40] = 21, [42] = 1, [48] = 1, [50] = 1,
+ };
+ 
+-/* initialize_mcu() as stock sends it; values are this phone's DT/EFS data */
++/*
++ * initialize_mcu() and sync_sensor_state() as stock sends them on the S10
++ * (beyond1lte, SM-G973F), docs/capteurs-hub.md section 2 (ztOS, H0):
++ * 0xb6, 0xf1, 0xec, 0xfd and 0xb3 come from this phone's device tree
++ * (ssp-ap-type 1 with revision 26, ssp-acc-position 4, ssp-mag-position 7,
++ * ssp-glass-type 0, ssp-mag-array, ssp-thermi-up/-sub entry 18); 0x46, 0xcd
++ * and 0xce are what stock sends without an EFS calibration file (zeros);
++ * 0x91 is stock's zeroed panel_bl_event_data before any panel event.
++ * The S10e values of the original (0x46, 0xb3, 0x91, 0xcd, 0xf2, 0x49, 0xfd)
++ * are gone; 0xf2 (proximity thresholds) and 0x49 (light coefficients) come
++ * from Samsung's per-panel EFS data and are not sent (steps H4 and H8).
++ */
+ struct shub_init_cmd {
+ 	u8 cmd;
+ 	u8 len;
+@@ -152,36 +178,24 @@
+ };
+ 
+ static const struct shub_init_cmd shub_init_cmds[] = {
+-	{ 0xb6, 2, (const u8 []){ 0x00, 0x1a } },		/* AP information */
+-	{ 0xf1, 3, (const u8 []){ 0x07, 0x07, 0x07 } },		/* sensor formation */
++	{ 0xb6, 2, (const u8 []){ 0x01, 0x1a } },		/* AP information */
++	{ 0xf1, 3, (const u8 []){ 0x04, 0x04, 0x07 } },		/* sensor formation */
+ 	{ 0xec, 1, (const u8 []){ 0x00 } },			/* glass type */
+ 	{ SSP_SCANNING, 8, NULL },
+ 	{ 0x01, 3, NULL },					/* fuse ROM */
+-	{ 0xfd, 27, (const u8 []){				/* mag static matrix */
+-		0x86, 0x54, 0x5b, 0x3f, 0xed, 0xde, 0x00, 0x45, 0xd2,
+-		0x36, 0x98, 0x7b, 0xf0, 0xa4, 0x00, 0xf9, 0xff, 0x1e,
+-		0x3e, 0x29, 0xbe, 0xfc, 0x5f, 0xfd, 0x0a, 0xb8, 0xf9 } },
+-	{ 0x46, 13, (const u8 []){				/* mag cal param */
+-		0x01, 0x05, 0x26, 0xfe, 0xc0, 0x02, 0x8e, 0x06, 0x22,
+-		0x01, 0xa1, 0xf8, 0x9e } },
+-	{ 0xb3, 4, (const u8 []){ 0x1a, 0x04, 0x21, 0x04 } },	/* thermistor */
++	{ 0xfd, 27, (const u8 []){				/* mag PDC matrix */
++		0x69, 0x53, 0xba, 0x25, 0x91, 0x0a, 0x00, 0xdb, 0xd3,
++		0x37, 0x5f, 0xee, 0xe1, 0x19, 0x00, 0xa8, 0xff, 0x6c,
++		0x86, 0x07, 0xbf, 0xfd, 0x5c, 0x63, 0x0a, 0x99, 0x1c } },
++	{ 0x46, 13, (const u8 []){ [0 ... 12] = 0 } },		/* mag cal param */
++	{ 0xb3, 4, (const u8 []){ 0x41, 0x04, 0x4a, 0x04 } },	/* thermistor */
+ 	{ SSP_FW_REV, 4, NULL },
+ 	{ 0xe1, 1, NULL },					/* accel range */
+-	{ 0x91, 8, (const u8 []){				/* panel info */
+-		0x00, 0x00, 0x00, 0x00, 0x51, 0x26, 0x00, 0x00 } },
+-	{ 0x96, 1, (const u8 []){ 0x00 } },
+-	{ 0xcd, 12, (const u8 []){				/* gyro cal */
+-		0x00, 0x96, 0x00, 0x00, 0xe9, 0xe0, 0xff, 0xff,
+-		0x88, 0xf0, 0xff, 0xff } },
+-	{ 0xce, 6, (const u8 []){ 0, 0, 0, 0, 0, 0 } },		/* accel cal */
+-	{ 0xf2, 8, (const u8 []){				/* prox thresholds */
+-		0x00, 0x00, 0x00, 0x00, 0x3f, 0xf0, 0x00, 0x00 } },
+-	{ 0x49, 28, (const u8 []){				/* light coefficients */
+-		0x88, 0xfc, 0xff, 0xff, 0xd9, 0x00, 0x00, 0x00,
+-		0x44, 0xfe, 0xff, 0xff, 0x5b, 0x04, 0x00, 0x00,
+-		0x59, 0x0e, 0x00, 0x00, 0x58, 0x04, 0x00, 0x00,
+-		0x5a, 0x05, 0x00, 0x00 } },
+-	{ 0xdb, 0, (const u8 []){ 0 } },
++	{ 0x91, 8, (const u8 []){ [0 ... 7] = 0 } },		/* panel info */
++	{ 0x96, 1, (const u8 []){ 0x00 } },			/* hall IC */
++	{ 0xcd, 12, (const u8 []){ [0 ... 11] = 0 } },		/* gyro cal */
++	{ 0xce, 6, (const u8 []){ [0 ... 5] = 0 } },		/* accel cal */
++	{ 0xdb, 0, (const u8 []){ 0 } },			/* dump mode */
+ };
+ 
+ struct ssp_msg {
+@@ -208,6 +222,7 @@
+ enum { SHUB_ACC, SHUB_LIGHT, SHUB_PROX, SHUB_MAG, SHUB_NSENS };
+ 
+ struct shub {
++	unsigned int rpc_other;	/* RPCs routed nowhere (E-G2) */
+ 	struct spi_device *spi;
+ 	struct gpio_desc *pwr_en, *mcu_req, *mcu_resp, *ap_sleep, *host_req;
+ 	struct regulator *vdd;
+@@ -541,7 +556,10 @@
+ 		shub_gnss_rx(h, d, n);
+ 		break;
+ 	default:
+-		dev_dbg(&h->spi->dev, "rpc %u (%u bytes)\n", id, n);
++		/* docs/etude-gps.md, E-G2: id and length only, never the content */
++		h->rpc_other++;
++		dev_info_ratelimited(&h->spi->dev, "rpc %u (%u bytes), %u so far\n",
++				     id, n, h->rpc_other);
+ 	}
+ }
+ 
+@@ -2121,6 +2139,49 @@
+ 
+ /* ---------------------------------------------------------------- probe */
+ 
++/*
++ * dry=1: what the real probe and the first boot would write, logged, none of
++ * it done. The pins are only looked up (GPIOD_ASIS writes nothing), the patch
++ * is read and checked as shub_boot() would, and the probe then stops with
++ * -ENODEV so that nothing stays bound. The pinctrl states of the node (E2 to
++ * E4) and the controller's own setup (E5) are not this driver's: the boot
++ * image that enables the node applies them.
++ */
++static int shub_dry_probe(struct shub *h)
++{
++	static const char * const pins[] = { "pwr-en", "mcu-req", "mcu-resp", "ap-sleep", "host-req" };
++	struct device *dev = &h->spi->dev;
++	const struct firmware *fw;
++	struct shub_patch pt;
++	struct gpio_desc *g;
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(pins); i++) {
++		g = devm_gpiod_get(dev, pins[i], GPIOD_ASIS);
++		if (IS_ERR(g))
++			return dev_err_probe(dev, PTR_ERR(g), "dry: GPIO %s missing\n", pins[i]);
++		dev_info(dev, "dry: GPIO %s = gpio %d, left as is\n", pins[i], desc_to_gpio(g));
++	}
++	ret = request_firmware(&fw, SHUB_FW_NAME, dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "dry: no %s\n", SHUB_FW_NAME);
++	ret = shub_parse_patch(dev, fw, &pt);
++	release_firmware(fw);
++	if (ret)
++		return dev_err_probe(dev, ret, "dry: %s refused\n", SHUB_FW_NAME);
++	dev_info(dev, "dry: patch asic %#x, entry %#x, %zu bytes\n", pt.asic, pt.entry, pt.len);
++	vfree(pt.blob);
++	dev_info(dev, "dry: would write E1: pwr-en 0, 20 ms, pwr-en 1 (power the chip), then mcu-req 1 (hello)\n");
++	dev_info(dev, "dry: would set ap-sleep 1, mcu-req 0; then SPI %u Hz, mode 3: autobaud, sync, version\n", spi_hz);
++	dev_info(dev, "dry: would write E6: the patch into the chip's RAM (RPC 5), then jump (RPC 46)\n");
++	for (i = 0; i < ARRAY_SIZE(shub_init_cmds); i++)
++		dev_info(dev, "dry: would send SSP %#04x, %u bytes%s\n", shub_init_cmds[i].cmd,
++			 shub_init_cmds[i].len, shub_init_cmds[i].data ? "" : " (read)");
++	dev_info(dev, "dry: GNSS device %s\n", gnss ? "would be registered" : "off (gnss=0)");
++	dev_info(dev, "dry: stopping before E1, nothing written\n");
++	return -ENODEV;
++}
++
+ static int shub_probe(struct spi_device *spi)
+ {
+ 	struct device *dev = &spi->dev;
+@@ -2156,6 +2217,9 @@
+ 	    !h->dlbuf || !h->rxq || !h->rxwork || !h->fbuf || !h->ssp_buf)
+ 		return -ENOMEM;
+ 
++	if (dry)
++		return shub_dry_probe(h);
++
+ 	h->pwr_en = devm_gpiod_get(dev, "pwr-en", GPIOD_OUT_LOW);
+ 	h->mcu_req = devm_gpiod_get(dev, "mcu-req", GPIOD_OUT_LOW);
+ 	h->mcu_resp = devm_gpiod_get(dev, "mcu-resp", GPIOD_IN);
+@@ -2224,8 +2288,8 @@
+ 		}
+ 	}
+ 
+-	/* the sensors do without GNSS */
+-	ret = shub_gnss_init(h);
++	/* the sensors do without GNSS; off unless gnss=1 (E-G3) */
++	ret = gnss ? shub_gnss_init(h) : 0;
+ 	if (ret)
+ 		dev_warn(dev, "no GNSS device: %d\n", ret);
+ 

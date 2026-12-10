@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte): the RTC of the S2MPS19 PMIC through the APM
+ * (path B of docs/etudes/etude-rtc.md, step A5 of docs/etudes/etude-alarme.md), for the
+ * module kernel/beyond1lte/rtc/zrtc-b1lte.c. Included by
+ * scripts/build-boot-b1lte.sh only with RTC=1 (root profile, test BOOT).
+ * Without RTC=1 none of this exists.
+ *
+ * Values from this phone's device tree (releves/06-live.dts, out of Git):
+ * - acpm_ipc l.8712-8723: mailbox 0x15900000/0x1000, SRAM 0x02039000/0x30000,
+ *   initdata 0x7000; "sram" here starts at dump-base 0x0203c000, dump-size
+ *   0x2d000 (l.8721-8722): the three first pages of the SRAM fault
+ *   (zacpm-b1lte.sh, SRAM_LO 0x3000);
+ * - s2mps19mfd@00 l.12101-12112: acpm-ipc-channel 2, acpm-speedy-channel 0,
+ *   s2mps19,irq-gpio = gpa0 1, interrupt on gpa0, pins m-pmic-irq;
+ * - m-pmic-irq l.300-307: gpa0-1, pull 3 (up), drive 3; function 0xf (EINT)
+ *   as key_pins of exynos9820-beyond1lte-keys.dtsi (Samsung leaves the
+ *   function to gpio_to_irq, s2mps19_irq.c:255-266).
+ * Low level, as Samsung's request_threaded_irq (s2mps19_irq.c:316-318).
+ *
+ * What it does on the phone: nothing by itself. No driver of the kernel
+ * matches "ztos,beyond1lte-s2mps19-rtc"; the module is loaded by hand, mode
+ * dry by default (no hardware access). The pin state is named "zrtc-irq",
+ * not "default": the driver core never applies it; only the module, in mode
+ * alarme, selects it. The reg ranges are only mapped (devm_ioremap, no busy
+ * region): /dev/mem stays open to zacpm-b1lte.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-06.
+ */
+
+&soc {
+	zrtc: rtc@203c000 {
+		compatible = "ztos,beyond1lte-s2mps19-rtc";
+		reg = <0x0203c000 0x2d000>, <0x15900000 0x1000>;
+		reg-names = "sram", "mbox";
+		interrupts-extended = <&gpa0 1 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "zrtc-irq";
+		pinctrl-0 = <&zrtc_irq>;
+		wakeup-source;
+		ztos,acpm-channel = <2>;
+		ztos,speedy-channel = <0>;
+		ztos,initdata = <0x7000>;
+	};
+};
+
+&pinctrl_alive {
+	zrtc_irq: zrtc-irq-pins {
+		samsung,pins = "gpa0-1";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <3>;
+		samsung,pin-drv = <3>;
+	};
+};

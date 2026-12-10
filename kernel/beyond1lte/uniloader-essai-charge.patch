@@ -1,0 +1,271 @@
+--- a/arch/aarch64/start.S
++++ b/arch/aarch64/start.S
+@@ -23,6 +23,11 @@
+ .align 4
+ #endif
+ ENTRY(_start)
++	/* ztOS, essai de l'écran de charge : x0 de S-Boot (son arbre, d'après
++	 * la convention de démarrage de Linux), gardé dans x19 que rien n'écrit
++	 * d'ici à « bl main » ; reloc.S (entrée _head) ne touche pas x0. */
++	mov     x19, x0
++
+ 	/* Set up the base address for the stack */
+ 	adrp    x0, _stack_end      /* Load page of the _stack_end symbol */
+ 	add     x0, x0, #:lo12:_stack_end  /* Add the offset within the page */
+@@ -51,6 +56,7 @@
+ 	adrp    x2, ramdisk          /* Load page of kernel */
+ 	add     x2, x2, #:lo12:ramdisk /* Add offset within the page */
+ #endif
++	mov     x3, x19             /* ztOS : 4e argument de main, x0 de S-Boot */
+ 
+ 	bl main
+ END(_start)
+--- a/drivers/ramdisk-handler.c
++++ b/drivers/ramdisk-handler.c
+@@ -6,6 +6,222 @@
+ #include <drivers/ramdisk-handler.h>
+ #include <lib/debug.h>
+ #include <lib/libfdt/libfdt.h>
++#include <string.h>
++
++/*
++ * ztOS, essai 2.1 de l'écran de charge (docs/essai-ecran-charge.md).
++ * LECTURE SEULE de l'arbre laissé par S-Boot en x0 : rien n'est écrit
++ * ailleurs que dans notre propre arbre (le tampon de patch_dtb), sous forme
++ * de propriétés zboot,essai-* et zboot,sboot-* de notre /chosen.
++ * Jamais toute la ligne de S-Boot (elle porte des identifiants) : le NOM de
++ * chaque mot, et la valeur de quelques mots connus seulement, courte et
++ * faite de [0-9A-Za-z._-]. Toute erreur est notée dans zboot,essai-etat ;
++ * le démarrage continue toujours comme sans l'essai.
++ */
++#ifndef CONFIG_POSITION_INDEPENDENT
++#error "essai ztOS : prevu pour CONFIG_POSITION_INDEPENDENT (beyond1lte_defconfig)"
++#endif
++
++extern void *zt_sboot_fdt;			/* main.c, x0 de S-Boot */
++extern char _reloc_start[], _reloc_end[];	/* uniLoader après sa recopie */
++
++#define ZT_HDR		40UL			/* struct fdt_header */
++#define ZT_FDT_MAX	(4UL << 20)
++#define ZT_KEY_MAX	48
++#define ZT_VAL_MAX	32
++#define ZT_FB		0xca000000UL		/* board-beyond1lte.c, simplefb */
++#define ZT_FB_LEN	(1440UL * 3040UL * 4UL)
++
++static char zt_cles[1536];
++static char zt_mots[512];
++
++static const char *const zt_connus[] = {
++	"androidboot.mode",		/* 0 : zboot,sboot-mode */
++	"sec_debug.pwrsrc_rs",		/* 1 : zboot,sboot-pwrsrc */
++	"lpm_boot",
++	"sec_debug.reset_reason",
++	"sec_reset.reset_reason",
++	"charging_mode",
++};
++
++/* /memory de notre arbre (exynos9820-beyond1lte.dts l.63-66) */
++static int zt_dram(unsigned long a, unsigned long n)
++{
++	static const unsigned long r[2][2] = {
++		{ 0x80000000UL, 0x3ab00000UL },
++		{ 0xc0000000UL, 0x20000000UL },
++	};
++
++	for (int i = 0; i < 2; i++)
++		if (a >= r[i][0] && n <= r[i][1] && a - r[i][0] <= r[i][1] - n)
++			return 1;
++	return 0;
++}
++
++static int zt_chevauche(unsigned long a, unsigned long n,
++			unsigned long b, unsigned long m)
++{
++	return a < b + m && b < a + n;
++}
++
++static void zt_hex(char *o, unsigned long v)
++{
++	static const char h[] = "0123456789abcdef";
++
++	o[0] = '0';
++	o[1] = 'x';
++	for (int i = 0; i < 16; i++)
++		o[2 + i] = h[(v >> (60 - 4 * i)) & 0xf];
++	o[18] = '\0';
++}
++
++static int zt_sur(const char *s, int n, int max)
++{
++	if (n <= 0 || n > max)
++		return 0;
++	for (int i = 0; i < n; i++) {
++		char c = s[i];
++
++		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
++		      (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '-'))
++			return 0;
++	}
++	return 1;
++}
++
++/* ajoute « s[0..n) » à d (taille t), séparé par une espace ; 0 si plein */
++static int zt_ajoute(char *d, unsigned long t, const char *s, int n)
++{
++	unsigned long l = strlen(d);
++
++	if (l + 1 + (unsigned long)n + 1 > t)
++		return 0;
++	if (l)
++		d[l++] = ' ';
++	memcpy(d + l, s, n);
++	d[l + n] = '\0';
++	return 1;
++}
++
++static void zt_pose(void *buf, const char *nom, const char *val)
++{
++	int ch = fdt_path_offset(buf, "/chosen");
++	int r = ch < 0 ? ch : fdt_setprop_string(buf, ch, nom, val);
++
++	if (r < 0)
++		printk(KERN_ERR, "zt-essai: %s non pose : %s\n", nom, fdt_strerror(r));
++}
++
++static void zt_essai_sboot(void *buf)
++{
++	const char *p = zt_sboot_fdt, *args;
++	unsigned long a = (unsigned long)p, taille;
++	unsigned long ul = (unsigned long)_reloc_start;
++	unsigned long uln = (unsigned long)(_reloc_end - _reloc_start);
++	const char *etat = "ok";
++	char x0[19], hx[19], v[ZT_VAL_MAX + 1];
++	int ch, len, i, s, e, q, k, ecartes = 0, plein = 0;
++	const int nconnus = (int)(sizeof(zt_connus) / sizeof(zt_connus[0]));
++
++	zt_hex(x0, a);
++	zt_pose(buf, "zboot,essai-x0", x0);
++
++	if (!a) {
++		etat = "x0-nul";
++		goto fin;
++	}
++	if ((a & 7) || !zt_dram(a, ZT_HDR)) {
++		etat = "x0-hors-dram";
++		goto fin;
++	}
++	if (zt_chevauche(a, ZT_HDR, ul, uln)) {
++		etat = "x0-dans-uniloader";
++		goto fin;
++	}
++	if (zt_chevauche(a, ZT_HDR, ZT_FB, ZT_FB_LEN)) {
++		etat = "x0-dans-framebuffer";
++		goto fin;
++	}
++	if (fdt_check_header(p) != 0) {
++		etat = "en-tete-invalide";
++		goto fin;
++	}
++	taille = fdt_totalsize(p);
++	zt_hex(hx, taille);
++	zt_pose(buf, "zboot,essai-taille", hx);
++	if (taille > ZT_FDT_MAX || !zt_dram(a, taille)) {
++		etat = "taille-hors-dram";
++		goto fin;
++	}
++	if (zt_chevauche(a, taille, ul, uln)) {
++		etat = "arbre-dans-uniloader";
++		goto fin;
++	}
++	if (zt_chevauche(a, taille, ZT_FB, ZT_FB_LEN)) {
++		etat = "arbre-dans-framebuffer";
++		goto fin;
++	}
++	ch = fdt_path_offset(p, "/chosen");
++	if (ch < 0) {
++		etat = "sans-chosen";
++		goto fin;
++	}
++	args = fdt_getprop(p, ch, "bootargs", &len);
++	if (!args || len <= 0) {
++		etat = "sans-bootargs";
++		goto fin;
++	}
++	zt_hex(hx, (unsigned long)len);
++	zt_pose(buf, "zboot,essai-longueur", hx);
++
++	for (i = 0; i < len && args[i]; ) {
++		while (i < len && args[i] == ' ')
++			i++;
++		s = i;
++		while (i < len && args[i] && args[i] != ' ')
++			i++;
++		e = i;
++		if (e == s)
++			continue;
++		for (q = s; q < e && args[q] != '='; q++)
++			;
++		if (!zt_sur(args + s, q - s, ZT_KEY_MAX)) {
++			ecartes++;
++			continue;
++		}
++		if (!zt_ajoute(zt_cles, sizeof(zt_cles), args + s, q - s))
++			plein = 1;
++		for (k = 0; k < nconnus; k++)
++			if ((int)strlen(zt_connus[k]) == q - s &&
++			    !strncmp(args + s, zt_connus[k], q - s))
++				break;
++		if (k == nconnus)
++			continue;
++		if (q >= e || !zt_sur(args + q + 1, e - q - 1, ZT_VAL_MAX)) {
++			ecartes++;
++			continue;
++		}
++		if (!zt_ajoute(zt_mots, sizeof(zt_mots), args + s, e - s))
++			plein = 1;
++		memcpy(v, args + q + 1, e - q - 1);
++		v[e - q - 1] = '\0';
++		if (k == 0)
++			zt_pose(buf, "zboot,sboot-mode", v);
++		else if (k == 1)
++			zt_pose(buf, "zboot,sboot-pwrsrc", v);
++	}
++	zt_pose(buf, "zboot,essai-cles", zt_cles);
++	zt_pose(buf, "zboot,essai-mots", zt_mots);
++	zt_hex(hx, (unsigned long)ecartes);
++	zt_pose(buf, "zboot,essai-ecartes", hx);
++	if (plein)
++		etat = "ok-tronque";
++fin:
++	zt_pose(buf, "zboot,essai-etat", etat);
++	printk(KERN_INFO, "zt-essai: x0 %s, etat %s\n", x0, etat);
++	if (zt_mots[0])
++		printk(KERN_INFO, "zt-essai: %s\n", zt_mots);
++}
+ 
+ int ramdisk_handler_patch_dtb(const void *fdt, void *buf, int bufsize)
+ {
+@@ -51,5 +267,6 @@
+ 		return ret;
+ 	}
+ 
++	zt_essai_sboot(buf);	/* ztOS : ne change jamais ret */
+ 	return 0;
+ }
+--- a/main/main.c
++++ b/main/main.c
+@@ -25,8 +25,13 @@
+ 	printk(KERN_INFO, "welcome to uniLoader %s on %s\n", VER_TAG, board_ops.name);
+ }
+ 
+-void main(void* dt, void* kernel, void* ramdisk)
++/* ztOS, essai de l'écran de charge : x0 laissé par S-Boot, lu (jamais
++ * écrit) par zt_essai_sboot() dans drivers/ramdisk-handler.c */
++void *zt_sboot_fdt;
++
++void main(void* dt, void* kernel, void* ramdisk, void* sboot_fdt)
+ {
++	zt_sboot_fdt = sboot_fdt;
+ 	early_console_init();
+ 	INITCALL(board_ops.ops.early_init);
+ 

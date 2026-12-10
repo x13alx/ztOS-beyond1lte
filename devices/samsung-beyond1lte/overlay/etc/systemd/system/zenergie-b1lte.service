@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-04 (lot 4, E1)
+# Galaxy S10 (beyond1lte) : le « Mode d'énergie » (Économie, Standard,
+# Performance). Lit /run/zrnperfd.ctl (le tube de zrnperfd, même protocole),
+# écrit /run/zrnperfd.status, garde le mode dans /var/lib/zenergie-b1lte et le
+# publie dans /run/zenergie-b1lte. AUCUN accès au matériel : ni périphériques,
+# ni capacités, ni réseau (relu par controle_energie de layer.sh).
+# Activé par layer.sh (lien dans multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zenergie-b1lte (Galaxy S10) : mode d'énergie (Économie, Standard, Performance)
+Before=zgov-b1lte.service greetd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/zenergie-b1lte run
+Restart=on-failure
+RestartSec=2
+StateDirectory=zenergie-b1lte
+ProtectSystem=strict
+ReadWritePaths=/run
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes

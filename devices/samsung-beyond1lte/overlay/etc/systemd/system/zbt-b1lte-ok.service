@@ -1,0 +1,12 @@
+# Galaxy S10 (beyond1lte) : garde anti-boucle du Bluetooth (ztOS 0.5). Une fois
+# l'interface graphique lancée (greetd) ET le Bluetooth chargé (hci0), la
+# marque « en-cours » de zbt-b1lte est retirée. Écrit pour ztOS beyond1lte par
+# x13alx, avec Claude (Anthropic), 2026-12-06. Activé par layer.sh (lien dans
+# graphical.target.wants).
+[Unit]
+Description=zbt-b1lte (Galaxy S10) : interface atteinte, garde du Bluetooth levée
+After=greetd.service zbt-b1lte.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/zbt-b1lte interface-atteinte

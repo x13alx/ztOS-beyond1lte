@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# panfrost: the "dry" module parameter, ON by default (0444): read and log
+# the GPU's ID registers, then stop before the first write (-ENODEV).
+#
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-24, ztOS 0.4
+# Rebased on Linux 7.3.7 on 2026-12-01, on top of 0004 (0005 is not needed on
+# 7.3: panfrost_mmu_init() enables the MMU interrupts itself). Code unchanged;
+# the check now sits after spin_lock_init() of the cycle counter.
+--- a/drivers/gpu/drm/panfrost/panfrost_gpu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_gpu.c
+@@ -21,6 +21,36 @@
+ #include "panfrost_perfcnt.h"
+ #include "panfrost_regs.h"
+ 
++/*
++ * ztOS (Galaxy S10, beyond1lte): dry run, ON by default. A dry probe reads
++ * the GPU's ID registers (after the PMU check of 0002, so only with the G3D
++ * domain on), logs them and stops before panfrost's first write to the GPU
++ * (the soft reset): no device, -ENODEV, the module stays loaded. Read-only
++ * once loaded; the real probe is "modprobe panfrost dry=0".
++ */
++static bool dry = true;
++module_param(dry, bool, 0444);
++MODULE_PARM_DESC(dry, "1 (default): read and log the GPU's ID registers, write nothing, stop (-ENODEV); 0: probe for real");
++
++static void panfrost_gpu_dry_report(struct panfrost_device *pfdev)
++{
++	dev_info(pfdev->base.dev,
++		 "dry: GPU_ID 0x%08x L2_FEATURES 0x%08x MMU_FEATURES 0x%08x AS_PRESENT 0x%08x JS_PRESENT 0x%08x\n",
++		 gpu_read(pfdev, GPU_ID), gpu_read(pfdev, GPU_L2_FEATURES),
++		 gpu_read(pfdev, GPU_MMU_FEATURES), gpu_read(pfdev, GPU_AS_PRESENT),
++		 gpu_read(pfdev, GPU_JS_PRESENT));
++	dev_info(pfdev->base.dev,
++		 "dry: SHADER_PRESENT 0x%08x%08x TILER_PRESENT 0x%08x L2_PRESENT 0x%08x COHERENCY_FEATURES 0x%08x COHERENCY_ENABLE 0x%08x\n",
++		 gpu_read(pfdev, GPU_SHADER_PRESENT_HI),
++		 gpu_read(pfdev, GPU_SHADER_PRESENT_LO),
++		 gpu_read(pfdev, GPU_TILER_PRESENT_LO),
++		 gpu_read(pfdev, GPU_L2_PRESENT_LO),
++		 gpu_read(pfdev, GPU_COHERENCY_FEATURES),
++		 gpu_read(pfdev, GPU_COHERENCY_ENABLE));
++	dev_info(pfdev->base.dev,
++		 "dry=1: STOP before the first write (soft reset); modprobe panfrost dry=0 to probe\n");
++}
++
+ static irqreturn_t panfrost_gpu_irq_handler(int irq, void *data)
+ {
+ 	struct panfrost_device *pfdev = data;
+@@ -541,6 +571,11 @@
+ 
+ 	spin_lock_init(&pfdev->cycle_counter.lock);
+ 
++	if (dry) {
++		panfrost_gpu_dry_report(pfdev);
++		return -ENODEV;
++	}
++
+ 	err = panfrost_gpu_soft_reset(pfdev);
+ 	if (err)
+ 		return err;

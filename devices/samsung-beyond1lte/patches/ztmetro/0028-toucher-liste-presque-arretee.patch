@@ -1,0 +1,47 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0028 de ztMETRO (toucher : un
+toucher sur une liste presque arrêtée est un toucher, pas une prise).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0025.
+Licence : celle du fichier modifié, GPL-2.0-or-later (en-tête SPDX gardé).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+ztOS 0.4.5 (branche toucher ; défauts filmés par x13alx sur la 0.4.4).
+- Avant (core/zrnmetrocore.c, touch_down) : « zmc.moved = zmc.fling ||
+  caught » : tant que l'élan d'un défilement n'est pas fini (vitesse sous
+  0,02 point/ms, plus d'une seconde après que la liste semble arrêtée),
+  le premier toucher ne fait qu'arrêter la liste et n'active rien.
+- Après : il n'est une prise que si la liste va encore à 0,25 point/ms au
+  moins (TAP_STOP_VEL) ou est au-delà d'une de ses fins ; sinon, c'est un
+  toucher (l'élan est arrêté de même).
+- Essai : scripts/test-toucher-b1lte.sh (P2).
+diff --git a/core/zrnmetrocore.c b/core/zrnmetrocore.c
+index 32be97f..88486e9 100644
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -49,6 +49,9 @@
+ #define MAX_HITS	ZMC_MAX_HITS
+ #define MAX_ROWS	ZMC_MAX_ROWS
+ #define SLOP		8
++/* ztOS 0028: below this (points per ms), a list still coasting has all but
++ * stopped to the eye: a finger on it is a tap, not a catch */
++#define TAP_STOP_VEL	0.25
+ /*
+  * Page changes, timed off a 30 fps recording of the phone itself (Windows
+  * Central, "Notification and Actions on Windows Phone 8.1"). Going into an
+@@ -3001,7 +3004,14 @@ static void touch_down(void *data, struct wl_touch *touch, uint32_t serial, uint
+ 	zmc.vel_x = 0;
+ 	zmc.last_x = wl_fixed_to_double(x);
+ 	zmc.spring = false;
+-	zmc.moved = zmc.fling || caught;	/* a finger on a moving list stops it, no more */
++	/* a finger on a moving list stops it, no more. ztOS 0028: on a list that
++	 * has all but stopped (under TAP_STOP_VEL, inside its ends) it is a tap,
++	 * as it looks: the coast's last second, still "moving" for its last
++	 * hundredths of a point, ate the first tap (Settings' pickers, 0.4.4) */
++	double stop_max = scroll_max();
++	bool coasting = zmc.fling && (fabs(zmc.vel) >= TAP_STOP_VEL ||
++		zmc.scroll < 0 || zmc.scroll > stop_max);
++	zmc.moved = coasting || caught;
+ 	zmc.fling = false;
+ 	zmc.vel = 0;
+ 	zmc.touch_id = id;

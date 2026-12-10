@@ -1,0 +1,184 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0065 de ztMETRO (la sonnerie
+choisie sur une page à elle : points 39 et 40).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0060, 0062 à 0064 (0020, 0043, 0048 et 0061 : aucun
+correctif de ce numéro ici ; 0061 est pris par la branche ecran-eteint-051).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-053, version corrective 0.5.1), d'après la décision de x13alx
+du 2026-12-06 (points d'interface ouverts ou « plus tard »). Points 39 et 40,
+vus par x13alx : la longue liste des sonneries défile dans une zone noire, et
+l'image reste « émiettée ». C'est la voie (b) de docs/etude-interface.md,
+section 2 : comme Windows Phone, une longue liste ne s'ouvre pas sur place
+mais en plein écran (le ListPicker en mode plein).
+- Cause (étude, section 2) : jusqu'à 64 sonneries ; la liste ouverte sur place
+  fait une page d'environ 3 500 points (14 000 pixels), redessinée entière et
+  renvoyée au GPU à chaque image de son ouverture et de sa fermeture.
+- Paramètres (settings/ztsettings.c), page « sonneries + sons » : à la place
+  de la liste, une ligne « Sonnerie » avec le nom de celle choisie
+  (zmc_choice) ; un toucher ouvre la page « sonnerie » (PAGE_RINGTONES).
+- Page « sonnerie » : une ligne de 52 points par sonnerie (au lieu de 40),
+  24 points, celle choisie en couleur d'accent. Un toucher la choisit et la
+  fait entendre, comme avant (ringtone_choose : fichier ringtone, pw-play, et
+  le motif de vibration « suit la sonnerie ») ; la page reste, pour en
+  écouter une autre. « Retour » arrête l'écoute et revient à « sonneries +
+  sons ». La page est dessinée une fois, puis seulement déplacée.
+- Le nom affiché est celui d'avant (fichier sans « .wav », « ztOS » pour
+  omonullos-ring), par ringtone_label, commun aux deux pages.
+- `ztsettings ringtones` ouvre la page directement (rendus d'essai).
+- Les autres listes (motif de vibration, sons du câble et des notifications,
+  langues…) restent sur place : elles sont courtes.
+
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 676395b..ce95e3d 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -90,6 +90,9 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0064): the Bixby key's press, double press and
+  *   long press, each its own picker with the same choices, "Nothing" and "Open an app" added;
+  *   that one opens a page of the installed apps, and the app is kept as "app:ID".
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0065): the ringtone, up to 64 of them, is
++ *   chosen on a page of its own (Windows Phone's ListPicker in full mode), no longer in a
++ *   list opening in place on the sounds page (points 39 and 40).
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -178,6 +181,7 @@ enum page {
+ 	PAGE_MONITOR,	/* ztOS 0031: the resource monitor, read only */
+ 	PAGE_APP_LOGS,	/* ztOS 0038: an app's lines in the journal and the session log */
+ 	PAGE_BIXBY_APP,	/* ztOS 0064: the app a Bixby press opens */
++	PAGE_RINGTONES,	/* ztOS 0065: the ringtones, full screen */
+ };
+ 
+ enum action {
+@@ -235,6 +239,7 @@ enum action {
+ 	ACT_BIXBY,	/* ztOS 0032: the Bixby key: arg an index in BIXBY_KEYS */
+ 	ACT_BIXBY_DOUBLE, ACT_BIXBY_LONG,	/* ztOS 0064: its double and long presses, the same */
+ 	ACT_BIXBY_APP,	/* ztOS 0064: arg an index in installed_apps */
++	ACT_OPEN_RINGTONES,	/* ztOS 0065: the ringtones' page */
+ 	ACT_CABLE_SOUND,	/* ztOS 0049: arg an index in CABLE_SOUNDS */
+ 	ACT_NOTIFY_SOUND,	/* ztOS 0049: arg an index in NOTIFY_SOUNDS */
+ 	ACT_BOOT_SOUND,		/* ztOS 0049: arg an index in BOOT_SOUNDS */
+@@ -4727,6 +4732,42 @@ static double audio_section(cairo_t *cr, double y, const char *title) {
+ 	return y + 34;
+ }
+ 
++/* ztOS 0065: a ringtone's name as shown: its file without ".wav" ("ztOS"
++ * for omonullos-ring) */
++static void ringtone_label(int i, char *label, size_t size) {
++	snprintf(label, size, "%s", ringtone_files[i]);
++	char *dot = strrchr(label, '.');
++	if (dot) *dot = 0;
++	if (!strcmp(label, "omonullos-ring")) snprintf(label, size, "ztOS");
++}
++
++/* ztOS 0065: the ringtones on a page of their own, as Windows Phone's
++ * ListPicker in full mode does a long list: one row each, 52 points high,
++ * the one chosen in the accent colour. A tap chooses it and plays it (as the
++ * list in place did), and the page stays, to hear another; back returns.
++ * With up to 64 tunes, the list opening in place made a page of 3,500 points
++ * drawn again whole at each frame of its motion: black, then "crumbled"
++ * (points 39 and 40); this page is drawn once, then only moved. */
++static double draw_ringtones(cairo_t *cr) {
++	double y = zmc_header(cr, "ringtone");
++	ringtones_scan();
++	char selected[80], label[80];
++	ringtone_selected(selected, sizeof(selected));
++	if (n_ringtones == 0) {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		return y + zmc_text(cr, "no ringtones installed", FONT_REGULAR, 14, MARGIN, y, 0) + 20;
++	}
++	for (int i = 0; i < n_ringtones; i++) {
++		ringtone_label(i, label, sizeof(label));
++		if (!strcmp(selected, ringtone_files[i])) zmc_accent(cr);
++		else cairo_set_source_rgb(cr, 1, 1, 1);
++		zmc_text_line(cr, label, FONT_SEMILIGHT, 24, MARGIN, y + 8, zmc.width - 2 * MARGIN);
++		zmc_add_hit(0, y, zmc.width, 52, ACT_RINGTONE, i);
++		y += 52;
++	}
++	return y + 20;
++}
++
+ /* ztOS 0007: no sound or vibration driver on the S10 yet (planned after the
+  * Wi-Fi): said plainly, instead of buttons that do nothing. A sound card in
+  * /proc/asound; a motor: an input device with force feedback. */
+@@ -4776,21 +4817,15 @@ static double draw_audio(cairo_t *cr) {
+ 	/* the ringtone: one box that opens into the list, not the list itself */
+ 	y = audio_section(cr, y, "ringtone");
+ 	ringtones_scan();
+-	static char label[64][80];
+-	const char *names[64];
++	char label[80] = "";
+ 	char selected[80];
+ 	ringtone_selected(selected, sizeof(selected));
+-	int current = 0;
+ 	for (int i = 0; i < n_ringtones; i++) {
+-		snprintf(label[i], 80, "%s", ringtone_files[i]);
+-		char *dot = strrchr(label[i], '.');
+-		if (dot) *dot = 0;
+-		if (!strcmp(label[i], "omonullos-ring")) snprintf(label[i], 80, "ztOS");
+-		names[i] = label[i];
+-		if (!strcmp(selected, ringtone_files[i])) current = i;
++		if (!strcmp(selected, ringtone_files[i]) || i == 0) ringtone_label(i, label, sizeof(label));
+ 	}
+ 	if (n_ringtones > 0) {
+-		y = picker(cr, y, "Ringtone", names, n_ringtones, current, ACT_RINGTONE);
++		/* ztOS 0065: the one chosen; a tap opens the page of them all */
++		y = zmc_choice(cr, y, "Ringtone", label, ACT_OPEN_RINGTONES);
+ 	} else {
+ 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 		zmc_text(cr, "no ringtones installed", FONT_REGULAR, 14, MARGIN, y, 0);
+@@ -5843,6 +5878,7 @@ static double render_page_content(cairo_t *cr, int p) {
+ 	case PAGE_APP_DETAIL: return draw_app_detail(cr);
+ 	case PAGE_APP_LOGS: return draw_app_logs(cr);	/* ztOS 0038 */
+ 	case PAGE_BIXBY_APP: return draw_bixby_apps(cr);	/* ztOS 0064 */
++	case PAGE_RINGTONES: return draw_ringtones(cr);	/* ztOS 0065 */
+ 	case PAGE_THEME: return draw_theme(cr);
+ 	case PAGE_ACCENTS: return draw_accents(cr);
+ 	case PAGE_WALLS: return draw_wallpapers(cr);
+@@ -5920,7 +5956,7 @@ static bool is_picker(int action) {
+ 	switch (action) {
+ 	case ACT_TIMEOUT_CYCLE: case ACT_SCALE_CYCLE: case ACT_NAV_SIZE_CYCLE:
+ 	case ACT_NETWORK_MODE: case ACT_COMP_ALGO_CYCLE: case ACT_PERF_PROFILE: case ACT_IB_MODE: case ACT_IB_ENGINE:
+-	case ACT_RINGTONE: case ACT_VIBE_PATTERN:
++	case ACT_VIBE_PATTERN:	/* (ztOS 0065: the ringtone, on its page) */
+ 	case ACT_TICKLE_BATTERY: case ACT_TICKLE_CHARGING: case ACT_TICKLE_SAVER:
+ 	case ACT_DEV_MENU_SPEED: case ACT_APN_AUTH: case ACT_LANGUAGE: case ACT_DATE_REGION: case ACT_DATE_LANG:
+ 	case ACT_CLOCK_FORMAT: case ACT_DATE_ORDER:	/* ztOS 0045 */
+@@ -6587,8 +6623,12 @@ static void activate(int action, int arg) {
+ 		app.ring_vol = (app.ring_vol >= 100) ? 0 : app.ring_vol + 20;
+ 		config_save();
+ 		break;
++	case ACT_OPEN_RINGTONES:	/* ztOS 0065 */
++		zmc_go(PAGE_RINGTONES, 1);
++		break;
+ 	case ACT_RINGTONE:
+ 		ringtone_choose(arg);
++		zmc_redraw();	/* ztOS 0065: the new one in the accent colour */
+ 		break;
+ 	case ACT_CABLE_SOUND: case ACT_NOTIFY_SOUND: case ACT_BOOT_SOUND:	/* ztOS 0049 */
+ 		sound_choose(action, arg);
+@@ -6947,6 +6987,12 @@ static bool back(void) {
+ 		zmc_go(PAGE_NAVIGATION, -1);	/* ztOS 0064: nothing chosen, nothing changed */
+ 		return true;
+ 	}
++	if (zmc.page == PAGE_RINGTONES) {
++		ringtone_stop();	/* ztOS 0065: the one playing ends with the page */
++		vibe_stop(&vibe_preview);
++		zmc_go(PAGE_AUDIO, -1);
++		return true;
++	}
+ 	if (zmc.page == PAGE_WALLS) {
+ 		if (wall_cat_open >= 0) {	/* a category: its photos swivel out, then back to the categories */
+ 			if (!wall_leave_at) {
+@@ -7045,6 +7091,7 @@ static const struct zmc_app settings = {
+ static const struct { const char *name; enum page page; } pages[] = {
+ 	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "app", PAGE_APP_DETAIL }, { "app-logs", PAGE_APP_LOGS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "display", PAGE_DISPLAY },
+ 	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
++	{ "ringtones", PAGE_RINGTONES },	/* ztOS 0065 */
+ 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
+ 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
+ 	{ "monitor", PAGE_MONITOR },	/* ztOS 0031 */

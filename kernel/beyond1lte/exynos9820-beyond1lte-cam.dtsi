@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte): power sequence of the front camera, S5K3J1
+ * (ztOS 0.5, branch camera-05, step K4 of docs/etudes/etude-camera-plan.md, see
+ * docs/procedures/procedure-camera.md section 4). Included by scripts/build-boot-b1lte.sh
+ * only with CAM=1 (root profile only, with PERIC=1 and the S2MPB02 node of
+ * branch capteurs-05): a test BOOT. Without it, nothing of the camera is in
+ * the tree (the default).
+ *
+ * The node is bound by cam-avant-b1lte.ko, an out-of-tree module that is
+ * never loaded at boot and starts with dry=1: its probe only reads, and
+ * nothing is switched before "echo 1 > .../marche". Neither pinctrl state is
+ * named "default" or "init", so the driver core applies none of them.
+ *
+ * From the stock tree (releves/06-live.dts):
+ *   fimc-is_sensor_3j1@10, l.17323-17341: gpio_reset gpg2-5 (l.17338),
+ *     gpio_subcam_sel gpg4-3 (l.17339), gpio_mclk gpc1-5 (l.17337);
+ *     pinctrl-1 = sensor-mclk1-out, pinctrl-2 = sensor-mclk1-fn;
+ *   sensor-mclk1-out (l.2993-3000): gpc1-5, function 1, pull-down, drive 0:
+ *     the state Samsung leaves at power-off ("pin" 1, then the empty 0);
+ *   sensor-mclk1-fn (l.3038-3045): gpc1-5, function 2 (CIS_CLK1), no pull.
+ * The three registers of CMU_CMU (SAM cmucal-sfr.c): output Q-channel,
+ * mux and divider of CIS_CLK1; only the Q-channel is ever written, and only
+ * when the mux and divider already give 26 MHz (OSCCLK, divider 1: the
+ * criterion of the module, branch camera-051).
+ *
+ * The S2MPB02 is the node of the flash driver of branch capteurs-05
+ * (s2mpb02-flash-b1lte): label "s2mpb02", path
+ * /soc@0/i2c@10920000/pmic@59. build-boot-b1lte.sh refuses CAM=1 when no
+ * included file defines it, and checks the path in the built DTB.
+ *
+ * Step K4, continued (branch camera-051): I2C_CAM2, the bus of the S5K3J1
+ * (address 0x10), after "#define CAM_I2C_HZ", the I2C_CAM2 clock read on the
+ * phone (I2C_CAM2_IPCLK_HZ= of camera.sh, never guessed). From the stock tree:
+ *   hsi2c@10880000 l.9267-9300: reg, SPI 0x19c (412), "samsung,usi-i2c-v2"
+ *     (the register layout of the USI HSI2C, hence exynosautov9-hsi2c, as for
+ *     hsi2c@10920000), pinctrl "default", "on_i2c", "off_i2c" =
+ *     hsi2c2-bus-in, hsi2c2-bus, hsi2c2-bus-in;
+ *   hsi2c2-bus (l.2790-2797): gpc0-4, gpc0-5, function 2, no pull, drive 0;
+ *   hsi2c2-bus-in (l.3452-3459): the same pins, function 0 (input).
+ * At boot, i2c-exynos5 (in the initramfs, for the touchscreen) binds the bus:
+ * it applies "default" (function 0, as Samsung's boot does) and resets its
+ * own HSI2C registers (the I2C_CAM2 gates, read at K1, must be open); nothing
+ * goes on the bus. cam-avant-b1lte.ko selects "on_i2c" at power-on and
+ * "off_i2c" at power-off, like fimc_is_i2c_pin_control(). 100 kHz rather
+ * than Samsung's 1 MHz: a first bus. No child: nothing binds to the sensor.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-06.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+
+#ifndef CAM_I2C_HZ
+#error "CAM_I2C_HZ (I2C_CAM2_IPCLK_HZ read by camera.sh) is not defined"
+#endif
+
+/ {
+	/* stands in for the I2C_CAM2 ipclk (mux 0x10800160, div 0x10801808) */
+	i2c_cam2_ipclk: clock-i2c-cam2-ipclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <CAM_I2C_HZ>;
+		clock-output-names = "i2c_cam2_ipclk";
+	};
+};
+
+&pinctrl_peric1 {
+	cam_i2c_entree: cam-i2c-entree {
+		samsung,pins = "gpc0-4", "gpc0-5";
+		samsung,pin-function = <0>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_i2c_fn: cam-i2c-fn {
+		samsung,pins = "gpc0-4", "gpc0-5";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_mclk_repos: cam-mclk-repos {
+		samsung,pins = "gpc1-5";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <1>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_mclk_fn: cam-mclk-fn {
+		samsung,pins = "gpc1-5";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+&soc {
+	hsi2c_2: i2c@10880000 {
+		compatible = "samsung,exynos9820-hsi2c",
+			     "samsung,exynosautov9-hsi2c";
+		reg = <0x10880000 0x1000>;
+		interrupts = <GIC_SPI 412 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&i2c_cam2_ipclk>;
+		clock-names = "hsi2c";
+		clock-frequency = <100000>;
+		pinctrl-names = "default", "on_i2c", "off_i2c";
+		pinctrl-0 = <&cam_i2c_entree>;
+		pinctrl-1 = <&cam_i2c_fn>;
+		pinctrl-2 = <&cam_i2c_entree>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+	};
+
+	cam_avant: camera@1a24300c {
+		compatible = "ztos,beyond1lte-cam-avant";
+		reg = <0x1a24300c 0x4>, <0x1a241014 0x4>, <0x1a241810 0x4>;
+		ztos,s2mpb02 = <&s2mpb02>;
+		ztos,i2c = <&hsi2c_2>;
+		reset-gpios = <&gpg2 5 GPIO_ACTIVE_HIGH>;
+		subcam-sel-gpios = <&gpg4 3 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "repos", "mclk";
+		pinctrl-0 = <&cam_mclk_repos>;
+		pinctrl-1 = <&cam_mclk_fn>;
+		status = "okay";
+	};
+};

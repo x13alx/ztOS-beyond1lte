@@ -1,0 +1,468 @@
+#!/bin/bash
+# zbt-b1lte : le Bluetooth du Galaxy S10 (beyond1lte, BCM4375B1 sur UART_BT).
+# Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06,
+# ztOS 0.5, branche bluetooth-05, sur le modèle de zwlan-b1lte.
+# Étude : docs/etudes/etude-bluetooth.md ; marches : docs/procedures/procedure-bluetooth.md.
+# Règle 11 : SIMULATION PAR DÉFAUT. Aucune écriture matérielle tant que le mode
+# n'est pas « on », posé à la main par x13alx (marche B3).
+#
+#   zbt-b1lte charger            (zbt-b1lte.service, avant bluetooth.service)
+#     1. mode : « off » si « zboot.bt=off » ou /etc/ztos/bt.off (l'emporte
+#        toujours) : rien ; « on » si « zboot.bt=on » ou /etc/ztos/bt.on ;
+#        sinon « dry » (DÉFAUT) : chaque étape dite, rien de lu ni d'écrit
+#        dans le matériel, aucun module chargé, rien de monté ;
+#     2. (on) garde anti-boucle commune (/usr/local/lib/ztos/zgarde-b1lte,
+#        branche systeme-05) : « bloque » arrête tout ; une marque « en-cours »
+#        restée compte comme un échec, sauf coupure d'alimentation (batterie
+#        presque vide) ; « bloque » au 2e échec de suite seulement ;
+#     3. contrôles : modules bluetooth, btbcm, hci_uart de CE noyau
+#        (construits avec BT=1), btattach et btmgmt (bluez-utils), le port
+#        /dev/ttySAC1 relié au nœud serial@10840000 du DT, le .hcd choisi
+#        (/etc/ztos/bt.hcd : semco_sem, défaut, semco ou murata ; copié de
+#        VENDOR par zvendor-firmware) ;
+#     4. l'adresse : /efs (voir ADRESSE), gardée dans /run/zbt-b1lte (0600),
+#        JAMAIS écrite en clair au journal (masquée) ni dans le dépôt
+#        (règle 3) ;
+#     5. lien /usr/lib/firmware/brcm/BCM.hcd -> le .hcd choisi (btbcm ne
+#        connaît pas le BCM4375 : il demande brcm/BCM.hcd) ;
+#     6. matériel, chaque champ lu, écrit seulement s'il diffère, relu :
+#        broches gpq0-0..3 en fonction 2 (UART_BT), USI en mode UART et hors
+#        reset, BT_WAKE puis BT_EN à 1, 100 ms (ordre de bcm43xx.c sans LPM,
+#        l.80-115) ;
+#     7. modprobe bluetooth btbcm hci_uart (liste noire pour udev : seul ce
+#        script les charge) ; zbt-b1lte-attach.service (btattach -P bcm) ;
+#        attente de hci0 (ZB_ATTENTE s) ;
+#     8. btmgmt public-addr (contrôleur éteint) ; /run/zbt-b1lte.charge.
+#   zbt-b1lte interface-atteinte (zbt-b1lte-ok.service, après greetd) : garde
+#     levée si le Bluetooth est chargé (hci0 présent).
+#   zbt-b1lte lire               À LA MAIN seulement (marche B1), root :
+#     lecture seule ; horloges de UART_BT (mux, diviseur, portes), broches,
+#     USI et UART seulement si leurs portes sont ouvertes (sinon « fermé :
+#     non lu », une lecture d'un bloc sans horloge peut figer), BT_EN,
+#     BT_WAKE, HOST_WAKE ; l'adresse (présente ou non, masquée). Jamais lancé
+#     au démarrage : une lecture qui fige ne fait pas de boucle.
+#   zbt-b1lte etat               le mode, la garde, ce qui est chargé ; rien lu
+#     dans le matériel.
+#
+# ADRESSE : /efs/bluetooth/bt_addr d'Android. Deux partitions EFS sur ce
+# téléphone (releves/12-prerequis-ztos.txt l.33-34, l.483-484) : PARTNAME
+# « efs » (/mnt/vendor/efs) et « sec_efs » (/efs) ; essayées dans cet ordre
+# (ZB_EFS_PARTS), chacune trouvée par son PARTNAME (exactement une, règle 12),
+# ext4 et de 64 Mio au plus, en lecture seule : losetup -r, contrôle getro,
+# mount -t ext4 -o ro,noload,nodev,nosuid,noexec, puis umount et losetup -d.
+# Formes acceptées : 12 chiffres hexadécimaux, avec ou sans « : », avec ou
+# sans « 0x » ; tout le reste est refusé.
+#
+# Valeurs (citées) :
+#   BT_EN     gpm8-0   CMGP 0x15c30000, banc 0x100 (CON +0, DAT +4)
+#   BT_WAKE   gpg2-0   PERIC0 0x10430000, banc 0xc0
+#   HOST_WAKE gpa2-3   ALIVE 0x15850000, banc 0x40 (lecture seule)
+#                      (06-live.dts l.17171 « bluetooth », samsung,bcm43xx)
+#   UART_BT   uart@10840000, IRQ 0x198, FIFO 256, broches gpq0-0..3 fonction 2
+#             (ALIVE 0x15850000 + 0xa0) (06-live.dts l.11522-11541) ;
+#             USI : SW_CONF 0x10821000 (usi@10821000, l.9167), UART = bit 0
+#             (USI_V2_SW_CONF_UART, drivers/soc/samsung/exynos-usi.c) ;
+#             USI_CON 0x108400c4 bit 0 = reset (USI_CON_RESET, même source)
+#             USI_OPTION 0x108400c8 <- 0x2 (CLKREQ_ON = 1, CLKSTOP_ON = 0) : Samsung
+#             l'écrit au démarrage du port, « in case of UART Rx mode » (k9820
+#             a412cfaf, drivers/tty/serial/samsung.c l.1624-1627 ;
+#             include/linux/serial_s3c.h l.47-52). Lu 0x1 sur le téléphone le
+#             2026-12-07, la puce muette en réception.
+#   CMU_PERIC1 0x10800000 (cmucal-sfr.c de Samsung) : MUX UART_BT_USER 0x1c0
+#             (bit 4), DIV UART_BT 0x1814 (bits 3:0), portes SYSREG pclk
+#             0x2094, UART_BT pclk 0x209c, ipclk 0x2098, rstnsync 0x2020
+#             (bit 21 CG_VAL, bit 20 MANUAL), QCH UART_BT 0x3038.
+#
+# Variables de test (scripts/test-zbt-b1lte.sh) : ZB_CMDLINE (/proc/cmdline),
+# ZB_ZTOS (/etc/ztos), ZB_ETAT (/var/lib/zbt-b1lte), ZB_RUN (/run), ZB_SYS
+# (/sys), ZB_DEV (/dev), ZB_KREL (uname -r), ZB_MODULES (/usr/lib/modules),
+# ZB_FW (/usr/lib/firmware), ZB_MODPROBE, ZB_DEVMEM, ZB_SYSTEMCTL, ZB_BTMGMT,
+# ZB_BTATTACH, ZB_LOSETUP, ZB_BLOCKDEV, ZB_BLKID, ZB_MOUNT, ZB_UMOUNT,
+# ZB_SYNC, ZB_SLEEP, ZB_KMSG, ZB_ATTENTE (20 s), ZB_GARDE_LIB
+# (/usr/local/lib/ztos/zgarde-b1lte), ZB_EFS_PARTS (« efs sec_efs »).
+set -u
+ZB_CMDLINE=${ZB_CMDLINE:-/proc/cmdline}
+ZB_ZTOS=${ZB_ZTOS:-/etc/ztos}
+ZB_ETAT=${ZB_ETAT:-/var/lib/zbt-b1lte}
+ZB_RUN=${ZB_RUN:-/run}
+ZB_SYS=${ZB_SYS:-/sys}
+ZB_DEV=${ZB_DEV:-/dev}
+ZB_KREL=${ZB_KREL:-$(uname -r)}
+ZB_MODULES=${ZB_MODULES:-/usr/lib/modules}
+ZB_FW=${ZB_FW:-/usr/lib/firmware}
+ZB_MODPROBE=${ZB_MODPROBE:-modprobe}
+ZB_DEVMEM=${ZB_DEVMEM:-devmem}
+ZB_SYSTEMCTL=${ZB_SYSTEMCTL:-systemctl}
+ZB_BTMGMT=${ZB_BTMGMT:-btmgmt}
+ZB_BTATTACH=${ZB_BTATTACH:-btattach}
+ZB_LOSETUP=${ZB_LOSETUP:-losetup}
+ZB_BLOCKDEV=${ZB_BLOCKDEV:-blockdev}
+ZB_BLKID=${ZB_BLKID:-blkid}
+ZB_MOUNT=${ZB_MOUNT:-mount}
+ZB_UMOUNT=${ZB_UMOUNT:-umount}
+ZB_SYNC=${ZB_SYNC:-sync}
+ZB_SLEEP=${ZB_SLEEP:-sleep}
+ZB_STTY=${ZB_STTY:-stty}
+ZB_PROC=${ZB_PROC:-/proc}
+ZB_KMSG=${ZB_KMSG:-/dev/kmsg}
+ZB_ATTENTE=${ZB_ATTENTE:-20}
+ZB_GARDE_LIB=${ZB_GARDE_LIB:-/usr/local/lib/ztos/zgarde-b1lte}
+ZB_EFS_PARTS=${ZB_EFS_PARTS:-efs sec_efs}
+TTY=ttySAC1
+UART_NOEUD=serial@10840000
+MODS="bluetooth btbcm hci_uart"
+EFS_MAX=$((64 * 1024 * 1024))
+# registres
+CMGP_GPM8_CON=0x15c30100 CMGP_GPM8_DAT=0x15c30104
+P0_GPG2_CON=0x104300c0 P0_GPG2_DAT=0x104300c4
+AL_GPA2_CON=0x15850040 AL_GPA2_DAT=0x15850044
+AL_GPQ0_CON=0x158500a0
+USI_SW_CONF=0x10821000 USI_CON=0x108400c4 USI_OPTION=0x108400c8
+CMU_MUX=0x108001c0 CMU_DIV=0x10801814
+G_SYSREG=0x10802094 G_PCLK=0x1080209c G_IPCLK=0x10802098 G_RST=0x10802020
+QCH_UART=0x10803038
+
+dit() {	# dans le journal de l'unité, et dans celui du noyau
+	echo "zbt-b1lte: $*"
+	{ echo "zbt-b1lte: $*" > "$ZB_KMSG"; } 2>/dev/null || true
+}
+hex() { printf '0x%08x' "$(($1))"; }
+masque_adr() { echo "xx:xx:xx:xx:xx:xx"; }	# jamais l'adresse en clair
+
+# mode : off, on, ou dry (défaut) ; la ligne de commande passe avant les fichiers
+mode() {
+	if [ -e "$ZB_ZTOS/bt.off" ]; then echo off; return; fi
+	local m
+	m=$(tr ' ' '\n' < "$ZB_CMDLINE" 2>/dev/null | sed -n 's/^zboot\.bt=//p' | tail -n 1)
+	case $m in
+	off|on|dry) echo "$m"; return ;;
+	esac
+	if [ -e "$ZB_ZTOS/bt.on" ]; then echo on; else echo dry; fi
+}
+# hcd : le .hcd retenu (nom de fichier sous brcm/)
+hcd() {
+	local c
+	c=$(head -n 1 "$ZB_ZTOS/bt.hcd" 2>/dev/null | tr -d ' \t\r')
+	case ${c:-semco_sem} in
+	semco_sem) echo bcm4375B1_semco_sem.hcd ;;
+	semco) echo bcm4375B1_semco.hcd ;;
+	murata) echo bcm4375B1_murata.hcd ;;
+	*) return 1 ;;
+	esac
+}
+
+# --- registres ---
+rd() {	# rd ADRESSE : la valeur (devmem, 32 bits)
+	local v
+	v=$($ZB_DEVMEM "$1" 32 2>/dev/null) || return 1
+	case $v in 0x*|0X*) ;; *) return 1 ;; esac
+	echo "$((v))"
+}
+# champ ADRESSE MASQUE VALEUR QUOI : lu ; écrit (mode on) seulement s'il
+# diffère, puis relu. Code 1 si la lecture ou la relecture échoue.
+champ() {
+	local a=$1 m=$(($2)) v=$(($3)) q=$4 r n
+	if [ "$MODE" = dry ]; then
+		dit "simulation : $q : $(hex "$a") champ $(hex $m) <- $(hex $v) (ecrirait si different)"
+		return 0
+	fi
+	r=$(rd "$a") || { dit "$q : $(hex "$a") illisible"; return 1; }
+	if [ $((r & m)) -eq "$v" ]; then
+		dit "$q : $(hex "$a") = $(hex "$r") : deja bon, rien d'ecrit"
+		return 0
+	fi
+	n=$(((r & ~m) | v))
+	$ZB_DEVMEM "$a" 32 "$(hex $n)" || { dit "$q : ecriture de $(hex "$a") refusee"; return 1; }
+	r=$(rd "$a") || { dit "$q : $(hex "$a") illisible apres ecriture"; return 1; }
+	[ $((r & m)) -eq "$v" ] || { dit "$q : $(hex "$a") relu $(hex "$r") : ECRITURE NON CONFIRMEE"; return 1; }
+	dit "$q : $(hex "$a") <- $(hex $n) (relu $(hex "$r"))"
+}
+ouverte() {	# ouverte ADRESSE : une porte d'horloge ouverte (bit 21) ou automatique (bit 20 à 0)
+	local r
+	r=$(rd "$1") || return 1
+	[ $(((r >> 20) & 1)) -eq 0 ] || [ $(((r >> 21) & 1)) -eq 1 ]
+}
+
+# --- l'adresse (/efs, lecture seule) ---
+# adr_norme TEXTE : « aa:bb:cc:dd:ee:ff » (minuscules), code 1 sinon
+adr_norme() {
+	local t
+	t=$(printf '%s' "$1" | head -n 1 | tr -d ' \t\r\n' | tr 'A-F' 'a-f')
+	t=${t#0x}
+	t=${t//:/}
+	[[ $t =~ ^[0-9a-f]{12}$ ]] || return 1
+	[ "$t" != 000000000000 ] && [ "$t" != ffffffffffff ] || return 1
+	echo "${t:0:2}:${t:2:2}:${t:4:2}:${t:6:2}:${t:8:2}:${t:10:2}"
+}
+# adr_lire : l'adresse sur la sortie ; essaie chaque partition de ZB_EFS_PARTS
+adr_lire() {
+	local p n dev u L M a ok=1
+	for p in $ZB_EFS_PARTS; do
+		n=0 dev=
+		for u in "$ZB_SYS"/class/block/*/uevent; do
+			[ -r "$u" ] && grep -qix "PARTNAME=$p" "$u" || continue
+			n=$((n + 1)); dev=$(sed -n 's/^DEVNAME=//p' "$u")
+		done
+		[ "$n" = 1 ] || { dit "adresse : $n partition(s) PARTNAME=$p : non lue" >&2; continue; }
+		[ "$($ZB_BLKID -o value -s TYPE "$ZB_DEV/$dev" 2>/dev/null)" = ext4 ] ||
+			{ dit "adresse : $p n'est pas ext4 : non lue" >&2; continue; }
+		s=$($ZB_BLOCKDEV --getsize64 "$ZB_DEV/$dev" 2>/dev/null)
+		case $s in ''|*[!0-9]*) s=$((EFS_MAX + 1)) ;; esac
+		[ "$s" -le "$EFS_MAX" ] || { dit "adresse : $p plus grande que 64 Mio : non lue" >&2; continue; }
+		L=$($ZB_LOSETUP -f) || { dit "adresse : pas de loop libre" >&2; continue; }
+		$ZB_LOSETUP -r "$L" "$ZB_DEV/$dev" || { dit "adresse : losetup -r a echoue" >&2; continue; }
+		if [ "$($ZB_BLOCKDEV --getro "$L" 2>/dev/null)" != 1 ]; then
+			dit "adresse : $L n'est pas en lecture seule : arret" >&2
+			$ZB_LOSETUP -d "$L"; continue
+		fi
+		M=$ZB_RUN/zbt-b1lte.efs.$$
+		mkdir -p "$M"
+		if $ZB_MOUNT -t ext4 -o ro,noload,nodev,nosuid,noexec "$L" "$M"; then
+			if [ -r "$M/bluetooth/bt_addr" ] && a=$(adr_norme "$(head -c 64 "$M/bluetooth/bt_addr")"); then
+				ok=0
+			else
+				dit "adresse : $p : bluetooth/bt_addr absent ou illisible" >&2
+			fi
+			$ZB_UMOUNT "$M"
+		else
+			dit "adresse : montage de $p impossible" >&2
+		fi
+		rmdir "$M" 2>/dev/null
+		$ZB_LOSETUP -d "$L"
+		if [ $ok = 0 ]; then
+			dit "adresse : lue dans $p ($(masque_adr))" >&2
+			echo "$a"
+			return 0
+		fi
+	done
+	return 1
+}
+
+fin_propre() {	# un échec net (pas un blocage) : la garde n'a pas lieu d'être
+	[ "$MODE" = on ] && [ -n "${GARDE:-}" ] && zgarde_leve "$ZB_ETAT"
+	dit "$*"
+	exit 0
+}
+
+# capture (accord de x13alx du 2026-12-07) : après bt-verifier-ter, la puce répond
+# mais ses octets arrivent après le délai et sont mal découpés ; la cause
+# n'est pas établie. Ici, SANS module ni btattach : le port à 115 200 bauds
+# (8N1, RTS/CTS, comme btattach -S 115200), HCI_Reset brut (01 03 0c 00), puis
+# tout ce qui arrive pendant 2 s de silence au plus, en hexadécimal. Deux
+# passages : si le premier ne rend rien et le second rend la réponse du
+# premier, les octets attendent bien une émission pour sortir. Réponse
+# attendue à chaque passage : 04 0e 04 01 03 0c 00. Les compteurs du port
+# (trame, débordement) sont relus à la fin. Aucun identifiant ne passe ici.
+# Depuis le 2026-12-07 (accord de x13alx, lecture seule) : l'état du port, port
+# ouvert, avant l'envoi, 0,3 s après, et après la lecture. Jamais URXH (0x24 :
+# le lire retire un octet de la file) ni UERSTAT (0x14 : le lire efface les
+# erreurs). UFSTAT : octets en file de réception (bits 7:0, plein bit 8) et
+# d'émission (bits 23:16, plein bit 24), include/linux/serial_s3c.h.
+capture_etat() {	# capture_etat QUAND
+	local n a v l=''
+	for n in ULCON:0x10840000 UCON:0x10840004 UFCON:0x10840008 UMCON:0x1084000c UTRSTAT:0x10840010 \
+		UFSTAT:0x10840018 UMSTAT:0x1084001c UBRDIV:0x10840028 UFRACVAL:0x1084002c UINTP:0x10840030 \
+		UINTSP:0x10840034 UINTM:0x10840038 USI_CON:0x108400c4 USI_OPTION:0x108400c8; do
+		a=${n#*:}
+		if v=$(rd "$a"); then l="$l ${n%%:*}=$(hex "$v")"; else l="$l ${n%%:*}=illisible"; fi
+	done
+	dit "capture etat ($1) :$l"
+	v=$(rd 0x10840018) && dit "capture etat ($1) : file de reception $((v & 0xff)) octet(s)$([ $(((v >> 8) & 1)) = 0 ] || echo ', PLEINE') ; file d'emission $(((v >> 16) & 0xff)) octet(s)"
+}
+capture() {
+	local t=$ZB_DEV/$TTY k r n
+	for k in 1 2; do
+		$ZB_STTY -F "$t" 115200 raw -echo cs8 -cstopb -parenb crtscts clocal min 0 time 20 ||
+			{ dit "capture : stty refuse sur $t"; return 1; }
+		exec 7<> "$t" || { dit "capture : $t ne s'ouvre pas"; return 1; }
+		capture_etat "$k, port ouvert, avant l'envoi"
+		printf '\001\003\014\000' >&7
+		$ZB_SLEEP 0.3
+		capture_etat "$k, 0,3 s apres l'envoi"
+		r=$(head -c 64 <&7 | od -An -v -tx1 | tr -s ' \n' ' ')
+		capture_etat "$k, apres la lecture"
+		exec 7>&-
+		n=$(wc -w <<<"$r")
+		dit "capture $k : envoye 01 03 0c 00 ; recu $n octet(s) :${r:+ }${r% } ; attendu : 04 0e 04 01 03 0c 00"
+	done
+	# les compteurs du port : la ligne « 1: » du pilote série (le motif
+	# « mmio:0x10840000 » ne trouvait rien le 2026-12-07)
+	for r in "$ZB_PROC"/tty/driver/*; do
+		[ -r "$r" ] || continue
+		n=$(grep -E '^1: ' "$r" 2>/dev/null | head -n 1 | cut -c1-200)
+		[ -z "$n" ] || dit "capture : compteurs (${r##*/}) : $n"
+	done
+}
+
+charger() {
+	MODE=$(mode)
+	case $MODE in
+	off) dit "desactive (zboot.bt=off ou $ZB_ZTOS/bt.off)"; exit 0 ;;
+	dry) dit "SIMULATION (defaut) : rien n'est lu ni ecrit dans le materiel, aucun module charge ; reel : $ZB_ZTOS/bt.on (marche B3, accord de x13alx)" ;;
+	on) dit "MODE REEL ($ZB_ZTOS/bt.on ou zboot.bt=on)" ;;
+	esac
+	local f h a r
+	# 2. la garde (mode réel seulement : en simulation, rien ne peut figer)
+	if [ "$MODE" = on ]; then
+		[ -r "$ZB_GARDE_LIB" ] || { dit "garde commune absente ($ZB_GARDE_LIB) : rien n'est fait"; exit 0; }
+		# shellcheck source=/dev/null
+		. "$ZB_GARDE_LIB"
+		GARDE=1
+		ZGARDE_SYNC=$ZB_SYNC
+		if [ -e "$ZB_ETAT/bloque" ]; then
+			dit "BLOQUE depuis $(cat "$ZB_ETAT/bloque") ; reprise : rm $ZB_ETAT/bloque"; exit 0
+		fi
+		if [ -e "$ZB_ETAT/en-cours" ]; then
+			r=$(zgarde_reste "$ZB_ETAT" "blocage pendant le chargement du Bluetooth")
+			case $r in
+			alim) dit "marque restee d'une coupure d'alimentation (batterie presque vide) : pas un echec" ;;
+			essai) dit "marque restee : 1er echec, nouvel essai" ;;
+			*) dit "marque restee : 2e echec de suite, BLOQUE ; reprise : rm $ZB_ETAT/bloque"; exit 0 ;;
+			esac
+		fi
+		zgarde_marque "$ZB_ETAT" || { dit "marque en-cours impossible : rien n'est fait"; exit 0; }
+	fi
+	# 3. contrôles
+	for f in $MODS; do
+		[ -e "$ZB_MODULES/$ZB_KREL/extra/$f.ko" ] ||
+			fin_propre "rien a charger : pas de $f.ko pour le noyau $ZB_KREL (BOOT construit avec BT=1 ?)"
+	done
+	command -v "$ZB_BTATTACH" >/dev/null && command -v "$ZB_BTMGMT" >/dev/null ||
+		fin_propre "btattach ou btmgmt absent (bluez-utils)"
+	h=$(hcd) || fin_propre "$ZB_ZTOS/bt.hcd : « $(head -c 20 "$ZB_ZTOS/bt.hcd") » inconnu (semco_sem, semco, murata)"
+	[ -s "$ZB_FW/brcm/$h" ] || fin_propre "micrologiciel absent : $ZB_FW/brcm/$h (zvendor-firmware ?)"
+	if [ "$MODE" = on ]; then
+		[ -e "$ZB_DEV/$TTY" ] && readlink "$ZB_SYS/class/tty/$TTY/device/of_node" 2>/dev/null | grep -q "/$UART_NOEUD\$" ||
+			fin_propre "$ZB_DEV/$TTY absent ou pas relie a $UART_NOEUD (DT du BOOT BT=1 ?)"
+	else
+		dit "simulation : controlerait $ZB_DEV/$TTY (noeud $UART_NOEUD)"
+	fi
+	# 4. l'adresse
+	if [ "$MODE" = on ]; then
+		a=$(adr_lire) || fin_propre "adresse introuvable dans /efs : rien n'est allume"
+		mkdir -p "$ZB_RUN/zbt-b1lte" && chmod 700 "$ZB_RUN/zbt-b1lte" &&
+			( umask 077; echo "$a" > "$ZB_RUN/zbt-b1lte/adresse" ) || fin_propre "adresse : /run impossible"
+	else
+		dit "simulation : lirait l'adresse dans /efs ($ZB_EFS_PARTS, lecture seule)"
+	fi
+	# 5. le .hcd
+	if [ "$MODE" = on ]; then
+		ln -sfn "$h" "$ZB_FW/brcm/BCM.hcd" || fin_propre "lien brcm/BCM.hcd impossible"
+		dit "brcm/BCM.hcd -> $h"
+	else
+		dit "simulation : lierait brcm/BCM.hcd -> $h"
+	fi
+	# 6. le matériel
+	champ $AL_GPQ0_CON 0xffff 0x2222 "broches gpq0-0..3 (UART_BT, fonction 2)" &&
+		champ $USI_SW_CONF 0x7 0x1 "USI SW_CONF (UART)" &&
+		champ $USI_CON 0x1 0x0 "USI_CON (reset relache)" &&
+		champ $USI_OPTION 0x7 0x2 "USI_OPTION (CLKREQ_ON, comme Samsung)" &&
+		champ $P0_GPG2_CON 0xf 0x1 "BT_WAKE gpg2-0 en sortie" &&
+		champ $P0_GPG2_DAT 0x1 0x1 "BT_WAKE = 1" &&
+		champ $CMGP_GPM8_CON 0xf 0x1 "BT_EN gpm8-0 en sortie" &&
+		champ $CMGP_GPM8_DAT 0x1 0x1 "BT_EN = 1" ||
+		fin_propre "materiel : arret (voir ci-dessus) ; rien d'autre n'est fait"
+	# 6 bis. la capture brute, à la place des modules ($ZB_ZTOS/bt.capture, posé
+	# par bt.sh pour un seul démarrage) ; BT_EN remis à 0 à la fin
+	if [ -e "$ZB_ZTOS/bt.capture" ]; then
+		if [ "$MODE" = dry ]; then
+			dit "simulation : attendrait 100 ms, puis capture brute sur $ZB_DEV/$TTY (115200 8N1, RTS/CTS) : deux fois 01 03 0c 00 (HCI_Reset) et la lecture de la reponse, puis BT_EN = 0 ; ni module, ni btattach"
+			dit "simulation terminee : rien n'a ete fait"
+			exit 0
+		fi
+		$ZB_SLEEP 0.1
+		capture
+		champ $CMGP_GPM8_DAT 0x1 0x0 "BT_EN = 0 (fin de la capture)"
+		fin_propre "capture brute terminee : ni module, ni btattach"
+	fi
+	if [ "$MODE" = dry ]; then
+		dit "simulation : attendrait 100 ms, puis modprobe $MODS, btattach -B $ZB_DEV/$TTY -P bcm -S 115200, attente de hci0 ($ZB_ATTENTE s), btmgmt public-addr $(masque_adr)"
+		dit "simulation terminee : rien n'a ete fait"
+		exit 0
+	fi
+	$ZB_SLEEP 0.1
+	# 7. les modules, btattach, hci0
+	for f in $MODS; do
+		$ZB_MODPROBE "$f" || fin_propre "modprobe $f a echoue"
+	done
+	$ZB_SYSTEMCTL start zbt-b1lte-attach.service || fin_propre "zbt-b1lte-attach.service n'a pas demarre"
+	for ((r = 0; r <= ZB_ATTENTE; r++)); do
+		[ -e "$ZB_SYS/class/bluetooth/hci0" ] && break
+		$ZB_SLEEP 1
+	done
+	[ -e "$ZB_SYS/class/bluetooth/hci0" ] || fin_propre "pas de hci0 apres $ZB_ATTENTE s (micrologiciel ? journalctl -k | grep -i bluetooth)"
+	# 8. l'adresse dans le contrôleur, éteint
+	$ZB_BTMGMT --index 0 power off >/dev/null 2>&1
+	if $ZB_BTMGMT --index 0 public-addr "$(cat "$ZB_RUN/zbt-b1lte/adresse")" >/dev/null 2>&1; then
+		dit "adresse posee ($(masque_adr))"
+	else
+		dit "AVERTISSEMENT : btmgmt public-addr refuse : adresse par defaut du controleur"
+	fi
+	mkdir -p "$ZB_RUN" && date '+%F %T' > "$ZB_RUN/zbt-b1lte.charge"
+	dit "Bluetooth charge (hci0, $h)"
+}
+
+interface_atteinte() {
+	[ -e "$ZB_ETAT/en-cours" ] || exit 0
+	if [ -e "$ZB_RUN/zbt-b1lte.charge" ] && [ -e "$ZB_SYS/class/bluetooth/hci0" ]; then
+		[ -r "$ZB_GARDE_LIB" ] || { dit "garde commune absente : marque laissee"; exit 0; }
+		# shellcheck source=/dev/null
+		. "$ZB_GARDE_LIB"
+		ZGARDE_SYNC=$ZB_SYNC
+		zgarde_leve "$ZB_ETAT"
+		dit "interface atteinte, Bluetooth charge : garde levee"
+	else
+		dit "interface atteinte, Bluetooth pas charge : marque laissee"
+	fi
+}
+
+lire() {	# marche B1 : lecture seule, à la main
+	MODE=$(mode)
+	[ "$MODE" != off ] || { dit "desactive : rien n'est lu"; exit 4; }
+	local r a q
+	dit "LECTURE SEULE (marche B1) : aucune ecriture"
+	for q in "MUX UART_BT_USER $CMU_MUX" "DIV UART_BT $CMU_DIV" "porte SYSREG_PERIC1 pclk $G_SYSREG" \
+		"porte UART_BT pclk $G_PCLK" "porte UART_BT ipclk $G_IPCLK" "porte rstnsync $G_RST" "QCH UART_BT $QCH_UART" \
+		"gpq0 CON $AL_GPQ0_CON" "gpa2 CON (HOST_WAKE) $AL_GPA2_CON" "gpa2 DAT $AL_GPA2_DAT" \
+		"gpm8 CON (BT_EN) $CMGP_GPM8_CON" "gpm8 DAT $CMGP_GPM8_DAT" "gpg2 CON (BT_WAKE) $P0_GPG2_CON" "gpg2 DAT $P0_GPG2_DAT"; do
+		a=${q##* }
+		if r=$(rd "$a"); then echo "${q% *} : $(hex "$a") = $(hex "$r")"; else echo "${q% *} : $(hex "$a") illisible"; fi
+	done
+	r=$(rd $CMU_MUX) && echo "  source UART_BT : $([ $(((r >> 4) & 1)) = 1 ] && echo CLKCMU_PERIC1_IP || echo 'OSCCLK 26 MHz')"
+	r=$(rd $CMU_DIV) && echo "  diviseur UART_BT : /$(((r & 15) + 1))"
+	if ouverte $G_SYSREG; then
+		r=$(rd $USI_SW_CONF) && echo "USI SW_CONF : $(hex $USI_SW_CONF) = $(hex "$r") (UART : bit 0)"
+	else
+		echo "USI SW_CONF : porte SYSREG_PERIC1 fermee : non lu"
+	fi
+	if ouverte $G_PCLK && ouverte $G_IPCLK; then
+		r=$(rd $USI_CON) && echo "USI_CON : $(hex $USI_CON) = $(hex "$r") (bit 0 : reset)"
+	else
+		echo "USI_CON : portes de UART_BT fermees : non lu"
+	fi
+	if a=$(adr_lire 2>/dev/null); then echo "adresse : presente ($(masque_adr))"; else echo "adresse : introuvable"; fi
+	echo ".hcd retenu : $(hcd || echo inconnu) ; present : $([ -s "$ZB_FW/brcm/$(hcd 2>/dev/null)" ] && echo oui || echo non)"
+}
+
+etat() {
+	echo "== zbt-b1lte : etat"
+	echo "mode : $(mode)"
+	echo ".hcd : $(hcd || echo "inconnu ($ZB_ZTOS/bt.hcd)")"
+	if [ -e "$ZB_ETAT/bloque" ]; then echo "garde : BLOQUE depuis $(cat "$ZB_ETAT/bloque") ; reprise : rm $ZB_ETAT/bloque"
+	elif [ -e "$ZB_ETAT/en-cours" ]; then echo "garde : en cours depuis $(head -n 1 "$ZB_ETAT/en-cours")"
+	else echo "garde : rien"; fi
+	[ -e "$ZB_RUN/zbt-b1lte.charge" ] && echo "charge : oui (ce demarrage)" || echo "charge : non"
+	for m in bluetooth btbcm hci_uart; do
+		[ -e "$ZB_SYS/module/$m" ] && echo "module $m : charge" || echo "module $m : absent"
+	done
+	[ -e "$ZB_SYS/class/bluetooth/hci0" ] && echo "hci0 : present" || echo "hci0 : absent"
+	exit 0
+}
+
+case ${1:-} in
+charger) charger ;;
+interface-atteinte) interface_atteinte ;;
+lire) lire ;;
+etat) etat ;;
+*) echo "usage : zbt-b1lte charger | interface-atteinte | lire | etat" >&2; exit 2 ;;
+esac

@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte): PERIC0 and PERIC1 pin controllers turned on, with
+ * no consumer at all (step H2a of docs/etudes/etude-capteurs-2.md, read-only, see
+ * docs/procedures/procedure-capteurs.md). Included by scripts/build-boot-b1lte.sh only
+ * with PERIC=1, root profile only: a test BOOT. Without it both nodes stay
+ * disabled in exynos9820.dtsi and nothing probes them.
+ *
+ * The samsung-pinctrl probe registers the banks (gpiochips, EINT domains)
+ * and requests SPI 380 and 407; it writes no register. No pinctrl state, no
+ * gpio, no interrupt, no clock refers to these nodes: build-boot-b1lte.sh
+ * (controle_dtb_peric) refuses a DTB where either node or one of its banks
+ * carries a phandle, a property or a child beyond what exynos9820.dtsi gives.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-04.
+ */
+
+&pinctrl_peric0 {
+	status = "okay";
+};
+
+&pinctrl_peric1 {
+	status = "okay";
+};

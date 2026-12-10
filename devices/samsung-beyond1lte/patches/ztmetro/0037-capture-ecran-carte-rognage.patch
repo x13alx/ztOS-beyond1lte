@@ -1,0 +1,836 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0037 de ztMETRO (après une
+capture d'écran, une carte qui dit où elle est, avec un aperçu, et un
+écran pour la rogner vite).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0033,
+0034, 0035 et 0036 (0020 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-05, ztOS 0.5), à la demande de x13alx.
+- Shell (ztmetro.c), capture (Power + Volume +, ctl « screenshot », Bixby) :
+  - le fil qui écrit le PNG (shot_write) garde l'image (ses pixels lui
+    appartiennent, libérés avec elle) et la rend au shell par un tube
+    (shot_fd, sans blocage, suivi par la boucle : shot_done). Sans tube,
+    tout est lâché sur place, comme avant ;
+  - l'image écrite : une notification discrète (« Capture d'écran
+    enregistrée », ~/Pictures/Screenshots/<nom>) dans le centre de
+    contrôle, et une carte en bas de l'écran pendant 6 s : l'aperçu,
+    le message, le dossier et le nom, « rogner » et une croix. Écran
+    verrouillé ou éteint : la notification seulement ;
+  - « rogner » (ou l'aperçu) ouvre l'écran de rognage : l'image entière,
+    un cadre dont on tire les coins et les bords (ou qu'on déplace en le
+    prenant au milieu), le dehors assombri ; 64 pixels de l'image au
+    moins ; « annuler » revient à la carte, « enregistrer » fait écrire
+    la partie gardée par le même fil, à côté : <nom>_crop.png (l'originale
+    reste), puis la montre sur une carte à son tour ;
+  - ni la carte ni l'écran de rognage ne sont dans une capture ; pas de
+    capture de l'écran de rognage ; dessinés sous le menu d'alimentation.
+- Traductions (core/ztlang-fr.h) : « Screenshot saved », « Cropped
+  screenshot saved », « Screenshots », « crop », « drag the corners or the
+  edges » (« cancel » et « save » y sont déjà).
+- --render : shot-card.png et shot-crop.png (couches), shot-card-full.png
+  et shot-crop-full.png (sur l'image : start-full.png, ou ZTMETRO_SHOT) ;
+  dans le journal, où tombe un doigt sur la carte, ce qu'il saisit sur
+  l'écran de rognage, et un glissement du bord gauche.
+- Une écriture de plus : celle du tube (shot_hand_back), vers le shell
+  lui-même. Le fichier rogné est écrit là où l'est déjà la capture.
+Recalé le 2026-12-06 à la fusion dans lot-05 (ztOS 0.5) : régénéré après 0033
+(ligne d'en-tête de ztmetro.c après la sienne ; dans touch_end, ROLE_SHOT et
+ROLE_CROP avant le ROLE_POWER modifié par 0033), sans autre changement.
+
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index a09ce3a..2647a11 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -739,6 +739,13 @@
+ { "Action centre", "Centre de notifications" },
+ { "Start", "Accueil" },
+ { "Screenshot", "Capture d'écran" },
++/* ztOS (Galaxy S10), 2026-12-06 (0037): after a screenshot, its card and the crop
++ * screen ("cancel" and "save" are there already) */
++{ "Screenshot saved", "Capture d'écran enregistrée" },
++{ "Cropped screenshot saved", "Capture rognée enregistrée" },
++{ "Screenshots", "Captures d'écran" },
++{ "crop", "rogner" },
++{ "drag the corners or the edges", "faites glisser les coins ou les bords" },
+ { "Hide the line over apps", "Masquer la ligne sur les applications" },
+ { "Always shown", "Toujours affichée" },
+ { "After 3 seconds", "Après 3 secondes" },
+diff --git a/ztmetro.c b/ztmetro.c
+index e84a037..cea757e 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -109,6 +109,9 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0036): in the action centre each notification is a
+  *   card of its own (lighter, its top edge lit, apart from the next); an arrow at its right opens
+  *   or shuts a long one; a tap elsewhere on it opens its app.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0037): a screenshot written shows a card (the
++ *   picture, where it is, crop, close) and a quiet notification; crop opens a frame to drag,
++ *   the part kept written beside it as <name>_crop.png.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -620,6 +623,8 @@ enum touch_role {
+ 	ROLE_RETRO,	/* on a ztRetrofit style's home (the DotMatrix launcher) */
+ 	ROLE_KBDEDGE,	/* started at the right edge over an app: held, the keyboard */
+ 	ROLE_OSKPULL,	/* OmonullOS: pulling the keyboard down, it goes with the finger */
++	ROLE_SHOT,	/* ztOS 0037: on the screenshot's card: it acts as the finger lifts */
++	ROLE_CROP,	/* ztOS 0037: on the crop screen: an edge, the frame, or a button */
+ };
+ 
+ struct touch_point {
+@@ -958,6 +963,18 @@ struct zt_server {
+ 	 * centre), "start", "screenshot", or a command, launched as a tile's */
+ 	char bixby_key[200];
+ 	uint32_t shot_flash;		/* when the screen's white flash began; 0 none */
++	/* ztOS (Galaxy S10), 0037: once a screenshot is written, its card (a
++	 * preview, where it is, crop, close), then the crop screen */
++	int shot_ui;			/* 0 nothing, 1 the card, 2 cropping */
++	float shot_a;			/* the card, faded in */
++	cairo_surface_t *shot_img;	/* the picture whole, while the card or the crop is up */
++	char shot_path[512];
++	bool shot_cropped;		/* the card is of a cropped one */
++	struct zt_layer shot_layer, crop_layer;
++	double crop[4], crop0[4];	/* left, top, right, bottom, in the picture's pixels */
++	int crop_grab;			/* edges held: 1 left, 2 top, 4 right, 8 bottom; 15 all of it */
++	int shot_fd[2];			/* the writing thread hands its job back through it */
++	struct wl_event_source *shot_watch, *shot_timer;
+ 	char pill_name[64];		/* the app in front, for the pill in the camera hole */
+ 	char pill_icon[80];		/* its tile's (or list entry's) icon, as draw_glyph takes it */
+ 	uint32_t pill_color;
+@@ -9140,6 +9157,11 @@ static void start_turn(struct zt_server *server, bool away, uint32_t delay) {
+ static void perf_tell(const char *command);
+ static pid_t toplevel_pid(struct zt_toplevel *toplevel);
+ static void screenshot_take(struct zt_server *server);
++/* ztOS 0037: the screenshot's card and the crop screen */
++static bool shot_touch_begin(struct zt_server *server, struct touch_point *p, double x, double y);
++static void shot_touch_move(struct zt_server *server, struct touch_point *p, double x, double y);
++static void shot_touch_end(struct zt_server *server, struct touch_point *p, bool cancelled);
++static void shot_draw_gl(struct zt_server *server);
+ 
+ /* In a child about to become something else: none of the shell's own place
+  * in line for the CPU (zrnperfd raises it) goes with it. Lowering one's own
+@@ -14419,6 +14441,10 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+ 		pm_close(server);
+ 		return;
+ 	}
++	/* ztOS 0037: the screenshot's card, or the crop screen (all of it) */
++	if (!server->locked && shot_touch_begin(server, p, x, y)) {
++		return;
++	}
+ 	if (server->sensorhub_fail_screen) {
+ 		double pad = 28.0, btn_h = 48.0;
+ 		double content_w = server->width - 2 * pad;
+@@ -14952,6 +14978,10 @@ static void touch_update(struct zt_server *server, int32_t id, double x, double
+ 			line_follow(server, p);
+ 		}
+ 		break;
++	case ROLE_SHOT:
++	case ROLE_CROP:
++		shot_touch_move(server, p, x, y);	/* ztOS 0037 */
++		break;
+ 	case ROLE_POWER: {
+ 		float t = server->pm_pull0 + (float)(y - p->y0);
+ 		float travel = (float)pm_travel(server);
+@@ -15345,6 +15375,10 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool
+ 		return;
+ 	}
+ 	switch (p->role) {
++	case ROLE_SHOT:
++	case ROLE_CROP:
++		shot_touch_end(server, p, cancelled);	/* ztOS 0037 */
++		break;
+ 	case ROLE_POWER:
+ 		/* 0024: past half the way down, off; short of it, the curtain goes back
+ 		 * up. 0033: armed, past half resets the guards and restarts instead */
+@@ -16414,10 +16448,39 @@ struct shot_job {
+ 	int w, h;
+ 	float tint[3];	/* the frame's darkening (brightness, night light): undone */
+ 	char path[512];
++	/* ztOS (Galaxy S10), 0037: the picture, kept and handed back to the
++	 * shell through `fd` once written (its card); a cropped one comes made */
++	cairo_surface_t *img;
++	bool ok, cropped;
++	int fd;
+ };
+ 
++static cairo_user_data_key_t shot_pixels_key;	/* (0037: the picture owns its pixels) */
++
++/* ztOS 0037: a job back to the shell (shot_done), or, with nowhere to go,
++ * let go of here */
++static void shot_hand_back(struct shot_job *job) {
++	if (job->fd >= 0 && write(job->fd, &job, sizeof(job)) == (ssize_t)sizeof(job)) {
++		return;
++	}
++	if (job->img) {
++		cairo_surface_destroy(job->img);
++	} else {
++		free(job->rgba);
++	}
++	free(job);
++}
++
+ static void *shot_write(void *arg) {
+ 	struct shot_job *job = arg;
++	if (job->img) {
++		/* ztOS 0037: a cropped one, ready: written as it is */
++		job->ok = cairo_surface_write_to_png(job->img, job->path) == CAIRO_STATUS_SUCCESS;
++		wlr_log(job->ok ? WLR_INFO : WLR_ERROR, "screenshot: cropped: %s%s", job->path,
++			job->ok ? "" : " (not written)");
++		shot_hand_back(job);
++		return NULL;
++	}
+ 	/* RGBA bytes, rows top first (the output buffer's own order) -> cairo's
+ 	 * native-endian xRGB */
+ 	uint32_t *px = (uint32_t *)job->rgba;
+@@ -16439,14 +16502,21 @@ static void *shot_write(void *arg) {
+ 	cairo_surface_t *img = cairo_image_surface_create_for_data(job->rgba, CAIRO_FORMAT_RGB24,
+ 		job->w, job->h, job->w * 4);
+ 	cairo_status_t st = cairo_surface_write_to_png(img, job->path);
+-	cairo_surface_destroy(img);
+ 	if (st != CAIRO_STATUS_SUCCESS) {
+ 		wlr_log(WLR_ERROR, "screenshot: %s: %s", job->path, cairo_status_to_string(st));
+ 	} else {
+ 		wlr_log(WLR_INFO, "screenshot: %s", job->path);
+ 	}
+-	free(job->rgba);
+-	free(job);
++	/* ztOS 0037: the picture kept (its pixels freed with it), for its card */
++	if (cairo_surface_set_user_data(img, &shot_pixels_key, job->rgba, free) != CAIRO_STATUS_SUCCESS) {
++		cairo_surface_destroy(img);
++		free(job->rgba);
++		free(job);
++		return NULL;
++	}
++	job->img = img;
++	job->ok = st == CAIRO_STATUS_SUCCESS;
++	shot_hand_back(job);
+ 	return NULL;
+ }
+ 
+@@ -16454,8 +16524,25 @@ static void *shot_write(void *arg) {
+ #define SHOT_GLOW_BANDS 8
+ #define SHOT_GLOW_BAND 1.5f	/* points each: a glow 12 points deep */
+ 
++/* ztOS 0037: the pipe the writing thread hands its jobs back through, made
++ * once and watched by the shell's loop (shot_done); -1 if it cannot be */
++static int shot_done(int fd, uint32_t mask, void *data);
++static int shot_pipe(struct zt_server *server) {
++	if (server->shot_fd[1] < 0 && server->loop && pipe2(server->shot_fd, O_CLOEXEC | O_NONBLOCK) == 0) {
++		server->shot_watch = wl_event_loop_add_fd(server->loop, server->shot_fd[0], WL_EVENT_READABLE,
++			shot_done, server);
++		if (!server->shot_watch) {
++			close(server->shot_fd[0]);
++			close(server->shot_fd[1]);
++			server->shot_fd[0] = server->shot_fd[1] = -1;
++		}
++	}
++	return server->shot_fd[1];
++}
++
+ static void screenshot_take(struct zt_server *server) {
+-	if (server->shot_pending || !server->screen_on) {
++	/* (ztOS 0037: not of the crop screen itself) */
++	if (server->shot_pending || !server->screen_on || server->shot_ui == 2) {
+ 		return;
+ 	}
+ 	server->shot_pending = true;
+@@ -16479,6 +16566,7 @@ static void screenshot_read(struct zt_server *server, int w, int h) {
+ 	}
+ 	job->w = w;
+ 	job->h = h;
++	job->fd = shot_pipe(server);	/* ztOS 0037: back to the shell, for its card */
+ 	for (int k = 0; k < 3; k++) {
+ 		job->tint[k] = server->tint[k];
+ 	}
+@@ -16504,6 +16592,450 @@ static void screenshot_read(struct zt_server *server, int w, int h) {
+ 	}
+ }
+ 
++/*
++ * ztOS (Galaxy S10), 2026-12-06 (0037): after a screenshot. Once its PNG is
++ * written (shot_write, handed back through shot_fd), a card at the foot of
++ * the screen for SHOT_CARD_MS: the picture small, "Screenshot saved", where
++ * it is (~/Pictures/Screenshots and its name), "crop" and a cross. The
++ * action centre keeps where it is too (a quiet notification, the latest
++ * only). "crop", or the picture, opens the crop screen: the picture whole, a
++ * frame with its corners and edges to drag (or the frame to move), "cancel"
++ * (back to the card) and "save": the part kept is written beside the
++ * picture, as <name>_crop.png (the picture itself is kept), by the same
++ * thread, then shown on a card in turn. Nothing of this is in a screenshot;
++ * on the lock screen, the notification only.
++ */
++#define SHOT_CARD_H	168
++#define SHOT_CARD_MS	6000
++#define SHOT_BTN_H	36
++#define CROP_MIN_PX	64	/* the smallest part kept, in the picture's pixels */
++#define CROP_NEAR	26	/* how near an edge a finger takes it, points */
++
++static void shot_card_rect(struct zt_server *server, double *x, double *y, double *w, double *h) {
++	*w = server->width - 24;
++	*h = SHOT_CARD_H;
++	*x = 12;
++	*y = server->height - NAV_H - 12 - *h;
++}
++
++/* the picture on the card: its height and width, points */
++static void shot_thumb_size(struct zt_server *server, double *tw, double *th) {
++	int iw = server->shot_img ? cairo_image_surface_get_width(server->shot_img) : 9;
++	int ih = server->shot_img ? cairo_image_surface_get_height(server->shot_img) : 19;
++	*th = SHOT_CARD_H - 24;
++	*tw = *th * iw / (ih > 0 ? ih : 1);
++	if (*tw > *th) {	/* (a wide cropped one) */
++		*tw = *th;
++	}
++}
++
++/* `path` as shown: its folder with ~ for the home, and its name */
++static void shot_place(const char *path, char *dir, size_t size, const char **file) {
++	const char *home = getenv("HOME"), *slash = strrchr(path, '/');
++	size_t n = home ? strlen(home) : 0;
++	int len = slash ? (int)(slash - path) : 0;
++	if (n && !strncmp(path, home, n) && (path[n] == '/' || !path[n]) && len >= (int)n) {
++		snprintf(dir, size, "~%.*s", len - (int)n, path + n);
++	} else {
++		snprintf(dir, size, "%.*s", len, path);
++	}
++	*file = slash ? slash + 1 : path;
++}
++
++static void shot_picture(cairo_t *cr, cairo_surface_t *img, double x, double y, double w, double h) {
++	int iw = cairo_image_surface_get_width(img), ih = cairo_image_surface_get_height(img);
++	cairo_save(cr);
++	cairo_rectangle(cr, x, y, w, h);
++	cairo_clip(cr);
++	cairo_translate(cr, x, y);
++	cairo_scale(cr, w / iw, h / ih);
++	cairo_set_source_surface(cr, img, 0, 0);
++	cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
++	cairo_paint(cr);
++	cairo_restore(cr);
++}
++
++static void shot_button(cairo_t *cr, const char *label, double x, double y, double w, double h) {
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	cairo_set_line_width(cr, 2);
++	cairo_rectangle(cr, x + 1, y + 1, w - 2, h - 2);
++	cairo_stroke(cr);
++	draw_text(cr, label, FONT_SEMIBOLD, 14, x + 4, y, w - 8, h, true);
++}
++
++/* the card, its top left at the origin */
++static void shot_card_paint(struct zt_server *server, cairo_t *cr, double w, double h) {
++	double tw, th;
++	shot_thumb_size(server, &tw, &th);
++	cairo_set_source_rgb(cr, 0.12, 0.12, 0.12);
++	cairo_rectangle(cr, 0, 0, w, h);
++	cairo_fill(cr);
++	cairo_set_source_rgb(cr, 0.3, 0.3, 0.3);
++	cairo_set_line_width(cr, 1);
++	cairo_rectangle(cr, 0.5, 0.5, w - 1, h - 1);
++	cairo_stroke(cr);
++	if (server->shot_img) {
++		shot_picture(cr, server->shot_img, 12, 12, tw, th);
++	}
++	cairo_set_source_rgb(cr, 0.4, 0.4, 0.4);
++	cairo_rectangle(cr, 11.5, 11.5, tw + 1, th + 1);
++	cairo_stroke(cr);
++	double tx = 12 + tw + 14, cw = w - tx - 12;
++	char dir[512];
++	const char *file;
++	shot_place(server->shot_path, dir, sizeof(dir), &file);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	draw_text(cr, server->shot_cropped ? "Cropped screenshot saved" : "Screenshot saved", FONT_SEMIBOLD, 15,
++		tx, 12, cw, 0, false);
++	cairo_set_source_rgb(cr, 0.68, 0.68, 0.68);
++	draw_text(cr, dir, FONT_REGULAR, 12.5, tx, 38, cw, 0, false);
++	draw_text(cr, file, FONT_REGULAR, 12.5, tx, 56, cw, 0, false);
++	double by = h - 12 - SHOT_BTN_H;
++	shot_button(cr, "crop", tx, by, 96, SHOT_BTN_H);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	draw_icon(cr, "close", w - 12 - SHOT_BTN_H / 2.0, by + SHOT_BTN_H / 2.0, 12);
++}
++
++static void draw_shot_card(struct zt_server *server) {
++	double x, y, w, h;
++	shot_card_rect(server, &x, &y, &w, &h);
++	cairo_t *cr;
++	struct zt_buffer *buffer = zt_buffer_create(server, w, h, &cr);
++	shot_card_paint(server, cr, w, h);
++	zt_buffer_show(server, &server->shot_layer, buffer, cr, w, h);
++}
++
++/* where a finger is on the card: 0 off it, 1 crop (its button or the
++ * picture), 2 the cross, 3 the rest of it */
++static int shot_card_hit(struct zt_server *server, double px, double py) {
++	double x, y, w, h, tw, th;
++	shot_card_rect(server, &x, &y, &w, &h);
++	if (px < x || px >= x + w || py < y || py >= y + h) {
++		return 0;
++	}
++	px -= x;
++	py -= y;
++	shot_thumb_size(server, &tw, &th);
++	double tx = 12 + tw + 14, by = h - 12 - SHOT_BTN_H;
++	if ((px < 12 + tw + 7) || (py >= by - 6 && px >= tx - 6 && px < tx + 96 + 6)) {
++		return 1;
++	}
++	if (py >= by - 10 && px >= w - 12 - SHOT_BTN_H - 10) {
++		return 2;
++	}
++	return 3;
++}
++
++static void shot_hide(struct zt_server *server) {
++	server->shot_ui = 0;
++	animate(server, &server->shot_a, 0.0f, 150, 0, false);
++	if (server->shot_timer) {
++		wl_event_source_timer_update(server->shot_timer, 0);
++	}
++	if (server->shot_img) {
++		cairo_surface_destroy(server->shot_img);
++		server->shot_img = NULL;
++	}
++	damage(server);
++}
++
++static int shot_timer_fired(void *data) {
++	struct zt_server *server = data;
++	if (server->shot_ui == 1) {
++		shot_hide(server);
++	}
++	return 0;
++}
++
++/* a picture written: its notification, and its card (it is the card's now) */
++static void shot_card_show(struct zt_server *server, cairo_surface_t *img, const char *path, bool cropped) {
++	if (server->shot_img) {
++		cairo_surface_destroy(server->shot_img);
++	}
++	server->shot_img = img;
++	snprintf(server->shot_path, sizeof(server->shot_path), "%s", path);
++	server->shot_cropped = cropped;
++	char dir[512], place[640];
++	const char *file;
++	shot_place(path, dir, sizeof(dir), &file);
++	snprintf(place, sizeof(place), "%s/%s", dir, file);
++	note_quiet(server, "", "Screenshots", cropped ? "Cropped screenshot saved" : "Screenshot saved", place);
++	if (server->locked || !server->screen_on || server->width == 0) {
++		shot_hide(server);	/* the notification only */
++		return;
++	}
++	draw_shot_card(server);
++	server->shot_ui = 1;
++	server->shot_a = 0.0f;
++	animate(server, &server->shot_a, 1.0f, 200, 0, false);
++	if (server->shot_timer) {
++		wl_event_source_timer_update(server->shot_timer, SHOT_CARD_MS);
++	}
++	damage(server);
++}
++
++/* the thread's jobs, back: a picture written (or not) */
++static int shot_done(int fd, uint32_t mask, void *data) {
++	struct zt_server *server = data;
++	struct shot_job *job;
++	(void)mask;
++	while (read(fd, &job, sizeof(job)) == (ssize_t)sizeof(job)) {
++		if (job->ok && job->img) {
++			shot_card_show(server, job->img, job->path, job->cropped);
++		} else {
++			wlr_log(WLR_ERROR, "screenshot: %s not written: no card", job->path);
++			if (job->img) {
++				cairo_surface_destroy(job->img);
++			}
++		}
++		free(job);
++	}
++	return 0;
++}
++
++/* the crop screen: where the picture is (its top left, and points a pixel) */
++static void crop_box(struct zt_server *server, double *ix, double *iy, double *s) {
++	int iw = cairo_image_surface_get_width(server->shot_img), ih = cairo_image_surface_get_height(server->shot_img);
++	double top = 28, bottom = server->height - NAV_H - 96, aw = server->width - 56;
++	*s = fmin(aw / iw, (bottom - top) / ih);
++	*ix = (server->width - iw * *s) / 2;
++	*iy = top + ((bottom - top) - ih * *s) / 2;
++}
++
++static double crop_buttons_y(struct zt_server *server) {
++	return server->height - NAV_H - 60;
++}
++
++/* the crop screen without its frame: black, the picture, a word, two buttons */
++static void crop_screen_paint(struct zt_server *server, cairo_t *cr) {
++	double ix, iy, s;
++	crop_box(server, &ix, &iy, &s);
++	cairo_set_source_rgb(cr, 0, 0, 0);
++	cairo_paint(cr);
++	double pw = cairo_image_surface_get_width(server->shot_img) * s;
++	double ph = cairo_image_surface_get_height(server->shot_img) * s;
++	shot_picture(cr, server->shot_img, ix, iy, pw, ph);
++	/* where the picture ends, on the black (a dark one would not show it) */
++	cairo_set_source_rgb(cr, 0.35, 0.35, 0.35);
++	cairo_set_line_width(cr, 1);
++	cairo_rectangle(cr, ix - 0.5, iy - 0.5, pw + 1, ph + 1);
++	cairo_stroke(cr);
++	double by = crop_buttons_y(server), bw = (server->width - 56 - 16) / 2;
++	cairo_set_source_rgb(cr, 0.68, 0.68, 0.68);
++	draw_text(cr, "drag the corners or the edges", FONT_REGULAR, 12.5, 28, by - 28, server->width - 56, 0, true);
++	shot_button(cr, "cancel", 28, by, bw, 40);
++	shot_button(cr, "save", server->width - 28 - bw, by, bw, 40);
++}
++
++/* the frame over it, as rectangles in points: the parts left out dimmed
++ * (black, `dim` set), the frame's lines and its corners (white) */
++static int crop_frame_rects(struct zt_server *server, double r[16][4], bool dim[16]) {
++	double ix, iy, s;
++	crop_box(server, &ix, &iy, &s);
++	double iw = cairo_image_surface_get_width(server->shot_img) * s;
++	double ih = cairo_image_surface_get_height(server->shot_img) * s;
++	double x0 = ix + server->crop[0] * s, y0 = iy + server->crop[1] * s;
++	double x1 = ix + server->crop[2] * s, y1 = iy + server->crop[3] * s;
++	const double L = 2, C = 4, CL = 20;	/* line, corner thickness and length */
++	double q[16][4] = {
++		{ ix, iy, iw, y0 - iy }, { ix, y1, iw, iy + ih - y1 },		/* above, below */
++		{ ix, y0, x0 - ix, y1 - y0 }, { x1, y0, ix + iw - x1, y1 - y0 },	/* left, right */
++		{ x0, y0, x1 - x0, L }, { x0, y1 - L, x1 - x0, L },
++		{ x0, y0, L, y1 - y0 }, { x1 - L, y0, L, y1 - y0 },
++		{ x0 - C, y0 - C, CL, C }, { x0 - C, y0 - C, C, CL },
++		{ x1 - CL + C, y0 - C, CL, C }, { x1, y0 - C, C, CL },
++		{ x0 - C, y1, CL, C }, { x0 - C, y1 - CL + C, C, CL },
++		{ x1 - CL + C, y1, CL, C }, { x1, y1 - CL + C, C, CL },
++	};
++	for (int i = 0; i < 16; i++) {
++		memcpy(r[i], q[i], sizeof(q[i]));
++		dim[i] = i < 4;
++	}
++	return 16;
++}
++
++static void crop_open(struct zt_server *server) {
++	if (!server->shot_img) {
++		return;
++	}
++	server->shot_ui = 2;
++	server->shot_a = 0.0f;
++	if (server->shot_timer) {
++		wl_event_source_timer_update(server->shot_timer, 0);
++	}
++	server->crop[0] = server->crop[1] = 0;
++	server->crop[2] = cairo_image_surface_get_width(server->shot_img);
++	server->crop[3] = cairo_image_surface_get_height(server->shot_img);
++	cairo_t *cr;
++	struct zt_buffer *buffer = zt_buffer_create(server, server->width, server->height, &cr);
++	crop_screen_paint(server, cr);
++	zt_buffer_show(server, &server->crop_layer, buffer, cr, server->width, server->height);
++	wlr_log(WLR_INFO, "screenshot: crop %s", server->shot_path);
++	damage(server);
++}
++
++/* "save": the part kept, made here (a copy of it), written by the thread */
++static void crop_save(struct zt_server *server) {
++	int x0 = (int)lround(server->crop[0]), y0 = (int)lround(server->crop[1]);
++	int w = (int)lround(server->crop[2]) - x0, h = (int)lround(server->crop[3]) - y0;
++	struct shot_job *job = w > 0 && h > 0 ? calloc(1, sizeof(*job)) : NULL;
++	if (job) {
++		job->img = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
++		cairo_t *cr = cairo_create(job->img);
++		cairo_set_source_surface(cr, server->shot_img, -x0, -y0);
++		cairo_paint(cr);
++		cairo_destroy(cr);
++		size_t n = strlen(server->shot_path);
++		int base = n > 4 && !strcmp(server->shot_path + n - 4, ".png") ? (int)n - 4 : (int)n;
++		snprintf(job->path, sizeof(job->path), "%.*s_crop.png", base, server->shot_path);
++		job->cropped = true;
++		job->fd = shot_pipe(server);
++		pthread_t th;
++		if (cairo_surface_status(job->img) != CAIRO_STATUS_SUCCESS ||
++				pthread_create(&th, NULL, shot_write, job) != 0) {
++			cairo_surface_destroy(job->img);
++			free(job);
++		} else {
++			pthread_detach(th);
++		}
++	}
++	server->shot_a = 0.0f;
++	shot_hide(server);
++}
++
++/* (touch_begin calls it only unlocked) */
++static bool shot_touch_begin(struct zt_server *server, struct touch_point *p, double x, double y) {
++	if (server->shot_ui == 2 && server->shot_img) {
++		/* the whole screen is the crop's */
++		p->role = ROLE_CROP;
++		p->index = 0;
++		server->crop_grab = 0;
++		double by = crop_buttons_y(server);
++		if (y >= by - 6 && y < by + 46) {
++			p->index = x < server->width / 2.0 ? 1 : 2;	/* cancel, save */
++			return true;
++		}
++		double ix, iy, s;
++		crop_box(server, &ix, &iy, &s);
++		double fx0 = ix + server->crop[0] * s, fy0 = iy + server->crop[1] * s;
++		double fx1 = ix + server->crop[2] * s, fy1 = iy + server->crop[3] * s;
++		int grab = 0;
++		if (y >= fy0 - CROP_NEAR && y < fy1 + CROP_NEAR) {
++			double l = fabs(x - fx0), r = fabs(x - fx1);
++			if (l < CROP_NEAR || r < CROP_NEAR) {
++				grab |= l <= r ? 1 : 4;
++			}
++		}
++		if (x >= fx0 - CROP_NEAR && x < fx1 + CROP_NEAR) {
++			double t = fabs(y - fy0), b = fabs(y - fy1);
++			if (t < CROP_NEAR || b < CROP_NEAR) {
++				grab |= t <= b ? 2 : 8;
++			}
++		}
++		if (!grab && x > fx0 && x < fx1 && y > fy0 && y < fy1) {
++			grab = 15;
++		}
++		server->crop_grab = grab;
++		memcpy(server->crop0, server->crop, sizeof(server->crop));
++		return true;
++	}
++	if (server->shot_ui == 1 && server->shot_a > 0.5f) {
++		int hit = shot_card_hit(server, x, y);
++		if (hit) {
++			p->role = ROLE_SHOT;
++			p->index = hit;
++			if (server->shot_timer) {
++				wl_event_source_timer_update(server->shot_timer, SHOT_CARD_MS);
++			}
++			return true;
++		}
++	}
++	return false;
++}
++
++static void shot_touch_move(struct zt_server *server, struct touch_point *p, double x, double y) {
++	if (p->role != ROLE_CROP || !server->crop_grab || server->shot_ui != 2 || !server->shot_img) {
++		return;
++	}
++	double ix, iy, s;
++	crop_box(server, &ix, &iy, &s);
++	double iw = cairo_image_surface_get_width(server->shot_img), ih = cairo_image_surface_get_height(server->shot_img);
++	double dx = (x - p->x0) / s, dy = (y - p->y0) / s, *c = server->crop, *c0 = server->crop0;
++	double mw = fmin(CROP_MIN_PX, iw), mh = fmin(CROP_MIN_PX, ih);
++	if (server->crop_grab == 15) {
++		double w = c0[2] - c0[0], h = c0[3] - c0[1];
++		c[0] = fmin(fmax(c0[0] + dx, 0), iw - w);
++		c[1] = fmin(fmax(c0[1] + dy, 0), ih - h);
++		c[2] = c[0] + w;
++		c[3] = c[1] + h;
++	} else {
++		if (server->crop_grab & 1) c[0] = fmin(fmax(c0[0] + dx, 0), c[2] - mw);
++		if (server->crop_grab & 4) c[2] = fmax(fmin(c0[2] + dx, iw), c[0] + mw);
++		if (server->crop_grab & 2) c[1] = fmin(fmax(c0[1] + dy, 0), c[3] - mh);
++		if (server->crop_grab & 8) c[3] = fmax(fmin(c0[3] + dy, ih), c[1] + mh);
++	}
++	damage(server);
++}
++
++static void shot_touch_end(struct zt_server *server, struct touch_point *p, bool cancelled) {
++	if (cancelled) {
++		return;
++	}
++	if (p->role == ROLE_SHOT && server->shot_ui == 1 && shot_card_hit(server, p->x, p->y) == p->index) {
++		hap(server, HAP_TAP, HG_SYSTEM);
++		if (p->index == 1) {
++			crop_open(server);
++		} else if (p->index == 2) {
++			shot_hide(server);
++		}
++	} else if (p->role == ROLE_CROP && server->shot_ui == 2 && p->index) {
++		double by = crop_buttons_y(server);
++		if (p->y >= by - 6 && p->y < by + 46 && (p->x < server->width / 2.0 ? 1 : 2) == p->index) {
++			hap(server, HAP_TAP, HG_SYSTEM);
++			if (p->index == 1) {
++				/* cancel: back to the card */
++				server->shot_ui = 1;
++				server->shot_a = 1.0f;
++				if (server->shot_timer) {
++					wl_event_source_timer_update(server->shot_timer, SHOT_CARD_MS);
++				}
++				damage(server);
++			} else {
++				crop_save(server);
++			}
++		}
++	}
++}
++
++/* in render_frame, under the power menu: never in a screenshot, nor over
++ * the lock screen */
++static void shot_draw_gl(struct zt_server *server) {
++	if (server->shot_pending || server->locked) {
++		return;
++	}
++	if (server->shot_ui == 2 && server->crop_layer.tex && server->shot_img) {
++		layer_draw(server, &server->crop_layer, 0, 0, 1.0f);
++		double r[16][4];
++		bool dim[16];
++		int n = crop_frame_rects(server, r, dim);
++		for (int i = 0; i < n; i++) {
++			if (r[i][2] <= 0 || r[i][3] <= 0) {
++				continue;
++			}
++			float m[16];
++			mat_identity(m);
++			mat_translate(m, (float)r[i][0], (float)r[i][1]);
++			mat_scale(m, (float)r[i][2], (float)r[i][3]);
++			quad(server, GL_TEXTURE_2D, dim[i] ? server->black_tex : server->white_tex, m,
++				dim[i] ? 0.6f : 1.0f, false, false, 1.0f, 1.0f);
++		}
++	} else if (server->shot_a > 0.01f && server->shot_layer.tex) {
++		double x, y, w, h;
++		shot_card_rect(server, &x, &y, &w, &h);
++		layer_draw(server, &server->shot_layer, (float)x, (float)y, server->shot_a);
++	}
++}
++
+ /* ztOS (Galaxy S10), 0032: the Bixby key and the action centre. Down, it goes
+  * back up; up, it comes down as at a pull on the status bar (what it shows
+  * brought up to date first, then drawn whole), but for a full-screen app,
+@@ -18031,6 +18563,7 @@ static void render_frame(struct zt_server *server) {
+ 		}
+ 		layer_draw(server, &server->dialog_layer, 0, server->dialog_y, 1.0f);
+ 	}
++	shot_draw_gl(server);	/* ztOS 0037: the screenshot's card, or the crop screen */
+ 	if (server->pm_a > 0.01f && server->pm_layer.tex) {
+ 		/* the power menu over everything: the screen dims; the curtain comes
+ 		 * down from the top with pm_a, then follows the finger (0024) */
+@@ -18961,6 +19494,113 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 		cairo_surface_write_to_png(all, path);
+ 		cairo_surface_destroy(all);
+ 	}
++	/* ztOS (Galaxy S10), 0037: after a screenshot, with start-full.png (or
++	 * ZTMETRO_SHOT, a PNG) as the picture: shot-card.png and shot-crop.png
++	 * as they are drawn; shot-card-full.png (the card over the picture, at
++	 * the foot of the screen) and shot-crop-full.png (the crop screen with
++	 * its frame, a part of the picture kept) put together */
++	{
++		char path[512];
++		const char *pic = getenv("ZTMETRO_SHOT");
++		snprintf(path, sizeof(path), "%s/start-full.png", dir);
++		cairo_surface_t *img = cairo_image_surface_create_from_png(pic ? pic : path);
++		if (cairo_surface_status(img) == CAIRO_STATUS_SUCCESS) {
++			const char *home = getenv("HOME");
++			server->shot_img = img;
++			snprintf(server->shot_path, sizeof(server->shot_path), "%s/Pictures/Screenshots/Screenshot_20261206_101500.png",
++				home ? home : "");
++			g_dump_name = "shot-card";
++			draw_shot_card(server);
++			double sc = server->scale > 0.0f ? server->scale : 4.0, x, y, w, h;
++			shot_card_rect(server, &x, &y, &w, &h);
++			cairo_surface_t *full = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
++				(int)ceil(server->width * sc), (int)ceil(server->height * sc));
++			cairo_t *cr = cairo_create(full);
++			cairo_scale(cr, sc, sc);
++			shot_picture(cr, img, 0, 0, server->width, server->height);
++			cairo_translate(cr, x, y);
++			shot_card_paint(server, cr, w, h);
++			cairo_destroy(cr);
++			snprintf(path, sizeof(path), "%s/shot-card-full.png", dir);
++			cairo_surface_write_to_png(full, path);
++			/* the crop screen: its top third and its sides left out */
++			int iw = cairo_image_surface_get_width(img), ih = cairo_image_surface_get_height(img);
++			server->crop[0] = iw * 0.08;
++			server->crop[1] = ih * 0.30;
++			server->crop[2] = iw * 0.92;
++			server->crop[3] = ih * 0.75;
++			g_dump_name = "shot-crop";
++			{
++				cairo_t *lc;
++				struct zt_buffer *buffer = zt_buffer_create(server, server->width, server->height, &lc);
++				crop_screen_paint(server, lc);
++				zt_buffer_show(server, &server->crop_layer, buffer, lc, server->width, server->height);
++			}
++			cr = cairo_create(full);
++			cairo_scale(cr, sc, sc);
++			crop_screen_paint(server, cr);
++			double r[16][4];
++			bool dim[16];
++			int n = crop_frame_rects(server, r, dim);
++			for (int i = 0; i < n; i++) {
++				if (dim[i]) {
++					cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
++				} else {
++					cairo_set_source_rgb(cr, 1, 1, 1);
++				}
++				cairo_rectangle(cr, r[i][0], r[i][1], fmax(r[i][2], 0), fmax(r[i][3], 0));
++				cairo_fill(cr);
++			}
++			cairo_destroy(cr);
++			snprintf(path, sizeof(path), "%s/shot-crop-full.png", dir);
++			cairo_surface_write_to_png(full, path);
++			cairo_surface_destroy(full);
++			/* where a finger lands: on the card, and on the crop screen */
++			wlr_log(WLR_INFO, "render: card hits: picture %d crop %d close %d text %d outside %d",
++				shot_card_hit(server, x + 30, y + 60), shot_card_hit(server, x + 12 + 68 + 14 + 40, y + h - 30),
++				shot_card_hit(server, x + w - 30, y + h - 30), shot_card_hit(server, x + w - 60, y + 30),
++				shot_card_hit(server, x + 30, y - 20));
++			{
++				/* the frame taken by its left edge, its bottom right corner,
++				 * its middle, or nothing; then dragged (a finger as
++				 * touch_begin and touch_update give it) */
++				server->shot_ui = 2;
++				double ix, iy, s;
++				crop_box(server, &ix, &iy, &s);
++				double fx0 = ix + server->crop[0] * s, fy0 = iy + server->crop[1] * s;
++				double fx1 = ix + server->crop[2] * s, fy1 = iy + server->crop[3] * s;
++				const double at[4][2] = { { fx0, (fy0 + fy1) / 2 }, { fx1 + 5, fy1 + 5 },
++					{ (fx0 + fx1) / 2, (fy0 + fy1) / 2 }, { (fx0 + fx1) / 2, fy0 - 60 } };
++				int grab[4];
++				struct touch_point tp;
++				for (int i = 0; i < 4; i++) {
++					memset(&tp, 0, sizeof(tp));
++					tp.x0 = tp.x = at[i][0];
++					tp.y0 = tp.y = at[i][1];
++					shot_touch_begin(server, &tp, tp.x, tp.y);
++					grab[i] = server->crop_grab;
++				}
++				double c0 = server->crop[0];
++				memset(&tp, 0, sizeof(tp));
++				tp.x0 = tp.x = fx0;
++				tp.y0 = tp.y = (fy0 + fy1) / 2;
++				shot_touch_begin(server, &tp, tp.x, tp.y);
++				shot_touch_move(server, &tp, fx0 + 40, tp.y0 + 15);
++				double moved = server->crop[0] - c0, kept_y = server->crop[1];
++				shot_touch_move(server, &tp, fx1 + 300, tp.y0);	/* past the right edge */
++				double w_min = server->crop[2] - server->crop[0];
++				wlr_log(WLR_INFO, "render: crop grabs: left %d corner %d middle %d outside %d; "
++					"left edge +40 points: %+.0f px (scale %.4f), top %s; pushed past: %.0f px wide",
++					grab[0], grab[1], grab[2], grab[3], moved, s,
++					kept_y == ih * 0.30 ? "kept" : "moved", w_min);
++				server->shot_ui = 0;
++			}
++			server->shot_img = NULL;
++			cairo_surface_destroy(img);
++		} else {
++			cairo_surface_destroy(img);
++		}
++	}
+ 	return 0;
+ }
+ 
+@@ -18988,6 +19628,7 @@ int main(int argc, char *argv[]) {
+ 	server.app_alpha = 1.0f;
+ 	server.lock_enabled = true;
+ 	server.key_sound_fd = -1;
++	server.shot_fd[0] = server.shot_fd[1] = -1;	/* ztOS 0037 */
+ 	server.pc_fd = server.pc_status_fd = -1;	/* ztOS 0021 */
+ 	server.pc_pressed = -1;
+ 	server.volume = 24;
+@@ -19197,6 +19838,7 @@ int main(int argc, char *argv[]) {
+ 	server.st_plug = 1.0f;
+ 	server.charging = on_charger();
+ 	server.toast_timer = wl_event_loop_add_timer(server.loop, toast_hide, &server);
++	server.shot_timer = wl_event_loop_add_timer(server.loop, shot_timer_fired, &server);	/* ztOS 0037 */
+ 	server.selbar_timer = wl_event_loop_add_timer(server.loop, selbar_hide, &server);
+ 	server.home_flip_timer = wl_event_loop_add_timer(server.loop, home_flip_fired, &server);
+ 	server.signal_sweep_timer = wl_event_loop_add_timer(server.loop, signal_sweep_fired, &server);

@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# panfrost: read the G3D power status in the PMU (samsung,pmu-syscon,
+# bit 0) before anything touches the GPU; -ENODEV if the domain is off
+# (any access to the GPU with its domain off hangs the SoC).
+#
+# Provenance : omnipha/linux-exynos9820-upstream
+# (https://github.com/omnipha/linux-exynos9820-upstream), commit 20f4947,
+# drivers/gpu/drm/panfrost/panfrost_device.c l.24-55 and 266,
+# panfrost_device.h l.119-120, panfrost_drv.c l.1090 (GPL-2.0; the
+# addition carries no copyright line of its own).
+# Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-11-24, ztOS 0.4:
+# against Linux 7.1, on top of 0001; code unchanged. Applied by
+# scripts/build-boot-b1lte.sh.
+# Rebased on Linux 7.3.7 on 2026-12-02 (docs/noyau-7.3.md): line numbers only, code unchanged.
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ -1088,6 +1088,7 @@
+ 	.supply_names = default_supplies,
+ 	.num_pm_domains = 1, /* optional */
+ 	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
++	.needs_pmu_power_check = true,
+ };
+ 
+ static const struct panfrost_compatible default_pm_rt_data = {
+--- a/drivers/gpu/drm/panfrost/panfrost_device.c
++++ b/drivers/gpu/drm/panfrost/panfrost_device.c
+@@ -3,6 +3,8 @@
+ /* Copyright 2019 Linaro, Ltd, Rob Herring <robh@kernel.org> */
+ 
+ #include <linux/clk.h>
++#include <linux/mfd/syscon.h>
++#include <linux/regmap.h>
+ #include <linux/reset.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
+@@ -19,6 +21,37 @@
+ #include "panfrost_mmu.h"
+ #include "panfrost_perfcnt.h"
+ 
++static int panfrost_check_pmu_power(struct panfrost_device *pfdev)
++{
++	struct device_node *np = pfdev->base.dev->of_node;
++	unsigned int args;
++	struct regmap *pmu;
++	u32 status;
++
++	if (!pfdev->comp->needs_pmu_power_check)
++		return 0;
++
++	if (!of_property_present(np, "samsung,pmu-syscon"))
++		return dev_err_probe(pfdev->base.dev, -EINVAL,
++				     "samsung,pmu-syscon is required\n");
++
++	pmu = syscon_regmap_lookup_by_phandle_args(np, "samsung,pmu-syscon",
++						   1, &args);
++	if (IS_ERR(pmu))
++		return dev_err_probe(pfdev->base.dev, PTR_ERR(pmu),
++				     "failed to get PMU syscon\n");
++
++	if (regmap_read(pmu, args, &status))
++		return dev_err_probe(pfdev->base.dev, -EIO,
++				     "failed to read PMU power status\n");
++
++	if (!(status & 1))
++		return dev_err_probe(pfdev->base.dev, -ENODEV,
++				     "GPU power domain is off\n");
++
++	return 0;
++}
++
+ static int panfrost_reset_init(struct panfrost_device *pfdev)
+ {
+ 	pfdev->rstc = devm_reset_control_array_get_optional_exclusive(pfdev->base.dev);
+@@ -222,6 +255,10 @@
+ 	INIT_LIST_HEAD(&pfdev->debugfs.gems_list);
+ #endif
+ 
++	err = panfrost_check_pmu_power(pfdev);
++	if (err)
++		return err;
++
+ 	err = panfrost_pm_domain_init(pfdev);
+ 	if (err)
+ 		return err;
+--- a/drivers/gpu/drm/panfrost/panfrost_device.h
++++ b/drivers/gpu/drm/panfrost/panfrost_device.h
+@@ -115,6 +115,9 @@
+ 
+ 	/* GPU configuration quirks */
+ 	u8 gpu_quirks;
++
++	/* Refuse to touch the GPU unless the PMU reports its domain on */
++	bool needs_pmu_power_check;
+ };
+ 
+ /**

@@ -1,0 +1,205 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0069 de ztMETRO (Paramètres, page
+« réseau cellulaire + SIM » : le curseur des données réagit tout de suite ;
+point d'accès vide par défaut ; recherche des réseaux : « quelques minutes »).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0060, 0062 à 0066, 0068 (0020, 0043, 0048, 0061 et 0067 :
+aucun correctif de ce numéro ici ; 0061 est pris par la branche
+ecran-eteint-051, 0067 par la branche demarrage-051).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-07
+(branche reseau-051), d'après les réponses de x13alx du 2026-12-07 (points 2 à 5).
+- Curseur « Connexion de données » (constat de x13alx sur le téléphone : il met
+  longtemps à réagir). Cause, par lecture : aucune attente du modem dans le
+  fil d'affichage (l'écriture sur le tube ne bloque pas) ; mais la page relit
+  l'état à chaque dessin (cell_load), donc juste après le toucher le curseur
+  était redessiné à l'ancienne place, et ne bougeait qu'à la lecture suivante,
+  jusqu'à 3 s plus tard. Maintenant le choix fait ici (cell_data_wish) est
+  montré tout de suite, avec « Activation… » ou « Désactivation… » dessous,
+  jusqu'à ce que l'état dise la même chose (15 s au plus, puis l'état fait
+  foi) ; la page est relue quatre fois par seconde pendant ce temps.
+- Point d'accès : le défaut « dialogbb » (opérateur du S9 d'origine) devient un
+  champ vide tant que zcell n'a rien écrit. Le fichier du point d'accès est lu
+  en arrivant sur la page cellulaire (avant, seulement en ouvrant la page du
+  point d'accès : la dernière ligne de la page montrait le défaut).
+- Recherche des réseaux : « Cela peut durer quelques minutes. » (elle peut
+  durer 3 minutes) ; abandon de l'attente à 240 s (180 avant).
+- Le contrat de 0068 n'est plus provisoire (décision de x13alx) : il est dans
+  docs/contrat-reseau.md, le côté zcell est le correctif du modem 0009 ; la
+  technologie d'un réseau n'est affichée que si zcell en donne une.
+- Rendus : ZT_CELL_APN nomme un autre fichier de point d'accès ;
+  ZT_RENDER_CELL_ACT=data touche le curseur avant « --render mobile ».
+- Tables (core/ztlang-fr.h, core/ztlang-de.h) : le texte changé, deux nouveaux.
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index d8e5f42..136962c 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1706,7 +1706,7 @@
+ { "The phone stays on the network you choose, even where it has no signal. Automatic lets it choose again.", "Das Telefon bleibt im gewählten Netz, auch dort, wo es keinen Empfang hat. „Automatisch“ lässt es wieder selbst wählen." },
+ { "search for networks", "Netze suchen" },
+ { "Searching for networks… %d s", "Netzsuche… %d s" },
+-{ "This can take up to a minute.", "Das kann bis zu einer Minute dauern." },
++{ "This can take a few minutes.", "Das kann einige Minuten dauern." },
+ { "available", "verfügbar" },
+ { "current network", "aktuelles Netz" },
+ { "forbidden", "gesperrt" },
+@@ -1714,3 +1714,6 @@
+ { "refused by this network", "von diesem Netz abgelehnt" },
+ { "No network found.", "Kein Netz gefunden." },
+ { "The search did not finish. Try again.", "Die Suche wurde nicht abgeschlossen. Erneut versuchen." },
++/* ---- ztOS (Galaxy S10), 2026-12-07 (0069): cellular, the data switch answers at once ---- */
++{ "Turning on…", "Wird eingeschaltet…" },
++{ "Turning off…", "Wird ausgeschaltet…" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index c96b89f..6962589 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1727,7 +1727,7 @@
+ { "The phone stays on the network you choose, even where it has no signal. Automatic lets it choose again.", "Le téléphone reste sur le réseau choisi, même là où il n'a pas de signal. « Automatique » le laisse choisir à nouveau." },
+ { "search for networks", "rechercher les réseaux" },
+ { "Searching for networks… %d s", "Recherche des réseaux… %d s" },
+-{ "This can take up to a minute.", "Cela peut durer jusqu'à une minute." },
++{ "This can take a few minutes.", "Cela peut durer quelques minutes." },
+ { "available", "disponible" },
+ { "current network", "réseau courant" },
+ { "forbidden", "interdit" },
+@@ -1735,3 +1735,6 @@
+ { "refused by this network", "refusé par ce réseau" },
+ { "No network found.", "Aucun réseau trouvé." },
+ { "The search did not finish. Try again.", "La recherche n'a pas abouti. Réessayez." },
++/* ---- ztOS (Galaxy S10), 2026-12-07 (0069): cellular, the data switch answers at once ---- */
++{ "Turning on…", "Activation…" },
++{ "Turning off…", "Désactivation…" },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 723f1f2..61fffe6 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -1821,13 +1821,15 @@ static struct {
+ 	char selection[8];	/* ztOS 0068: "auto" or "manual"; none from a daemon that cannot choose */
+ 	bool data, data_on, known;
+ } cell;
+-static char apn_field[3][102] = { "dialogbb", "", "" };	/* apn, user, password */
++/* (ztOS 0069: empty until zcell has written the SIM's; it was the S9's "dialogbb") */
++static char apn_field[3][102] = { "", "", "" };	/* apn, user, password */
+ static int apn_auth, apn_focus = -1;
+ static char apn_note[96];
+ 
+ /* ---- ztOS 0068: choosing the network by hand (Settings > cellular + SIM) ----
+- * PROVISIONAL contract: the modem's side is not written yet, and the page was
+- * drawn on made-up data. Everything that depends on it is in this block:
++ * The contract with zcell is docs/contrat-reseau.md (ztOS 0069: no longer
++ * provisional; zcell's side is its patch 0009, and TECH is empty where the RIL
++ * gives none). Everything that depends on it is in this block:
+  *   the status file   selection=auto|manual
+  *   CELL_NETS         scan=idle|running|done|failed, then a line per network,
+  *                     net=PLMN<TAB>NAME<TAB>TECH<TAB>available|current|forbidden
+@@ -1840,7 +1842,8 @@ static char apn_note[96];
+ #define CELL_CMD_AUTO "plmn auto\n"
+ #define CELL_CMD_MANUAL "plmn manual %s\n"
+ #define CELL_NETS_MAX 24
+-#define CELL_SCAN_PATIENCE 180000	/* ms: a search takes up to a minute; after this, no answer */
++#define CELL_SCAN_PATIENCE 240000	/* ms: a search can take three minutes; after this, no answer (ztOS 0069) */
++#define CELL_DATA_GRACE 15000		/* ms for the status to follow the data switch (ztOS 0069) */
+ #define CELL_AUTO_GRACE 10000		/* ms for the status to say "auto" after it was asked */
+ enum { CELL_SCAN_IDLE, CELL_SCAN_RUNNING, CELL_SCAN_DONE, CELL_SCAN_FAILED };
+ enum { CELL_NET_AVAILABLE, CELL_NET_CURRENT, CELL_NET_FORBIDDEN };
+@@ -1859,6 +1862,12 @@ static char cell_asked[8];	/* the PLMN chosen here, until the list says it is th
+ static char cell_asked_tech[8];	/* and its line of the list (a network is there once per technology) */
+ static int cell_tick_ms;
+ static void cell_tick(void);
++/* ztOS 0069: the data switch touched here, until the status says the same.
++ * The page reads the status again each time it is drawn: without this the
++ * switch was drawn back where it was, and moved only at the next reading,
++ * up to three seconds later. */
++static int cell_data_wish = -1;	/* -1 nothing asked, 0 off, 1 on */
++static uint32_t cell_data_since;
+ 
+ static const char *cell_path(const char *env, const char *path) {
+ 	const char *named = getenv(env);
+@@ -1881,7 +1890,7 @@ static bool cell_manual(void) {
+ /* The page is redrawn four times a second while the modem searches (the bar
+  * moves, the seconds count), every three seconds otherwise. */
+ static void cell_pace(void) {
+-	int ms = zmc.page == PAGE_MOBILE && cell_scan == CELL_SCAN_RUNNING ? 250 : 3000;
++	int ms = zmc.page == PAGE_MOBILE && (cell_scan == CELL_SCAN_RUNNING || cell_data_wish >= 0) ? 250 : 3000;
+ 	if (ms != cell_tick_ms) {
+ 		cell_tick_ms = ms;
+ 		zmc_every(ms, cell_tick);
+@@ -1971,6 +1980,14 @@ static void cell_load(void) {
+ 		else if (!strcmp(line, "selection")) snprintf(cell.selection, sizeof(cell.selection), "%s", v);
+ 	}
+ 	if (f) fclose(f);
++	if (cell_data_wish >= 0) {
++		/* ztOS 0069: shown as asked until the daemon says so too, or for a while */
++		if (cell.data_on == (cell_data_wish == 1) || zmc_now_ms() - cell_data_since > CELL_DATA_GRACE) {
++			cell_data_wish = -1;
++		} else {
++			cell.data_on = cell_data_wish == 1;
++		}
++	}
+ 	app.mobile_data = cell.data_on;
+ 	cell_nets_load();	/* ztOS 0068 */
+ }
+@@ -4330,7 +4347,7 @@ static double draw_password(cairo_t *cr) {
+ 
+ static void apn_load(void) {
+ 	char line[200];
+-	FILE *f = fopen(APN_FILE, "r");
++	FILE *f = fopen(cell_path("ZT_CELL_APN", APN_FILE), "r");	/* (ztOS 0069: another file for --render) */
+ 	while (f && fgets(line, sizeof(line), f)) {
+ 		char *eq = strchr(line, '=');
+ 		if (line[0] == '#' || !eq) continue;
+@@ -4394,7 +4411,7 @@ static double draw_cell_selection(cairo_t *cr, double y) {
+ 		cairo_fill(cr);
+ 		y += 17;
+ 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-		return y + zmc_text(cr, "This can take up to a minute.", FONT_REGULAR, 13.5, MARGIN, y, w) + 24;
++		return y + zmc_text(cr, "This can take a few minutes.", FONT_REGULAR, 13.5, MARGIN, y, w) + 24;	/* ztOS 0069 */
+ 	}
+ 
+ 	for (int i = 0; i < cell_n_nets; i++) {
+@@ -4446,8 +4463,8 @@ static double draw_mobile(cairo_t *cr) {
+ 		return y;
+ 	}
+ 	y = zmc_switch(cr, y, "Data connection", app.mobile_data, ACT_MOBILE_DATA);
+-	snprintf(value, sizeof(value), "%s", !app.mobile_data ? "Off" : cell.data ? "Connected" :
+-		"Connecting, or no connection yet");
++	snprintf(value, sizeof(value), "%s", cell_data_wish == 1 ? "Turning on…" : cell_data_wish == 0 ? "Turning off…" :
++		!app.mobile_data ? "Off" : cell.data ? "Connected" : "Connecting, or no connection yet");
+ 	y = zmc_field(cr, y, "Mobile data", value);
+ 
+ 	snprintf(value, sizeof(value), "%s%s%s", strcmp(cell.sim, "ready") ? "No SIM" :
+@@ -6807,6 +6824,9 @@ static void activate(int action, int arg) {
+ 		/* ztoscorenetworkingd's: the same thing the action centre's tile asks */
+ 		app.mobile_data = !app.mobile_data;
+ 		cell.data_on = app.mobile_data;
++		cell_data_wish = app.mobile_data;	/* ztOS 0069: the switch moves now, "turning on…" under it */
++		cell_data_since = zmc_now_ms();
++		cell_pace();
+ 		pipe_tell("/run/ztoscorenetworking.ctl", app.mobile_data ? "data on\n" : "data off\n");
+ 		pipe_tell("/run/zrn-modem.ctl", app.mobile_data ? "data on\n" : "data off\n");
+ 		break;
+@@ -7277,6 +7297,7 @@ static void arrived(int page) {
+ 	}
+ 	if (page == PAGE_MOBILE) {
+ 		cell_load();
++		apn_load();	/* ztOS 0069: the page's last line showed the built-in default until the access point's page was opened */
+ 		/* "connecting" becomes "connected" by itself (ztOS 0068: and the search is followed) */
+ 		cell_tick_ms = 0;
+ 		cell_pace();
+@@ -7380,7 +7401,12 @@ static int render_to_file(const char *name, const char *path) {
+ 				wifi_net_set(s ? s : "");
+ 			}
+ 			if (pages[i].page == PAGE_MONITOR) mon_render_prepare();	/* ztOS 0031 */
++			if (pages[i].page == PAGE_MOBILE) apn_load();	/* ztOS 0069 */
+ 			if (pages[i].page == PAGE_MOBILE && getenv("ZT_RENDER_CELL_ACT")) {
++				if (!strcmp(getenv("ZT_RENDER_CELL_ACT"), "data")) {	/* ztOS 0069: the data switch */
++					cell_load();
++					activate(ACT_MOBILE_DATA, 0);
++				}
+ 				/* ztOS 0068: one touch before the picture: manual, auto, scan, net N */
+ 				const char *touch = getenv("ZT_RENDER_CELL_ACT");
+ 				cell_load();

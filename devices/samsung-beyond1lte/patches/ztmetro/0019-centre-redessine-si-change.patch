@@ -1,0 +1,404 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0019 de ztMETRO (le centre de
+notifications redessiné seulement quand ce qu'il montre change).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0018.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-04,
+d'après le lot 2 de etude-amont-integration.md (élément F3) : repris du
+commit amont 582c62c (0.2.3, 2026-11-22), adapté à beyondx.
+
+Le panneau du centre de notifications est une texture de tout l'écran ; il
+était peint en entier à chaque tirage, chaque minute et à chaque changement
+de la barre d'état tant qu'il était visible. Désormais :
+- shade_tile_sig, draw_shade_tiles (nouvelles) : chaque action rapide n'est
+  repeinte que si ce dont elle est faite a changé (état, luminosité,
+  couleur d'accent, langue, taille) ;
+- shade_panel_sig_gen, shade_panel_sig (nouvelles) : de quoi le panneau est
+  fait, sa ligne d'état (status_gen, compté par draw_status) à part du reste
+  (accent, « No notifications », langue, taille) ;
+- shade_row_paint (nouvelle) : quand seule la ligne d'état a changé, elle
+  seule est peinte par-dessus le panneau, dans peek_layer (ce que b05e159
+  faisait déjà pendant qu'une icône bouge) ; le panneau entier plus tard,
+  hors de vue et au repos (shade_later_fired, shade_later_arm) ;
+- draw_status : compte ses passages ; la rangée par-dessus le panneau reste
+  si elle y était ; panneau fermé, sa ligne repeinte 600 ms après, hors
+  mouvement et sans doigt posé, écran allumé seulement (ajout : sans cela,
+  chaque minute la peindrait écran éteint) ;
+- draw_shade : à l'écran, rien d'autre que la ligne changée : tuiles,
+  notifications (textures à elles) et la ligne seule ; le panneau entier
+  une fois hors de vue ;
+- touch_begin (tirage) : le panneau n'est plus repeint s'il est à jour, ou
+  seulement sa ligne si elle seule a changé ;
+- shade_pulling, notes_later_fired, shade_notes_changed (nouvelles) : une
+  notification arrivée pendant un tirage attend sa fin ; panneau fermé, le
+  passage de « aucune » à « au moins une » le fait refaire hors de vue
+  (dans 582c62c, c'est render_frame qui le voit ; ici shade_notes_changed,
+  pour ne pas toucher render_frame, déjà touché par 0014). note_quiet,
+  note_add_from et la commande clearnotes passent par elle.
+Non repris (beyondx ne l'a pas) : la rotation (rot_phase, orient), le thème
+clair (shell_light, shell_bg_color : le panneau est noir ici), la ligne
+d'état retenue pendant un mouvement (st_pending, st_idle de fbc5521), les
+gardes retro_on (le panneau et sa ligne sont les mêmes en style DotMatrix
+dans b05e159). Les mesures citées dans les commentaires sont celles de
+l'amont (Galaxy S9), pas les nôtres. Aucun texte nouveau à l'écran : ztlang
+n'est pas touché. Pas de ligne dans l'en-tête de ztmetro.c (voir 0017).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -799,6 +799,15 @@
+ 	int battery_level;
+ 	uint32_t net_active_ms;		/* when the network last carried anything */
+ 	bool shade_row;			/* the action centre's own status row is being redrawn apart */
++	/* ztOS (Galaxy S10), 0019, from ztOS 582c62c: the action centre drawn
++	 * again only when what it shows has changed (shade_panel_sig) */
++	bool shade_row_only;		/* the panel's row is stale under that: the panel drawn again at rest */
++	uint64_t shade_sig_rest;	/* shade_sig but for the status row */
++	struct wl_event_source *shade_later;	/* when to draw it */
++	unsigned status_gen;		/* draw_status's count: the shade's row is as old as this */
++	uint64_t shade_sig;		/* what the shade's panel was last drawn from (shade_panel_sig) */
++	uint64_t peek_sig;		/* shade_panel_sig when the row over the panel (peek_layer) was last painted */
++	struct wl_event_source *notes_later;	/* a notification come during a pull: the panel once it ends */
+ 	/* which quick action is in each of the action centre's eight places */
+ 	int quick[8];
+ 	/* notifications: a banner as each arrives, and the list in the action centre */
+@@ -924,6 +933,7 @@
+ 	int shade_pressed;		/* -1: none, 0..7: quick toggles, 8: clear all, 9: collapse */
+ 	GLuint white_tex, black_tex;	/* 1x1 each, for plain rectangles */
+ 	struct zt_layer shade_tile_layer[8];	/* the quick actions, one texture each */
++	uint64_t shade_tile_sig[8];	/* what each was drawn from (shade_tile_sig, 0019) */
+ 	float shade_tilt_x[8], shade_tilt_y[8], shade_press[8];
+ 	/* Splash screen & boot transition */
+ 	bool splash;
+@@ -6706,7 +6716,11 @@
+ 	snprintf(server->pill_name, sizeof(server->pill_name), "%s", dot && dot[1] ? dot + 1 : id);
+ }
+ 
++static uint64_t shade_panel_sig(struct zt_server *server);
++static int shade_later_fired(void *data);
++static void shade_later_arm(struct zt_server *server, int ms);
+ static void draw_status(struct zt_server *server) {
++	server->status_gen++;	/* (0019: the action centre's row is older than this) */
+ 	status_want(server);
+ 	server->st_drawn[0] = server->st_wifi;
+ 	server->st_drawn[1] = server->st_tech;
+@@ -6730,13 +6744,25 @@
+ 		/* held down: the same row with its second line. The action centre's
+ 		 * top is the same thing: while an icon moves, it is drawn from here,
+ 		 * not by drawing the whole panel again every frame */
+-		server->shade_row = in_shade;
++		/* (0019: the same row the panel's would be: kept over it, if it was) */
++		server->shade_row = in_shade || server->shade_row;
++		server->peek_sig = shade_panel_sig(server);
+ 		buffer = zt_buffer_create(server, server->width, PEEK_H, &cr);
+ 		cairo_set_source_rgb(cr, 0, 0, 0);
+ 		cairo_paint(cr);
+ 		status_row(server, cr, true, false);
+ 		zt_buffer_show(server, &server->peek_layer, buffer, cr, server->width, PEEK_H);
+ 	}
++	if (!in_shade && server->screen_on && server->shade_layer.tex && server->shade_sig != shade_panel_sig(server) &&
++			(!server->shade_row || server->peek_sig != shade_panel_sig(server))) {
++		/* ztOS (Galaxy S10), 0019, from ztOS 582c62c: the action centre's
++		 * row painted again too, a while after, while it is shut and
++		 * nothing is touched (shade_later_fired), not in the next pull's
++		 * first frame (25 ms upstream, 2026-11-22). Not with the screen
++		 * off: the clock's minute would paint it for nobody */
++		server->shade_row_only = true;
++		shade_later_arm(server, 600);
++	}
+ }
+ 
+ static int signal_sweep_fired(void *data) {
+@@ -7494,18 +7520,160 @@
+ 	}
+ }
+ 
+-static void draw_shade(struct zt_server *server) {
+-	const double height = SHADE_MAX_H;
+-	server->shade_row = false;	/* the panel's own row is as new as any */
+-	/* the quick actions first, each into a texture of its own */
++/*
++ * ztOS (Galaxy S10), 0019, from ztOS 582c62c (0.2.3): the action centre
++ * drawn again only when what it shows has changed. Its panel is one texture
++ * of the whole screen (1440x2800 upstream: 23-72 ms to paint and upload),
++ * and it was painted at every pull, every minute and every change of the
++ * status row while it showed. Now:
++ * - each quick action is painted again only if what it is drawn from has
++ *   changed (shade_tile_sig);
++ * - the panel is drawn from the status row (status_gen, counted by
++ *   draw_status) and the rest (shade_panel_sig_gen with 0): when only the
++ *   row has changed, that row alone is painted over it (shade_row_paint,
++ *   into peek_layer, as beyondx b05e159 already did while an icon moved),
++ *   and the panel whole later, out of sight and at rest (shade_later_fired);
++ * - a notification come during a pull waits for its end (shade_notes_changed).
++ * Without what beyondx does not have: the turn (rot_phase, orient), the
++ * light theme (shell_light, shell_bg_color: the panel is black here), the
++ * status row held while moving (st_pending). Measures quoted are upstream's
++ * (Galaxy S9), not ours.
++ */
++static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double h) {
++	int q = server->quick[i];
++	/* (as shade_tile_draw sees them) */
++	bool missing = q == Q_ROTATION || q == Q_LOCATION ||
++		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0) ||
++		(q == Q_BLUETOOTH && access("/sys/class/bluetooth/hci0", F_OK) != 0);
++	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
++		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
++		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
++		q == Q_BRIGHTNESS;
++	uint64_t s = (uint64_t)q;
++	s = s * 31 + (uint64_t)missing;
++	s = s * 31 + (uint64_t)on;
++	s = s * 31 + (uint64_t)(q == Q_BRIGHTNESS ? server->shade_brightness : 0);
++	s = s * 31 + (uint64_t)server->accent;
++	s = s * 31 + (uint64_t)zt_lang();	/* (its label) */
++	s = s * 31 + (uint64_t)(w * 64) * 7 + (uint64_t)(h * 64);
++	s = s * 31 + (uint64_t)(server->scale * 1000);
++	return s | 1;
++}
++
++static void draw_shade_tiles(struct zt_server *server) {
+ 	for (int i = 0; i < 8 && !g_dump_dir; i++) {
+ 		double x, y, w, h;
+ 		shade_tile_rect(server, i, &x, &y, &w, &h);
++		/* only those changed: all eight painted and uploaded were 7-9 ms
++		 * of a pull's first frame (upstream, 2026-11-22) */
++		uint64_t sig = shade_tile_sig(server, i, w, h);
++		if (server->shade_tile_layer[i].tex && server->shade_tile_sig[i] == sig) {
++			continue;
++		}
++		server->shade_tile_sig[i] = sig;
+ 		cairo_t *tile_cr;
+ 		struct zt_buffer *tile = zt_buffer_create(server, w, h, &tile_cr);
+ 		shade_tile_draw(server, tile_cr, i, w, h);
+ 		zt_buffer_show(server, &server->shade_tile_layer[i], tile, tile_cr, w, h);
+ 	}
++}
++
++/* What the shade's panel is drawn from, outside its own tiles and the
++ * notifications' textures: its status row (gen) and the rest (gen 0). */
++static uint64_t shade_panel_sig_gen(struct zt_server *server, uint64_t gen) {
++	uint64_t s = gen;
++	s = s * 31 + (uint64_t)server->accent;			/* the bar along its bottom */
++	s = s * 31 + (uint64_t)(server->n_notes == 0);		/* "No notifications" */
++	s = s * 31 + (uint64_t)zt_lang();			/* CLEAR ALL, ALL SETTINGS */
++	s = s * 31 + (uint64_t)server->width * 7 + (uint64_t)server->height;
++	s = s * 31 + (uint64_t)(server->scale * 1000);
++	return s | 1;
++}
++static uint64_t shade_panel_sig(struct zt_server *server) {
++	return shade_panel_sig_gen(server, server->status_gen);
++}
++
++/* the action centre's top row alone, into the peek layer drawn over the
++ * panel (as draw_status paints it) */
++static void shade_row_paint(struct zt_server *server) {
++	cairo_t *cr;
++	struct zt_buffer *buffer = zt_buffer_create(server, server->width, PEEK_H, &cr);
++	cairo_set_source_rgb(cr, 0, 0, 0);
++	cairo_paint(cr);
++	status_row(server, cr, true, false);
++	zt_buffer_show(server, &server->peek_layer, buffer, cr, server->width, PEEK_H);
++	server->shade_row = true;
++	server->peek_sig = shade_panel_sig(server);
++}
++
++static void shade_later_arm(struct zt_server *server, int ms) {
++	if (!server->shade_later) {
++		server->shade_later = wl_event_loop_add_timer(server->loop, shade_later_fired, server);
++	}
++	if (server->shade_later) wl_event_source_timer_update(server->shade_later, ms);
++}
++
++static void draw_shade(struct zt_server *server);
++/* the panel drawn whole once nothing moves (shade_row_only) */
++static int shade_later_fired(void *data) {
++	struct zt_server *server = data;
++	if (!server->shade_row_only) {
++		return 0;
++	}
++	bool touching = false;
++	for (int i = 0; i < MAX_TOUCH; i++) {
++		touching |= server->touches[i].used;
++	}
++	if (shell_in_motion(server) || server->moving || server->shade_open || server->shade_h > 0.1f || touching) {
++		/* (open, the row over it is right; drawn whole while it is out of
++		 * sight, and never with a finger down, which may be the next
++		 * pull's: at rest open, the finger pushing it back came in the
++		 * middle of the 23-44 ms upstream, 2026-11-22) */
++		wl_event_source_timer_update(server->shade_later, 500);
++		return 0;
++	}
++	if (server->shade_sig_rest == shade_panel_sig_gen(server, 0) && server->shade_layer.tex) {
++		/* only its row out of date: the row over it (peek_layer) stays,
++		 * and the panel is not drawn again at all. Drawn whole here, a pull
++		 * begun as it ran took 33-112 ms for its first frame (upstream) */
++		if (server->shade_sig != shade_panel_sig(server) &&
++				(!server->shade_row || server->peek_sig != shade_panel_sig(server))) {
++			shade_row_paint(server);
++		}
++		server->shade_row_only = false;
++		return 0;
++	}
++	draw_shade(server);
++	return 0;
++}
++
++static void draw_shade(struct zt_server *server) {
++	const double height = SHADE_MAX_H;
++	if (!g_dump_dir && server->shade_layer.tex && (server->shade_open || server->shade_h > 0.1f) &&
++			server->shade_sig_rest == shade_panel_sig_gen(server, 0)) {
++		/* (0019) On screen, with nothing of the panel changed but perhaps
++		 * its status row: its tiles and notifications (textures of their
++		 * own), and the row alone over it (shade_row_paint); the panel
++		 * whole once it is out of sight (shade_later_fired). Painted whole
++		 * here, any redraw during a pull was a 23-44 ms frame (upstream) */
++		draw_shade_tiles(server);
++		notes_build(server);
++		if (server->shade_sig != shade_panel_sig(server) &&
++				(!server->shade_row || server->peek_sig != shade_panel_sig(server))) {
++			shade_row_paint(server);
++		}
++		if (server->shade_sig != shade_panel_sig(server)) {
++			server->shade_row_only = true;
++			shade_later_arm(server, 1200);
++		}
++		return;
++	}
++	server->shade_row = false;	/* the panel's own row is as new as any */
++	server->shade_sig = shade_panel_sig(server);
++	server->shade_sig_rest = shade_panel_sig_gen(server, 0);
++	server->shade_row_only = false;
++	/* the quick actions first, each into a texture of its own */
++	draw_shade_tiles(server);
+ 
+ 	cairo_t *cr;
+ 	struct zt_buffer *buffer = zt_buffer_create(server, server->width, height, &cr);
+@@ -11943,6 +12111,59 @@
+ 	}
+ }
+ 
++/* ztOS (Galaxy S10), 0019, from ztOS 582c62c: a finger pulling the action
++ * centre, or it gliding open or shut */
++static bool shade_pulling(struct zt_server *server) {
++	if (animating(server, &server->shade_h)) {
++		return true;
++	}
++	for (int i = 0; i < MAX_TOUCH; i++) {
++		if (server->touches[i].used && server->touches[i].role == ROLE_SHADE) {
++			return true;
++		}
++	}
++	return !server->shade_open && server->shade_h > 0.1f;
++}
++
++static int notes_later_fired(void *data) {
++	struct zt_server *server = data;
++	if (shade_pulling(server)) {
++		wl_event_source_timer_update(server->notes_later, 120);
++		return 0;
++	}
++	if (server->shade_open || server->shade_h > 0.1f) {
++		draw_shade(server);
++		damage(server);
++	}
++	return 0;
++}
++
++/* The notifications changed: the panel brought up to date, if it shows.
++ * During a pull, once the pull is over: the list's textures all drawn again
++ * mid-pull were a 33-112 ms frame (upstream, 2026-11-22); till then it shows
++ * the list as it was. Shut, and its "No notifications" come or gone: drawn
++ * again out of sight once things are still (shade_later_fired), not in the
++ * next pull's first frame (in 582c62c, render_frame's). */
++static void shade_notes_changed(struct zt_server *server) {
++	if (!server->shade_open && server->shade_h <= 0.1f) {
++		if (server->shade_layer.tex && server->shade_sig_rest != shade_panel_sig_gen(server, 0)) {
++			server->shade_row_only = true;
++			shade_later_arm(server, 600);
++		}
++		return;
++	}
++	if (shade_pulling(server)) {
++		if (!server->notes_later) {
++			server->notes_later = wl_event_loop_add_timer(server->loop, notes_later_fired, server);
++		}
++		if (server->notes_later) {
++			wl_event_source_timer_update(server->notes_later, 120);
++			return;
++		}
++	}
++	draw_shade(server);
++}
++
+ /* An update that should not alert (a download's progress): the app's note with
+  * this title changes in place, or a new one is kept; no sound, banner or buzz. */
+ static void note_quiet(struct zt_server *server, const char *who, const char *app, const char *title, const char *text) {
+@@ -11966,9 +12187,7 @@
+ 	if (server->width == 0) {
+ 		return;
+ 	}
+-	if (server->shade_open || server->shade_h > 0.1f) {
+-		draw_shade(server);
+-	}
++	shade_notes_changed(server);
+ 	lock_notes_changed(server);
+ 	damage(server);
+ }
+@@ -11993,9 +12212,7 @@
+ 	draw_toast(server);
+ 	animate(server, &server->toast_y, 1.0f, 300, 0, false);  /* swivel in */
+ 	wl_event_source_timer_update(server->toast_timer, TOAST_MS);
+-	if (server->shade_open || server->shade_h > 0.1f) {
+-		draw_shade(server);
+-	}
++	shade_notes_changed(server);
+ 	lock_notes_changed(server);
+ 	hap(server, HAP_HEAVY, HG_SYSTEM);
+ 	damage(server);
+@@ -13344,7 +13561,32 @@
+ 		server->shade_wifi = wifi_up();
+ 		modem_read(server);
+ 		server->shade_airplane = server->cell_airplane;
+-		draw_shade(server);
++		/* ztOS (Galaxy S10), 0019, from ztOS 582c62c: the panel again only
++		 * if what it shows has changed since it was last drawn (every change
++		 * draws it at once anyway): painting it here made the pull's first
++		 * frame 44-99 ms (upstream, 2026-11-22) */
++		if (server->shade_layer.tex && (server->shade_sig == shade_panel_sig(server) ||
++				(server->shade_row && server->peek_sig == shade_panel_sig(server) &&
++				server->shade_sig_rest == shade_panel_sig_gen(server, 0)))) {
++			/* (or the panel with the row over it, both as they are now) */
++			draw_shade_tiles(server);
++			notes_build(server);
++		} else if (server->shade_sig_rest == shade_panel_sig_gen(server, 0) && server->shade_layer.tex) {
++			/* only the status row has changed (the data arrow comes and
++			 * goes all through a download): that row alone, over the
++			 * panel's, as while an icon moves (shade_row); the panel itself
++			 * drawn again once the pull is over */
++			draw_shade_tiles(server);
++			notes_build(server);
++			shade_row_paint(server);
++			server->shade_row_only = true;
++			shade_later_arm(server, 1200);
++		} else {
++			wlr_log(WLR_INFO, "shade: drawn whole at the pull (tex %u, row sig %s, rest sig %s)",
++				server->shade_layer.tex, server->shade_sig == shade_panel_sig(server) ? "same" : "changed",
++				server->shade_sig_rest == shade_panel_sig_gen(server, 0) ? "same" : "changed");
++			draw_shade(server);
++		}
+ 		/* resting on it instead of pulling: the second line only */
+ 		wl_event_source_timer_update(server->long_press_timer, PEEK_HOLD_MS);
+ 		return;
+@@ -14734,9 +14976,7 @@
+ 		server->note_scroll = 0;
+ 		server->note_v = 0;
+ 		lock_notes_changed(server);
+-		if (server->shade_open || server->shade_h > 0.1f) {
+-			draw_shade(server);
+-		}
++		shade_notes_changed(server);	/* (0019) */
+ 		damage(server);
+ 	} else if (strncmp(line, "notifyq ", 8) == 0) {
+ 		/* notifyq APP|TITLE|TEXT: as notify, without alerting */

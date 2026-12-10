@@ -1,0 +1,4 @@
+# Version de ztOS pour le Galaxy S10 (beyond1lte) : source unique, lue par
+# scripts/version.sh (format contrôlé). Deux lignes actives, rien d'autre.
+ZTOS_VERSION=0.5.1
+ZTOS_STAGE=alpha

@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-06, ztOS 0.5.1
+// Galaxy S10 (beyond1lte) : la session active du téléphone peut DÉMARRER
+// ztactile-b1lte@on.service et ztactile-b1lte@off.service, et elles seules,
+// sans mot de passe (ztMETRO, correctif 0061 : extinction, rallumage, départ).
+// L'unité ne fait que poser le drapeau « inhibited » de l'entrée du tactile
+// (docs/etudes/etude-ecran-eteint.md section 7). Aucun autre verbe (stop, restart…),
+// aucune autre instance, aucune autre unité.
+polkit.addRule(function(action, subject) {
+	if (action.id == "org.freedesktop.systemd1.manage-units" &&
+	    (action.lookup("unit") == "ztactile-b1lte@on.service" ||
+	     action.lookup("unit") == "ztactile-b1lte@off.service") &&
+	    action.lookup("verb") == "start" &&
+	    subject.local && subject.active) {
+		return polkit.Result.YES;
+	}
+});

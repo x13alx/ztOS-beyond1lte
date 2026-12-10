@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-03, après ztOS 0.4.2
+# Galaxy S10 (beyond1lte) : guette la première synchronisation de
+# systemd-timesyncd pendant ce démarrage (il crée ce fichier), puis lance
+# zclock-b1lte-sync.service, qui reste actif (RemainAfterExit) : une seule
+# fois par démarrage, et son arrêt réécrit la RTC à l'extinction. Activé par
+# layer.sh (lien dans multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zclock-b1lte (Galaxy S10) : attend la synchronisation de l'heure
+
+[Path]
+PathExists=/run/systemd/timesync/synchronized
+Unit=zclock-b1lte-sync.service

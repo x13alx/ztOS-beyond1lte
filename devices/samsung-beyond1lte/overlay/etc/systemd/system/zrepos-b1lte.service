@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-07, ztOS 0.5.1
+# Galaxy S10 (beyond1lte) : l'état de repos C2 du processeur, cœur 2 seul
+# (masque 0x04, écrit dans /usr/local/sbin/zrepos-b1lte). Réel avec
+# /etc/ztos/repos.on (posé dans l'image par layer.sh) ; sans lui, le module en
+# simulation. Coupure : /etc/ztos/repos.off ou zboot.repos=off (rien n'est
+# chargé), zboot.repos=dry (simulation). Garde anti-boucle commune
+# (zgarde-b1lte), levée par zrepos-b1lte-ok.service. Chargé après l'interface :
+# un démarrage figé par le C2 laisse la marque de la garde.
+# Activé par layer.sh (lien dans graphical.target.wants), pas par [Install].
+[Unit]
+Description=zrepos-b1lte (Galaxy S10) : état de repos C2, cœur 2
+ConditionPathExists=!/etc/ztos/repos.off
+After=greetd.service zbatt-pub.service zgov-b1lte.service zson-b1lte.service zwlan-b1lte.service zgpu-b1lte.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zrepos-b1lte charger
+TimeoutStartSec=60

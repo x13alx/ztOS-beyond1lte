@@ -1,0 +1,228 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-03, après ztOS 0.4.2
+# Sur le modèle de zclock.service d'omonullos-beyondx
+# (https://github.com/urinbayevoff/omonullos-beyondx, GPL-3.0), commit b05e159.
+#
+# zclock-b1lte : l'heure du système depuis la RTC du PMIC S2MPS19, qui tourne
+# téléphone éteint, et la RTC remise à l'heure quand l'heure est sûre. Voie A
+# de docs/etudes/etude-rtc.md (section 6.1), décision de x13alx du 2026-12-03.
+#
+#   zclock-b1lte demarrage      (zclock-b1lte.service, avant time-set.target)
+#   zclock-b1lte ecrire sync    (zclock-b1lte-sync.service, à la première
+#                                synchronisation de systemd-timesyncd)
+#   zclock-b1lte ecrire arret   (le même service, à l'arrêt)
+#
+# Tout accès à la RTC passe par zacpm-b1lte rtc, qui porte la liste blanche
+# et le MODE (zboot.clock=off|dry|read|rudr|on, /etc/ztos/clock.off|on|rudr|
+# read ; dry par défaut : simulation, aucun accès matériel). Ce script ne
+# touche ni /dev/mem ni l'APM lui-même.
+#
+# DÉMARRAGE : la RTC est lue (avec RUDR) ; l'horloge est réglée (date -u -s)
+# seulement si :
+#   - le mode est rudr ou on (dry : simulation, « reglerait » ; read : heure
+#     figée, jamais posée) ;
+#   - la RTC n'est pas perdue (zacpm-b1lte rend 3) ;
+#   - l'heure n'est pas en 2019 ou avant (heure d'initialisation du DT :
+#     2019-01-01 12:00, etude-rtc.md 2.1) ;
+#   - elle n'est pas avant le PLANCHER : le plus tard de la date de ce
+#     dépôt (2026-12-03), de la construction de l'image (« construite » de
+#     /etc/ztos-build) et du fichier clock de timesyncd (heure du dernier
+#     arrêt ou de la dernière synchronisation : jamais en arrière) ;
+#   - ni plus de 10 ans après lui (futur lointain).
+# L'heure de la RTC est en UTC (etude-rtc.md 3). Le résultat est publié dans
+# /run/zclock-b1lte (clé=valeur ; etat=regle : heure prise de la RTC et
+# jugée plausible).
+#
+# ÉCRITURE : seulement depuis une heure SÛRE : timesyncd a synchronisé
+# pendant ce démarrage (/run/systemd/timesync/synchronized) et tourne encore
+# (avec lui actif, timedated refuse de régler l'heure à la main), l'heure ne
+# recule pas sous ce fichier ni sous le plancher. La RTC est relue (avec
+# RUDR), puis réécrite (zacpm-b1lte rtc set) seulement si l'écart dépasse
+# 2 s (comme Samsung, rtc19.c:257). Jamais si la RTC est perdue. Le mode
+# décide si l'écriture part vraiment (on) ou est seulement affichée.
+# zacpm-b1lte rtc set écrit au changement de seconde (2026-12-04) : rien à
+# faire ici, l'attente (moins de 1 s) est dans zacpm-b1lte.
+#
+# Code de sortie : 0 (le démarrage ne dépend pas de l'horloge), 2 (usage).
+
+ZACPM=/usr/bin/zacpm-b1lte
+ETAT=/run/zclock-b1lte
+BUILD=/etc/ztos-build
+TSCLOCK=/var/lib/systemd/timesync/clock
+SYNC=/run/systemd/timesync/synchronized
+PLANCHER_DEPOT=1796256000	# 2026-12-03 00:00:00 UTC
+DIX_ANS=$((3653 * 86400))
+ECART_MAX=2
+MODE=?
+
+dit() { echo "zclock[$MODE]: $*"; }
+utc() { date -u -d "@$1" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "?"; }
+nombre() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
+
+# publie CLE=VALEUR… : /run/zclock-b1lte réécrit d'un coup (démarrage)
+publie() {
+	{
+		echo "mode=$MODE"
+		for kv; do echo "$kv"; done
+		echo "quand=$(date -u +%s)"
+	} > "$ETAT.tmp" && mv -f "$ETAT.tmp" "$ETAT"
+}
+# publie_ecriture CLE=VALEUR… : remplace les lignes ecriture_* seulement
+publie_ecriture() {
+	{
+		grep -v '^ecriture_' "$ETAT" 2>/dev/null
+		for kv; do echo "ecriture_$kv"; done
+		echo "ecriture_quand=$(date -u +%s)"
+	} > "$ETAT.tmp" && mv -f "$ETAT.tmp" "$ETAT"
+}
+
+# plancher : P (epoch) et PSRC
+plancher() {
+	P=$PLANCHER_DEPOT PSRC=depot
+	b=$(sed -n 's/^construite \([0-9][0-9-]*\)T\([0-9][0-9:]*\)Z$/\1 \2 UTC/p' "$BUILD" 2>/dev/null | head -n 1)
+	if [ -n "$b" ] && e=$(date -u -d "$b" +%s 2>/dev/null) && nombre "$e" && [ "$e" -gt "$P" ]; then
+		P=$e PSRC=image
+	fi
+	if [ -f "$TSCLOCK" ] && e=$(stat -c %Y "$TSCLOCK" 2>/dev/null) && nombre "$e" && [ "$e" -gt "$P" ]; then
+		P=$e PSRC=timesyncd
+	fi
+}
+
+# lire_rtc : RC, RTC_E, RTC_RUDR (la sortie de zacpm-b1lte va au journal)
+lire_rtc() {
+	out=$("$ZACPM" rtc 2>&1); RC=$?
+	printf '%s\n' "$out" | grep -v '^ZRTC_'
+	RTC_E=$(printf '%s\n' "$out" | sed -n 's/^ZRTC_EPOCH=\([0-9][0-9]*\)$/\1/p' | tail -n 1)
+	RTC_RUDR=$(printf '%s\n' "$out" | sed -n 's/^ZRTC_RUDR=\([a-z]*\)$/\1/p' | tail -n 1)
+	[ "$RC" -eq 0 ] && ! nombre "$RTC_E" && RC=1
+	return 0
+}
+
+# plausible <epoch> : RAISON si non
+plausible() {
+	y=$(date -u -d "@$1" +%Y 2>/dev/null)
+	if ! nombre "$y" || [ "$y" -le 2019 ]; then
+		RAISON="annee ${y:-?} : heure d'initialisation de la RTC (2019) ou avant"; return 1
+	fi
+	if [ "$1" -lt "$P" ]; then
+		RAISON="avant le plancher ($PSRC, $(utc "$P") UTC)"; return 1
+	fi
+	if [ "$1" -gt $((P + DIX_ANS)) ]; then
+		RAISON="plus de 10 ans apres le plancher ($PSRC, $(utc "$P") UTC)"; return 1
+	fi
+}
+
+demarrage() {
+	if [ "$MODE" = off ]; then
+		dit "coupe (zboot.clock=off ou /etc/ztos/clock.off) : RTC ni lue ni ecrite"
+		publie etat=arret; return
+	fi
+	lire_rtc
+	if [ "$RC" -eq 3 ]; then
+		dit "RTC PERDUE : horloge non reglee (timesyncd la donnera avec le reseau)"
+		publie etat=perdue; return
+	fi
+	if [ "$RC" -ne 0 ]; then
+		dit "lecture de la RTC impossible (code $RC) : horloge non reglee"
+		publie etat=erreur "raison=zacpm-b1lte rtc, code $RC"; return
+	fi
+	plancher
+	avant=$(date -u +%s)
+	ecart=$((RTC_E - avant))
+	set -- "rtc_epoch=$RTC_E" "rtc_utc=$(utc "$RTC_E")" "rtc_rudr=$RTC_RUDR" \
+		"avant_epoch=$avant" "ecart_s=$ecart" "plancher_epoch=$P" "plancher_source=$PSRC"
+	if ! plausible "$RTC_E"; then
+		dit "RTC $(utc "$RTC_E") UTC REFUSEE : $RAISON ; horloge non reglee"
+		publie etat=refuse "raison=$RAISON" "$@"; return
+	fi
+	case $MODE:$RTC_RUDR in
+	read:* | *:non)
+		dit "RTC $(utc "$RTC_E") UTC lue SANS RUDR (heure figee) : horloge non reglee"
+		publie etat=fige "$@"; return ;;
+	dry:*)
+		dit "simulation : reglerait l'horloge a $(utc "$RTC_E") UTC (ecart $ecart s)"
+		publie etat=simulation "$@"; return ;;
+	esac
+	if date -u -s "@$RTC_E" > /dev/null; then
+		dit "horloge reglee depuis la RTC : $(utc "$RTC_E") UTC (ecart $ecart s, plancher $PSRC)"
+		publie etat=regle "$@"
+	else
+		dit "date -u -s a echoue : horloge non reglee"
+		publie etat=erreur "raison=date -u -s" "$@"
+	fi
+}
+
+# heure_sure : 0 si l'heure du système est sûre ; RAISON sinon
+heure_sure() {
+	if [ ! -e "$SYNC" ]; then RAISON="pas de synchronisation de timesyncd pendant ce demarrage"; return 1; fi
+	if ! systemctl is-active --quiet systemd-timesyncd.service; then
+		RAISON="timesyncd arrete (heure peut-etre reglee a la main)"; return 1
+	fi
+	now=$(date -u +%s); s=$(stat -c %Y "$SYNC" 2>/dev/null)
+	if ! nombre "$now" || ! nombre "$s"; then RAISON="heure ou fichier de synchronisation illisible"; return 1; fi
+	if [ "$now" -lt "$s" ]; then RAISON="l'heure a recule depuis la synchronisation ($(utc "$s") UTC)"; return 1; fi
+	plancher
+	plausible "$now"
+}
+
+ecrire() {	# ecrire sync|arret
+	quand=$1
+	if [ "$MODE" = off ]; then
+		dit "coupe : RTC non ecrite ($quand)"; return
+	fi
+	if ! heure_sure; then
+		dit "heure non sure ($quand) : $RAISON ; RTC NON ECRITE"
+		publie_ecriture "etat=non-sure" "moment=$quand" "raison=$RAISON"; return
+	fi
+	lire_rtc
+	if [ "$RC" -eq 3 ]; then
+		dit "RTC PERDUE ($quand) : rien n'est ecrit"
+		publie_ecriture etat=perdue "moment=$quand"; return
+	fi
+	if [ "$RC" -ne 0 ]; then
+		dit "lecture de la RTC impossible ($quand, code $RC) : rien n'est ecrit"
+		publie_ecriture etat=erreur "moment=$quand" "raison=zacpm-b1lte rtc, code $RC"; return
+	fi
+	if [ "$RTC_RUDR" = non ]; then
+		dit "RTC lue sans RUDR (mode $MODE, heure figee) : pas de comparaison, rien n'est ecrit"
+		publie_ecriture etat=fige "moment=$quand"; return
+	fi
+	now=$(date -u +%s)
+	d=$((now - RTC_E)); a=$d; [ $a -lt 0 ] && a=$((-a))
+	if [ $a -le $ECART_MAX ]; then
+		dit "RTC $(utc "$RTC_E") UTC, ecart $d s ($quand) : rien a ecrire"
+		publie_ecriture etat=inutile "moment=$quand" "ecart_s=$d"; return
+	fi
+	dit "RTC $(utc "$RTC_E") UTC, ecart $d s ($quand) : zacpm-b1lte rtc set"
+	out=$("$ZACPM" rtc set 2>&1); rc=$?
+	printf '%s\n' "$out"
+	if [ $rc -ne 0 ]; then
+		dit "ecriture de la RTC en echec (code $rc)"
+		publie_ecriture etat=erreur "moment=$quand" "ecart_s=$d" "raison=zacpm-b1lte rtc set, code $rc"
+	elif [ "$MODE" = on ]; then
+		publie_ecriture etat=ecrite "moment=$quand" "ecart_s=$d"
+	else
+		dit "mode $MODE : ecriture affichee seulement"
+		publie_ecriture etat=simulation "moment=$quand" "ecart_s=$d"
+	fi
+}
+
+case "$1 $2" in
+"demarrage " | "ecrire sync" | "ecrire arret") ;;
+*) echo "usage : zclock-b1lte demarrage | ecrire sync|arret" >&2; exit 2 ;;
+esac
+MODE=$("$ZACPM" rtc mode 2>/dev/null)
+case $MODE in
+off | dry | read | rudr | on) ;;
+*)
+	MODE=inconnu
+	dit "mode de la RTC illisible ($ZACPM rtc mode) : rien n'est fait"
+	[ "$1" = demarrage ] && publie etat=erreur "raison=mode illisible"
+	exit 0 ;;
+esac
+case $1 in
+demarrage) demarrage ;;
+ecrire) ecrire "$2" ;;
+esac
+exit 0

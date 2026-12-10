@@ -1,0 +1,9 @@
+# Galaxy S10 (beyond1lte), lot G (2026-11-23, décision de x13alx) : « Foot Client »
+# (paquet foot) caché de la liste des applications ; « Terminal » (foot) suffit.
+# Remplace /usr/share/applications/footclient.desktop (même nom, lu en premier).
+[Desktop Entry]
+Type=Application
+Name=Foot Client
+Exec=/bin/false
+NoDisplay=true
+Hidden=true

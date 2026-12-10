@@ -1,0 +1,15 @@
+# Galaxy S10 (beyond1lte) : garde anti-boucle du son (ztOS 0.4). Une fois
+# l'interface graphique lancée (greetd), le son chargé ET la protection des
+# deux amplis chargée, la marque « en-cours » de zson-b1lte est retirée ; si la
+# protection a échoué, « bloque » (raison : protection). Si la marque reste
+# (blocage), le démarrage suivant ne charge pas le son. Écrit pour ztOS
+# beyond1lte par x13alx, avec Claude (Anthropic), 2026-11-24. Activé par
+# layer.sh (lien dans graphical.target.wants).
+[Unit]
+Description=zson-b1lte (Galaxy S10) : interface atteinte, garde du son levée
+After=greetd.service zson-b1lte.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/zson-b1lte interface-atteinte
+TimeoutStartSec=150

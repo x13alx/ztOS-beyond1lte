@@ -1,0 +1,44 @@
+# Galaxy S10 (beyond1lte) : publie l'état de la batterie dans /run/zbatt
+# (capacity, voltage_now, current_now, online, status), lu sur la jauge et le
+# chargeur MAX77705 en LECTURE SEULE (6 accès I2C, voir /usr/local/bin/zbatt-pub).
+# Écrit pour ztOS beyond1lte, 2026-11-22 (lot E).
+#
+# root, mais sans aucune capacité : i2c-dev n'a pas de mode lecture seule,
+# et ouvrir /dev/i2c-N (root, 0600) en groupe permettrait aussi d'y écrire ;
+# la lecture seule est garantie par le script (liste blanche) et son test
+# (scripts/test-zbatt-pub.sh). Le reste est fermé : seuls /dev/i2c-* et
+# /run/zbatt (créé ici, effacé à l'arrêt : tout redevient « unknown »).
+[Unit]
+Description=zbatt-pub (Galaxy S10) : état de la batterie dans /run/zbatt, lecture seule
+After=zboot-guards.service
+
+[Service]
+ExecStart=/usr/local/bin/zbatt-pub
+Restart=on-failure
+RestartSec=10
+RuntimeDirectory=zbatt
+RuntimeDirectoryMode=0755
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+DevicePolicy=closed
+DeviceAllow=char-i2c rw
+
+[Install]
+WantedBy=multi-user.target

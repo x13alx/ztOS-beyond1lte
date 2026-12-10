@@ -1,0 +1,172 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0055 de ztMETRO (le câble vu par
+un événement, écran éteint aussi).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0054 (0020, 0043 et 0048 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-051, version corrective de la 0.5), d'après la décision de
+x13alx (point 4 de l'étude des écarts) : le S10 n'a aucun pilote noyau du
+chargeur, donc aucun uevent ; 0044 ne lisait le câble que chaque seconde
+écran allumé (net_tick), jamais écran éteint, et zbatt-pub ne relisait le
+chargeur que toutes les 10 s.
+- Shell (ztmetro.c) : /run/zbatt surveillé par inotify (IN_MOVED_TO : le
+  « publie » de zbatt-pub écrit par mv ; IN_DELETE : une valeur illisible
+  efface le fichier ; IN_CLOSE_WRITE) ; un événement sur « online » relit le
+  câble (cable_check : son, réveil de l'écran, comme 0044), écran éteint
+  aussi, et redessine la barre d'état écran allumé. Le dossier absent (pas
+  encore créé, ou zbatt-pub arrêté : RuntimeDirectory de systemd) est
+  cherché de nouveau toutes les 10 s ; relu dès qu'il est surveillé. Les
+  voies de 0044 (uevent, net_tick, « charger ») restent.
+- Avec ce correctif (dans le dépôt, hors de ztMETRO) : zbatt-pub relit
+  CHGIN_DTLS (0xb3, l'une des 6 lectures permises) chaque seconde entre deux
+  tours, et fait un tour complet dès que l'entrée n'est plus celle publiée.
+  Rien à changer aux droits des services.
+
+diff --git a/ztmetro.c b/ztmetro.c
+index 16c4420..bbe26a6 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -138,6 +138,9 @@
+  *   the photos are decoded again only when start_wallpaper or lock_wallpaper changed, the
+  *   tiles made again only when the columns, the accent, the language or the clock's and
+  *   date's formats changed. Before, any setting froze the shell for 1.5 to 2 s.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0055): the cable by an event: /run/zbatt is
++ *   watched (inotify), and zbatt-pub's "online", written as it reads CHGIN_DTLS each
++ *   second, has the cable read again at once, screen off too (its sound, its waking).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -1082,6 +1085,10 @@ struct zt_server {
+ 	struct wl_event_source *idle_timer;
+ 	int uevent_fd;
+ 	struct wl_event_source *uevent_source;
++	/* ztOS 0055: /run/zbatt watched (zbatt-pub's "online"), and the timer
++	 * that tries again while the directory is not there */
++	int zbatt_fd;
++	struct wl_event_source *zbatt_source, *zbatt_timer;
+ 	float osk_slide;		/* 0 hidden, 1 up */
+ 	/* The keyboard lies over the app (the app keeps its size: a resize had it
+ 	 * lay itself out again), and the app is lifted just enough for the box
+@@ -13399,7 +13406,8 @@ static void screen_set(struct zt_server *server, bool on) {
+  * sound), and the screen woken, locked as ever (lock() runs as it comes
+  * on), to go dark again at its usual time. Read at each kernel power event
+  * (screen off too), each second while the screen is on, and at "charger"
+- * on ztmetro.ctl (zbatt-pub or zchg may send it: a reading, nothing else).
++ * on ztmetro.ctl (zbatt-pub or zchg may send it: a reading, nothing else);
++ * and (ztOS 0055) as soon as zbatt-pub writes /run/zbatt/online (inotify).
+  * Not at the shell's start (that first reading is only kept), and not more
+  * than once in CABLE_GAP_MS (a state that flickers: the first change only);
+  * the screen is not woken while the ear keeps it dark in a call.
+@@ -19847,6 +19855,93 @@ static void uevent_init(struct zt_server *server) {
+ 		WL_EVENT_READABLE, uevent_readable, server);
+ }
+ 
++/*
++ * ztOS (Galaxy S10), 2026-12-06 (0055): the cable by an event. The S10 has no
++ * kernel driver for its charger, so no uevent ever came for it: the cable
++ * was read each second with the screen on only (net_tick), never with it
++ * off. zbatt-pub reads CHGIN_DTLS each second and publishes /run/zbatt/online
++ * by a rename (IN_MOVED_TO; an unreadable value is a removal, IN_DELETE):
++ * watched here, the cable is read again (cable_check) as soon as it is
++ * written, screen off too, and the status glyphs drawn again with it on.
++ * The directory goes when zbatt-pub stops (systemd's RuntimeDirectory) and
++ * may not be there yet at the start: looked for again every ZBATT_RETRY_MS.
++ */
++#define ZBATT_DIR	"/run/zbatt"
++#define ZBATT_RETRY_MS	10000
++
++static void zbatt_watch(struct zt_server *server);
++
++static void zbatt_changed(struct zt_server *server) {
++	if (server->width <= 0) {
++		return;
++	}
++	cable_check(server);
++	if (server->screen_on) {
++		power_tick(server, true);
++		draw_status(server);
++		if (server->shade_h > 0.5f) {
++			draw_shade(server);
++		}
++	}
++}
++
++static int zbatt_readable(int fd, uint32_t mask, void *data) {
++	struct zt_server *server = data;
++	char buf[2048] __attribute__((aligned(__alignof__(struct inotify_event))));
++	bool online = false, gone = false;
++	ssize_t n;
++	while ((n = read(fd, buf, sizeof(buf))) > 0) {
++		for (char *at = buf; at < buf + n; ) {
++			struct inotify_event *event = (struct inotify_event *)at;
++			gone = gone || (event->mask & (IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF));
++			online = online || (event->len && strcmp(event->name, "online") == 0);
++			at += sizeof(*event) + event->len;
++		}
++	}
++	if (online || gone) {
++		zbatt_changed(server);	/* (gone: everything reads unknown now) */
++	}
++	if (gone) {
++		wl_event_source_remove(server->zbatt_source);
++		close(server->zbatt_fd);
++		server->zbatt_source = NULL;
++		server->zbatt_fd = -1;
++		wl_event_source_timer_update(server->zbatt_timer, ZBATT_RETRY_MS);
++		wlr_log(WLR_INFO, "cable: %s gone, looked for again", ZBATT_DIR);
++	}
++	return 0;
++}
++
++static int zbatt_retry(void *data) {
++	zbatt_watch(data);
++	return 0;
++}
++
++static void zbatt_watch(struct zt_server *server) {
++	if (!server->zbatt_timer) {
++		server->zbatt_timer = wl_event_loop_add_timer(server->loop, zbatt_retry, server);
++	}
++	if (server->zbatt_fd >= 0) {
++		return;
++	}
++	int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
++	if (fd >= 0 && inotify_add_watch(fd, ZBATT_DIR, IN_MOVED_TO | IN_CLOSE_WRITE | IN_DELETE |
++			IN_DELETE_SELF | IN_MOVE_SELF) >= 0) {
++		server->zbatt_fd = fd;
++		server->zbatt_source = wl_event_loop_add_fd(server->loop, fd, WL_EVENT_READABLE,
++			zbatt_readable, server);
++		wlr_log(WLR_INFO, "cable: %s watched", ZBATT_DIR);
++		zbatt_changed(server);	/* what was written before the watch */
++		return;
++	}
++	if (fd >= 0) {
++		close(fd);
++	}
++	if (server->zbatt_timer) {
++		wl_event_source_timer_update(server->zbatt_timer, ZBATT_RETRY_MS);
++	}
++}
++
+ /* --render DIR: draw what the shell draws into PNG files and leave. */
+ static int render_to_files(struct zt_server *server, const char *dir) {
+ 	g_dump_dir = dir;
+@@ -20397,6 +20492,7 @@ int main(int argc, char *argv[]) {
+ 	server.shade_wifi = wifi_up();
+ 	server.shade_pressed = -1;
+ 	server.uevent_fd = -1;
++	server.zbatt_fd = -1;	/* ztOS 0055 */
+ 	for (int i = 0; i < 8; i++) {
+ 		server.shade_press[i] = 1.0f;
+ 	}
+@@ -20575,6 +20671,7 @@ int main(int argc, char *argv[]) {
+ 	server.repeat_index = -1;
+ 	server.idle_timer = wl_event_loop_add_timer(server.loop, idle_fired, &server);
+ 	uevent_init(&server);
++	zbatt_watch(&server);	/* ztOS 0055 */
+ 	wl_event_loop_add_signal(server.loop, SIGHUP, reload, &server);
+ 	server.launch_timer = wl_event_loop_add_timer(server.loop, launch_timed_out, &server);
+ 	/* ztOS 0021: the passcode's answers and its wait's countdown */

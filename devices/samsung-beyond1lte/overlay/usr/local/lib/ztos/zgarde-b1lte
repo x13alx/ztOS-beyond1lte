@@ -1,0 +1,161 @@
+# shellcheck shell=bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-06, ztOS 0.5 (branche systeme-05)
+#
+# zgarde-b1lte : la garde anti-boucle commune à zgpu-b1lte, zwlan-b1lte et
+# zson-b1lte, chargée par « . » (pas un programme). Décision de x13alx du
+# 2026-12-06, après la 0.4.5 : une batterie vide a coupé deux démarrages au
+# moment de l'animation, et les trois gardes ont posé « bloque » (rendu
+# logiciel, ni Wi-Fi ni son) ; aucune notification n'est apparue.
+#
+# Dans le dossier d'état de chaque garde (/var/lib/<garde>) :
+#   en-cours  posée avant le chargement (zgarde_marque) : 1re ligne la date,
+#             2e ligne la batterie lue dans /run/zbatt À CE MOMENT (zbatt-pub,
+#             lecture seule) : « batterie capacity=C online=O voltage_now=V »,
+#             ou « batterie inconnue » ;
+#   echecs    le nombre d'échecs de suite (1), effacé quand la garde est levée ;
+#   coupure   la dernière marque laissée par une coupure d'alimentation (pour
+#             mémoire seulement : rien ne la lit pour décider) ;
+#   bloque    une seule ligne : la date du démarrage raté, puis la raison.
+#
+# Règles (point 2 de la 0.5) :
+#   (a) une marque restée dont la batterie était presque vide n'est PAS un
+#       échec : capacity <= ZGARDE_CAP (10 %) ou voltage_now <= ZGARDE_UV
+#       (3 400 000 µV), avec ou sans chargeur (un port USB de PC ne tient pas
+#       un démarrage sur une batterie vide). 10 % : le double du seuil de
+#       zlowbatt (5 %, décision de x13alx, qui éteint ztOS au démarrage sous ce
+#       seuil et laisse alors lui aussi la marque) ; 3 400 mV : le seuil
+#       d'extinction de zlowbatt de beyondx (b05e159, kernel/beyondx/zlowbatt.sh).
+#       Batterie inconnue : compté comme un échec (comme avant, prudent).
+#       La cause d'extinction du PMIC n'est PAS lue : OFFSRC (S2MPS19, 0x11)
+#       n'est remis à zéro que par une écriture (Samsung, s2mps19_regulator.c
+#       l.1218-1226), que ztOS ne fait pas ; lu seul, il garde les causes
+#       d'extinctions plus anciennes (docs/journal.md, 2026-12-06) ;
+#   (b) « bloque » seulement au 2e échec de suite.
+#
+# Variables (tests) : ZGARDE_BATT (/run/zbatt), ZGARDE_ATTENTE (3 : secondes
+# d'attente de /run/zbatt au plus), ZGARDE_VIEUX (60 : âge maximal d'une
+# valeur, en s), ZGARDE_CAP (10), ZGARDE_UV (3400000), ZGARDE_SYNC (sync),
+# ZGARDE_CTL (les files de commandes de ztMETRO, /run/user/*/ztmetro.ctl),
+# ZGARDE_PAS (1 : secondes entre deux regards), ZGARDE_APRES (20 : secondes
+# laissées à la session après l'arrivée de sa file, avant la notification).
+ZGARDE_BATT=${ZGARDE_BATT:-/run/zbatt}
+ZGARDE_ATTENTE=${ZGARDE_ATTENTE:-3}
+ZGARDE_VIEUX=${ZGARDE_VIEUX:-60}
+ZGARDE_CAP=${ZGARDE_CAP:-10}
+ZGARDE_UV=${ZGARDE_UV:-3400000}
+ZGARDE_SYNC=${ZGARDE_SYNC:-sync}
+ZGARDE_CTL=${ZGARDE_CTL:-/run/user/*/ztmetro.ctl}
+ZGARDE_PAS=${ZGARDE_PAS:-1}
+ZGARDE_APRES=${ZGARDE_APRES:-20}
+
+# zgarde_lit NOM : un entier de /run/zbatt, seulement s'il est récent
+zgarde_lit() {
+	local f=$ZGARDE_BATT/$1 m v
+	[ -f "$f" ] || return 1
+	m=$(stat -c %Y "$f" 2>/dev/null) || return 1
+	[ $(($(date +%s) - m)) -le "$ZGARDE_VIEUX" ] || return 1
+	v=$(head -n 1 "$f" 2>/dev/null) || return 1
+	case $v in '' | *[!0-9]*) return 1 ;; esac
+	echo "$v"
+}
+# zgarde_batt : la ligne de batterie de la marque ; attend /run/zbatt
+# ZGARDE_ATTENTE s au plus (zbatt-pub démarre en même temps que les gardes)
+zgarde_batt() {
+	local t=0 c o v
+	until c=$(zgarde_lit capacity); do
+		[ "$t" -lt "$ZGARDE_ATTENTE" ] || { echo "batterie inconnue"; return 0; }
+		sleep 1
+		t=$((t + 1))
+	done
+	o=$(zgarde_lit online) || o=?
+	v=$(zgarde_lit voltage_now) || v=?
+	echo "batterie capacity=$c online=$o voltage_now=$v"
+}
+# zgarde_marque ETAT : « en-cours », date et batterie, écrite puis synchronisée
+zgarde_marque() {
+	local b
+	b=$(zgarde_batt)
+	mkdir -p "$1" && { date '+%F %T'; echo "$b"; } > "$1/en-cours" && $ZGARDE_SYNC
+}
+# zgarde_alim FICHIER : vrai si la marque dit une batterie presque vide (a)
+zgarde_alim() {
+	local l c v
+	l=$(sed -n 2p "$1" 2>/dev/null)
+	case $l in "batterie capacity="*) ;; *) return 1 ;; esac
+	c=$(sed -n 's/.*capacity=\([0-9]*\).*/\1/p' <<<"$l")
+	v=$(sed -n 's/.*voltage_now=\([0-9]*\).*/\1/p' <<<"$l")
+	{ [ -n "$c" ] && [ "$c" -le "$ZGARDE_CAP" ]; } || { [ -n "$v" ] && [ "$v" -gt 0 ] && [ "$v" -le "$ZGARDE_UV" ]; }
+}
+# zgarde_echec ETAT RAISON : un échec de plus ; écrit « essai » (le 1er :
+# nouvel essai au prochain chargement) ou « bloque » (le 2e de suite)
+zgarde_echec() {
+	local e=$1 n
+	n=$(head -n 1 "$e/echecs" 2>/dev/null)
+	case $n in '' | *[!0-9]*) n=0 ;; esac
+	n=$((n + 1))
+	if [ "$n" -ge 2 ]; then
+		mkdir -p "$e" && echo "$(head -n 1 "$e/en-cours" 2>/dev/null || date '+%F %T') ; $2 ; $n échecs de suite" > "$e/bloque"
+		rm -f "$e/en-cours" "$e/echecs"
+		$ZGARDE_SYNC
+		echo bloque
+	else
+		mkdir -p "$e" && echo "$n" > "$e/echecs"
+		rm -f "$e/en-cours"
+		$ZGARDE_SYNC
+		echo essai
+	fi
+}
+# zgarde_reste ETAT RAISON : « en-cours » est resté d'un démarrage précédent ;
+# écrit « alim » (coupure d'alimentation, pas comptée), « essai » ou « bloque »
+zgarde_reste() {
+	if zgarde_alim "$1/en-cours"; then
+		mv -f "$1/en-cours" "$1/coupure"
+		$ZGARDE_SYNC
+		echo alim
+	else
+		zgarde_echec "$1" "$2"
+	fi
+}
+# zgarde_leve ETAT : la garde levée, le compte des échecs remis à zéro
+zgarde_leve() {
+	rm -f "$1/en-cours" "$1/echecs"
+	$ZGARDE_SYNC
+}
+# zgarde_avertir QUI TITRE TEXTE TOURS : « notify TITRE|TEXTE » dans la file
+# de commandes de chaque session ztMETRO (comme zlowbatt), attendue TOURS
+# tours de ZGARDE_PAS s au plus ; puis ZGARDE_APRES s laissées à la session
+# (démarrage, logo, écran de verrouillage) avant d'écrire : une notification
+# venue avec la file (0.4.5) aurait pu passer avant que rien ne soit regardé.
+# timeout 2 : une file sans lecteur bloquerait. Compte rendu au journal de
+# l'unité et à celui du noyau (dmesg : « avertissement montré » ou non).
+zgarde_avertir() {
+	local qui=$1 titre=$2 texte=$3 tours=$4 t=0 c n=0 vu=
+	while :; do
+		for c in $ZGARDE_CTL; do [ -p "$c" ] && vu=1; done
+		[ -z "$vu" ] || break
+		t=$((t + 1))
+		if [ "$t" -ge "$tours" ]; then
+			zgarde_compte "$qui" "avertissement non montré : aucune file de ztMETRO après $t tour(s) ($titre)"
+			return 1
+		fi
+		sleep "$ZGARDE_PAS"
+	done
+	[ "$ZGARDE_APRES" = 0 ] || sleep "$ZGARDE_APRES"
+	for c in $ZGARDE_CTL; do
+		[ -p "$c" ] || continue
+		# shellcheck disable=SC2016 # $1 et $2 : ceux du sh -c
+		timeout 2 sh -c 'printf "%s\n" "$1" > "$2"' _ "notify $titre|$texte" "$c" 2>/dev/null &&
+			n=$((n + 1))
+	done
+	if [ "$n" -gt 0 ]; then
+		zgarde_compte "$qui" "avertissement montré dans ztMETRO ($n session(s)) : $titre"
+		return 0
+	fi
+	zgarde_compte "$qui" "avertissement non montré : file de ztMETRO présente, écriture refusée ($titre)"
+	return 1
+}
+zgarde_compte() {	# QUI TEXTE : journal de l'unité et du noyau
+	echo "$1: $2"
+	{ echo "$1: $2" >> "${ZGARDE_KMSG:-/dev/kmsg}"; } 2>/dev/null || true
+}

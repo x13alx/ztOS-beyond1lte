@@ -1,0 +1,100 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0014 de ztMETRO (glFlush au lieu
+de glFinish avant la bascule, sur DECON avec le GPU).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0013.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-03,
+d'après la correction C1 de etude-cadence.md (branche cadence-ecran) :
+« finish 2.8 ms » par image dans ZTMETRO_PERFLOG (0.4.2).
+- render_frame : avec le pilote d'affichage « exynos » (notre bx-decon) et le
+  rendu Panfrost, l'image est envoyée par glFlush et non plus attendue par
+  glFinish avant wlr_output_commit_state, comme beyondx le fait déjà pour
+  « msm » (implicit_sync). Le noyau attend la fin du rendu avant la bascule :
+  bx-decon n'a pas de prepare_fb, drm_simple_kms_helper.c (7.3.7, l.214-228)
+  prend alors drm_gem_plane_helper_prepare_fb, qui pose la barrière d'écriture
+  du tampon (dma_resv) dans l'état du plan ; drm_atomic_helper_commit (le
+  atomic_commit de bx-decon) l'attend avant commit_tail (l.2064, l.2279).
+  Panfrost pose sa barrière de rendu en écriture sur chaque objet du travail
+  (panfrost_attach_object_fences, panfrost_job.c l.303-311) ; le tampon est
+  partagé par PRIME, donc par le même dma_resv (drm_prime.c l.1009).
+- Le choix se fait dans renderer_init, une fois GL_RENDERER connu : seulement
+  si le nom contient « (Panfrost) ». Avec llvmpipe (sans GPU, BOOT 7.1 de
+  cadence-ecran, ou GPU absent), les pixels sont écrits par le processeur
+  sans aucune barrière : glFinish reste. ZTMETRO_FINISH force toujours
+  glFinish, pour mesurer le temps du GPU.
+- Les autres glFinish restent : la capture d'écran (avant glReadPixels) ;
+  l'enregistrement de /tmp/ztrec lit par glReadPixels, qui attend de lui-même.
+  Aucun fil ne touche au GL (bl_thread, shot_write : pixels déjà lus).
+- Une ligne « Modified for ztOS (Galaxy S10), 2026-12-03 (0014) » dans
+  ztmetro.c.
+
+diff --git a/ztmetro.c b/ztmetro.c
+index ee0bd8e..4c711c4 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -86,6 +86,8 @@
+  *   the default output (on for "Écouteur", off otherwise), each time the outputs are read.
+  * Modified for ztOS (Galaxy S10), 2026-11-26 (0013): no stand-in tiles on Start (demo_tiles) and no
+  *   demo loop (ztos-demoloop is not in the image): the volume keys are always the volume's.
++ * Modified for ztOS (Galaxy S10), 2026-12-03 (0014): on the S10's DECON ("exynos") with the GPU
++ *   (Panfrost) a frame is flushed, not finished, before the flip: the kernel waits for its fences.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -670,6 +672,9 @@ struct zt_server {
+ 	/* the display driver waits for the GPU's fences before it shows a buffer
+ 	 * (implicit sync): a frame is flushed, not finished, before it goes */
+ 	bool implicit_sync;
++	/* ztOS (0014): the display is the S10's DECON ("exynos"); implicit_sync
++	 * is then decided in renderer_init, once the GL renderer is known */
++	bool exynos_display;
+ 	int width, height;	/* of the output, in points */
+ 	uint32_t accent;
+ 	bool haptics_enabled;
+@@ -1680,6 +1685,18 @@ static void renderer_init(struct zt_server *server) {
+ 	}
+ 	/* which driver draws everything: llvmpipe here would explain any stutter */
+ 	wlr_log(WLR_INFO, "renderer: %s, %s", glGetString(GL_RENDERER), glGetString(GL_VERSION));
++	if (server->exynos_display) {
++		/* ztOS (0014): bx-decon, the S10's DECON, has no prepare_fb of its
++		 * own: drm_simple_kms_helper gives it drm_gem_plane_helper_prepare_fb,
++		 * and drm_atomic_helper_commit waits on the buffer's fences before
++		 * the flip. Panfrost puts its render fence on the buffer (shared
++		 * through PRIME): glFlush is enough. llvmpipe writes with the CPU,
++		 * with no fence: it keeps the glFinish. */
++		const char *gl = (const char *)glGetString(GL_RENDERER);
++		server->implicit_sync = gl && strstr(gl, "(Panfrost)");
++		wlr_log(WLR_INFO, "display driver exynos: frames %s",
++			server->implicit_sync ? "flushed (implicit sync)" : "finished before they are shown");
++	}
+ 	server->prog_2d = gl_program("", "sampler2D");
+ 	server->prog_ext = gl_program("#extension GL_OES_EGL_image_external : require\n",
+ 		"samplerExternalOES");
+@@ -16439,7 +16456,8 @@ static void render_frame(struct zt_server *server) {
+ 	if (server->implicit_sync) {
+ 		/* msm waits on the buffer's fences before the flip: the CPU need
+ 		 * not wait for the GPU. glFinish here cost the J5 about 2.7 ms a
+-		 * frame, CPU and GPU taking turns instead of overlapping */
++		 * frame, CPU and GPU taking turns instead of overlapping.
++		 * ztOS (0014): the S10's DECON with Panfrost too (renderer_init) */
+ 		glFlush();
+ 	} else {
+ 		glFinish();	/* the buffer goes to the display as it is: it has to be complete */
+@@ -17203,8 +17221,13 @@ int main(int argc, char *argv[]) {
+ 		 * DECON is not among them and keeps the glFinish */
+ 		server.implicit_sync = version && version->name && !strcmp(version->name, "msm") &&
+ 			!getenv("ZTMETRO_FINISH");	/* to measure the GPU's time per frame */
+-		wlr_log(WLR_INFO, "display driver %s: frames %s", version && version->name ? version->name : "?",
+-			server.implicit_sync ? "flushed (implicit sync)" : "finished before they are shown");
++		/* ztOS (0014): the S10's DECON waits on them too (renderer_init) */
++		server.exynos_display = version && version->name && !strcmp(version->name, "exynos") &&
++			!getenv("ZTMETRO_FINISH");
++		if (!server.exynos_display) {
++			wlr_log(WLR_INFO, "display driver %s: frames %s", version && version->name ? version->name : "?",
++				server.implicit_sync ? "flushed (implicit sync)" : "finished before they are shown");
++		}
+ 		if (version) drmFreeVersion(version);
+ 	}
+ 	if (!server.backend) {

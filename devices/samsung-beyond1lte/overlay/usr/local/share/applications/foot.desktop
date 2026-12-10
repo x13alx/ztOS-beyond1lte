@@ -1,0 +1,15 @@
+# Galaxy S10 (beyond1lte), lot G (2026-11-23, décision de x13alx) : foot, le
+# terminal de l'image, s'appelle « Terminal » dans la liste des applications.
+# Remplace /usr/share/applications/foot.desktop (paquet foot 1.28.0) : ztapps
+# prend la première entrée d'un même nom, /usr/local/share passe avant /usr/share.
+[Desktop Entry]
+Type=Application
+Exec=foot
+Icon=foot
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;
+
+Name=Terminal
+GenericName=Terminal
+Comment=A wayland native terminal emulator

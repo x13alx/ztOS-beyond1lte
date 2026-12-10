@@ -1,0 +1,149 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0016 de ztMETRO (première image d'une
+application à la taille de son premier configure).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0013
+(et après 0014, 0015 : aucun fichier commun). Licence : celle des fichiers
+modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-03,
+d'après le lot 1 de etude-amont-integration.md (élément F9) : repris du
+commit amont 13617b7 (2026-11-28), partie ZrnMetroCore seulement.
+- ZrnMetroCore (core/zrnmetrogpu.c) : la fenêtre EGL est créée à la taille
+  par défaut du cœur (360×640) avant le premier configure, et Mesa ne prenait
+  le redimensionnement qu'après une bascule : la première image partait en
+  360×640. Nouvelle fonction zmg_size : tant qu'aucune image n'est partie, la
+  surface EGL est refaite à la nouvelle taille ; ensuite, simple
+  wl_egl_window_resize, comme avant (zmg_begin l'appelle).
+- Écart avec l'amont : « aucune image partie » est un drapeau à part
+  (gpu.swapped, posé par zmg_end), pas gpu.frames == 0 : zmg_report remet
+  frames à 0 sous ZTMETRO_PERFLOG, et un redimensionnement plus tard aurait
+  refait la surface d'une fenêtre déjà affichée.
+- core/zrnmetrocore.c : xdg_toplevel_configure appelle zmg_size dès qu'une
+  taille arrive (avec GLES seulement).
+- Non repris de 13617b7 : dans ztmetro.c, le journal de la première image et
+  le délai du lancement en paysage (lf_*, cf_rebuild, sent_w : de fbc5521,
+  absents de beyondx).
+- Une ligne « Modified for ztOS (Galaxy S10), 2026-12-03 (0016) » dans
+  zrnmetrocore.c et zrnmetrogpu.c.
+
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -12,6 +12,8 @@
+  *   fresh one is drawn instead, and each is unmapped when its last cairo surface goes.
+  * Modified for OmonullOS, November 2026: zmc_go_end, a page turn that arrives at
+  *   the page's end (a conversation opens on its newest message, not its oldest).
++ * Modified for ztOS (Galaxy S10), 2026-12-03 (0016): with GLES, the window takes the size
++ *   of each configure at once (zmg_size), so that the first frame is not 360x640 (ztOS 13617b7).
+  */
+ #define _GNU_SOURCE
+ #include <pthread.h>
+@@ -3416,6 +3418,9 @@ static void xdg_toplevel_configure(void
+ 		configure_resized |= zmc.width != width || zmc.height != height;
+ 		zmc.width = width;
+ 		zmc.height = height;
++		if (zmg_ready()) {
++			zmg_size(width, height, zmc.scale);	/* (before anything is drawn: zmg_size) */
++		}
+ 	}
+ 	safe_load();	/* (the line may have been switched on or off) */
+ }
+--- a/core/zrnmetrogpu.c
++++ b/core/zrnmetrogpu.c
+@@ -3,7 +3,10 @@
+  * no frame readback, software perspective slicing, or per-frame page upload.
+  *
+  * Modified for OmonullOS, November 2026: pictures drawn in the last frame or
+- * two are not evicted for another (a long page was uploaded every frame). */
++ * two are not evicted for another (a long page was uploaded every frame).
++ *
++ * Modified for ztOS (Galaxy S10), 2026-12-03 (0016): an app's first frame at
++ * the size of its first configure (zmg_size), from ztOS 13617b7. */
+ #define _POSIX_C_SOURCE 200809L
+ #include "zrnmetrogpu.h"
+ #include "zrnmetrorender.h"
+@@ -35,12 +38,14 @@ static struct {
+ 	EGLDisplay display;
+ 	EGLContext context;
+ 	EGLSurface surface;
++	EGLConfig config;
+ 	struct wl_egl_window *window;
+ 	struct wl_surface *wl_surface;
+ 	GLuint program, white;
+ 	GLint size, eye, alpha, opaque, solid, color, native, reveal, dpitch;
+ 	int w, h, scale, tile_h, max_size;
+ 	bool ready, failed;
++	bool swapped;	/* a frame has gone out (frames is reset by zmg_report) */
+ 	unsigned clock;
+ 	struct picture pictures[TEXTURES];
+ 	double began, submit, worst, swap;
+@@ -101,6 +106,7 @@ bool zmg_init(struct wl_display *display
+ 	if (gpu.context == EGL_NO_CONTEXT) goto fail;
+ 	gpu.window = wl_egl_window_create(surface, w * scale, h * scale);
+ 	if (!gpu.window) goto fail;
++	gpu.config = config;
+ 	gpu.surface = eglCreateWindowSurface(gpu.display, config, (EGLNativeWindowType)gpu.window, NULL);
+ 	if (gpu.surface == EGL_NO_SURFACE ||
+ 			!eglMakeCurrent(gpu.display, gpu.surface, gpu.surface, gpu.context)) goto fail;
+@@ -169,14 +175,38 @@ fail:
+ 	return false;
+ }
+ 
++/* The window's buffers at this size from the next one taken. Called on the
++ * first configure too, before anything is drawn. The window is made at the
++ * core's default 360x640 before the first configure, and Mesa took the
++ * resize only after a swap: the first frame went out 360x640 (ztOS
++ * 13617b7, 2026-11-28). Before the first swap the surface is made again at
++ * the new size instead. ztOS (Galaxy S10), 0016: "before the first swap" is
++ * gpu.swapped, not gpu.frames == 0 as upstream (zmg_report sets frames back
++ * to 0 under ZTMETRO_PERFLOG, and a later resize would then remake the
++ * surface of a window already shown). */
++void zmg_size(int w, int h, int scale) {
++	if (!gpu.window || (gpu.w == w && gpu.h == h && gpu.scale == scale)) {
++		return;
++	}
++	wl_surface_set_buffer_scale(gpu.wl_surface, scale);
++	wl_egl_window_resize(gpu.window, w * scale, h * scale, 0, 0);
++	if (!gpu.swapped && gpu.surface != EGL_NO_SURFACE) {
++		eglMakeCurrent(gpu.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++		eglDestroySurface(gpu.display, gpu.surface);
++		gpu.surface = eglCreateWindowSurface(gpu.display, gpu.config, (EGLNativeWindowType)gpu.window, NULL);
++		if (gpu.surface == EGL_NO_SURFACE ||
++				!eglMakeCurrent(gpu.display, gpu.surface, gpu.surface, gpu.context)) {
++			fprintf(stderr, "ZrnMetroCore: the window's surface at %dx%d failed (0x%x)\n", w, h, eglGetError());
++			gpu.failed = true;
++		}
++	}
++	gpu.w = w; gpu.h = h; gpu.scale = scale;
++}
++
+ void zmg_begin(int w, int h, int scale) {
+ 	gpu.began = clock_ms();
+ 	gpu.failed = false;
+-	if (gpu.w != w || gpu.h != h || gpu.scale != scale) {
+-		wl_surface_set_buffer_scale(gpu.wl_surface, scale);
+-		wl_egl_window_resize(gpu.window, w * scale, h * scale, 0, 0);
+-		gpu.w = w; gpu.h = h; gpu.scale = scale;
+-	}
++	zmg_size(w, h, scale);
+ 	glViewport(0, 0, w * scale, h * scale);
+ 	glDisable(GL_SCISSOR_TEST);
+ 	glDisable(GL_DEPTH_TEST);
+@@ -206,6 +236,7 @@ bool zmg_end(void) {
+ 	bool ok = eglSwapBuffers(gpu.display, gpu.surface);
+ 	gpu.swap += clock_ms() - now;
+ 	gpu.frames++;
++	gpu.swapped = true;
+ 	if (!ok) {
+ 		fprintf(stderr, "ZrnMetroCore: eglSwapBuffers failed: 0x%x\n", eglGetError());
+ 		for (int i = 0; i < TEXTURES; i++) forget(&gpu.pictures[i]);
+--- a/core/zrnmetrogpu.h
++++ b/core/zrnmetrogpu.h
+@@ -13,6 +13,7 @@ struct zmg_vertex { float x, y, z; };
+ 
+ bool zmg_init(struct wl_display *display, struct wl_surface *surface, int w, int h, int scale);
+ bool zmg_ready(void);
++void zmg_size(int w, int h, int scale);
+ void zmg_begin(int w, int h, int scale);
+ bool zmg_end(void);
+ void zmg_clip(double x, double y, double w, double h);

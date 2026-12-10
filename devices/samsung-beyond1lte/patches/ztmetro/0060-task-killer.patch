@@ -1,0 +1,83 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0060 de ztMETRO (« task killer »
+sous « tout fermer », dans le sélecteur de tâches : point 35).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0059 (0020, 0043 et 0048 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-06
+(branche interface-052, version corrective 0.5.1), d'après la décision de x13alx
+du 2026-12-06 (points d'interface encore ouverts). Point 35, idée de x13alx :
+une mention « task killer » en gris clair, en anglais, à la fermeture des
+tâches.
+- Shell (ztmetro.c, switcher_open) : le calque du bouton « tout fermer » (0015)
+  grandit de TASK_KILLER_H (24 points) ; dessous, « task killer », 13 points,
+  gris clair (0,75), centré. Le bouton, sa place et sa zone de toucher ne
+  changent pas.
+- Tables (core/ztlang-fr.h, core/ztlang-de.h) : « task killer » → « task
+  killer », pour qu'il reste en anglais dans toutes les langues, comme x13alx
+  l'a demandé (la table du Royaume-Uni est déjà en anglais).
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index a0caf4a..84cecf6 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1692,3 +1692,5 @@
+ { "Charging stopped", "Laden gestoppt" },
+ { "The battery was too hot, too cold or not in good health. Unplug the cable, then plug it back in: charging starts again once the battery is fine.", "Der Akku war zu heiß, zu kalt oder nicht in gutem Zustand. Kabel abziehen und wieder einstecken: Das Laden beginnt erneut, sobald der Akku in Ordnung ist." },
+ { "Charging stays off until the next start (journalctl -u zchg-b1lte). Unplug the cable.", "Das Laden bleibt bis zum nächsten Start aus (journalctl -u zchg-b1lte). Kabel abziehen." },
++/* ---- ztOS (Galaxy S10), 2026-12-06 (0060): the switcher; kept in English (x13alx, point 35) ---- */
++{ "task killer", "task killer" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 5b6273f..6c536ed 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1713,3 +1713,5 @@
+ { "Charging stopped", "Charge arrêtée" },
+ { "The battery was too hot, too cold or not in good health. Unplug the cable, then plug it back in: charging starts again once the battery is fine.", "La batterie était trop chaude, trop froide ou en mauvais état. Débranchez le câble, puis rebranchez-le : la charge reprend dès que la batterie va bien." },
+ { "Charging stays off until the next start (journalctl -u zchg-b1lte). Unplug the cable.", "La charge reste coupée jusqu'au prochain démarrage (journalctl -u zchg-b1lte). Débranchez le câble." },
++/* ---- ztOS (Galaxy S10), 2026-12-06 (0060): the switcher; kept in English (x13alx, point 35) ---- */
++{ "task killer", "task killer" },
+diff --git a/ztmetro.c b/ztmetro.c
+index ca72a05..d454cfe 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -147,6 +147,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0059): the power menu from the lock screen
+  *   (point 53): swiped down from its top quarter, the lock brings the menu of 0024 down,
+  *   as the power key held does; nothing is powered off before its curtain is pulled.
++ * Modified for ztOS (Galaxy S10), 2026-12-06 (0060): "task killer" in light grey under the
++ *   switcher's "close all" (point 35, x13alx's idea), in English in every language.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -388,6 +390,7 @@ static int pill_style = PILL_OUTLINE;
+ #define CLOSE_ALL_W	180	/* ztOS (Galaxy S10), 2026-12-03: the switcher's "close all" */
+ #define CLOSE_ALL_H	44
+ #define CLOSE_ALL_HIT	(-2)	/* touch_point.index: a finger on it */
++#define TASK_KILLER_H	24	/* ztOS 0060: "task killer" under the button, in its layer */
+ #define SWITCH_MS	260
+ #define SPRING_MS	500	/* the line's motions: iOS 26's spring, as Nullgram's pages move */
+ #define MAX_KEYS	48
+@@ -9955,13 +9958,18 @@ static void switcher_open(struct zt_server *server) {
+ 		/* ztOS (Galaxy S10), 2026-12-03: "close all", a Metro button (white
+ 		 * edge, the word in the middle), drawn again in the language of now */
+ 		cairo_t *cr;
+-		struct zt_buffer *buffer = zt_buffer_create(server, CLOSE_ALL_W, CLOSE_ALL_H, &cr);
++		struct zt_buffer *buffer = zt_buffer_create(server, CLOSE_ALL_W, CLOSE_ALL_H + TASK_KILLER_H, &cr);
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+ 		cairo_set_line_width(cr, 2);
+ 		cairo_rectangle(cr, 1, 1, CLOSE_ALL_W - 2, CLOSE_ALL_H - 2);
+ 		cairo_stroke(cr);
+ 		draw_text(cr, "close all", FONT_SEMIBOLD, 17, 6, 0, CLOSE_ALL_W - 12, CLOSE_ALL_H, true);
+-		zt_buffer_show(server, &server->close_all, buffer, cr, CLOSE_ALL_W, CLOSE_ALL_H);
++		/* ztOS 0060 (point 35): "task killer", light grey, under the
++		 * button; the same in every table, so English everywhere (x13alx) */
++		cairo_set_source_rgb(cr, 0.75, 0.75, 0.75);
++		draw_text(cr, "task killer", FONT_REGULAR, 13, 0, CLOSE_ALL_H + 4, CLOSE_ALL_W,
++			TASK_KILLER_H - 4, true);
++		zt_buffer_show(server, &server->close_all, buffer, cr, CLOSE_ALL_W, CLOSE_ALL_H + TASK_KILLER_H);
+ 	}
+ 	server->switcher = true;
+ 	server->drop_card = -1;
