@@ -2,7 +2,7 @@
 
 **In English.** An unofficial, community port of [ztOS](https://github.com/Zerone-Laboratories/ztOS), Zerone Laboratories' phone OS (the ztMETRO shell, with the look and motion of Windows Phone 8.1, on Arch Linux ARM and mainline Linux), to the **Samsung Galaxy S10 SM-G973F** (`beyond1lte`, Exynos 9820). It builds on the Galaxy S10 5G port [omonullOS](https://github.com/urinbayevoff/omonullos-beyondx), which runs on the same SoC.
 
-Current version: **0.5.1 alpha** (Linux 7.3.7). Working: display (60 fps), touch, buttons, GPU (Panfrost), speaker and earpiece, Wi-Fi, torch, charging (5 V), battery, RTC, CPU frequency scaling, reboot and power-off. Not yet: microphone (partial), modem, Bluetooth, camera, sensors, deep sleep, vibration, GPS. No images are distributed: you build your own. The documentation is in French: [state of the port](docs/etat.md), [changelog](CHANGELOG.md), [installation](docs/installation.md).
+Current version: **0.5.1 alpha** (Linux 7.3.7). Working: display (60 fps), touch, buttons, GPU (Panfrost), loudspeaker; earpiece not yet verified, Wi-Fi, torch, charging (5 V), battery, RTC, CPU frequency scaling, reboot and power-off. Not yet: microphone (partial), modem, Bluetooth, camera, sensors, deep sleep, vibration, GPS. No images are distributed: you build your own. The documentation is in French: [state of the port](docs/etat.md), [changelog](CHANGELOG.md), [installation](docs/installation.md).
 
 > ⚠️ Experimental, alpha. Installing wipes the phone's user data, needs an unlocked bootloader, and can brick the device if done wrong. No warranty ([LICENSE](LICENSE)).
 
@@ -24,7 +24,7 @@ Version installée sur le téléphone de test : **0.5.1 alpha** (noyau Linux 7.3
 |---|---|---|
 | Écran (60 images/s), luminosité, tactile, boutons | Micro (pilote actif, aucune source dans PipeWire) | Modem : appels, SMS, données |
 | GPU Mali-G76 (Panfrost) | Charge rapide 9 V (simulation) | Bluetooth |
-| Son : haut-parleur et écouteur | | Appareil photo, capteurs |
+| Son : haut-parleur du bas | Écouteur (pas encore vérifié sur la 0.5.1) | Appareil photo, capteurs |
 | Wi-Fi, lampe | | Veille profonde |
 | Charge 5 V, batterie, horloge | | Vibreur, GPS, empreinte, NFC |
 | Fréquence du processeur, redémarrage, extinction | | |

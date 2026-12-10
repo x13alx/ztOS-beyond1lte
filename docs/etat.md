@@ -18,15 +18,15 @@ Situation au 10 décembre 2026. Version installée sur le téléphone : **ztOS 0
 | Tactile | ✅ | Contrôleur Y771 (`s6sy761`) |
 | Boutons | ✅ | Marche, volume ; Bixby : une action au choix pour l'appui simple, le double appui et l'appui long |
 | GPU | ✅ | Mali-G76 MP12 par Panfrost (OpenGL ES 3.1) ; le shell rend sur le GPU |
-| Son, sortie | ✅ | DSP ABOX + 2 amplis CS35L40 : haut-parleur stéréo, ou écouteur seul |
+| Son, sortie | 🟡 | DSP ABOX + 2 amplis CS35L40. Une seule sortie à la fois, choisie dans le bandeau de lecture : haut-parleur du bas (marche) ou écouteur (pas encore vérifié sur la 0.5.1) |
 | Micro | 🟡 | Pilote actif dans l'image et essayé en séance (+24 dB), mais aucune source n'apparaît dans PipeWire : l'Enregistreur n'enregistre rien |
 | Prise jack | ⬜ | |
 | Wi-Fi | ✅ | BCM4375 en PCIe (`brcmfmac`) ; une relance automatique si la sonde rate au démarrage |
 | Lampe | ✅ | Flash arrière en lampe, dans le centre de notifications |
-| Charge | 🟡 | 5 V, 1 500 mA au plus : marche. Charge rapide 9 V (AFC, 15 W) : simulation seulement |
+| Charge | 🟡 | 5 V, 1 500 mA au plus : marche ; essayé en séance, actif, pas encore revu depuis l'installation de la 0.5.1. Charge rapide 9 V (AFC, 15 W) : simulation seulement |
 | Batterie | ✅ | Jauge, pourcentage et état dans le shell |
-| Horloge | ✅ | RTC du PMIC par le pilote du noyau, avec alarme ; elle n'écrit jamais l'heure |
-| Processeur | ✅ | 8 cœurs ; gouverneur de fréquence (DVFS) ; repos C2 sur un cœur, avec garde-fou |
+| Horloge | ✅ | RTC du PMIC par le pilote du noyau, avec alarme ; elle n'écrit jamais l'heure ; essayé en séance, actif, pas encore revu depuis l'installation de la 0.5.1 |
+| Processeur | ✅ | 8 cœurs ; gouverneur de fréquence (DVFS) ; repos C2 sur un cœur, avec garde-fou ; essayé en séance, actif, pas encore revu depuis l'installation de la 0.5.1 |
 | Redémarrage, extinction | ✅ | Vers le système, la recovery ou le mode téléchargement |
 | Modem : appels, SMS, données | ⬜ | Essayé en séance : le modem démarre, mais le réseau refuse l'enregistrement. Coupé dans la 0.5.1. Interface prête (choix du réseau, barre d'état) |
 | Bluetooth | ⬜ | Essayé en séance : réception brouillée. Coupé dans la 0.5.1 |

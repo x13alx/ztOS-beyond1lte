@@ -1,6 +1,6 @@
 # Son
 
-État : **sortie fonctionnelle** (haut-parleur et écouteur) depuis la 0.4. **Micro partiel** en 0.5.1 : le pilote est actif dans l'image et le micro a été essayé en séance (+24 dB), mais aucune source n'apparaît dans PipeWire.
+État : **sortie fonctionnelle** depuis la 0.4 : haut-parleur du bas ; écouteur pas encore vérifié sur la 0.5.1. **Micro partiel** en 0.5.1 : le pilote est actif dans l'image et le micro a été essayé en séance (+24 dB), mais aucune source n'apparaît dans PipeWire.
 
 ## Le matériel
 
@@ -25,10 +25,7 @@ Le pilote **`snd-zrn-abox-b1lte`** (`kernel/beyond1lte/son/`) est un module uniq
 Côté système :
 
 - `zson-b1lte` charge le pilote au démarrage, derrière un garde-fou anti-boucle. Un noyau différent de celui de l'image ne bloque plus rien : le son est simplement absent pour ce démarrage ;
-- PipeWire et WirePlumber exposent deux sorties :
-  - **« Haut-parleurs »** (par défaut) : stéréo, gauche à l'écouteur et droite au haut-parleur du bas, comme la sortie « dual speaker » de Samsung ;
-  - **« Écouteur »** : mono, à l'écouteur seul ;
-- la sortie se choisit dans le bandeau de volume de ztMETRO.
+- une seule sortie à la fois, choisie dans le bandeau de lecture de ztMETRO : **haut-parleur du bas** ou **écouteur**.
 
 ## Pas encore
 
