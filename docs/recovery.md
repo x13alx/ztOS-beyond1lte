@@ -146,7 +146,7 @@ Les informations de l'appareil et la version sont lues par `zr-sys.c` dans l'arb
 | 1 | les six écrans, dessinés dans un fichier image et comparés aux maquettes | fait |
 | 2 | les six langues | fait |
 | 3 | lecture de la version et des informations de l'appareil | fait sur le PC, à confirmer sur le téléphone |
-| 4 | actions sans écriture : redémarrages, journaux, shell USB | à faire |
+| 4 | actions sans écriture : redémarrages, journaux, shell USB | cœur fait sur le PC (journaux lus, identifiants masqués) |
 | 5 | réinstallation et remise à zéro, en simulation sur un disque en mémoire | à faire |
 | 6 | image complète, mesurée contre la taille de la partition | à faire |
 | 7 | essai sur le téléphone, sans stockage | à faire |

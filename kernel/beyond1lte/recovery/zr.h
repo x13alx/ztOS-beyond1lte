@@ -149,10 +149,16 @@ struct zr_sys {
 	char version[24], kernel[24];
 	int from_system;
 	char dt[ZR_I_COUNT][64];	/* what the device tree says, once read */
+	int dry;		/* on the PC: actions are written to <root>/actions instead of done */
+	/* the logs of the last start, read once per tab */
+	char *log_text[ZR_LOG_TABS];
+	struct zr_log_line *log_lines[ZR_LOG_TABS];
+	size_t log_count[ZR_LOG_TABS];
+	int log_read[ZR_LOG_TABS];
 };
 
 void zr_sys_init(struct zr_sys *s, const char *root, const char *system, const char *state);
-/* Fills version, version_from_system, kernel, info and ctx of ops. */
+/* Fills ops: version, kernel, device information, logs and actions. */
 void zr_sys_ops(struct zr_sys *s, struct zr_ops *ops);
 /* Notes the version just read from the system; the only file the recovery writes for itself. */
 int zr_sys_remember(const struct zr_sys *s);

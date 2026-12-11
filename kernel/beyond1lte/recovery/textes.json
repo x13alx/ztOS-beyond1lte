@@ -434,5 +434,12 @@
   "it": "accesa",
   "es": "encendido",
   "pt": "ligada"
+ },
+ "aucun journal trouvé": {
+  "en": "no log found",
+  "de": "kein Protokoll gefunden",
+  "it": "nessun registro trovato",
+  "es": "no se encontró ningún registro",
+  "pt": "nenhum registo encontrado"
  }
 }

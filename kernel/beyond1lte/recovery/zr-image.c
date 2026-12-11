@@ -440,18 +440,30 @@ static int sys(const char *root, const char *system, const char *state, const ch
 		"brand", "model", "variant", "codename", "serial", "imei", "cpu", "gpu", "memory_gb",
 		"storage", "pmic", "charger", "wifi", "bt", "modem",
 	};
-	struct zr_ops ops = sample;	/* logs and actions stay the sample ones */
+	static const char *const tabs[ZR_LOG_TABS] = { "kernel", "system", "crash" };
+	const struct zr_log_line *lines;
+	struct zr_ops ops = sample;
 	struct zr_canvas c;
 	struct zr_sys s;
 	struct zr_ui ui;
 	char buf[96];
 
 	zr_sys_init(&s, root, system, state);
+	s.dry = 1;		/* this tool never restarts the machine it runs on */
 	zr_sys_ops(&s, &ops);
 	printf("version=%s\nfrom_system=%d\nkernel=%s\n", ops.version ? ops.version : "", ops.version_from_system, ops.kernel);
 	for (int i = 0; i < ZR_I_COUNT; i++)
 		printf("%s=%s\n", names[i], ops.info(ops.ctx, i, ZR_FR, buf, sizeof(buf)) ? buf : "");
 	printf("remember=%d\n", zr_sys_remember(&s));
+	for (int t = 0; t < ZR_LOG_TABS; t++) {
+		size_t n = ops.log(ops.ctx, t, &lines);
+
+		printf("log_%s=%zu\n", tabs[t], n);
+		for (size_t i = 0; i < n; i++)
+			printf("log_%s:%s%s\n", tabs[t], lines[i].warn ? "!" : " ", lines[i].text);
+	}
+	for (int a = ZR_ACT_RESTART; a <= ZR_ACT_RESET; a++)
+		ops.action(ops.ctx, a);
 	if (zr_canvas_init(&c, 780, 1688))
 		return 1;
 	zr_ui_init(&ui, &ops);

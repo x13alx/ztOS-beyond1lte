@@ -11,6 +11,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <linux/reboot.h>
 
 #include "zr.h"
 
@@ -368,8 +372,171 @@ static int sys_info(void *ctx, enum zr_info what, enum zr_lang lang, char *buf, 
 	}
 }
 
+/* ---- logs of the last start ---- */
+
+/*
+ * Where each tab reads. The kernel keeps the previous start's console and
+ * its last words in memory that survives a restart (pstore); the system tab
+ * waits for ztOS to leave a text log of its own.
+ */
+static const char *const log_files[ZR_LOG_TABS][3] = {
+	[ZR_LOG_KERNEL] = { "/sys/fs/pstore/console-ramoops-0" },
+	[ZR_LOG_SYSTEM] = { NULL },
+	[ZR_LOG_CRASH] = { "/sys/fs/pstore/dmesg-ramoops-0", "/sys/fs/pstore/dmesg-ramoops-1", "/sys/fs/pstore/pmsg-ramoops-0" },
+};
+
+#define LOG_MAX (512 * 1024)
+
+/* Identifiers never leave the phone through a log: serial numbers and 15-digit numbers are blanked. */
+static void blank_identifiers(char *text)
+{
+	static const char *const keys[] = { "serialno=", "serial_number=", "serial-number=", "imei=", "IMEI=" };
+
+	for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++)
+		for (char *p = text; (p = strstr(p, keys[k])); )
+			for (p += strlen(keys[k]); *p && !isspace((unsigned char)*p); p++)
+				*p = '*';
+	for (char *p = text; *p; p++) {
+		size_t n = 0;
+
+		while (isdigit((unsigned char)p[n]))
+			n++;
+		if (n == 15 && (p == text || !isalnum((unsigned char)p[-1])))
+			memset(p, '*', n);
+		if (n)
+			p += n - 1;
+	}
+}
+
+static int worrying(const char *line)
+{
+	static const char *const words[] = { "panic", "Oops", "BUG:", "error", "Error", "failed", "timed out" };
+
+	for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++)
+		if (strstr(line, words[i]))
+			return 1;
+	return 0;
+}
+
+static size_t sys_log(void *ctx, enum zr_log_tab tab, const struct zr_log_line **lines)
+{
+	struct zr_sys *s = ctx;
+	size_t used = 0, count = 0, n = 0;
+	char *text;
+
+	*lines = NULL;
+	if (tab >= ZR_LOG_TABS)
+		return 0;
+	if (s->log_read[tab]) {
+		*lines = s->log_lines[tab];
+		return s->log_count[tab];
+	}
+	s->log_read[tab] = 1;
+	text = malloc(LOG_MAX + 1);
+	if (!text)
+		return 0;
+	for (int i = 0; i < 3 && log_files[tab][i] && used < LOG_MAX; i++) {
+		long got = slurp(s->root, log_files[tab][i], text + used, LOG_MAX + 1 - used);
+
+		if (got > 0) {
+			used += (size_t)got;
+			if (text[used - 1] != '\n' && used < LOG_MAX)
+				text[used++] = '\n';
+		}
+	}
+	text[used] = 0;
+	if (!used) {
+		free(text);
+		return 0;
+	}
+	blank_identifiers(text);
+	for (size_t i = 0; i < used; i++) {
+		if ((unsigned char)text[i] < 0x20 && text[i] != '\n')
+			text[i] = ' ';		/* nothing but text reaches the screen */
+		count += text[i] == '\n';
+	}
+	s->log_text[tab] = text;
+	s->log_lines[tab] = calloc(count ? count : 1, sizeof(struct zr_log_line));
+	if (!s->log_lines[tab])
+		return 0;
+	for (char *p = text, *nl; (nl = strchr(p, '\n')); p = nl + 1) {
+		*nl = 0;
+		if (*p)
+			s->log_lines[tab][n++] = (struct zr_log_line){ p, worrying(p) };
+	}
+	s->log_count[tab] = n;
+	*lines = s->log_lines[tab];
+	return n;
+}
+
+/* ---- actions ---- */
+
+/*
+ * Restart and power off go straight to the kernel, which writes the mode the
+ * boot loader reads (reboot-mode node of our device tree: "recovery",
+ * "download"). The USB shell and the copy of the logs are done by the
+ * recovery image's own scripts, in /etc/zrecovery.
+ */
+static void hook(const struct zr_sys *s, const char *name, const char *arg)
+{
+	char path[256];
+	pid_t pid;
+
+	snprintf(path, sizeof(path), "%s/etc/zrecovery/%s", s->root, name);
+	pid = fork();
+	if (!pid) {
+		execl(path, name, arg, (char *)NULL);
+		_exit(127);
+	}
+	if (pid > 0)
+		waitpid(pid, NULL, 0);
+}
+
+static void sys_action(void *ctx, enum zr_action action)
+{
+	static const char *const names[] = {
+		[ZR_ACT_RESTART] = "restart", [ZR_ACT_POWEROFF] = "poweroff", [ZR_ACT_DOWNLOAD] = "download",
+		[ZR_ACT_USB_SHELL_ON] = "usb-shell on", [ZR_ACT_USB_SHELL_OFF] = "usb-shell off",
+		[ZR_ACT_COPY_LOGS] = "copy-logs", [ZR_ACT_RESET] = "reset",
+	};
+	const struct zr_sys *s = ctx;
+
+	if (s->dry) {
+		char path[256];
+		FILE *f;
+
+		snprintf(path, sizeof(path), "%s/actions", s->root);
+		f = fopen(path, "a");
+		if (f) {
+			fprintf(f, "%s\n", names[action]);
+			fclose(f);
+		}
+		return;
+	}
+	switch (action) {
+	case ZR_ACT_RESTART:
+		sync();
+		syscall(SYS_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_RESTART, NULL);
+		break;
+	case ZR_ACT_POWEROFF:
+		sync();
+		syscall(SYS_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_POWER_OFF, NULL);
+		break;
+	case ZR_ACT_DOWNLOAD:
+		sync();
+		syscall(SYS_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_RESTART2, "download");
+		break;
+	case ZR_ACT_USB_SHELL_ON: hook(s, "usb-shell", "on"); break;
+	case ZR_ACT_USB_SHELL_OFF: hook(s, "usb-shell", "off"); break;
+	case ZR_ACT_COPY_LOGS: hook(s, "copy-logs", NULL); break;
+	case ZR_ACT_RESET: break;	/* erasing comes with its own checks, and only by zflash's rules */
+	}
+}
+
 void zr_sys_ops(struct zr_sys *s, struct zr_ops *ops)
 {
+	ops->log = sys_log;
+	ops->action = sys_action;
 	ops->ctx = s;
 	ops->info = sys_info;
 	ops->version = s->version[0] ? s->version : NULL;

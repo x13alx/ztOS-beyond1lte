@@ -463,6 +463,11 @@ static void draw_logs(struct zr_ui *ui, struct zr_canvas *c)
 		ui->scroll = ui->scroll_max;
 	if (ui->scroll < 0)
 		ui->scroll = 0;
+	if (!n) {
+		const struct style none = { ZR_REGULAR, 13, 0, 0, 0x8f8f8f };
+
+		text(c, PAD + 12, y + 12, INNER - 24, &none, T("aucun journal trouvé"));
+	}
 	zr_clip(c, PAD, y + 6, INNER, bh - 12);
 	for (size_t i = 0; i < n; i++) {
 		const float ly = y + 12 + used - ui->scroll;
