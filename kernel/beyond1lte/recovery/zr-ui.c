@@ -369,15 +369,17 @@ static void draw_confirm(struct zr_ui *ui, struct zr_canvas *c)
 {
 	const struct style box = { ZR_REGULAR, 13, 0, 0, GREY_B }, label = { ZR_REGULAR, 13, 0, 0, GREY_L };
 	const struct style typed = { ZR_REGULAR, 18, 0, 0, BLACK }, key = { ZR_REGULAR, 17, 0, 0, WHITE };
-	const char *word = T("effacer");
+	const char *word = ui->reinstall ? T("installer") : T("effacer");
 	const int complete = !strcmp(ui->word, word);
 	const float kw = (INNER - 9 * 4) / 10, kh = 40;
 	char line[96];
 	float y, note_h;
 	int n = 0;
 
-	y = header(ui, c, T("remise à zéro"), 40, 1.1f) + 18;
-	y += text(c, PAD, y, INNER, &S_BODY, T("Toutes les données de ztOS seront effacées : comptes, réglages, fichiers. Le système et la recovery restent en place.")) + 18;
+	y = header(ui, c, ui->reinstall ? T("réinstaller ztOS") : T("remise à zéro"), 40, 1.1f) + 18;
+	y += text(c, PAD, y, INNER, &S_BODY, ui->reinstall
+		  ? T("ztOS sera réinstallé depuis le PC, par le câble USB. Tout ce qui est sur le téléphone sera remplacé : système, comptes, réglages, fichiers.")
+		  : T("Toutes les données de ztOS seront effacées : comptes, réglages, fichiers. Le système et la recovery restent en place.")) + 18;
 	zr_fill(c, PAD, y, INNER, 28 + 3 * line_h(&box) + 12, GREY_P);
 	y += 14;
 	y += text(c, PAD + 12, y, INNER - 24, &box, T("partition : USERDATA, trouvée par son nom")) + 6;
@@ -419,6 +421,36 @@ static void draw_confirm(struct zr_ui *ui, struct zr_canvas *c)
 	note_h = text(NULL, 0, 0, INNER, &S_NOTE, T("Le bouton s'allume quand le mot est complet. Aucune action sans cette saisie."));
 	text(c, PAD, zr_height(c) - PAD - note_h, INNER, &S_NOTE,
 	     T("Le bouton s'allume quand le mot est complet. Aucune action sans cette saisie."));
+}
+
+/* ---- 7. a long action at work ---- */
+
+static void draw_work(struct zr_ui *ui, struct zr_canvas *c)
+{
+	const struct style state = { ZR_LIGHT, 22, 0, 0, WHITE }, warn = { ZR_BOLD, 14, 0, 0, WHITE };
+	const struct style mono = { ZR_MONO, 12, 1.45f, 0, 0xd6d6d6 };
+	char line[160];
+	const enum zr_job job = ui->ops->job(ui->ops->ctx, line, sizeof(line));
+	float y = header(ui, c, ui->reinstall ? T("réinstaller ztOS") : T("remise à zéro"), 40, 1.1f) + 18;
+
+	y += text(c, PAD, y, INNER, &state,
+		  job == ZR_JOB_FAILED ? T("échec : voir les journaux") : job != ZR_JOB_RUNNING ? T("terminé") :
+		  ui->reinstall ? T("en attente du PC") : T("remise à zéro en cours")) + 14;
+	if (job == ZR_JOB_RUNNING) {
+		if (ui->reinstall)
+			y += text(c, PAD, y, INNER, &S_BODY, T("Branchez le téléphone au PC et lancez l'installation de ztOS depuis le PC. L'écriture commence quand le PC se connecte.")) + 18;
+		zr_fill(c, PAD, y, INNER, 28 + line_h(&warn), RED_DIM);
+		text(c, PAD + 12, y + 14, INNER - 24, &warn, T("Ne pas éteindre le téléphone."));
+		y += 28 + line_h(&warn) + 18;
+	}
+	if (line[0]) {		/* the last thing the action said */
+		const float h = text_box(NULL, 0, 0, INNER - 24, &mono, line, LEFT, 1);
+
+		zr_fill(c, PAD, y, INNER, h + 24, 0x0e0e0e);
+		text_box(c, PAD + 12, y + 12, INNER - 24, &mono, line, LEFT, 1);
+	}
+	if (job != ZR_JOB_RUNNING)	/* no way out while it writes */
+		button(ui, c, PAD, zr_height(c) - PAD - 48, INNER, 48, BLACK, WHITE, T("retour"), ID_CANCEL);
 }
 
 /* ---- 5. logs ---- */
@@ -562,8 +594,8 @@ static void activate(struct zr_ui *ui, int id)
 		case ID_POWEROFF: o->action(o->ctx, ZR_ACT_POWEROFF); break;
 		case ID_DOWNLOAD: o->action(o->ctx, ZR_ACT_DOWNLOAD); break;
 		case ID_LOGS: ui->tab = ZR_LOG_KERNEL; go(ui, ZR_S_LOGS); break;
-		case ID_REINSTALL: break;	/* its confirmation screen comes with the reinstallation itself */
-		case ID_RESET: go(ui, ZR_S_CONFIRM); break;
+		case ID_REINSTALL: go(ui, ZR_S_CONFIRM); ui->reinstall = 1; break;
+		case ID_RESET: go(ui, ZR_S_CONFIRM); ui->reinstall = 0; break;
 		case ID_USB:
 			ui->usb_shell = !ui->usb_shell;
 			ui->usb_starts = 1;
@@ -576,9 +608,12 @@ static void activate(struct zr_ui *ui, int id)
 		if (id == ID_CANCEL) {
 			go(ui, ZR_S_HOME);
 		} else if (id == ID_DO) {
-			if (!strcmp(ui->word, T("effacer"))) {
-				o->action(o->ctx, ZR_ACT_RESET);
-				go(ui, ZR_S_HOME);
+			if (!strcmp(ui->word, ui->reinstall ? T("installer") : T("effacer"))) {
+				const int kind = ui->reinstall;
+
+				o->action(o->ctx, kind ? ZR_ACT_REINSTALL : ZR_ACT_RESET);
+				go(ui, ZR_S_WORK);
+				ui->reinstall = kind;
 			}
 		} else if (id == ID_BACKSPACE) {
 			size_t n = strlen(ui->word);
@@ -590,7 +625,8 @@ static void activate(struct zr_ui *ui, int id)
 		} else if (id >= ID_KEY) {
 			char s[8];
 
-			if (key_letter(ui->lang, id - ID_KEY, s) && strlen(ui->word) + strlen(s) <= strlen(T("effacer")))
+			if (key_letter(ui->lang, id - ID_KEY, s) &&
+			    strlen(ui->word) + strlen(s) <= strlen(ui->reinstall ? T("installer") : T("effacer")))
 				strcat(ui->word, s);
 		}
 		break;
@@ -605,6 +641,7 @@ static void activate(struct zr_ui *ui, int id)
 		}
 		break;
 	case ZR_S_DEVICE:
+	case ZR_S_WORK:
 		go(ui, ZR_S_HOME);
 		break;
 	}
@@ -624,6 +661,10 @@ void zr_ui_init(struct zr_ui *ui, const struct zr_ops *ops)
 
 int zr_ui_busy(const struct zr_ui *ui, long now)
 {
+	char line[8];
+
+	if (ui->screen == ZR_S_WORK && ui->ops->job(ui->ops->ctx, line, sizeof(line)) == ZR_JOB_RUNNING)
+		return 1;	/* follow the action */
 	return ui->screen_starts || now - ui->screen_since < T_SCREEN ||
 	       ui->usb_starts || now - ui->usb_since < T_SWITCH;
 }
@@ -653,6 +694,7 @@ void zr_ui_draw(struct zr_ui *ui, struct zr_canvas *c, long now)
 	case ZR_S_CONFIRM: draw_confirm(ui, c); break;
 	case ZR_S_LOGS: draw_logs(ui, c); break;
 	case ZR_S_DEVICE: draw_device(ui, c); break;
+	case ZR_S_WORK: draw_work(ui, c); break;
 	}
 	if (ui->focus >= ui->hots)
 		ui->focus = ui->hots ? ui->hots - 1 : 0;

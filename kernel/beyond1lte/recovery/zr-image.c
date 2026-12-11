@@ -97,8 +97,18 @@ static size_t sample_log(void *ctx, enum zr_log_tab tab, const struct zr_log_lin
 	return 0;
 }
 
+static enum zr_job sample_state;
+static const char *sample_line = "";
+
+static enum zr_job sample_job(void *ctx, char *line, size_t size)
+{
+	(void)ctx;
+	snprintf(line, size, "%s", sample_line);
+	return sample_state;
+}
+
 static const struct zr_ops sample = {
-	.info = sample_info, .log = sample_log, .action = sample_action,
+	.info = sample_info, .log = sample_log, .action = sample_action, .job = sample_job,
 	.version = "0.5.2", .version_from_system = 1, .kernel = "7.3.7",
 };
 
@@ -309,8 +319,41 @@ static int scenario(void)
 		check("the confirmation starts empty again", !su.word[0]);
 		for (int i = 0; i < 7; i++)
 			touch_id(200 + effacer[i]);
+		sample_state = ZR_JOB_RUNNING;
+		sample_line = "zreset: vide /var/log/journal";
 		touch_id(2);
-		check("the full word, then the button: one reset asked", traced == 1 && trace[0] == ZR_ACT_RESET && su.screen == ZR_S_HOME);
+		check("the full word, then the button: one reset asked, and its screen", traced == 1 && trace[0] == ZR_ACT_RESET && su.screen == ZR_S_WORK && !su.reinstall);
+		check("no way out while it runs", su.hots == 0 && zr_ui_busy(&su, clock_ms));
+		sample_state = ZR_JOB_DONE;
+		settle();
+		check("once done, 'retour' is offered", su.hots == 1);
+		touch_id(1);
+		check("and leads home", su.screen == ZR_S_HOME);
+		/* reinstallation: its own word */
+		traced = 0;
+		touch_id(4);
+		check("the reinstall tile opens its confirmation", su.screen == ZR_S_CONFIRM && su.reinstall);
+		for (int i = 0; i < 7; i++)
+			touch_id(200 + effacer[i]);
+		touch_id(2);
+		check("the reset word does not start a reinstallation", !traced && su.screen == ZR_S_CONFIRM);
+		for (int i = 0; i < 9; i++)
+			touch_id(3);
+		{
+			static const int installer[] = { 7, 25, 11, 4, 0, 18, 18, 2, 3 };	/* i n s t a l l e r */
+
+			for (int i = 0; i < 9; i++)
+				touch_id(200 + installer[i]);
+		}
+		sample_state = ZR_JOB_RUNNING;
+		sample_line = "";
+		touch_id(2);
+		check("'installer', then the button: one reinstallation asked", traced == 1 && trace[0] == ZR_ACT_REINSTALL && su.screen == ZR_S_WORK && su.reinstall);
+		sample_state = ZR_JOB_FAILED;
+		settle();
+		touch_id(1);
+		check("after a failure, 'retour' leads home", su.screen == ZR_S_HOME);
+		sample_state = ZR_JOB_NONE;
 	}
 	{	/* a finger that slides away does not press */
 		const struct zr_hot *h = target(1);

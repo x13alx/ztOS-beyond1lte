@@ -441,5 +441,61 @@
   "it": "nessun registro trovato",
   "es": "no se encontró ningún registro",
   "pt": "nenhum registo encontrado"
+ },
+ "ztOS sera réinstallé depuis le PC, par le câble USB. Tout ce qui est sur le téléphone sera remplacé : système, comptes, réglages, fichiers.": {
+  "en": "ztOS will be reinstalled from the PC, over the USB cable. Everything on the phone will be replaced: system, accounts, settings, files.",
+  "de": "ztOS wird vom PC aus über das USB-Kabel neu installiert. Alles auf dem Telefon wird ersetzt: System, Konten, Einstellungen, Dateien.",
+  "it": "ztOS sarà reinstallato dal PC, tramite il cavo USB. Tutto ciò che è sul telefono sarà sostituito: sistema, account, impostazioni, file.",
+  "es": "ztOS se reinstalará desde el PC, por el cable USB. Todo lo que hay en el teléfono será reemplazado: sistema, cuentas, ajustes, archivos.",
+  "pt": "O ztOS será reinstalado a partir do PC, pelo cabo USB. Tudo o que está no telefone será substituído: sistema, contas, definições, ficheiros."
+ },
+ "installer": {
+  "en": "install",
+  "de": "installieren",
+  "it": "installa",
+  "es": "instalar",
+  "pt": "instalar"
+ },
+ "en attente du PC": {
+  "en": "waiting for the PC",
+  "de": "Warten auf den PC",
+  "it": "in attesa del PC",
+  "es": "esperando al PC",
+  "pt": "à espera do PC"
+ },
+ "Branchez le téléphone au PC et lancez l'installation de ztOS depuis le PC. L'écriture commence quand le PC se connecte.": {
+  "en": "Connect the phone to the PC and start the ztOS installation from the PC. Writing begins when the PC connects.",
+  "de": "Verbinden Sie das Telefon mit dem PC und starten Sie die Installation von ztOS am PC. Das Schreiben beginnt, sobald sich der PC verbindet.",
+  "it": "Collega il telefono al PC e avvia l'installazione di ztOS dal PC. La scrittura inizia quando il PC si connette.",
+  "es": "Conecta el teléfono al PC e inicia la instalación de ztOS desde el PC. La escritura empieza cuando el PC se conecta.",
+  "pt": "Ligue o telefone ao PC e inicie a instalação do ztOS a partir do PC. A escrita começa quando o PC se liga."
+ },
+ "remise à zéro en cours": {
+  "en": "reset in progress",
+  "de": "Zurücksetzen läuft",
+  "it": "ripristino in corso",
+  "es": "restablecimiento en curso",
+  "pt": "reposição em curso"
+ },
+ "terminé": {
+  "en": "done",
+  "de": "fertig",
+  "it": "completato",
+  "es": "terminado",
+  "pt": "concluído"
+ },
+ "échec : voir les journaux": {
+  "en": "failed: see the logs",
+  "de": "fehlgeschlagen: siehe Protokolle",
+  "it": "non riuscito: vedere i registri",
+  "es": "error: consulte los registros",
+  "pt": "falhou: consulte os registos"
+ },
+ "Ne pas éteindre le téléphone.": {
+  "en": "Do not power off the phone.",
+  "de": "Das Telefon nicht ausschalten.",
+  "it": "Non spegnere il telefono.",
+  "es": "No apagues el teléfono.",
+  "pt": "Não desligue o telefone."
  }
 }

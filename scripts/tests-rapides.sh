@@ -48,6 +48,8 @@
 #   test-zrecovery-b1lte.sh           zrecovery (recovery de ztOS) en variante
 #                                        « image » : textes des six langues,
 #                                        scénario, écrans (gcc du PC ; 2026-12-11)
+#   test-zreset-b1lte.sh               zreset (remise à zéro depuis la recovery)
+#                                        contre une fausse racine (2026-12-11)
 #   test-zbt-b1lte.sh                    zbt-b1lte (Bluetooth) en simulation et
 #                                        controle_bt (2026-12-06, bluetooth-05)
 #   test-modem-sim-b1lte.sh              module du modem : sources assemblées,
@@ -107,6 +109,7 @@ ESSAIS=(
 	"gph-verrou|test-gph-verrou-b1lte.sh|"
 	"repos-rtc|test-zrepos-zrtc-b1lte.sh|"
 	"zrecovery|test-zrecovery-b1lte.sh|"
+	"zreset|test-zreset-b1lte.sh|"
 )
 mkdir -p "$OUT"
 T=$(mktemp -d "${TMPDIR:-/tmp}/zt-rapides.XXXXXX")

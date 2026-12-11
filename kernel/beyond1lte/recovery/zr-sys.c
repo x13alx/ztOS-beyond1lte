@@ -477,7 +477,7 @@ static size_t sys_log(void *ctx, enum zr_log_tab tab, const struct zr_log_line *
  * "download"). The USB shell and the copy of the logs are done by the
  * recovery image's own scripts, in /etc/zrecovery.
  */
-static void hook(const struct zr_sys *s, const char *name, const char *arg)
+static pid_t hook_start(const struct zr_sys *s, const char *name, const char *arg)
 {
 	char path[256];
 	pid_t pid;
@@ -488,8 +488,50 @@ static void hook(const struct zr_sys *s, const char *name, const char *arg)
 		execl(path, name, arg, (char *)NULL);
 		_exit(127);
 	}
+	return pid;
+}
+
+static void hook(const struct zr_sys *s, const char *name, const char *arg)
+{
+	const pid_t pid = hook_start(s, name, arg);
+
 	if (pid > 0)
 		waitpid(pid, NULL, 0);
+}
+
+/*
+ * Reset and reinstallation: long, and done by the image's scripts, which hold
+ * the checks (zreset with its list, zflash with its guards). The screens only
+ * start them, after the typed word, and follow them.
+ */
+static void job_start(struct zr_sys *s, int reinstall)
+{
+	if (s->job_state == ZR_JOB_RUNNING)
+		return;
+	s->job_kind = reinstall;
+	s->job_pid = hook_start(s, reinstall ? "reinstall" : "reset", NULL);
+	s->job_state = s->job_pid > 0 ? ZR_JOB_RUNNING : ZR_JOB_FAILED;
+}
+
+static enum zr_job sys_job(void *ctx, char *line, size_t size)
+{
+	struct zr_sys *s = ctx;
+	char text[4096], *last;
+	int status;
+
+	line[0] = 0;
+	if (s->job_state == ZR_JOB_RUNNING && s->job_pid > 0 && waitpid((pid_t)s->job_pid, &status, WNOHANG) == s->job_pid) {
+		s->job_state = WIFEXITED(status) && !WEXITSTATUS(status) ? ZR_JOB_DONE : ZR_JOB_FAILED;
+		s->job_pid = 0;
+	}
+	if (s->job_state != ZR_JOB_NONE &&
+	    slurp(s->root, s->job_kind ? "/run/zflash.journal" : "/run/zreset.journal", text, sizeof(text)) > 0) {
+		trim(text);
+		last = strrchr(text, '\n');
+		blank_identifiers(text);
+		put(line, size, last ? last + 1 : text);
+	}
+	return s->job_state;
 }
 
 static void sys_action(void *ctx, enum zr_action action)
@@ -497,9 +539,9 @@ static void sys_action(void *ctx, enum zr_action action)
 	static const char *const names[] = {
 		[ZR_ACT_RESTART] = "restart", [ZR_ACT_POWEROFF] = "poweroff", [ZR_ACT_DOWNLOAD] = "download",
 		[ZR_ACT_USB_SHELL_ON] = "usb-shell on", [ZR_ACT_USB_SHELL_OFF] = "usb-shell off",
-		[ZR_ACT_COPY_LOGS] = "copy-logs", [ZR_ACT_RESET] = "reset",
+		[ZR_ACT_COPY_LOGS] = "copy-logs", [ZR_ACT_RESET] = "reset", [ZR_ACT_REINSTALL] = "reinstall",
 	};
-	const struct zr_sys *s = ctx;
+	struct zr_sys *s = ctx;
 
 	if (s->dry) {
 		char path[256];
@@ -510,6 +552,10 @@ static void sys_action(void *ctx, enum zr_action action)
 		if (f) {
 			fprintf(f, "%s\n", names[action]);
 			fclose(f);
+		}
+		if (action == ZR_ACT_RESET || action == ZR_ACT_REINSTALL) {
+			s->job_kind = action == ZR_ACT_REINSTALL;
+			s->job_state = ZR_JOB_DONE;
 		}
 		return;
 	}
@@ -529,7 +575,8 @@ static void sys_action(void *ctx, enum zr_action action)
 	case ZR_ACT_USB_SHELL_ON: hook(s, "usb-shell", "on"); break;
 	case ZR_ACT_USB_SHELL_OFF: hook(s, "usb-shell", "off"); break;
 	case ZR_ACT_COPY_LOGS: hook(s, "copy-logs", NULL); break;
-	case ZR_ACT_RESET: break;	/* erasing comes with its own checks, and only by zflash's rules */
+	case ZR_ACT_RESET: job_start(s, 0); break;
+	case ZR_ACT_REINSTALL: job_start(s, 1); break;
 	}
 }
 
@@ -537,6 +584,7 @@ void zr_sys_ops(struct zr_sys *s, struct zr_ops *ops)
 {
 	ops->log = sys_log;
 	ops->action = sys_action;
+	ops->job = sys_job;
 	ops->ctx = s;
 	ops->info = sys_info;
 	ops->version = s->version[0] ? s->version : NULL;

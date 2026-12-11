@@ -66,13 +66,15 @@ const char *zr_tr(enum zr_lang lang, const char *fr);
 #define T(fr) zr_tr(ui->lang, fr)
 
 /* ---- screens (zr-ui.c) ---- */
-enum zr_screen { ZR_S_LANG, ZR_S_NOTICE, ZR_S_HOME, ZR_S_CONFIRM, ZR_S_LOGS, ZR_S_DEVICE };
+enum zr_screen { ZR_S_LANG, ZR_S_NOTICE, ZR_S_HOME, ZR_S_CONFIRM, ZR_S_LOGS, ZR_S_DEVICE, ZR_S_WORK };
 /* keys: volume up, volume down, power; finger: down, moved, lifted */
 enum zr_event { ZR_EV_UP, ZR_EV_DOWN, ZR_EV_SELECT, ZR_EV_PRESS, ZR_EV_DRAG, ZR_EV_RELEASE };
 enum zr_action {
 	ZR_ACT_RESTART, ZR_ACT_POWEROFF, ZR_ACT_DOWNLOAD, ZR_ACT_USB_SHELL_ON, ZR_ACT_USB_SHELL_OFF,
-	ZR_ACT_COPY_LOGS, ZR_ACT_RESET,
+	ZR_ACT_COPY_LOGS, ZR_ACT_RESET, ZR_ACT_REINSTALL,
 };
+/* a long action (reset, reinstallation) started by the screens */
+enum zr_job { ZR_JOB_NONE, ZR_JOB_RUNNING, ZR_JOB_DONE, ZR_JOB_FAILED };
 enum zr_info {
 	ZR_I_BRAND, ZR_I_MODEL, ZR_I_VARIANT, ZR_I_CODENAME, ZR_I_SERIAL, ZR_I_IMEI, ZR_I_CPU, ZR_I_GPU,
 	ZR_I_MEMORY_GB, ZR_I_STORAGE, ZR_I_PMIC, ZR_I_CHARGER, ZR_I_WIFI, ZR_I_BT, ZR_I_MODEM, ZR_I_COUNT,
@@ -91,6 +93,8 @@ struct zr_ops {
 	int (*info)(void *ctx, enum zr_info what, enum zr_lang lang, char *buf, size_t size);
 	size_t (*log)(void *ctx, enum zr_log_tab tab, const struct zr_log_line **lines);
 	void (*action)(void *ctx, enum zr_action action);
+	/* where the long action is; line: the last line of its journal, "" if none */
+	enum zr_job (*job)(void *ctx, char *line, size_t size);
 	const char *version;		/* "0.5.2", from the installed system or the last one seen */
 	int version_from_system;
 	const char *kernel;		/* "7.3.7" */
@@ -111,6 +115,7 @@ struct zr_ui {
 	int usb_shell;
 	enum zr_log_tab tab;
 	char word[32];		/* typed on the confirmation screen */
+	int reinstall;		/* what is being confirmed, then done: 0 reset, 1 reinstallation */
 	struct zr_hot hot[ZR_MAX_HOT];
 	int hots;
 	/* finger */
@@ -151,6 +156,8 @@ struct zr_sys {
 	char dt[ZR_I_COUNT][64];	/* what the device tree says, once read */
 	int dry;		/* on the PC: actions are written to <root>/actions instead of done */
 	/* the logs of the last start, read once per tab */
+	long job_pid;		/* the script doing a reset or a reinstallation, 0 if none */
+	int job_kind, job_state;
 	char *log_text[ZR_LOG_TABS];
 	struct zr_log_line *log_lines[ZR_LOG_TABS];
 	size_t log_count[ZR_LOG_TABS];
