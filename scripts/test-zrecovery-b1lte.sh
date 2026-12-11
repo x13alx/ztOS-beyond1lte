@@ -127,7 +127,7 @@ attendu "rien de lisible : rien d'inventé" "$s" "version=" "brand=" "cpu=" "mem
 
 # 6. journaux et actions (numéro de série et IMEI inventés pour l'essai)
 mkdir -p "$A/sys/fs/pstore"
-printf '[    0.000000] Linux version 7.3.7\n[    1.2] androidboot.serialno=PIEGE123456 ok\n[    2.0] modem: imei 356938035643809 read\n[    3.1] ufshcd: link startup failed\n' > "$A/sys/fs/pstore/console-ramoops-0"
+printf '[    0.000000] Linux version 7.3.7\n[    1.2] androidboot.serialno=0000000000 ok\n[    2.0] modem: imei 356938035643809 read\n[    3.1] ufshcd: link startup failed\n' > "$A/sys/fs/pstore/console-ramoops-0"
 printf 'Kernel panic - not syncing: essai\n' > "$A/sys/fs/pstore/dmesg-ramoops-0"
 echo "0.5.2" > "$A/etat/last-version"
 : > "$A/actions"
@@ -135,7 +135,7 @@ s=$(lire "$A" "$A/systeme" "$A/etat")
 attendu "journal du noyau lu dans la mémoire persistante" "$s" "log_kernel=4" "log_kernel: [    0.000000] Linux version 7.3.7"
 attendu "ligne inquiétante signalée" "$s" "log_kernel:![    3.1] ufshcd: link startup failed" "log_crash:!Kernel panic - not syncing: essai"
 attendu "onglet sans source : vide, sans erreur" "$s" "log_system=0"
-if grep -q -e PIEGE123456 -e 356938035643809 <<<"$s"; then
+if grep -q -e "serialno=0000000000" -e 356938035643809 <<<"$s"; then
 	bad "journaux : un identifiant est sorti en clair"
 else
 	ok "journaux : numéro de série et IMEI masqués"
