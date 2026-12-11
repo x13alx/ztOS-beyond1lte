@@ -105,17 +105,21 @@ SIZE=8G
 OUT=$WORK/ztos-beyond1lte-root.img
 MODS=
 MEDIA=
+PARTS=une	# une : ext4 ZR_ARCH (0.5.1) ; deux : EROFS ZR_SYS pour system (2026-12-11)
 
 while [ $# -gt 0 ]; do
 	case $1 in
 	--size) SIZE=$2; shift 2 ;;
 	--out) OUT=$2; shift 2 ;;
+	--partitions) PARTS=$2; shift 2 ;;
 	--modules) MODS=$(realpath -e "$2"); shift 2 ;;
 	--media) MEDIA=$(realpath -e "$2"); shift 2 ;;
 	--wlan-modules) echo "build-b1lte-image: --wlan-modules est remplacé par --modules (ztOS 0.4)" >&2; exit 2 ;;
 	*) sed -n '2,45p' "$0" >&2; exit 2 ;;
 	esac
 done
+
+case $PARTS in une|deux) ;; *) echo "build-b1lte-image: --partitions une|deux" >&2; exit 2 ;; esac
 
 step() { echo "=== $*"; }
 say() { step "$@"; }
@@ -979,9 +983,24 @@ rm -rf --one-file-system "${R:?}/var/log/pacman.log" "${R:?}"/root/.bash_history
 	echo "noyau $MOD_KERNEL, image BOOT $(cut -c1-16 "$MODS/boot.sha256"), modules $(sha256sum < "$MODS/SHA256SUMS" | cut -c1-16)"
 	for p in "${ZPATCHES[@]}"; do echo "correctif ztmetro ${p##*/} $(sha256sum < "$p" | cut -c1-16)"; done
 } > "$R/etc/ztos-build"
+if [ "$PARTS" = deux ]; then
+	# deux partitions : la racine est réunie avant systemd par
+	# kernel/beyond1lte/pre-root-sysdata.sh, le fstab ne la nomme plus
+	pas_lien "$R/etc/fstab"
+	printf '%s\n' "# ztOS sur le Galaxy S10 (beyond1lte), deux partitions : la racine est" \
+		"# réunie par l'initramfs (ZR_SYS en lecture seule + ZR_DATA), rien à monter ici." \
+		"# Aucune partition du téléphone n'est montée par fstab (règles 1 et 12)." > "$R/etc/fstab"
+fi
 cleanup
 trap - EXIT
 
+if [ "$PARTS" = deux ]; then
+	say "image du système (deux partitions)"
+	OUT=${OUT%-root.img}-system.img
+	"$SRC/scripts/mkimage-systeme-b1lte.sh" "$R" "$OUT" --donnees-essai "${OUT%-system.img}-data-essai.img"
+	echo "B1LTE_IMAGE_OK $OUT"
+	exit 0
+fi
 say "image"
 rm -f "$OUT" "$OUT.zst"
 mke2fs -q -t ext4 -L ZR_ARCH -m 1 -O ^orphan_file -d "$R" "$OUT" "$SIZE"

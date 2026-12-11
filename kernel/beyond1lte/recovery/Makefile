@@ -1,12 +1,14 @@
 # zrecovery, variante « image » : sur la machine de construction, sans téléphone.
 #   make            construit build/zrecovery-image
 #   make check      contrôle des textes, puis scénario de navigation
+#   make zrecovery  construit build/zrecovery, le programme du téléphone (zr-main.c)
 # La police embarquée (zrecovery.zpol) est suivie par Git ; « make police » la
 # refabrique (POLICES = dossier node_modules/@fontsource, voir mkpolice.py).
 CC ?= cc
 CFLAGS ?= -std=gnu11 -O2 -Wall -Wextra
 B ?= build
-SRC := zr-draw.c zr-font.c zr-ui.c zr-sys.c zr-image.c
+COMMUN := zr-draw.c zr-font.c zr-ui.c zr-sys.c
+SRC := $(COMMUN) zr-image.c
 TEXTES := textes.json
 
 $(B)/zrecovery-image: $(SRC) $(B)/zr-strings.c $(B)/police.o zr.h
@@ -17,6 +19,11 @@ $(B)/zr-strings.c: $(TEXTES) mktextes.py zr-ui.c zr-image.c | $(B)
 
 $(B)/police.o: zrecovery.zpol | $(B)
 	ld -r -b binary -z noexecstack -o $@ zrecovery.zpol
+
+# le programme du téléphone (make zrecovery CC=aarch64-linux-gnu-gcc CFLAGS='-O2 -static ...')
+zrecovery: $(B)/zrecovery
+$(B)/zrecovery: $(COMMUN) zr-main.c $(B)/zr-strings.c $(B)/police.o zr.h
+	$(CC) $(CFLAGS) -I. -o $@ $(COMMUN) zr-main.c $(B)/zr-strings.c $(B)/police.o -lm
 
 $(B):
 	mkdir -p $(B)
@@ -30,4 +37,4 @@ police:
 clean:
 	rm -rf $(B)
 
-.PHONY: check police clean
+.PHONY: check police clean zrecovery

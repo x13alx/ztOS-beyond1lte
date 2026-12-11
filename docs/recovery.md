@@ -148,7 +148,7 @@ Les informations de l'appareil et la version sont lues par `zr-sys.c` dans l'arb
 | 3 | lecture de la version et des informations de l'appareil | fait sur le PC, à confirmer sur le téléphone |
 | 4 | actions sans écriture : redémarrages, journaux, shell USB | cœur fait sur le PC (journaux lus, identifiants masqués) |
 | 5 | réinstallation et remise à zéro, en simulation sur un disque en mémoire | en cours : confirmation par un mot et écran de suivi faits ; ztOS passe à des partitions distinctes (système dans SYSTEM, données dans USERDATA), la remise à zéro sera l'effacement de USERDATA |
-| 6 | image complète, mesurée contre la taille de la partition | à faire |
+| 6 | image complète de la recovery, mesurée | en cours : le programme du téléphone (écran et entrées du noyau) et l'outil qui fabrique l'image de RECOVERY sont écrits et essayés sur le PC ; l'assemblage de l'image reste à faire |
 | 7 | essai sur le téléphone, sans stockage | à faire |
 | 8 | essai avec le stockage en lecture seule | à faire |
 | 9 | écriture de la partition RECOVERY ; l'ancienne recovery gardée en fichier | à faire |

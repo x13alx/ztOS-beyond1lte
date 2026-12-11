@@ -181,22 +181,29 @@ usb_up
 
 # --- find and boot the Arch root ----------------------------------------------
 [ -r /etc/zboot/pre-root ] && . /etc/zboot/pre-root
-i=0
-ROOTDEV=
-while [ "$i" -lt 12 ]; do
-	ROOTDEV=$(findfs LABEL=ZR_ARCH 2>/dev/null) && [ -n "$ROOTDEV" ] && break
-	i=$((i + 1))
-	sleep 0.25
-done
-log "block devices after $i tries: $(echo $(ls /sys/class/block 2>/dev/null | grep -v '^ram\|^loop' | tr '\n' ' '))"
-[ -n "$ROOTDEV" ] || rescue "no filesystem labelled ZR_ARCH"
+if [ "${ZBOOT_ROOT:-}" = sysdata ]; then
+	# Two partitions (pre-root-sysdata.sh): the read-only system and the
+	# writable data, joined by zroot_assemble, which never returns on failure.
+	zroot_assemble
+	ROOTDEV="ZR_SYS + ZR_DATA"
+else
+	i=0
+	ROOTDEV=
+	while [ "$i" -lt 12 ]; do
+		ROOTDEV=$(findfs LABEL=ZR_ARCH 2>/dev/null) && [ -n "$ROOTDEV" ] && break
+		i=$((i + 1))
+		sleep 0.25
+	done
+	log "block devices after $i tries: $(echo $(ls /sys/class/block 2>/dev/null | grep -v '^ram\|^loop' | tr '\n' ' '))"
+	[ -n "$ROOTDEV" ] || rescue "no filesystem labelled ZR_ARCH"
 
-log "ZR_ARCH is $ROOTDEV"
-mount -t ext4 -o ro "$ROOTDEV" /newroot || rescue "mount of $ROOTDEV failed"
-[ -x /newroot/sbin/init ] || [ -L /newroot/sbin/init ] || {
-	umount /newroot
-	rescue "no /sbin/init on ZR_ARCH"
-}
+	log "ZR_ARCH is $ROOTDEV"
+	mount -t ext4 -o ro "$ROOTDEV" /newroot || rescue "mount of $ROOTDEV failed"
+	[ -x /newroot/sbin/init ] || [ -L /newroot/sbin/init ] || {
+		umount /newroot
+		rescue "no /sbin/init on ZR_ARCH"
+	}
+fi
 
 # The gadget goes with the initramfs: the root system builds its own.
 if [ -d /sys/kernel/config/usb_gadget/zboot ]; then

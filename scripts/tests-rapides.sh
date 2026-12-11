@@ -107,6 +107,8 @@ ESSAIS=(
 	"gph-verrou|test-gph-verrou-b1lte.sh|"
 	"repos-rtc|test-zrepos-zrtc-b1lte.sh|"
 	"zrecovery|test-zrecovery-b1lte.sh|"
+	"pre-root-sysdata|test-pre-root-sysdata-b1lte.sh|"
+	"mkrecovery|test-mkrecovery-b1lte.sh|"
 )
 mkdir -p "$OUT"
 T=$(mktemp -d "${TMPDIR:-/tmp}/zt-rapides.XXXXXX")

@@ -1,0 +1,146 @@
+# Galaxy S10 (beyond1lte) : l'étape de l'initramfs juste avant la racine,
+# pour le système sur DEUX partitions (docs/etudes/etude-partitions-distinctes.md,
+# sections 2 et 7.2). Remplace pre-root.sh dans les profils qui démarrent
+# ainsi ; pre-root.sh (une seule partition ZR_ARCH) reste celui de la 0.5.1.
+# Lue (« . ») par initramfs/init en /etc/zboot/pre-root, avec ses fonctions
+# log et rescue. Écrit pour ztOS beyond1lte, 2026-12-11.
+#
+# Ce qui est exigé, et tout écart mène au secours sans aucun montage :
+# 1. zufs root : tout l'UFS en lecture seule, sauf userdata (nom ET taille)
+#    et son disque.
+# 2. Exactement UNE partition PARTNAME=system, de la taille relevée.
+# 3. Exactement UN système de fichiers ZR_SYS (EROFS ou ext4), et il est sur
+#    cette partition system.
+# 4. Exactement UN système de fichiers ZR_DATA (ext4), et il est sur userdata.
+# 5. Aucun ZR_ARCH : l'ancienne partition unique ne cohabite pas.
+# Ensuite seulement, init appelle zroot_assemble : le système en lecture
+# seule, les données en écriture, réunis en une racine (overlay). Les deux
+# montages restent visibles sous /run/ztos/ une fois dans la racine.
+# Le système de fichiers des données n'est JAMAIS créé ici : c'est la
+# recovery ou l'installation qui le pose.
+#
+# Lectures seulement, en plus de zufs : uevent et size de chaque sd*, et un
+# bloc de 1024 octets à 1024 de chaque sd* (dd vers /run, puis od). Aucun
+# blkid (absent du busybox de l'initramfs), aucun findfs.
+# Superbloc ext : magic 0xEF53 à 1024+56, étiquette (16 octets) à 1024+120.
+# Superbloc EROFS : magic 0xE0F5E1E2 à 1024+0, étiquette (16 octets) à 1024+64.
+# ZUFS_SYS / ZUFS_DEV : pour le test à vide (scripts/test-pre-root-sysdata-b1lte.sh).
+
+# sda25 « system », relevé du 2026-11-22 : 5 976 883 200 octets, soit
+# 11 673 600 secteurs de 512 octets (le fichier size de sysfs compte ainsi).
+# Comparé comme un texte : pas d'arithmétique au-delà de 32 bits.
+PR_SYSTEM_SECTORS=11673600
+
+pr_fail() {
+	/bin/zufs ro >> /run/zufs-root.log 2>&1
+	rescue "pre-root : $* ; AUCUN montage (voir /run/zufs-root.log)"
+}
+
+# pr_hex FICHIER DECALAGE LONGUEUR : octets en hexadécimal séparés par une espace
+pr_hex() {
+	# echo $(od …) sans guillemets : voulu, ramène la sortie d'od à une ligne
+	# shellcheck disable=SC2005,SC2046
+	echo $(od -v -An -tx1 -j "$2" -N "$3" "$1" 2>/dev/null)
+}
+
+log "pre-root: zufs root"
+/bin/zufs root > /run/zufs-root.log 2>&1 || pr_fail "zufs root a echoue"
+read -r pr_disk pr_part < /run/zufs.rw 2>/dev/null || pr_fail "pas de /run/zufs.rw"
+[ -n "$pr_part" ] || pr_fail "/run/zufs.rw vide"
+pr_sys=${ZUFS_SYS:-/sys}
+pr_ddir=${ZUFS_DEV:-/dev}
+pr_sb=/run/pre-root.sb
+
+# 2. la partition system, par son nom et sa taille
+pr_n=0
+pr_syspart=
+for pr_p in "$pr_sys"/class/block/sd*; do
+	pr_x=${pr_p##*/}
+	case "$pr_x" in *[!a-z0-9]*) continue ;; esac
+	[ -r "$pr_p/uevent" ] || continue
+	grep -qx PARTNAME=system "$pr_p/uevent" || continue
+	pr_n=$((pr_n + 1))
+	pr_syspart=$pr_x
+done
+[ "$pr_n" = 1 ] || pr_fail "$pr_n partitions PARTNAME=system (il en faut une)"
+pr_sec=
+read -r pr_sec < "$pr_sys/class/block/$pr_syspart/size" 2>/dev/null
+[ "$pr_sec" = "$PR_SYSTEM_SECTORS" ] ||
+	pr_fail "system ($pr_syspart) fait ${pr_sec:-?} secteurs, attendu $PR_SYSTEM_SECTORS"
+[ "$pr_syspart" != "$pr_part" ] || pr_fail "system et userdata sont la meme partition ($pr_part)"
+
+# 3 à 5. les systèmes de fichiers, sur TOUS les sd* (disques et partitions)
+pr_nsys=0; pr_hsys=; pr_tsys=
+pr_ndata=0; pr_hdata=; pr_tdata=
+pr_narch=0; pr_harch=
+for pr_p in "$pr_sys"/class/block/sd*; do
+	pr_x=${pr_p##*/}
+	case "$pr_x" in sd*) ;; *) continue ;; esac
+	case "$pr_x" in *[!a-z0-9]*) continue ;; esac
+	[ -r "$pr_ddir/$pr_x" ] || { log "pre-root: $pr_x sans noeud lisible"; continue; }
+	rm -f "$pr_sb"
+	dd if="$pr_ddir/$pr_x" of="$pr_sb" bs=1024 skip=1 count=1 2>/dev/null ||
+		{ log "pre-root: $pr_x illisible"; continue; }
+	if [ "$(pr_hex "$pr_sb" 56 2)" = "53 ef" ]; then
+		pr_t=ext4; pr_l=$(pr_hex "$pr_sb" 120 16)
+	elif [ "$(pr_hex "$pr_sb" 0 4)" = "e2 e1 f5 e0" ]; then
+		pr_t=erofs; pr_l=$(pr_hex "$pr_sb" 64 16)
+	else
+		continue
+	fi
+	case "$pr_l" in
+	"5a 52 5f 53 59 53 00 00 00 00 00 00 00 00 00 00")	# ZR_SYS
+		pr_nsys=$((pr_nsys + 1)); pr_hsys="$pr_hsys $pr_x"; pr_tsys=$pr_t ;;
+	"5a 52 5f 44 41 54 41 00 00 00 00 00 00 00 00 00")	# ZR_DATA
+		pr_ndata=$((pr_ndata + 1)); pr_hdata="$pr_hdata $pr_x"; pr_tdata=$pr_t ;;
+	"5a 52 5f 41 52 43 48 00 00 00 00 00 00 00 00 00")	# ZR_ARCH
+		pr_narch=$((pr_narch + 1)); pr_harch="$pr_harch $pr_x" ;;
+	esac
+done
+rm -f "$pr_sb"
+log "pre-root: ZR_SYS :${pr_hsys:- aucun} ; ZR_DATA :${pr_hdata:- aucun} ; ZR_ARCH :${pr_harch:- aucun}"
+[ "$pr_nsys" = 1 ] || pr_fail "$pr_nsys systemes de fichiers ZR_SYS (il en faut un) :${pr_hsys:- aucun}"
+[ "$pr_hsys" = " $pr_syspart" ] || pr_fail "ZR_SYS est sur$pr_hsys, pas sur $pr_syspart (system)"
+[ "$pr_ndata" = 1 ] || pr_fail "$pr_ndata systemes de fichiers ZR_DATA (il en faut un) :${pr_hdata:- aucun}"
+[ "$pr_hdata" = " $pr_part" ] || pr_fail "ZR_DATA est sur$pr_hdata, pas sur $pr_part (userdata)"
+[ "$pr_tdata" = ext4 ] || pr_fail "ZR_DATA est en $pr_tdata, attendu ext4"
+[ "$pr_narch" = 0 ] || pr_fail "un ancien ZR_ARCH est present :$pr_harch"
+log "pre-root: systeme = /dev/$pr_syspart ($pr_tsys, lecture seule) ; donnees = /dev/$pr_part (ecrivable avec $pr_disk) ; le reste en lecture seule"
+
+# Appelée par init à la place de la recherche de ZR_ARCH. Monte la racine
+# sur /newroot ; au moindre échec, défait tout et part au secours.
+ZBOOT_ROOT=sysdata
+PR_RO=/run/ztos/systeme
+PR_RW=/run/ztos/donnees
+zroot_undo() {
+	umount /newroot 2>/dev/null
+	umount "$PR_RW" 2>/dev/null
+	umount "$PR_RO" 2>/dev/null
+}
+zroot_fail() {
+	zroot_undo
+	/bin/zufs ro >> /run/zufs-root.log 2>&1
+	rescue "racine : $* ; tout est demonte et remis en lecture seule"
+}
+zroot_assemble() {
+	mkdir -p "$PR_RO" "$PR_RW" || zroot_fail "mkdir sous /run/ztos"
+	case "$pr_tsys" in
+	erofs) mount -t erofs -o ro "$pr_ddir/$pr_syspart" "$PR_RO" ;;
+	# noload : le périphérique est en lecture seule, aucun rejeu de journal
+	*) mount -t ext4 -o ro,noload "$pr_ddir/$pr_syspart" "$PR_RO" ;;
+	esac || zroot_fail "montage du systeme ($pr_syspart, $pr_tsys) refuse"
+	[ -x "$PR_RO/sbin/init" ] || [ -L "$PR_RO/sbin/init" ] || zroot_fail "pas de /sbin/init dans ZR_SYS"
+	mount -t ext4 -o rw,noatime "$pr_ddir/$pr_part" "$PR_RW" ||
+		zroot_fail "montage des donnees ($pr_part) refuse"
+	mkdir -p "$PR_RW/racine" "$PR_RW/travail" || zroot_fail "dossiers de la couche d'ecriture"
+	mount -t overlay -o "lowerdir=$PR_RO,upperdir=$PR_RW/racine,workdir=$PR_RW/travail" \
+		ztos-racine /newroot || zroot_fail "reunion du systeme et des donnees refusee (overlay)"
+	log "pre-root: racine = ZR_SYS ($pr_syspart) + ZR_DATA ($pr_part)"
+}
+
+# L'écran passe de simpledrm à bx-decon une fois les contrôles passés (comme
+# pre-root.sh) : un secours garde simpledrm. Ne fait jamais échouer.
+if [ -x /bin/zdecon ]; then
+	log "pre-root: zdecon demarrage"
+	/bin/zdecon demarrage
+fi

@@ -143,6 +143,42 @@ fi
 [ "$(tr '\n' ',' < "$A/actions")" = "restart,poweroff,download,usb-shell on,usb-shell off,copy-logs,reset," ] &&
 	ok "actions tracées, pas exécutées" || bad "actions : $(tr '\n' ',' < "$A/actions" 2> /dev/null)"
 
+# 6 bis. le programme du téléphone (zr-main.c), en mode d'essai : l'écran est un
+# fichier, les entrées un fichier d'événements du noyau (touches et tactile)
+if make -s -C "$R" B="$T/build" CFLAGS="-std=gnu11 -O2 -Wall -Wextra -Werror" zrecovery > "$T/make2.log" 2>&1; then
+	ok "programme du téléphone compilé sans avertissement"
+else
+	bad "compilation du programme du téléphone : $(tail -n 5 "$T/make2.log")"
+fi
+E=$T/essai; mkdir -p "$E" "$T/ref"
+joue() {	# joue mot... : dernière ligne de la trace, puis les actions tracées
+	python3 -I "$R/mkevenements.py" "$E/evenements" 844 "$@"
+	: > "$A/actions"; rm -f "$E/trace" "$E/ecran.ppm"
+	ZR_ESSAI=$E "$T/build/zrecovery" --racine "$A" --systeme "$A/systeme" --etat "$A/etat" --a-blanc || echo "code $?"
+	echo "$(tail -n 1 "$E/trace" 2> /dev/null) | $(tr '\n' ',' < "$A/actions")"
+}
+vers() { [ "$1" = "$2" ] && ok "$3" || bad "$3 : obtenu « $1 », attendu « $2 »"; }
+LANGUE="vd vd vd vd vd vd vd p"		# jusqu'au bouton OK de l'écran des langues
+ACCUEIL="$LANGUE t:290:800"		# puis « continuer », au doigt
+"$T/build/zrecovery-image" screens "$T/ref" 780 1688 > /dev/null
+joue > /dev/null
+cmp -s "$E/ecran.ppm" "$T/ref/en/1-langue.ppm" && ok "première image : identique à celle de la variante image" ||
+	bad "première image différente de la variante image"
+vers "$(joue $LANGUE)" "ecran=1 langue=0 shell_usb=0 mot= | " "touches : volume bas et marche/arrêt mènent à l'avertissement"
+vers "$(joue vd vd vd p vd vd vd vd p)" "ecran=1 langue=2 shell_usb=0 mot= | " "touches : une langue choisie, puis OK"
+vers "$(joue $ACCUEIL)" "ecran=2 langue=0 shell_usb=0 mot= | " "tactile : un toucher sur « continuer » mène à l'accueil (échelle du tactile juste)"
+vers "$(joue $LANGUE t:100:400)" "ecran=1 langue=0 shell_usb=0 mot= | " "tactile : un toucher hors de tout bouton ne fait rien"
+vers "$(joue $ACCUEIL vd p)" "ecran=2 langue=0 shell_usb=0 mot= | restart," "accueil : redémarrer (tracé, pas exécuté)"
+vers "$(joue $ACCUEIL vd vd vd p)" "ecran=2 langue=0 shell_usb=0 mot= | download," "accueil : mode téléchargement (tracé)"
+vers "$(joue $ACCUEIL vd vd vd vd p)" "ecran=4 langue=0 shell_usb=0 mot= | " "accueil : journaux"
+vers "$(joue $ACCUEIL vd vd vd vd p g:195:500:300 g:195:300:500)" "ecran=4 langue=0 shell_usb=0 mot= | " "journaux : glisser au doigt, on reste sur l'écran"
+vers "$(joue $ACCUEIL vd vd vd vd vd p)" "ecran=3 langue=0 shell_usb=0 mot= | " "accueil : confirmation, rien n'est lancé sans le mot"
+vers "$(joue $ACCUEIL vd vd vd vd vd vd vd p)" "ecran=2 langue=0 shell_usb=1 mot= | usb-shell on," "accueil : shell par USB (tracé)"
+vers "$(joue $ACCUEIL vd vd vd vd vd vd vd vd p)" "ecran=5 langue=0 shell_usb=0 mot= | " "accueil : appareil"
+[ -s "$E/ecran.ppm" ] && [ "$(head -c 16 "$E/ecran.ppm" | tr '\n' ' ')" = "P6 780 1688 255 " ] && ok "dernière image écrite, 780 x 1688" || bad "dernière image absente"
+ZR_ESSAI=$E ZR_ESSAI_TAILLE=1440x3040 "$T/build/zrecovery" --racine "$A" --a-blanc
+[ "$(head -c 16 "$E/ecran.ppm" | tr '\n' ' ')" = "P6 1440 3040 255" ] && ok "image à la taille de la dalle (1440 x 3040)" || bad "taille de dalle non prise"
+
 # 7. les images de la documentation
 if [ -n "$IMAGES" ] && [ "$ko" = 0 ]; then
 	mkdir -p "$IMAGES"
