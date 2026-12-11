@@ -40,6 +40,78 @@ Fond noir, tuiles plates, police Open Sans allégée, accent bleu canard ; rouge
 
 Navigation au doigt, ou aux touches : volume pour se déplacer, marche pour valider.
 
+## Les écrans en images
+
+Les six écrans, dans les six langues de départ. Ce sont les maquettes validées, rendues avec les textes de la recovery ; le programme lui-même produira les mêmes images à la marche 1. Le numéro de série et l'IMEI n'y figurent pas : ils ne s'affichent que sur l'appareil.
+
+Dans l'ordre : choix de la langue, avertissement, accueil, confirmation, journaux, informations sur l'appareil.
+
+**English**
+
+<p>
+<img src="recovery/en/1-langue.png" width="130" alt="English, langue">
+<img src="recovery/en/2-avertissement.png" width="130" alt="English, avertissement">
+<img src="recovery/en/3-accueil.png" width="130" alt="English, accueil">
+<img src="recovery/en/4-confirmation.png" width="130" alt="English, confirmation">
+<img src="recovery/en/5-journaux.png" width="130" alt="English, journaux">
+<img src="recovery/en/6-appareil.png" width="130" alt="English, appareil">
+</p>
+
+**Français**
+
+<p>
+<img src="recovery/fr/1-langue.png" width="130" alt="Français, langue">
+<img src="recovery/fr/2-avertissement.png" width="130" alt="Français, avertissement">
+<img src="recovery/fr/3-accueil.png" width="130" alt="Français, accueil">
+<img src="recovery/fr/4-confirmation.png" width="130" alt="Français, confirmation">
+<img src="recovery/fr/5-journaux.png" width="130" alt="Français, journaux">
+<img src="recovery/fr/6-appareil.png" width="130" alt="Français, appareil">
+</p>
+
+**Deutsch**
+
+<p>
+<img src="recovery/de/1-langue.png" width="130" alt="Deutsch, langue">
+<img src="recovery/de/2-avertissement.png" width="130" alt="Deutsch, avertissement">
+<img src="recovery/de/3-accueil.png" width="130" alt="Deutsch, accueil">
+<img src="recovery/de/4-confirmation.png" width="130" alt="Deutsch, confirmation">
+<img src="recovery/de/5-journaux.png" width="130" alt="Deutsch, journaux">
+<img src="recovery/de/6-appareil.png" width="130" alt="Deutsch, appareil">
+</p>
+
+**Italiano**
+
+<p>
+<img src="recovery/it/1-langue.png" width="130" alt="Italiano, langue">
+<img src="recovery/it/2-avertissement.png" width="130" alt="Italiano, avertissement">
+<img src="recovery/it/3-accueil.png" width="130" alt="Italiano, accueil">
+<img src="recovery/it/4-confirmation.png" width="130" alt="Italiano, confirmation">
+<img src="recovery/it/5-journaux.png" width="130" alt="Italiano, journaux">
+<img src="recovery/it/6-appareil.png" width="130" alt="Italiano, appareil">
+</p>
+
+**Español**
+
+<p>
+<img src="recovery/es/1-langue.png" width="130" alt="Español, langue">
+<img src="recovery/es/2-avertissement.png" width="130" alt="Español, avertissement">
+<img src="recovery/es/3-accueil.png" width="130" alt="Español, accueil">
+<img src="recovery/es/4-confirmation.png" width="130" alt="Español, confirmation">
+<img src="recovery/es/5-journaux.png" width="130" alt="Español, journaux">
+<img src="recovery/es/6-appareil.png" width="130" alt="Español, appareil">
+</p>
+
+**Português**
+
+<p>
+<img src="recovery/pt/1-langue.png" width="130" alt="Português, langue">
+<img src="recovery/pt/2-avertissement.png" width="130" alt="Português, avertissement">
+<img src="recovery/pt/3-accueil.png" width="130" alt="Português, accueil">
+<img src="recovery/pt/4-confirmation.png" width="130" alt="Português, confirmation">
+<img src="recovery/pt/5-journaux.png" width="130" alt="Português, journaux">
+<img src="recovery/pt/6-appareil.png" width="130" alt="Português, appareil">
+</p>
+
 ## Règles
 
 1. Aucune écriture libre, aucun explorateur de partitions : seulement des actions nommées, chacune avec ses contrôles.
