@@ -6,6 +6,11 @@ Ce qui a changé à chaque version du portage pour le Galaxy S10, la plus récen
 - **Changed** : ce qui marche autrement.
 - **Fixed** : ce qui était cassé.
 
+## À venir (0.5.2)
+
+### Added
+- **ztOS recovery**, le système de secours du portage : cahier arrêté et écrans validés le 11 décembre 2026, construction commencée. Détail : [docs/recovery.md](docs/recovery.md).
+
 ## [0.5.1] - 2026-12-08
 
 Version corrective de la 0.5. Noyau 7.3.7.

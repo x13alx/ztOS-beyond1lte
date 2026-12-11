@@ -2,7 +2,7 @@
 
 **In English.** An unofficial, community port of [ztOS](https://github.com/Zerone-Laboratories/ztOS), Zerone Laboratories' phone OS (the ztMETRO shell, with the look and motion of Windows Phone 8.1, on Arch Linux ARM and mainline Linux), to the **Samsung Galaxy S10 SM-G973F** (`beyond1lte`, Exynos 9820). It builds on the Galaxy S10 5G port [omonullOS](https://github.com/urinbayevoff/omonullos-beyondx), which runs on the same SoC.
 
-Current version: **0.5.1 alpha** (Linux 7.3.7). Working: display (60 fps), touch, buttons, GPU (Panfrost), loudspeaker; earpiece not yet verified, Wi-Fi, torch, charging (5 V), battery, RTC, CPU frequency scaling, reboot and power-off. Not yet: microphone (partial), modem, Bluetooth, camera, sensors, deep sleep, vibration, GPS. No images are distributed: you build your own. The documentation is in French: [state of the port](docs/etat.md), [changelog](CHANGELOG.md), [installation](docs/installation.md).
+Current version: **0.5.1 alpha** (Linux 7.3.7). Working: display (60 fps), touch, buttons, GPU (Panfrost), loudspeaker; earpiece not yet verified, Wi-Fi, torch, charging (5 V), battery, RTC, CPU frequency scaling, reboot and power-off. Not yet: microphone (partial), modem, Bluetooth, camera, sensors, deep sleep, vibration, GPS. No images are distributed: you build your own. The documentation is in French: [state of the port](docs/etat.md), [changelog](CHANGELOG.md), [installation](docs/installation.md). New: the design of [ztOS recovery](docs/recovery.md), the port's own rescue system (in progress).
 
 > ⚠️ Experimental, alpha. Installing wipes the phone's user data, needs an unlocked bootloader, and can brick the device if done wrong. No warranty ([LICENSE](LICENSE)).
 
@@ -60,6 +60,7 @@ Ce dépôt est un export, à chaque version, de l'atelier de travail privé. Les
 - [Changelog](CHANGELOG.md)
 - [Installation](docs/installation.md)
 - [L'appareil, et ses différences avec le S10 5G](docs/appareil.md)
+- [ztOS recovery](docs/recovery.md) : le système de secours du portage, en conception
 - Études matérielles : [son](docs/materiel/son.md), [GPU](docs/materiel/gpu.md), [modem](docs/materiel/modem.md), [noyau](docs/materiel/noyau.md)
 
 ## Crédits et licence
