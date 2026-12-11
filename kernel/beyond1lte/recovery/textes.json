@@ -1,0 +1,431 @@
+{
+ "_ordre": [
+  "en",
+  "fr",
+  "de",
+  "it",
+  "es",
+  "pt"
+ ],
+ "_noms": {
+  "en": "English",
+  "fr": "Français",
+  "de": "Deutsch",
+  "it": "Italiano",
+  "es": "Español",
+  "pt": "Português"
+ },
+ "vous avez démarré dans la partition recovery": {
+  "en": "you have booted into the recovery partition",
+  "de": "Sie haben die Recovery-Partition gestartet",
+  "it": "hai avviato il telefono nella partizione recovery",
+  "es": "has arrancado en la partición recovery",
+  "pt": "iniciou na partição recovery"
+ },
+ "Ce n'est pas ztOS. C'est un petit système de secours, séparé, qui démarre même quand ztOS ne démarre plus.": {
+  "en": "This is not ztOS. It is a small, separate rescue system that starts even when ztOS no longer does.",
+  "de": "Das ist nicht ztOS. Es ist ein kleines, getrenntes Rettungssystem, das auch dann startet, wenn ztOS nicht mehr startet.",
+  "it": "Questo non è ztOS. È un piccolo sistema di soccorso, separato, che si avvia anche quando ztOS non si avvia più.",
+  "es": "Esto no es ztOS. Es un pequeño sistema de rescate, separado, que arranca incluso cuando ztOS ya no arranca.",
+  "pt": "Isto não é o ztOS. É um pequeno sistema de recuperação, separado, que inicia mesmo quando o ztOS já não inicia."
+ },
+ "CE QU'ON PEUT Y FAIRE": {
+  "en": "WHAT YOU CAN DO HERE",
+  "de": "WAS HIER MÖGLICH IST",
+  "it": "COSA SI PUÒ FARE QUI",
+  "es": "QUÉ SE PUEDE HACER AQUÍ",
+  "pt": "O QUE SE PODE FAZER AQUI"
+ },
+ "Redémarrer ou éteindre le téléphone. Lire les journaux du dernier démarrage. Réinstaller ztOS. Remettre les données à zéro.": {
+  "en": "Restart or power off the phone. Read the logs of the last boot. Reinstall ztOS. Reset the data.",
+  "de": "Das Telefon neu starten oder ausschalten. Die Protokolle des letzten Starts lesen. ztOS neu installieren. Die Daten zurücksetzen.",
+  "it": "Riavviare o spegnere il telefono. Leggere i registri dell'ultimo avvio. Reinstallare ztOS. Ripristinare i dati.",
+  "es": "Reiniciar o apagar el teléfono. Leer los registros del último arranque. Reinstalar ztOS. Restablecer los datos.",
+  "pt": "Reiniciar ou desligar o telefone. Ler os registos do último arranque. Reinstalar o ztOS. Repor os dados."
+ },
+ "ATTENTION": {
+  "en": "WARNING",
+  "de": "ACHTUNG",
+  "it": "ATTENZIONE",
+  "es": "ATENCIÓN",
+  "pt": "ATENÇÃO"
+ },
+ "La réinstallation et la remise à zéro effacent des données, sans retour possible. Ces actions doivent être confirmées manuellement.": {
+  "en": "Reinstalling and resetting erase data, with no way back. These actions must be confirmed manually.",
+  "de": "Neuinstallation und Zurücksetzen löschen Daten unwiderruflich. Diese Aktionen müssen manuell bestätigt werden.",
+  "it": "La reinstallazione e il ripristino cancellano dati, senza possibilità di ritorno. Queste azioni devono essere confermate manualmente.",
+  "es": "La reinstalación y el restablecimiento borran datos, sin vuelta atrás. Estas acciones deben confirmarse manualmente.",
+  "pt": "A reinstalação e a reposição apagam dados, sem retorno possível. Estas ações têm de ser confirmadas manualmente."
+ },
+ "langue": {
+  "en": "language",
+  "de": "Sprache",
+  "it": "lingua",
+  "es": "idioma",
+  "pt": "idioma"
+ },
+ "continuer": {
+  "en": "continue",
+  "de": "weiter",
+  "it": "continua",
+  "es": "continuar",
+  "pt": "continuar"
+ },
+ "redémarrer": {
+  "en": "restart",
+  "de": "neu starten",
+  "it": "riavvia",
+  "es": "reiniciar",
+  "pt": "reiniciar"
+ },
+ "vers ztOS": {
+  "en": "to ztOS",
+  "de": "zu ztOS",
+  "it": "verso ztOS",
+  "es": "a ztOS",
+  "pt": "para o ztOS"
+ },
+ "éteindre": {
+  "en": "power off",
+  "de": "ausschalten",
+  "it": "spegni",
+  "es": "apagar",
+  "pt": "desligar"
+ },
+ "arrêt complet": {
+  "en": "full shutdown",
+  "de": "vollständig aus",
+  "it": "arresto completo",
+  "es": "apagado completo",
+  "pt": "encerramento completo"
+ },
+ "téléchargement": {
+  "en": "download",
+  "de": "Download",
+  "it": "download",
+  "es": "descarga",
+  "pt": "download"
+ },
+ "pour Odin": {
+  "en": "for Odin",
+  "de": "für Odin",
+  "it": "per Odin",
+  "es": "para Odin",
+  "pt": "para o Odin"
+ },
+ "journaux": {
+  "en": "logs",
+  "de": "Protokolle",
+  "it": "registri",
+  "es": "registros",
+  "pt": "registos"
+ },
+ "dernier démarrage": {
+  "en": "last boot",
+  "de": "letzter Start",
+  "it": "ultimo avvio",
+  "es": "último arranque",
+  "pt": "último arranque"
+ },
+ "réinstaller ztOS": {
+  "en": "reinstall ztOS",
+  "de": "ztOS neu installieren",
+  "it": "reinstalla ztOS",
+  "es": "reinstalar ztOS",
+  "pt": "reinstalar o ztOS"
+ },
+ "carte SD ou USB": {
+  "en": "SD card or USB",
+  "de": "SD-Karte oder USB",
+  "it": "scheda SD o USB",
+  "es": "tarjeta SD o USB",
+  "pt": "cartão SD ou USB"
+ },
+ "remise à zéro": {
+  "en": "reset",
+  "de": "zurücksetzen",
+  "it": "ripristino",
+  "es": "restablecer",
+  "pt": "reposição"
+ },
+ "efface les données": {
+  "en": "erases the data",
+  "de": "löscht die Daten",
+  "it": "cancella i dati",
+  "es": "borra los datos",
+  "pt": "apaga os dados"
+ },
+ "shell par USB": {
+  "en": "USB shell",
+  "de": "USB-Shell",
+  "it": "shell via USB",
+  "es": "shell por USB",
+  "pt": "shell por USB"
+ },
+ "éteint par défaut": {
+  "en": "off by default",
+  "de": "standardmäßig aus",
+  "it": "spenta per impostazione predefinita",
+  "es": "apagado por defecto",
+  "pt": "desligada por predefinição"
+ },
+ "informations sur l'appareil": {
+  "en": "device information",
+  "de": "Geräteinformationen",
+  "it": "informazioni sul dispositivo",
+  "es": "información del dispositivo",
+  "pt": "informações do dispositivo"
+ },
+ "détails techniques, lus sur le téléphone": {
+  "en": "technical details, read from the phone",
+  "de": "technische Details, vom Telefon gelesen",
+  "it": "dettagli tecnici, letti dal telefono",
+  "es": "detalles técnicos, leídos del teléfono",
+  "pt": "detalhes técnicos, lidos do telefone"
+ },
+ "partitions trouvées par leur nom · EFS jamais écrit": {
+  "en": "partitions found by name · EFS never written",
+  "de": "Partitionen nach Namen gefunden · EFS wird nie beschrieben",
+  "it": "partizioni trovate per nome · EFS mai scritta",
+  "es": "particiones localizadas por su nombre · EFS nunca se escribe",
+  "pt": "partições encontradas pelo nome · EFS nunca é escrita"
+ },
+ "volume : se déplacer · marche : valider": {
+  "en": "volume: move · power: select",
+  "de": "Lautstärke: bewegen · Ein/Aus: bestätigen",
+  "it": "volume: spostarsi · accensione: confermare",
+  "es": "volumen: moverse · encendido: confirmar",
+  "pt": "volume: mover · ligar: confirmar"
+ },
+ "Toutes les données de ztOS seront effacées : comptes, réglages, fichiers. Le système et la recovery restent en place.": {
+  "en": "All ztOS data will be erased: accounts, settings, files. The system and the recovery stay in place.",
+  "de": "Alle Daten von ztOS werden gelöscht: Konten, Einstellungen, Dateien. Das System und die Recovery bleiben erhalten.",
+  "it": "Tutti i dati di ztOS saranno cancellati: account, impostazioni, file. Il sistema e la recovery restano al loro posto.",
+  "es": "Se borrarán todos los datos de ztOS: cuentas, ajustes, archivos. El sistema y la recovery se conservan.",
+  "pt": "Todos os dados do ztOS serão apagados: contas, definições, ficheiros. O sistema e a recovery mantêm-se."
+ },
+ "partition : USERDATA, trouvée par son nom": {
+  "en": "partition: USERDATA, found by name",
+  "de": "Partition: USERDATA, nach Namen gefunden",
+  "it": "partizione: USERDATA, trovata per nome",
+  "es": "partición: USERDATA, localizada por su nombre",
+  "pt": "partição: USERDATA, encontrada pelo nome"
+ },
+ "taille : vérifiée avant toute écriture": {
+  "en": "size: checked before any write",
+  "de": "Größe: vor jedem Schreiben geprüft",
+  "it": "dimensione: verificata prima di ogni scrittura",
+  "es": "tamaño: comprobado antes de cualquier escritura",
+  "pt": "tamanho: verificado antes de qualquer escrita"
+ },
+ "EFS : non touché": {
+  "en": "EFS: not touched",
+  "de": "EFS: unberührt",
+  "it": "EFS: non toccata",
+  "es": "EFS: sin tocar",
+  "pt": "EFS: não tocada"
+ },
+ "annuler": {
+  "en": "cancel",
+  "de": "abbrechen",
+  "it": "annulla",
+  "es": "cancelar",
+  "pt": "cancelar"
+ },
+ "effacer": {
+  "en": "erase",
+  "de": "löschen",
+  "it": "cancella",
+  "es": "borrar",
+  "pt": "apagar"
+ },
+ "Le bouton s'allume quand le mot est complet. Aucune action sans cette saisie.": {
+  "en": "The button lights up once the word is complete. No action without this entry.",
+  "de": "Die Schaltfläche wird aktiv, sobald das Wort vollständig ist. Keine Aktion ohne diese Eingabe.",
+  "it": "Il pulsante si accende quando la parola è completa. Nessuna azione senza questo inserimento.",
+  "es": "El botón se enciende cuando la palabra está completa. Ninguna acción sin esta entrada.",
+  "pt": "O botão acende-se quando a palavra está completa. Nenhuma ação sem esta introdução."
+ },
+ "noyau": {
+  "en": "kernel",
+  "de": "Kernel",
+  "it": "kernel",
+  "es": "núcleo",
+  "pt": "kernel"
+ },
+ "système": {
+  "en": "system",
+  "de": "System",
+  "it": "sistema",
+  "es": "sistema",
+  "pt": "sistema"
+ },
+ "plantage": {
+  "en": "crash",
+  "de": "Absturz",
+  "it": "blocco",
+  "es": "fallo",
+  "pt": "falha"
+ },
+ "copier par USB": {
+  "en": "copy over USB",
+  "de": "per USB kopieren",
+  "it": "copia via USB",
+  "es": "copiar por USB",
+  "pt": "copiar por USB"
+ },
+ "retour": {
+  "en": "back",
+  "de": "zurück",
+  "it": "indietro",
+  "es": "volver",
+  "pt": "voltar"
+ },
+ "marque": {
+  "en": "brand",
+  "de": "Marke",
+  "it": "marca",
+  "es": "marca",
+  "pt": "marca"
+ },
+ "modèle": {
+  "en": "model",
+  "de": "Modell",
+  "it": "modello",
+  "es": "modelo",
+  "pt": "modelo"
+ },
+ "déclinaison": {
+  "en": "variant",
+  "de": "Variante",
+  "it": "variante",
+  "es": "variante",
+  "pt": "variante"
+ },
+ "nom de code": {
+  "en": "codename",
+  "de": "Codename",
+  "it": "nome in codice",
+  "es": "nombre en clave",
+  "pt": "nome de código"
+ },
+ "numéro de série": {
+  "en": "serial number",
+  "de": "Seriennummer",
+  "it": "numero di serie",
+  "es": "número de serie",
+  "pt": "número de série"
+ },
+ "[lu sur l'appareil]": {
+  "en": "[read on the device]",
+  "de": "[am Gerät gelesen]",
+  "it": "[letto sul dispositivo]",
+  "es": "[leído en el dispositivo]",
+  "pt": "[lido no dispositivo]"
+ },
+ "processeur": {
+  "en": "processor",
+  "de": "Prozessor",
+  "it": "processore",
+  "es": "procesador",
+  "pt": "processador"
+ },
+ "puce graphique": {
+  "en": "graphics chip",
+  "de": "Grafikchip",
+  "it": "chip grafico",
+  "es": "chip gráfico",
+  "pt": "chip gráfico"
+ },
+ "mémoire": {
+  "en": "memory",
+  "de": "Arbeitsspeicher",
+  "it": "memoria",
+  "es": "memoria",
+  "pt": "memória"
+ },
+ "stockage": {
+  "en": "storage",
+  "de": "Speicher",
+  "it": "archiviazione",
+  "es": "almacenamiento",
+  "pt": "armazenamento"
+ },
+ "[marque] [référence] · UFS · [capacité réelle]": {
+  "en": "[brand] [part number] · UFS · [actual capacity]",
+  "de": "[Marke] [Typ] · UFS · [tatsächliche Kapazität]",
+  "it": "[marca] [modello] · UFS · [capacità reale]",
+  "es": "[marca] [ref.] · UFS · [capacidad real]",
+  "pt": "[marca] [ref.] · UFS · [capacidade real]"
+ },
+ "alimentation": {
+  "en": "power management",
+  "de": "Stromversorgung",
+  "it": "alimentazione",
+  "es": "alimentación",
+  "pt": "alimentação"
+ },
+ "charge, USB-C, vibreur": {
+  "en": "charging, USB-C, vibration",
+  "de": "Laden, USB-C, Vibration",
+  "it": "ricarica, USB-C, vibrazione",
+  "es": "carga, USB-C, vibración",
+  "pt": "carga, USB-C, vibração"
+ },
+ "Samsung Shannon · [modèle lu]": {
+  "en": "Samsung Shannon · [model read]",
+  "de": "Samsung Shannon · [Modell gelesen]",
+  "it": "Samsung Shannon · [modello letto]",
+  "es": "Samsung Shannon · [modelo leído]",
+  "pt": "Samsung Shannon · [modelo lido]"
+ },
+ "Valeurs reconnues par la recovery à la lecture du système. Le numéro de série et l'IMEI ne sont jamais copiés dans les journaux.": {
+  "en": "Values detected by the recovery when it reads the system. The serial number and the IMEI are never copied into the logs.",
+  "de": "Werte, die die Recovery beim Lesen des Systems erkennt. Seriennummer und IMEI werden nie in die Protokolle kopiert.",
+  "it": "Valori riconosciuti dalla recovery alla lettura del sistema. Il numero di serie e l'IMEI non vengono mai copiati nei registri.",
+  "es": "Valores reconocidos por la recovery al leer el sistema. El número de serie y el IMEI nunca se copian en los registros.",
+  "pt": "Valores reconhecidos pela recovery ao ler o sistema. O número de série e o IMEI nunca são copiados para os registos."
+ },
+ "modem": {
+  "en": "modem",
+  "de": "Modem",
+  "it": "modem",
+  "es": "módem",
+  "pt": "modem"
+ },
+ "Go": {
+  "en": "GB",
+  "de": "GB",
+  "it": "GB",
+  "es": "GB",
+  "pt": "GB"
+ },
+ "version lue dans le système installé": {
+  "en": "version read from the installed system",
+  "de": "Version vom installierten System",
+  "it": "versione letta dal sistema installato",
+  "es": "versión leída del sistema instalado",
+  "pt": "versão lida do sistema instalado"
+ },
+ "dernière version connue": {
+  "en": "last known version",
+  "de": "letzte bekannte Version",
+  "it": "ultima versione nota",
+  "es": "última versión conocida",
+  "pt": "última versão conhecida"
+ },
+ "pour confirmer, saisir le mot :": {
+  "en": "to confirm, type the word:",
+  "de": "zum Bestätigen das Wort eingeben:",
+  "it": "per confermare, digitare la parola:",
+  "es": "para confirmar, escriba la palabra:",
+  "pt": "para confirmar, escreva a palavra:"
+ },
+ "non lu": {
+  "en": "not read",
+  "de": "nicht gelesen",
+  "it": "non letto",
+  "es": "no leído",
+  "pt": "não lido"
+ }
+}

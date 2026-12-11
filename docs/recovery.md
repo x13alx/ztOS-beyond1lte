@@ -1,6 +1,6 @@
 # ztOS recovery
 
-Situation au 11 décembre 2026 : **en conception**. Le cahier ci-dessous est arrêté, les écrans sont validés sur maquette, la construction commence. Rien n'est encore installable ; cette page sera mise à jour à chaque marche.
+Situation au 11 décembre 2026 : **en construction**. Le cahier ci-dessous est arrêté. Le programme d'écran existe et dessine les six écrans dans six langues ; il tourne pour l'instant sur le PC, dans des fichiers image. Rien n'est encore installable ; cette page est mise à jour à chaque marche.
 
 ## Ce que c'est
 
@@ -42,7 +42,7 @@ Navigation au doigt, ou aux touches : volume pour se déplacer, marche pour vali
 
 ## Les écrans en images
 
-Les six écrans, dans les six langues de départ. Ce sont les maquettes validées, rendues avec les textes de la recovery ; le programme lui-même produira les mêmes images à la marche 1. Le numéro de série et l'IMEI n'y figurent pas : ils ne s'affichent que sur l'appareil.
+Les six écrans, dans les six langues de départ. Ces images sont produites par le programme lui-même (`scripts/test-zrecovery-b1lte.sh --images`), avec des données d'exemple. Le numéro de série et l'IMEI n'y figurent pas : ils ne s'affichent que sur l'appareil.
 
 Dans l'ordre : choix de la langue, avertissement, accueil, confirmation, journaux, informations sur l'appareil.
 
@@ -135,12 +135,12 @@ La recovery est un nouveau profil, `recovery`, de `scripts/build-boot-b1lte.sh`.
 | `verrouram` | un programme d'écran lancé depuis l'image, sans pilote de stockage |
 | `flash` | stockage en lecture seule ; écriture ouverte sur une seule partition, après un mot explicite |
 
-Le programme d'écran, `zrecovery`, est un programme C qui dessine directement sur l'écran du noyau. La police est transformée en planche de caractères à la construction : aucune bibliothèque de texte sur le téléphone.
+Le programme d'écran, `zrecovery` (`kernel/beyond1lte/recovery/`), est un programme C sans aucune bibliothèque : il remplit lui-même les contours des caractères, à n'importe quelle taille d'écran, et dessine ses icônes au trait. Les polices (Open Sans, et Source Code Pro pour les journaux, licence OFL) sont embarquées sous une forme réduite à ce qu'il lui faut. Les textes sont dans un seul fichier, `textes.json` ; la construction est refusée si une langue manque pour un texte. L'écran de confirmation a son clavier, à la disposition de la langue choisie.
 
 | Marche | Contenu | État |
 |---:|---|---|
-| 1 | les six écrans, dessinés dans un fichier image et comparés aux maquettes | en cours |
-| 2 | les six langues | en cours |
+| 1 | les six écrans, dessinés dans un fichier image et comparés aux maquettes | fait |
+| 2 | les six langues | fait |
 | 3 | lecture de la version et des informations de l'appareil | à faire |
 | 4 | actions sans écriture : redémarrages, journaux, shell USB | à faire |
 | 5 | réinstallation et remise à zéro, en simulation sur un disque en mémoire | à faire |
