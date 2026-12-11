@@ -6,7 +6,7 @@
 CC ?= cc
 CFLAGS ?= -std=gnu11 -O2 -Wall -Wextra
 B ?= build
-SRC := zr-draw.c zr-font.c zr-ui.c zr-image.c
+SRC := zr-draw.c zr-font.c zr-ui.c zr-sys.c zr-image.c
 TEXTES := textes.json
 
 $(B)/zrecovery-image: $(SRC) $(B)/zr-strings.c $(B)/police.o zr.h

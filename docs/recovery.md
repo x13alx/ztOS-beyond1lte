@@ -137,11 +137,15 @@ La recovery est un nouveau profil, `recovery`, de `scripts/build-boot-b1lte.sh`.
 
 Le programme d'écran, `zrecovery` (`kernel/beyond1lte/recovery/`), est un programme C sans aucune bibliothèque : il remplit lui-même les contours des caractères, à n'importe quelle taille d'écran, et dessine ses icônes au trait. Les polices (Open Sans, et Source Code Pro pour les journaux, licence OFL) sont embarquées sous une forme réduite à ce qu'il lui faut. Les textes sont dans un seul fichier, `textes.json` ; la construction est refusée si une langue manque pour un texte. L'écran de confirmation a son clavier, à la disposition de la langue choisie.
 
+Un peu de mouvement, sans plus : un écran arrive en glissant et en s'éclairant (180 ms), l'élément sous le doigt s'assombrit, le curseur de l'interrupteur glisse. Les journaux défilent au doigt, ou aux touches de volume après un appui sur marche.
+
+Les informations de l'appareil et la version sont lues par `zr-sys.c` dans l'arbre matériel, `/proc`, `/sys` et l'identité du système installé. Une valeur illisible s'affiche « non lu » : rien n'est deviné.
+
 | Marche | Contenu | État |
 |---:|---|---|
 | 1 | les six écrans, dessinés dans un fichier image et comparés aux maquettes | fait |
 | 2 | les six langues | fait |
-| 3 | lecture de la version et des informations de l'appareil | à faire |
+| 3 | lecture de la version et des informations de l'appareil | fait sur le PC, à confirmer sur le téléphone |
 | 4 | actions sans écriture : redémarrages, journaux, shell USB | à faire |
 | 5 | réinstallation et remise à zéro, en simulation sur un disque en mémoire | à faire |
 | 6 | image complète, mesurée contre la taille de la partition | à faire |

@@ -14,7 +14,10 @@
 #   - compilation sans avertissement ;
 #   - scénario de navigation : tactile, touches, mot de confirmation, clavier de
 #     chaque langue (zrecovery-image scenario) ;
-#   - les 36 écrans se dessinent à la taille du téléphone (1440 x 3040).
+#   - les 36 écrans se dessinent à la taille du téléphone (1440 x 3040) ;
+#   - lecture du système (zr-sys.c) contre un arbre de fichiers d'exemple : carte,
+#     puces, mémoire, stockage cherché par le nom de la partition, Wi-Fi, version
+#     du système, dernière version notée, et rien d'inventé quand rien n'est lisible.
 # Sortie : lignes « OK » / « KO », puis ZRECOVERY_OK ou ZRECOVERY_KO (code 1).
 set -euo pipefail
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -76,7 +79,50 @@ else
 	bad "écrans en 1440 x 3040 : $(tail -n 2 "$T/tel.log")"
 fi
 
-# 5. les images de la documentation
+# 5. lecture du système, contre un arbre d'exemple (valeurs inventées pour l'essai)
+A=$T/arbre
+mkdir -p "$A/proc/device-tree/soc/ufs@13100000" "$A/proc/device-tree/soc/gpu@18500000" "$A/proc/device-tree/acpm/rtc" \
+	"$A/proc/sys/kernel" "$A/sys/class/block/sda31" "$A/sys/class/block/sda1" "$A/sys/class/block/sdb7" \
+	"$A/sys/block/sda/device" "$A/sys/block/sdb/device" "$A/sys/bus/pci/devices/0000:01:00.0" "$A/systeme/etc" "$A/etat" "$A/vide"
+printf 'Samsung Galaxy S10 (SM-G973F)\0' > "$A/proc/device-tree/model"
+printf 'samsung,beyond1lte\0samsung,exynos9820\0' > "$A/proc/device-tree/compatible"
+printf 'samsung,exynos9820-ufs\0' > "$A/proc/device-tree/soc/ufs@13100000/compatible"
+printf 'samsung,exynos9820-mali\0arm,mali-bifrost\0' > "$A/proc/device-tree/soc/gpu@18500000/compatible"
+printf 'ztos,beyond1lte-s2mps19-rtc\0' > "$A/proc/device-tree/acpm/rtc/compatible"
+echo "7.3.7-ztos-b1lte" > "$A/proc/sys/kernel/osrelease"
+printf 'MemTotal:        7716480 kB\nMemFree:  100 kB\n' > "$A/proc/meminfo"
+printf 'DEVNAME=sda1\nPARTNAME=efs\n' > "$A/sys/class/block/sda1/uevent"
+printf 'DEVNAME=sda31\nPARTN=31\nPARTNAME=userdata\n' > "$A/sys/class/block/sda31/uevent"
+printf 'DEVNAME=sdb7\nPARTNAME=userdata_old\n' > "$A/sys/class/block/sdb7/uevent"
+echo "EXEMPLE " > "$A/sys/block/sda/device/vendor"; echo "REF-0001 " > "$A/sys/block/sda/device/model"; echo 249999360 > "$A/sys/block/sda/size"
+echo "PIEGE" > "$A/sys/block/sdb/device/vendor"; echo "PIEGE" > "$A/sys/block/sdb/device/model"; echo 1000 > "$A/sys/block/sdb/size"
+echo 0x14e4 > "$A/sys/bus/pci/devices/0000:01:00.0/vendor"; echo 0x4475 > "$A/sys/bus/pci/devices/0000:01:00.0/device"
+printf 'NAME="ztOS"\nVERSION_ID="0.5.2-alpha"\nZTOS_KERNEL="7.3.7"\n' > "$A/systeme/etc/os-release"
+lire() { "$T/build/zrecovery-image" sys "$1" "$2" "$3" "$T/sys" 2> /dev/null; }
+attendu() { # NOM SORTIE LIGNE... : chaque ligne doit figurer telle quelle
+	local nom=$1 sortie=$2 l; shift 2
+	for l in "$@"; do
+		grep -qxF -- "$l" <<<"$sortie" || { bad "lecture, $nom : « $l » absent"; return; }
+	done
+	ok "lecture, $nom"
+}
+s=$(lire "$A" "$A/systeme" "$A/etat")
+attendu "carte et puces depuis l'arbre matériel" "$s" "brand=Samsung" "model=Galaxy S10" "variant=SM-G973F" \
+	"codename=beyond1lte" "cpu=Samsung Exynos 9820" "gpu=Arm Mali-G76 MP12" "pmic=Samsung S2MPS19" "wifi=Broadcom BCM4375"
+attendu "mémoire arrondie au gigaoctet" "$s" "memory_gb=8"
+attendu "stockage : le disque de la partition userdata, pas un autre" "$s" "storage=EXEMPLE REF-0001 · UFS · 119 Go"
+attendu "ce qui n'est pas lisible reste vide (pas de nœud, pas de modem)" "$s" "charger=" "bt=" "modem=" "imei=" "serial="
+attendu "version lue dans le système, sans l'étape" "$s" "version=0.5.2" "from_system=1" "kernel=7.3.7"
+[ "$(cat "$A/etat/last-version" 2> /dev/null)" = 0.5.2 ] && ok "lecture, la version vue est notée" || bad "lecture, version non notée"
+s=$(lire "$A" "" "$A/etat")
+attendu "système illisible : la dernière version notée" "$s" "version=0.5.2" "from_system=0"
+echo "0.5.2; rm -rf /" > "$A/etat/last-version"
+s=$(lire "$A" "" "$A/etat")
+attendu "une note qui n'est pas un numéro de version n'est pas crue" "$s" "version="
+s=$(lire "$A/vide" "" "")
+attendu "rien de lisible : rien d'inventé" "$s" "version=" "brand=" "cpu=" "memory_gb=" "storage=" "wifi="
+
+# 6. les images de la documentation
 if [ -n "$IMAGES" ] && [ "$ko" = 0 ]; then
 	mkdir -p "$IMAGES"
 	"$T/build/zrecovery-image" screens "$IMAGES" 780 1688 > /dev/null

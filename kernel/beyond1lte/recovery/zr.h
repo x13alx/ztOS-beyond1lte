@@ -17,6 +17,9 @@ struct zr_canvas {
 	int w, h;		/* pixels */
 	float s;		/* pixels per unit */
 	uint32_t *px;		/* 0x00RRGGBB, w * h */
+	int ox;			/* everything drawn is shifted by ox pixels... */
+	int fade;		/* ...and dimmed to fade / 255: a screen sliding in */
+	int cx0, cy0, cx1, cy1;	/* nothing is drawn outside this box (pixels) */
 };
 
 int zr_canvas_init(struct zr_canvas *c, int w, int h);
@@ -24,6 +27,9 @@ void zr_canvas_free(struct zr_canvas *c);
 float zr_height(const struct zr_canvas *c);	/* screen height in units */
 void zr_fill(struct zr_canvas *c, float x, float y, float w, float h, uint32_t rgb);
 void zr_frame(struct zr_canvas *c, float x, float y, float w, float h, float t, uint32_t rgb);
+void zr_shade(struct zr_canvas *c, float x, float y, float w, float h, int alpha);	/* darken */
+void zr_clip(struct zr_canvas *c, float x, float y, float w, float h);
+void zr_unclip(struct zr_canvas *c);
 void zr_blend_alpha(struct zr_canvas *c, int px, int py, int w, int h, const uint8_t *a, uint32_t rgb);
 
 /* A filled shape, built from straight edges in pixel coordinates. */
@@ -61,7 +67,8 @@ const char *zr_tr(enum zr_lang lang, const char *fr);
 
 /* ---- screens (zr-ui.c) ---- */
 enum zr_screen { ZR_S_LANG, ZR_S_NOTICE, ZR_S_HOME, ZR_S_CONFIRM, ZR_S_LOGS, ZR_S_DEVICE };
-enum zr_event { ZR_EV_UP, ZR_EV_DOWN, ZR_EV_SELECT, ZR_EV_TOUCH };
+/* keys: volume up, volume down, power; finger: down, moved, lifted */
+enum zr_event { ZR_EV_UP, ZR_EV_DOWN, ZR_EV_SELECT, ZR_EV_PRESS, ZR_EV_DRAG, ZR_EV_RELEASE };
 enum zr_action {
 	ZR_ACT_RESTART, ZR_ACT_POWEROFF, ZR_ACT_DOWNLOAD, ZR_ACT_USB_SHELL_ON, ZR_ACT_USB_SHELL_OFF,
 	ZR_ACT_COPY_LOGS, ZR_ACT_RESET,
@@ -106,11 +113,48 @@ struct zr_ui {
 	char word[32];		/* typed on the confirmation screen */
 	struct zr_hot hot[ZR_MAX_HOT];
 	int hots;
+	/* finger */
+	int pressed;		/* index in hot[] under the finger, -1 if none */
+	int moved;		/* the finger slid: not a tap any more */
+	float press_x, press_y, last_y;
+	/* log view */
+	float scroll, scroll_max;	/* units */
+	int scrolling;		/* the volume keys scroll the log instead of moving the focus */
+	/* motion: when it started (milliseconds), or "starts at the next draw" */
+	long screen_since, usb_since;
+	int screen_starts, usb_starts;
+	int screen_dir;		/* 1: forward, -1: back */
+	long now;
 };
 
 void zr_ui_init(struct zr_ui *ui, const struct zr_ops *ops);
-void zr_ui_draw(struct zr_ui *ui, struct zr_canvas *c);
-/* x, y in units for ZR_EV_TOUCH. Returns 1 if the screen must be drawn again. */
+/* now: a clock in milliseconds, which only has to go forward */
+void zr_ui_draw(struct zr_ui *ui, struct zr_canvas *c, long now);
+/* Something is still moving: draw again soon. */
+int zr_ui_busy(const struct zr_ui *ui, long now);
+/* x, y in units for the finger events. Returns 1 if the screen must be drawn again. */
 int zr_ui_event(struct zr_ui *ui, enum zr_event ev, float x, float y);
+
+/* ---- the real system (zr-sys.c) ---- */
+/*
+ * Reads, never writes, what the screens show: the version of the installed
+ * ztOS and the identity of the hardware. All paths are taken under `root`
+ * ("" on the phone), so the same code is tested on the PC against a small
+ * tree of sample files.
+ */
+struct zr_sys {
+	char root[192];		/* in front of /proc and /sys */
+	char system[192];	/* where the root of ztOS is mounted read-only, "" if it is not */
+	char state[192];	/* where the recovery keeps its own notes, "" if nowhere */
+	char version[24], kernel[24];
+	int from_system;
+	char dt[ZR_I_COUNT][64];	/* what the device tree says, once read */
+};
+
+void zr_sys_init(struct zr_sys *s, const char *root, const char *system, const char *state);
+/* Fills version, version_from_system, kernel, info and ctx of ops. */
+void zr_sys_ops(struct zr_sys *s, struct zr_ops *ops);
+/* Notes the version just read from the system; the only file the recovery writes for itself. */
+int zr_sys_remember(const struct zr_sys *s);
 
 #endif

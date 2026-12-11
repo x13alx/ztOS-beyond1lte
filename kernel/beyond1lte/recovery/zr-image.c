@@ -7,11 +7,16 @@
  *
  *   zrecovery-image screens DIR WIDTH HEIGHT   DIR/<lang>/<n>-<name>.ppm, six languages
  *   zrecovery-image scenario                   walks through the screens, checks each step
+ *   zrecovery-image bench WIDTH HEIGHT         time to draw one screen again
+ *   zrecovery-image sys ROOT SYSTEM STATE FILE what zr-sys.c reads under ROOT (a tree of sample files),
+ *                                              printed, and the device screen drawn into FILE.ppm;
+ *                                              SYSTEM and STATE may be ""
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "zr.h"
 
@@ -70,10 +75,19 @@ static size_t sample_log(void *ctx, enum zr_log_tab tab, const struct zr_log_lin
 		{ "systemd[1]: Reached target graphical.target", 0 }, { "ztmetro[412]: home screen shown", 0 },
 	};
 
+	/* a log longer than the screen, to scroll through */
+	static struct zr_log_line longer[18 + 60];
+	static char more[60][48];
+
 	(void)ctx;
 	if (tab == ZR_LOG_KERNEL) {
-		*lines = kernel;
-		return sizeof(kernel) / sizeof(kernel[0]);
+		memcpy(longer, kernel, sizeof(kernel));
+		for (int i = 0; i < 60; i++) {
+			snprintf(more[i], sizeof(more[i]), "[%2d.%03d] sample: line %d of 60", 51 + i / 10, i * 97 % 1000, i + 1);
+			longer[18 + i] = (struct zr_log_line){ more[i], 0 };
+		}
+		*lines = longer;
+		return 18 + 60;
 	}
 	if (tab == ZR_LOG_SYSTEM) {
 		*lines = system;
@@ -128,7 +142,8 @@ static int screens(const char *dir, int w, int h)
 
 				snprintf(ui.word, sizeof(ui.word), "%.*s", (int)strlen(word) - 2, word);
 			}
-			zr_ui_draw(&ui, &c);
+			zr_ui_draw(&ui, &c, 0);
+			zr_ui_draw(&ui, &c, 1000);	/* once the screen has come in */
 			snprintf(path, sizeof(path), "%s/%s/%s.ppm", dir, codes[l], names[s]);
 			if (write_ppm(&c, path)) {
 				perror(path);
@@ -152,23 +167,50 @@ static void check(const char *what, int ok)
 	failed += !ok;
 }
 
+static long clock_ms;
+
+/* Draws once everything has stopped moving. */
+static void settle(void)
+{
+	zr_ui_draw(&su, &sc, clock_ms);
+	clock_ms += 1000;
+	zr_ui_draw(&su, &sc, clock_ms);
+}
+
+static const struct zr_hot *target(int id)
+{
+	settle();
+	for (int i = 0; i < su.hots; i++)
+		if (su.hot[i].id == id)
+			return &su.hot[i];
+	check("a touch target is missing", 0);
+	return &su.hot[0];
+}
+
 static void touch_id(int id)
 {
-	zr_ui_draw(&su, &sc);
-	for (int i = 0; i < su.hots; i++)
-		if (su.hot[i].id == id) {
-			zr_ui_event(&su, ZR_EV_TOUCH, su.hot[i].x + su.hot[i].w / 2, su.hot[i].y + su.hot[i].h / 2);
-			zr_ui_draw(&su, &sc);
-			return;
-		}
-	check("a touch target is missing", 0);
+	const struct zr_hot *h = target(id);
+	const float x = h->x + h->w / 2, y = h->y + h->h / 2;
+
+	zr_ui_event(&su, ZR_EV_PRESS, x, y);
+	zr_ui_event(&su, ZR_EV_RELEASE, x, y);
+	settle();
 }
 
 static void key(enum zr_event ev)
 {
-	zr_ui_draw(&su, &sc);
+	settle();
 	zr_ui_event(&su, ev, 0, 0);
-	zr_ui_draw(&su, &sc);
+	settle();
+}
+
+static uint32_t sum(void)
+{
+	uint32_t s = 0;
+
+	for (size_t i = 0; i < (size_t)sc.w * sc.h; i++)
+		s = s * 31 + sc.px[i];
+	return s;
 }
 
 static int scenario(void)
@@ -176,7 +218,7 @@ static int scenario(void)
 	if (zr_canvas_init(&sc, 390, 823))	/* the phone's proportions: 1440 x 3040 */
 		return 1;
 	zr_ui_init(&su, &sample);
-	zr_ui_draw(&su, &sc);
+	settle();
 	check("starts on the language screen, in English", su.screen == ZR_S_LANG && su.lang == ZR_EN);
 	touch_id(ZR_FR);
 	check("touching Français selects it", su.lang == ZR_FR && su.screen == ZR_S_LANG);
@@ -198,8 +240,43 @@ static int scenario(void)
 	check("and comes back", su.screen == ZR_S_HOME);
 	touch_id(3);
 	check("logs open on the kernel tab", su.screen == ZR_S_LOGS && su.tab == ZR_LOG_KERNEL);
+	{	/* the log is longer than its box: finger, then keys */
+		const struct zr_hot *box = target(3);
+		const float x = box->x + 50, y = box->y + box->h - 20;
+		uint32_t top = sum();
+
+		check("the kernel log is longer than its box", su.scroll_max > 100 && su.scroll == 0);
+		zr_ui_event(&su, ZR_EV_PRESS, x, y);
+		zr_ui_event(&su, ZR_EV_DRAG, x, y - 150);
+		zr_ui_event(&su, ZR_EV_RELEASE, x, y - 150);
+		settle();
+		check("dragging up scrolls the log by the same distance", su.scroll == 150 && sum() != top);
+		zr_ui_event(&su, ZR_EV_PRESS, x, y);
+		zr_ui_event(&su, ZR_EV_DRAG, x, y - 9000);
+		zr_ui_event(&su, ZR_EV_RELEASE, x, y - 9000);
+		settle();
+		check("it stops at the end", su.scroll == su.scroll_max);
+		zr_ui_event(&su, ZR_EV_PRESS, x, y - 300);
+		zr_ui_event(&su, ZR_EV_DRAG, x, y + 9000);
+		zr_ui_event(&su, ZR_EV_RELEASE, x, y + 9000);
+		settle();
+		check("and at the start, where the picture is the first one again", su.scroll == 0 && sum() == top);
+		key(ZR_EV_SELECT);
+		while (su.hot[su.focus].id != 3)
+			key(ZR_EV_DOWN);
+		key(ZR_EV_SELECT);
+		check("power on the log box: the volume keys now scroll", su.scrolling);
+		key(ZR_EV_DOWN);
+		key(ZR_EV_DOWN);
+		check("volume down twice: two steps down", su.scroll == 224);
+		key(ZR_EV_UP);
+		check("volume up: one step back", su.scroll == 112);
+		key(ZR_EV_SELECT);
+		key(ZR_EV_DOWN);
+		check("power again: the keys move the focus again", !su.scrolling && su.scroll == 112 && su.hot[su.focus].id == 1);
+	}
 	touch_id(12);
-	check("the crash tab is selected", su.tab == ZR_LOG_CRASH);
+	check("the crash tab is selected, from its top", su.tab == ZR_LOG_CRASH && su.scroll == 0);
 	touch_id(1);
 	check("copy over USB is asked of the system", trace[traced - 1] == ZR_ACT_COPY_LOGS);
 	touch_id(2);
@@ -235,7 +312,45 @@ static int scenario(void)
 		touch_id(2);
 		check("the full word, then the button: one reset asked", traced == 1 && trace[0] == ZR_ACT_RESET && su.screen == ZR_S_HOME);
 	}
-	/* keys: volume down, volume down, power = second tile */
+	{	/* a finger that slides away does not press */
+		const struct zr_hot *h = target(1);
+		const float x = h->x + 10, y = h->y + 10;
+
+		traced = 0;
+		zr_ui_event(&su, ZR_EV_PRESS, x, y);
+		zr_ui_draw(&su, &sc, clock_ms);
+		check("a tile under the finger is marked", su.pressed >= 0 && su.hot[su.pressed].id == 1);
+		zr_ui_event(&su, ZR_EV_DRAG, x + 60, y);
+		zr_ui_event(&su, ZR_EV_RELEASE, x + 60, y);
+		settle();
+		check("sliding off a tile does not trigger it", !traced && su.pressed < 0);
+	}
+	{	/* motion: a screen comes in, then stands still, identical to a plain draw */
+		uint32_t still, moving;
+
+		settle();
+		still = sum();
+		touch_id(7);
+		touch_id(2);			/* back on the home screen, settled */
+		check("after the motion the screen is exactly the plain one", sum() == still && !zr_ui_busy(&su, clock_ms));
+		zr_ui_event(&su, ZR_EV_PRESS, target(7)->x + 5, target(7)->y + 5);
+		zr_ui_event(&su, ZR_EV_RELEASE, target(7)->x + 5, target(7)->y + 5);
+		zr_ui_draw(&su, &sc, clock_ms);
+		zr_ui_draw(&su, &sc, clock_ms + 60);
+		moving = sum();
+		check("a third of the way, the screen is still moving", zr_ui_busy(&su, clock_ms + 60));
+		zr_ui_draw(&su, &sc, clock_ms + 180);
+		check("180 ms later it has arrived", !zr_ui_busy(&su, clock_ms + 180) && sum() != moving);
+		clock_ms += 1000;
+		touch_id(2);
+		touch_id(6);
+		check("the switch says it is on", su.usb_shell);
+		touch_id(6);
+	}
+	/* keys, from a fresh home screen: volume down, power = second tile */
+	zr_ui_init(&su, &sample);
+	su.lang = ZR_FR;
+	su.screen = ZR_S_HOME;
 	traced = 0;
 	key(ZR_EV_SELECT);
 	check("the first key press only shows the focus", su.focus_shown && !traced);
@@ -266,7 +381,7 @@ static int scenario(void)
 		zr_ui_init(&su, &sample);
 		su.lang = l;
 		su.screen = ZR_S_CONFIRM;
-		zr_ui_draw(&su, &sc);
+		settle();
 		while (*w) {
 			size_t n = 1;
 			int found = 0;
@@ -276,10 +391,10 @@ static int scenario(void)
 			for (int k = 0; k < 40 && !found; k++) {
 				size_t before = strlen(su.word);
 
-				zr_ui_event(&su, ZR_EV_TOUCH, -1, -1);
 				for (int i = 0; i < su.hots; i++)
 					if (su.hot[i].id == 200 + k) {
-						zr_ui_event(&su, ZR_EV_TOUCH, su.hot[i].x + 1, su.hot[i].y + 1);
+						zr_ui_event(&su, ZR_EV_PRESS, su.hot[i].x + 1, su.hot[i].y + 1);
+						zr_ui_event(&su, ZR_EV_RELEASE, su.hot[i].x + 1, su.hot[i].y + 1);
 						if (strlen(su.word) == before + n && !strncmp(su.word + before, w, n))
 							found = 1;
 						else if (strlen(su.word) > before)
@@ -295,6 +410,65 @@ static int scenario(void)
 	return failed != 0;
 }
 
+static int bench(int w, int h)
+{
+	struct timespec a, b;
+	struct zr_canvas c;
+	struct zr_ui ui;
+	const int frames = 50;
+
+	if (zr_canvas_init(&c, w, h))
+		return 1;
+	for (int s = ZR_S_LANG; s <= ZR_S_DEVICE; s++) {
+		zr_ui_init(&ui, &sample);
+		ui.lang = ZR_FR;
+		ui.screen = s;
+		zr_ui_draw(&ui, &c, 0);		/* the first draw also fills the characters */
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		for (int i = 0; i < frames; i++)
+			zr_ui_draw(&ui, &c, 1000 + i);
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		printf("screen %d: %.1f ms per frame\n", s + 1,
+		       ((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) / frames);
+	}
+	return 0;
+}
+
+static int sys(const char *root, const char *system, const char *state, const char *file)
+{
+	static const char *const names[ZR_I_COUNT] = {
+		"brand", "model", "variant", "codename", "serial", "imei", "cpu", "gpu", "memory_gb",
+		"storage", "pmic", "charger", "wifi", "bt", "modem",
+	};
+	struct zr_ops ops = sample;	/* logs and actions stay the sample ones */
+	struct zr_canvas c;
+	struct zr_sys s;
+	struct zr_ui ui;
+	char buf[96];
+
+	zr_sys_init(&s, root, system, state);
+	zr_sys_ops(&s, &ops);
+	printf("version=%s\nfrom_system=%d\nkernel=%s\n", ops.version ? ops.version : "", ops.version_from_system, ops.kernel);
+	for (int i = 0; i < ZR_I_COUNT; i++)
+		printf("%s=%s\n", names[i], ops.info(ops.ctx, i, ZR_FR, buf, sizeof(buf)) ? buf : "");
+	printf("remember=%d\n", zr_sys_remember(&s));
+	if (zr_canvas_init(&c, 780, 1688))
+		return 1;
+	zr_ui_init(&ui, &ops);
+	ui.lang = ZR_FR;
+	ui.screen = ZR_S_DEVICE;
+	zr_ui_draw(&ui, &c, 0);
+	zr_ui_draw(&ui, &c, 1000);
+	snprintf(buf, sizeof(buf), "%s-appareil.ppm", file);
+	if (write_ppm(&c, buf))
+		return 1;
+	ui.screen = ZR_S_HOME;
+	zr_ui_draw(&ui, &c, 2000);
+	zr_ui_draw(&ui, &c, 3000);
+	snprintf(buf, sizeof(buf), "%s-accueil.ppm", file);
+	return write_ppm(&c, buf) != 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (zr_font_init(_binary_zrecovery_zpol_start, _binary_zrecovery_zpol_end - _binary_zrecovery_zpol_start)) {
@@ -305,6 +479,10 @@ int main(int argc, char **argv)
 		return screens(argv[2], atoi(argv[3]), atoi(argv[4]));
 	if (argc == 2 && !strcmp(argv[1], "scenario"))
 		return scenario();
-	fprintf(stderr, "usage: zrecovery-image screens DIR WIDTH HEIGHT | scenario\n");
+	if (argc == 6 && !strcmp(argv[1], "sys"))
+		return sys(argv[2], argv[3], argv[4], argv[5]);
+	if (argc == 4 && !strcmp(argv[1], "bench"))
+		return bench(atoi(argv[2]), atoi(argv[3]));
+	fprintf(stderr, "usage: zrecovery-image screens DIR WIDTH HEIGHT | scenario | bench WIDTH HEIGHT | sys ROOT SYSTEM STATE FILE\n");
 	return 2;
 }

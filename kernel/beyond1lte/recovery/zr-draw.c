@@ -14,7 +14,10 @@ int zr_canvas_init(struct zr_canvas *c, int w, int h)
 	c->w = w;
 	c->h = h;
 	c->s = w / ZR_W;
+	c->ox = 0;
+	c->fade = 255;
 	c->px = calloc((size_t)w * h, sizeof(*c->px));
+	zr_unclip(c);
 	return c->px ? 0 : -1;
 }
 
@@ -34,16 +37,50 @@ static int px_of(const struct zr_canvas *c, float u)
 	return (int)lroundf(u * c->s);
 }
 
+void zr_clip(struct zr_canvas *c, float x, float y, float w, float h)
+{
+	c->cx0 = px_of(c, x) + c->ox;
+	c->cy0 = px_of(c, y);
+	c->cx1 = px_of(c, x + w) + c->ox;
+	c->cy1 = px_of(c, y + h);
+	if (c->cx0 < 0)
+		c->cx0 = 0;
+	if (c->cy0 < 0)
+		c->cy0 = 0;
+	if (c->cx1 > c->w)
+		c->cx1 = c->w;
+	if (c->cy1 > c->h)
+		c->cy1 = c->h;
+}
+
+void zr_unclip(struct zr_canvas *c)
+{
+	c->cx0 = c->cy0 = 0;
+	c->cx1 = c->w;
+	c->cy1 = c->h;
+}
+
+static uint32_t faded(const struct zr_canvas *c, uint32_t rgb)
+{
+	if (c->fade >= 255)
+		return rgb;
+	return ((rgb >> 16 & 0xff) * c->fade / 255) << 16 | ((rgb >> 8 & 0xff) * c->fade / 255) << 8 |
+	       (rgb & 0xff) * c->fade / 255;
+}
+
 static void fill_px(struct zr_canvas *c, int x0, int y0, int x1, int y1, uint32_t rgb)
 {
-	if (x0 < 0)
-		x0 = 0;
-	if (y0 < 0)
-		y0 = 0;
-	if (x1 > c->w)
-		x1 = c->w;
-	if (y1 > c->h)
-		y1 = c->h;
+	x0 += c->ox;
+	x1 += c->ox;
+	rgb = faded(c, rgb);
+	if (x0 < c->cx0)
+		x0 = c->cx0;
+	if (y0 < c->cy0)
+		y0 = c->cy0;
+	if (x1 > c->cx1)
+		x1 = c->cx1;
+	if (y1 > c->cy1)
+		y1 = c->cy1;
 	for (int y = y0; y < y1; y++)
 		for (int x = x0; x < x1; x++)
 			c->px[(size_t)y * c->w + x] = rgb;
@@ -68,20 +105,46 @@ void zr_frame(struct zr_canvas *c, float x, float y, float w, float h, float t, 
 	fill_px(c, x1 - tp, y0, x1, y1, rgb);
 }
 
+void zr_shade(struct zr_canvas *c, float x, float y, float w, float h, int alpha)
+{
+	int x0 = px_of(c, x) + c->ox, y0 = px_of(c, y), x1 = px_of(c, x + w) + c->ox, y1 = px_of(c, y + h);
+
+	if (x0 < c->cx0)
+		x0 = c->cx0;
+	if (y0 < c->cy0)
+		y0 = c->cy0;
+	if (x1 > c->cx1)
+		x1 = c->cx1;
+	if (y1 > c->cy1)
+		y1 = c->cy1;
+	for (int py = y0; py < y1; py++)
+		for (int px = x0; px < x1; px++) {
+			uint32_t *d = &c->px[(size_t)py * c->w + px];
+
+			*d = ((*d >> 16 & 0xff) * (255 - alpha) / 255) << 16 |
+			     ((*d >> 8 & 0xff) * (255 - alpha) / 255) << 8 | (*d & 0xff) * (255 - alpha) / 255;
+		}
+}
+
 void zr_blend_alpha(struct zr_canvas *c, int px, int py, int w, int h, const uint8_t *a, uint32_t rgb)
 {
-	const int r = rgb >> 16 & 0xff, g = rgb >> 8 & 0xff, b = rgb & 0xff;
+	int r, g, b;
 
+	px += c->ox;
+	rgb = faded(c, rgb);
+	r = rgb >> 16 & 0xff;
+	g = rgb >> 8 & 0xff;
+	b = rgb & 0xff;
 	for (int y = 0; y < h; y++) {
 		int cy = py + y;
 
-		if (cy < 0 || cy >= c->h)
+		if (cy < c->cy0 || cy >= c->cy1)
 			continue;
 		for (int x = 0; x < w; x++) {
 			int cx = px + x, v = a[(size_t)y * w + x];
 			uint32_t *d;
 
-			if (!v || cx < 0 || cx >= c->w)
+			if (!v || cx < c->cx0 || cx >= c->cx1)
 				continue;
 			d = &c->px[(size_t)cy * c->w + cx];
 			int dr = *d >> 16 & 0xff, dg = *d >> 8 & 0xff, db = *d & 0xff;

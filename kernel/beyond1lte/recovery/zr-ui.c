@@ -19,6 +19,10 @@
 #define GREY_L	0xb8b8b8	/* labels */
 #define GREY_B	0xe6e6e6	/* body text */
 
+/* motion, in milliseconds: a screen coming in, the switch sliding */
+#define T_SCREEN	180
+#define T_SWITCH	120
+
 #define PAD	20.0f
 #define TOP	44.0f
 #define INNER	(ZR_W - 2 * PAD)
@@ -259,9 +263,10 @@ static void draw_home(struct zr_ui *ui, struct zr_canvas *c)
 	title_of(ui, line, sizeof(line));
 	y += text(c, PAD, y, INNER, &big, line) + 4;
 	if (ui->ops->version) {
-		snprintf(line, sizeof(line), "%s · %s %s",
-			 ui->ops->version_from_system ? T("version lue dans le système installé") : T("dernière version connue"),
-			 T("noyau"), ui->ops->kernel);
+		snprintf(line, sizeof(line), "%s",
+			 ui->ops->version_from_system ? T("version lue dans le système installé") : T("dernière version connue"));
+		if (ui->ops->kernel && ui->ops->kernel[0])
+			snprintf(line + strlen(line), sizeof(line) - strlen(line), " · %s %s", T("noyau"), ui->ops->kernel);
 		y += text(c, PAD, y, INNER, &sub, line);
 	}
 	y += 14;
@@ -286,16 +291,27 @@ static void draw_home(struct zr_ui *ui, struct zr_canvas *c)
 	}
 	y += 4;
 	/* USB shell switch: always off when the recovery starts */
-	h = 28 + row_texts_h(INNER - 24 - 64, T("shell par USB"), T("éteint par défaut"));
-	zr_fill(c, PAD, y, INNER, h, GREY_P);
-	row_texts(c, PAD + 12, y + 14, INNER - 24 - 64, T("shell par USB"), T("éteint par défaut"), GREY_L);
 	{
-		const float sx = PAD + INNER - 12 - 52, sy = y + (h - 26) / 2;
+		const char *state = ui->usb_shell ? T("allumé") : T("éteint par défaut");
+		const float sx = PAD + INNER - 12 - 52;
+		float sy, p = 1.0f;
 
-		if (ui->usb_shell)
+		if (ui->usb_starts) {
+			ui->usb_starts = 0;
+			ui->usb_since = ui->now;
+		}
+		if (ui->now - ui->usb_since < T_SWITCH)
+			p = (float)(ui->now - ui->usb_since) / T_SWITCH;
+		if (!ui->usb_shell)
+			p = 1.0f - p;		/* 0: knob on the left, 1: on the right */
+		h = 28 + row_texts_h(INNER - 24 - 64, T("shell par USB"), state);
+		sy = y + (h - 26) / 2;
+		zr_fill(c, PAD, y, INNER, h, GREY_P);
+		row_texts(c, PAD + 12, y + 14, INNER - 24 - 64, T("shell par USB"), state, GREY_L);
+		if (p > 0.5f)
 			zr_fill(c, sx, sy, 52, 26, ACCENT);
 		zr_frame(c, sx, sy, 52, 26, 2, WHITE);
-		zr_fill(c, ui->usb_shell ? sx + 52 - 4 - 12 : sx + 4, sy + 4, 12, 18, WHITE);
+		zr_fill(c, sx + 4 + p * (52 - 8 - 12), sy + 4, 12, 18, WHITE);
 	}
 	hot(ui, PAD, y, INNER, h, ID_USB);
 	y += h + 14;
@@ -407,7 +423,9 @@ static void draw_confirm(struct zr_ui *ui, struct zr_canvas *c)
 
 /* ---- 5. logs ---- */
 
-enum { ID_COPY = 1, ID_BACK, ID_TAB = 10 };
+enum { ID_COPY = 1, ID_BACK, ID_LOGBOX, ID_TAB = 10 };
+
+#define LOG_STEP	112.0f	/* one press of a volume key: about five lines */
 
 static void draw_logs(struct zr_ui *ui, struct zr_canvas *c)
 {
@@ -416,7 +434,7 @@ static void draw_logs(struct zr_ui *ui, struct zr_canvas *c)
 	const struct zr_log_line *lines = NULL;
 	struct style mono = { ZR_MONO, 12, 1.45f, 0, 0xd6d6d6 };
 	char name[48], up[48];
-	float y = TOP, x = PAD, bottom = zr_height(c) - PAD - 48, bh, used = 0;
+	float y = TOP, x = PAD, bottom = zr_height(c) - PAD - 48, bh, used = 0, total = 0;
 	size_t n;
 
 	title_of(ui, name, sizeof(name));
@@ -438,16 +456,32 @@ static void draw_logs(struct zr_ui *ui, struct zr_canvas *c)
 	bh = bottom - 14 - y;
 	zr_fill(c, PAD, y, INNER, bh, 0x0e0e0e);
 	n = ui->ops->log(ui->ops->ctx, ui->tab, &lines);
+	for (size_t i = 0; i < n; i++)
+		total += text_box(NULL, 0, 0, INNER - 24 - 6, &mono, lines[i].text, LEFT, 1) + 5;
+	ui->scroll_max = total - 5 > bh - 24 ? total - 5 - (bh - 24) : 0;
+	if (ui->scroll > ui->scroll_max)
+		ui->scroll = ui->scroll_max;
+	if (ui->scroll < 0)
+		ui->scroll = 0;
+	zr_clip(c, PAD, y + 6, INNER, bh - 12);
 	for (size_t i = 0; i < n; i++) {
-		float h, ly = y + 12 + used;
+		const float ly = y + 12 + used - ui->scroll;
+		const float h = text_box(NULL, 0, 0, INNER - 24 - 6, &mono, lines[i].text, LEFT, 1);
 
 		mono.rgb = lines[i].warn ? 0xf0b46a : 0xd6d6d6;
-		h = text_box(NULL, 0, 0, INNER - 24, &mono, lines[i].text, LEFT, 1);
-		if (ly + h > y + bh - 12)
-			break;		/* the lines that fit; scrolling comes with the real logs */
-		text_box(c, PAD + 12, ly, INNER - 24, &mono, lines[i].text, LEFT, 1);
+		if (ly + h > y && ly < y + bh)
+			text_box(c, PAD + 12, ly, INNER - 24 - 6, &mono, lines[i].text, LEFT, 1);
 		used += h + 5;
 	}
+	zr_unclip(c);
+	if (ui->scroll_max > 0) {	/* where we are in the log */
+		const float track = bh - 12, thumb = track * (bh - 24) / (total - 5);
+
+		zr_fill(c, PAD + INNER - 6, y + 6 + (track - thumb) * ui->scroll / ui->scroll_max, 3, thumb, 0x5a5a5a);
+	}
+	if (ui->scrolling)
+		zr_frame(c, PAD, y, INNER, bh, 2, ACCENT);
+	hot(ui, PAD, y, INNER, bh, ID_LOGBOX);
 	two_buttons(ui, c, bottom, 48, T("copier par USB"), ACCENT, ID_COPY, T("retour"), BLACK, WHITE, ID_BACK);
 }
 
@@ -493,9 +527,14 @@ static void draw_device(struct zr_ui *ui, struct zr_canvas *c)
 
 static void go(struct zr_ui *ui, enum zr_screen s)
 {
+	ui->screen_dir = s > ui->screen ? 1 : -1;
+	ui->screen_starts = 1;
 	ui->screen = s;
 	ui->focus = 0;
 	ui->word[0] = 0;
+	ui->scroll = 0;
+	ui->scrolling = 0;
+	ui->pressed = -1;
 }
 
 static void activate(struct zr_ui *ui, int id)
@@ -522,6 +561,7 @@ static void activate(struct zr_ui *ui, int id)
 		case ID_RESET: go(ui, ZR_S_CONFIRM); break;
 		case ID_USB:
 			ui->usb_shell = !ui->usb_shell;
+			ui->usb_starts = 1;
 			o->action(o->ctx, ui->usb_shell ? ZR_ACT_USB_SHELL_ON : ZR_ACT_USB_SHELL_OFF);
 			break;
 		case ID_DEVICE: go(ui, ZR_S_DEVICE); break;
@@ -554,8 +594,10 @@ static void activate(struct zr_ui *ui, int id)
 			o->action(o->ctx, ZR_ACT_COPY_LOGS);
 		else if (id == ID_BACK)
 			go(ui, ZR_S_HOME);
-		else if (id >= ID_TAB && id < ID_TAB + ZR_LOG_TABS)
+		else if (id >= ID_TAB && id < ID_TAB + ZR_LOG_TABS) {
 			ui->tab = id - ID_TAB;
+			ui->scroll = 0;
+		}
 		break;
 	case ZR_S_DEVICE:
 		go(ui, ZR_S_HOME);
@@ -569,11 +611,35 @@ void zr_ui_init(struct zr_ui *ui, const struct zr_ops *ops)
 	ui->ops = ops;
 	ui->lang = ZR_EN;
 	ui->screen = ZR_S_LANG;
+	ui->pressed = -1;
+	ui->screen_dir = 1;
+	ui->screen_starts = 1;		/* the first screen comes in like the others */
+	ui->usb_since = -1000000;	/* the switch is at rest */
 }
 
-void zr_ui_draw(struct zr_ui *ui, struct zr_canvas *c)
+int zr_ui_busy(const struct zr_ui *ui, long now)
 {
+	return ui->screen_starts || now - ui->screen_since < T_SCREEN ||
+	       ui->usb_starts || now - ui->usb_since < T_SWITCH;
+}
+
+void zr_ui_draw(struct zr_ui *ui, struct zr_canvas *c, long now)
+{
+	float e = 1.0f;
+
+	ui->now = now;
+	if (ui->screen_starts) {
+		ui->screen_starts = 0;
+		ui->screen_since = now;
+	}
 	zr_fill(c, 0, 0, ZR_W, zr_height(c) + 1, BLACK);
+	if (now - ui->screen_since < T_SCREEN) {	/* the screen slides in and lights up, fast then slow */
+		const float t = 1.0f - (float)(now - ui->screen_since) / T_SCREEN;
+
+		e = 1.0f - t * t * t;
+	}
+	c->ox = (int)(ui->screen_dir * (1.0f - e) * 40.0f * c->s);
+	c->fade = (int)(255.0f * e);
 	ui->hots = 0;
 	switch (ui->screen) {
 	case ZR_S_LANG: draw_lang(ui, c); break;
@@ -585,44 +651,94 @@ void zr_ui_draw(struct zr_ui *ui, struct zr_canvas *c)
 	}
 	if (ui->focus >= ui->hots)
 		ui->focus = ui->hots ? ui->hots - 1 : 0;
-	if (ui->focus_shown && ui->hots) {
+	if (ui->pressed >= ui->hots)
+		ui->pressed = -1;
+	if (ui->pressed >= 0 && !ui->moved && !(ui->screen == ZR_S_LOGS && ui->hot[ui->pressed].id == ID_LOGBOX)) {
+		const struct zr_hot *h = &ui->hot[ui->pressed];
+
+		zr_shade(c, h->x, h->y, h->w, h->h, 80);	/* under the finger */
+	}
+	if (ui->focus_shown && ui->hots && !ui->scrolling) {
 		const struct zr_hot *h = &ui->hot[ui->focus];
 
 		zr_frame(c, h->x - 4, h->y - 4, h->w + 8, h->h + 8, 2, WHITE);
 	}
+	c->ox = 0;
+	c->fade = 255;
+}
+
+static int hot_at(const struct zr_ui *ui, float x, float y)
+{
+	for (int i = 0; i < ui->hots; i++) {
+		const struct zr_hot *h = &ui->hot[i];
+
+		if (x >= h->x && x < h->x + h->w && y >= h->y && y < h->y + h->h)
+			return i;
+	}
+	return -1;
 }
 
 int zr_ui_event(struct zr_ui *ui, enum zr_event ev, float x, float y)
 {
+	const int on_log = ui->screen == ZR_S_LOGS;
+
 	if (!ui->hots)
 		return 0;
 	switch (ev) {
 	case ZR_EV_UP:
-		ui->focus = (ui->focus + ui->hots - 1) % ui->hots;
-		ui->focus_shown = 1;
-		return 1;
 	case ZR_EV_DOWN:
-		ui->focus = ui->focus_shown ? (ui->focus + 1) % ui->hots : ui->focus;
+		if (ui->scrolling) {
+			ui->scroll += ev == ZR_EV_DOWN ? LOG_STEP : -LOG_STEP;
+			if (ui->scroll < 0)
+				ui->scroll = 0;
+			if (ui->scroll > ui->scroll_max)
+				ui->scroll = ui->scroll_max;
+		} else if (ev == ZR_EV_UP) {
+			ui->focus = (ui->focus + ui->hots - 1) % ui->hots;
+		} else if (ui->focus_shown) {
+			ui->focus = (ui->focus + 1) % ui->hots;
+		}
 		ui->focus_shown = 1;
 		return 1;
 	case ZR_EV_SELECT:
-		if (!ui->focus_shown) {
-			ui->focus_shown = 1;
-			return 1;
-		}
-		activate(ui, ui->hot[ui->focus].id);
+		if (!ui->focus_shown)
+			ui->focus_shown = 1;	/* the first press only shows where we are */
+		else if (on_log && ui->hot[ui->focus].id == ID_LOGBOX)
+			ui->scrolling = !ui->scrolling;
+		else
+			activate(ui, ui->hot[ui->focus].id);
 		return 1;
-	case ZR_EV_TOUCH:
+	case ZR_EV_PRESS:
 		ui->focus_shown = 0;
-		for (int i = 0; i < ui->hots; i++) {
-			const struct zr_hot *h = &ui->hot[i];
-
-			if (x >= h->x && x < h->x + h->w && y >= h->y && y < h->y + h->h) {
-				ui->focus = i;
-				activate(ui, h->id);
-				return 1;
-			}
+		ui->scrolling = 0;
+		ui->pressed = hot_at(ui, x, y);
+		ui->moved = 0;
+		ui->press_x = x;
+		ui->press_y = ui->last_y = y;
+		return 1;
+	case ZR_EV_DRAG:
+		if (ui->pressed < 0)
+			return 0;
+		if (x - ui->press_x > 10 || ui->press_x - x > 10 || y - ui->press_y > 10 || ui->press_y - y > 10)
+			ui->moved = 1;
+		if (on_log && ui->hot[ui->pressed].id == ID_LOGBOX) {	/* the log follows the finger */
+			ui->scroll -= y - ui->last_y;
+			if (ui->scroll < 0)
+				ui->scroll = 0;
+			if (ui->scroll > ui->scroll_max)
+				ui->scroll = ui->scroll_max;
 		}
+		ui->last_y = y;
+		return 1;
+	case ZR_EV_RELEASE:
+		if (ui->pressed >= 0 && !ui->moved && hot_at(ui, x, y) == ui->pressed) {
+			const int id = ui->hot[ui->pressed].id;
+
+			ui->focus = ui->pressed;
+			ui->pressed = -1;
+			activate(ui, id);
+		}
+		ui->pressed = -1;
 		return 1;
 	}
 	return 0;

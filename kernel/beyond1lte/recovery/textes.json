@@ -427,5 +427,12 @@
   "it": "non letto",
   "es": "no leído",
   "pt": "não lido"
+ },
+ "allumé": {
+  "en": "on",
+  "de": "eingeschaltet",
+  "it": "accesa",
+  "es": "encendido",
+  "pt": "ligada"
  }
 }
