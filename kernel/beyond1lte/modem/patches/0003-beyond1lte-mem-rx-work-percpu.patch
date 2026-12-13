@@ -1,0 +1,16 @@
+--- a/link_device_shmem.c
++++ b/link_device_shmem.c
+@@ -3430,8 +3430,12 @@
+ 
+ static int shmem_rx_setup(struct link_device *ld)
+ {
++	/* beyond1lte (ztOS, 2026-12-13): Linux 7.3 wants WQ_PERCPU or
++	 * WQ_UNBOUND (kernel/workqueue.c l.5935-5940, WARN at insmod);
++	 * WQ_PERCPU is what the kernel already chose by default, so the
++	 * behaviour does not change, only the warning goes away. */
+ 	ld->rx_wq = alloc_workqueue(
+-			"mem_rx_work", WQ_HIGHPRI | WQ_CPU_INTENSIVE, 1);
++			"mem_rx_work", WQ_HIGHPRI | WQ_CPU_INTENSIVE | WQ_PERCPU, 1);
+ 	if (!ld->rx_wq) {
+ 		mif_err("%s: ERR! fail to create rx_wq\n", ld->name);
+ 		return -ENOMEM;

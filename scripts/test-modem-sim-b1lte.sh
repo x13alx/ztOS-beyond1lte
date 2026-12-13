@@ -110,6 +110,12 @@ else
 	ko "g sys_rev (0002) : parametre, 0x99 ou garde de s5000ap_on"
 fi
 
+# h (0003, 2026-12-13) : mem_rx_work en WQ_PERCPU (Linux 7.3 avertit à l'insmod
+# sans WQ_PERCPU ni WQ_UNBOUND ; WQ_PERCPU est ce que le noyau choisissait)
+w=$(grep -n 'alloc_workqueue(' -A1 "$S/link_device_shmem.c" | grep -c '"mem_rx_work", WQ_HIGHPRI | WQ_CPU_INTENSIVE | WQ_PERCPU, 1);')
+[ "$w" = 1 ] && ! grep -v '^[[:space:]]*/\?\*' "$S/link_device_shmem.c" | grep -q 'WQ_UNBOUND' &&
+	ok "h mem_rx_work : WQ_PERCPU, pas WQ_UNBOUND" || ko "h mem_rx_work sans WQ_PERCPU"
+
 # bilan pour scripts/tests-rapides.sh (dernière ligne, « == N OK, N KO »)
 [ $FAIL = 0 ] && echo "TEST_MODEM_SIM_B1LTE_OK" || echo "TEST_MODEM_SIM_B1LTE_KO"
 echo "== $NOK OK, $NKO KO (test-modem-sim-b1lte)"

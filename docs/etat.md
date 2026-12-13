@@ -28,7 +28,7 @@ Situation au 13 décembre 2026. Version installée sur le téléphone : **ztOS 0
 | Horloge | ✅ | RTC du PMIC par le pilote du noyau, avec alarme ; elle n'écrit jamais l'heure ; vérifié sur la 0.5.1 : date et heure justes après plusieurs jours éteint |
 | Processeur | ✅ | 8 cœurs ; gouverneur de fréquence (DVFS) ; repos C2 sur un cœur, avec garde-fou ; essayé en séance, actif, pas encore revu depuis l'installation de la 0.5.1 |
 | Redémarrage, extinction | ✅ | Vers le système, la recovery ou le mode téléchargement |
-| Modem : appels, SMS, données | ⬜ | Notre démon `zmodemd`, dans l'image, démarré par défaut en 0.5.2 ; EFS jamais écrit. Sur le téléphone, il s'arrête faute de copie de NV (corrigé pour la prochaine image). Pas encore d'inscription au réseau en 0.5.2. Interface prête (choix du réseau, barre d'état) |
+| Modem : appels, SMS, données | ⬜ | Notre démon `zmodemd`, dans l'image, démarré par défaut en 0.5.2 ; EFS jamais écrit. Sur le téléphone, il s'arrête faute de copie de NV (corrigé pour la prochaine image). Une fois la copie faite, il démarre et voit le réseau (20801), mais ne s'inscrit pas tant que la SIM attend son code PIN, que ztOS ne sait pas encore demander. Interface prête (choix du réseau, barre d'état) |
 | Bluetooth | ⬜ | Tenu par le noyau en 0.5.2, la puce BCM4375 démarre. Ne marche pas encore : `hci0` apparaît, mais une fois allumé dans les Paramètres il se coupe seul après 10 à 15 s ; la recherche ne trouve aucun appareil et le S10 n'est vu par aucun. Cause recherchée |
 | Appareil photo | ⬜ | Identité des capteurs lue seulement. Coupé dans la 0.5.1 |
 | Capteurs | ⬜ | Hub jamais mis sous tension. Coupé dans la 0.5.1 |
