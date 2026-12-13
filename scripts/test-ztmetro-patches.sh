@@ -418,7 +418,8 @@ if gcc -Wall -Wextra -Werror -I"$Z/core" -DZT_OS_RELEASE="\"$T/ver/etc\"" -DZT_O
 	ver "os-release sans VERSION_ID" "ZT Metro OS" 'NAME="ztOS"'
 	ver "VERSION_ID qui n'est pas un nombre" "ZT Metro OS" 'VERSION_ID="alpha"'
 	ver "nombre suivi d'autre chose" "ZT Metro OS" 'VERSION_ID="0.5.1x"'
-	ver "quatre nombres" "ZT Metro OS" 'VERSION_ID="1.2.3.4"'
+	ver "quatre nombres (0118 : correction de l'image seule)" "ZT Metro OS 0.5.2.3" 'VERSION_ID="0.5.2.3-alpha"'
+	ver "cinq nombres" "ZT Metro OS" 'VERSION_ID="1.2.3.4.5"'
 	ver "balise non remplacée" "ZT Metro OS" 'VERSION_ID="@ZTOS_VERSION_ID@"'
 	ver "/usr/lib/os-release quand /etc/os-release manque" "ZT Metro OS 0.7" "" 'VERSION_ID="0.7"'
 	ver "/etc/os-release d'abord" "ZT Metro OS 0.5.1" 'VERSION_ID="0.5.1-alpha"' 'VERSION_ID="0.7"'
@@ -1968,8 +1969,20 @@ for f in settings/ztsettings.c devtest/zrndevtest.c devices/ztdevices.c power/zt
 	# (0110 : ztmetro.c en a une de plus, le write() du fil des fonds dans son
 	# propre tube, vers la boucle du shell ; contrôlée plus haut)
 	if [ "$f" = ztmetro.c ]; then n=$((n + 1)); fi
+	# (0116, 2026-12-13 : ztsettings.c en a deux de plus, l'open en O_WRONLY
+	# et le write() de sim_pin_hand : le code PIN dans le tube de zmodemd ;
+	# contrôlées juste en dessous)
+	if [ "$f" = settings/ztsettings.c ]; then n=$((n + 2)); fi
 	check "$f : aucune écriture nouvelle ($n avant, $m après)" test "$m" -le "$n"
 done
+# 0116 : la seule écriture du code PIN va au tube de zmodemd, en un open et un
+# write dont l'erreur est rendue ; ni pipe_tell (muet) ni fichier
+check "0116 : sim_pin_hand écrit seulement dans SIM_PIN_CTL, erreur rendue, jamais par pipe_tell" bash -c \
+	's=$(sed -n "/^static int sim_pin_hand(const char \*command) {$/,/^}$/p" "$1") && [ -n "$s" ] &&
+	 grep -qF "open(cell_path(\"ZT_SIM_PIN_CTL\", SIM_PIN_CTL), O_WRONLY | O_NONBLOCK | O_CLOEXEC);" <<<"$s" &&
+	 [ "$(grep -c "open(\|write(" <<<"$s")" = 2 ] && grep -qF "#define SIM_PIN_CTL \"/run/zmodemd/pin\"" "$1" &&
+	 p=$(sed -n "/^static void sim_pin_send(void) {$/,/^}$/p" "$1") && ! grep -qF "pipe_tell" <<<"$p" &&
+	 grep -qF "The code could not be sent (%s)" <<<"$p" && grep -qF "explicit_bzero(command, sizeof(command));" <<<"$p"' _ "$Z/settings/ztsettings.c"
 # chaque fichier modifié garde son en-tête et dit ce qu'on y a changé
 for f in core/ztlang.c core/ztlang.h settings/ztsettings.c ztmetro.c splash/ztos-splash.c \
 		devtest/zrndevtest.c devices/ztdevices.c; do

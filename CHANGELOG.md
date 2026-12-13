@@ -6,6 +6,25 @@ Ce qui a changé à chaque version du portage pour le Galaxy S10, la plus récen
 - **Changed** : ce qui marche autrement.
 - **Fixed** : ce qui était cassé.
 
+## [0.5.2.4] - 2026-12-13
+
+Corrections de l'image seule, sur le noyau de la 0.5.2 (noyau inchangé). Les images 0.5.2.1 à 0.5.2.4 ont été installées sur le téléphone de test le même jour : elles sont réunies ici. Ce qui suit est éprouvé sur le téléphone, sauf mention contraire.
+
+### Added
+- **Code PIN de la SIM** : saisi dans Paramètres > réseau cellulaire + SIM, avec les essais restants ; état réel de la SIM au centre de contrôle (code PIN ou PUK demandé, bloquée, absente, pas encore lue).
+- **Modem** : première inscription au réseau 4G, avec le point d'accès d'attache choisi d'après la carte. Données mobiles, SMS et appels : pas encore.
+- **Garde de chaleur de la batterie** : notification et vibration à 45 °C, rappel toutes les 5 minutes ; arrêt propre à 55 °C, avec un message juste avant. Elle signale aussi si la garde thermique du processeur ne tourne pas. Essayée sur le PC ; pas encore déclenchée sur le téléphone.
+- Numéro de version à une seule source : l'image porte 0.5.2.N et refuse d'être construite pour un autre noyau que celui prévu.
+
+### Fixed
+- **Bluetooth** : reste allumé et trouve les appareils.
+- Modem : copie de NV faite seule au premier démarrage (EFS jamais écrit).
+- Modem : plus de redémarrage juste après le code PIN (la carte se reverrouillait).
+
+### Problèmes connus
+- Le téléphone chauffe la nuit : pas encore de veille. La garde de chaleur protège en attendant.
+- Micro très faible, haut-parleurs un peu faibles.
+
 ## [0.5.2] - 2026-12-13
 
 Noyau 7.3.7. Installée sur le téléphone de test le 13 décembre 2026, par notre recovery ; contrôlée le même jour (système en lecture seule, données à part, aucune unité en échec). Ce qui suit est éprouvé sur le téléphone, sauf mention contraire.

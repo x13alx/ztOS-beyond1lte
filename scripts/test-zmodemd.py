@@ -10,6 +10,10 @@
 # démarrage jusqu'à la panne, tiroir de la carte, propriétaire unique, copies
 # de NV (abîmée, d'origine abîmée, écriture par le modem), partitions par
 # leur nom, et à chaque fois : aucune identité dans le journal ni l'état.
+# 2026-12-13 : saisie du code PIN par le canal <run>/pin (faux, trop court,
+# hors demande, juste, puis inscription), essais restants, droits du canal,
+# code jamais au journal ; notifications nommées NOTI (plus « SET »).
+import errno
 import hashlib
 import os
 import socket
@@ -90,8 +94,10 @@ def fausse_nv(etat, contenu=None):
 class FauxModem:
     def __init__(self, sc):
         self.sc = dict(pin=(0x00, 0x00), inscription=2, act=0x07, rsrp=85, rssi=60,
-                       inscrit_apres_apn=False, poignee=(0xa00d, 0xaf00), statut=boot.EN_LIGNE)
+                       inscrit_apres_apn=False, poignee=(0xa00d, 0xaf00), statut=boot.EN_LIGNE,
+                       code='2580', essais=3)
         self.sc.update(sc)
+        self.pins = []
         self.recus = []
         self.apn = []
         self.ipc = self.rfs = None
@@ -166,8 +172,25 @@ class FauxModem:
             self.gen(m)
             self.envoie(0x05, 0x01, 3, bytes(self.sc['pin']))
             self.signal(self.sc['rssi'], self.sc['rsrp'])
+        elif c == 0x0501 and m.type == ipc.SET:
+            # sec.h ipc_sec_pin_status_request_data : type, longueurs, pin1[8], pin2[8]
+            d = m.donnees
+            self.pins.append(bytes(d))
+            if len(d) == 19 and d[0] == 3 and d[3:3 + d[1]] == self.sc['code'].encode():
+                self.gen(m)
+                self.sc['pin'] = (0x00, 0x00)
+                self.sc['inscription'] = 2
+                self.envoie(0x05, 0x01, 3, b'\x00\x00')
+                self.inscription(3, etat=2, typ=3)
+            else:
+                self.sc['essais'] -= 1
+                self.gen(m, 0x8010 if self.sc['essais'] else 0x800c)
+                if not self.sc['essais']:
+                    self.sc['pin'] = (0x03, 0x02)
         elif c == 0x0501:
             self.envoie(0x05, 0x01, 2, bytes(self.sc['pin']), m.mseq)
+        elif c == 0x0508:
+            self.envoie(0x05, 0x08, 2, bytes([0, 3, 0, self.sc['essais']]), m.mseq)
         elif c == 0x0803:
             self.envoie(0x08, 0x03, 2, b'\x00\x00\x00' + b'20815#' + struct.pack('<H', LAC), m.mseq)
         elif c == 0x0802:
@@ -237,8 +260,9 @@ class FauxMateriel:
 
 
 class Banc:
-    def __init__(self, **sc):
+    def __init__(self, gid_session=None, **sc):
         self.racine = tempfile.mkdtemp(prefix='zmodemd-')
+        self.gid_session = os.getgid() if gid_session is None else gid_session
         self.etat = os.path.join(self.racine, 'var', 'lib', 'zmodem')
         self.run = os.path.join(self.racine, 'run', 'zmodemd')
         self.status = os.path.join(self.racine, 'run', 'ztoscorenetworking', 'status')
@@ -249,7 +273,13 @@ class Banc:
         self.lignes = []
         self.prevenu = 0
         self.d = zd.Demon(self.mat, self.radio, self.etat, self.run, self.status,
-                          journal=self.lignes.append, prevenir=self.previens)
+                          journal=self.lignes.append, prevenir=self.previens,
+                          gid_session=self.gid_session)
+
+    def tape_pin(self, texte):
+        fd = os.open(os.path.join(self.run, 'pin'), os.O_WRONLY | os.O_NONBLOCK)
+        os.write(fd, texte.encode())
+        os.close(fd)
 
     def previens(self):
         self.prevenu += 1
@@ -411,6 +441,134 @@ def cas_pin():
     b.sans_identite('code PIN')
 
 
+def cas_pin_saisie():
+    """2026-12-13 : le code saisi dans les Paramètres, par <run>/pin."""
+    b = Banc(pin=(0x03, 0x01), inscription=4)
+    b.lance(0.4, lambda: b.status_lu().get('sim_retries') == '3')
+    st = b.status_lu()
+    verifie(st.get('sim') == 'pin' and st.get('sim_retries') == '3' and st.get('sim_pin') == '',
+            'saisie : sim=pin, 3 essais (05:08), rien d envoye seul')
+    p = os.path.join(b.run, 'pin')
+    s = os.stat(p)
+    r = os.stat(b.run)
+    verifie(os.path.exists(p) and (s.st_mode & 0o777) == 0o620 and s.st_gid == b.gid_session
+            and (r.st_mode & 0o777) == 0o710 and r.st_gid == b.gid_session
+            and all(r_[2] != ipc.SET for r_ in b.envoyes(0x0501)),
+            'saisie : <run> 0710 et <run>/pin 0620, groupe de la session, aucun code envoye seul')
+    b.tape_pin('pin 9137\n')
+    b.tourne(0.4, lambda: b.status_lu().get('sim_retries') == '2')
+    st = b.status_lu()
+    verifie(st.get('sim_pin') == 'faux' and st.get('sim_retries') == '2' and st.get('sim') == 'pin',
+            'saisie : code faux -> sim_pin=faux, 2 essais')
+    verifie(len(b.modem.pins) == 1 and b.modem.pins[0][:2] == b'\x03\x04' and len(b.modem.pins[0]) == 19,
+            'saisie : 05:01 SET de 19 octets, type PIN1, longueur 4 (sec.h l.98-104)')
+    b.tape_pin('pin 12\n')
+    b.tourne(0.1)
+    verifie(len(b.modem.pins) == 1 and any('pas 4 a 8 chiffres' in l for l in b.lignes),
+            'saisie : code trop court ecarte, rien envoye')
+    b.tape_pin('pin 2580\n')
+    b.tourne(0.6, lambda: b.status_lu().get('registered') == 'home')
+    st = b.status_lu()
+    verifie(st.get('sim') == 'ready' and st.get('sim_pin') == '' and st.get('sim_retries') == '',
+            'saisie : code juste -> carte prete')
+    verifie(st.get('registered') == 'home' and any('carte deverrouillee' in l for l in b.lignes),
+            'saisie : suivi jusqu a l inscription (home)')
+    journal = '\n'.join(b.lignes)
+    with open(b.status) as f:
+        journal += f.read()
+    verifie(all(x not in journal for x in ('9137', '2580', '39313337', '32353830'))
+            and 'SEC 05:01 SET <19 octets>' in journal,
+            'saisie : code jamais au journal ni dans l etat (decrit : <19 octets>)')
+    verifie('SEC 05:01 NOTI' in journal and not any(l.startswith('<- ') and ' SET ' in l for l in b.lignes),
+            'journal : notifications du modem nommees NOTI, jamais SET')
+    fichiers = [os.path.join(d, f) for d, _, fs in os.walk(b.racine) for f in fs if f != 'pin']
+    contenu = b''
+    for x in fichiers:
+        with open(x, 'rb') as f:
+            contenu += f.read()
+    verifie(b'2580' not in contenu and b'9137' not in contenu, 'saisie : code dans aucun fichier')
+    b.sans_identite('saisie du code PIN')
+    b.d.arrete()
+    verifie(not os.path.exists(p), 'saisie : canal retire a l arret')
+    b2 = Banc()
+    b2.lance(0.3, lambda: b2.status_lu().get('sim') == 'ready')
+    b2.tape_pin('pin 2580\n')
+    b2.tourne(0.1)
+    verifie(not b2.modem.pins and any('hors demande' in l for l in b2.lignes),
+            'saisie : code hors demande de la carte ignore')
+
+
+SESSION = 4242      # uid et gid de la fausse session (cas réel, en root)
+AUTRE = 4343        # un autre utilisateur
+
+
+def en_tant_que(uid, gid, action):
+    """action() dans un processus fils sous uid:gid (sans autre groupe) ;
+    -> 'ok', ou le nom de l'erreur (EACCES...)."""
+    lu, ecrit = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(lu)
+        try:
+            os.setgroups([])
+            os.setgid(gid)
+            os.setuid(uid)
+            action()
+            r = b'ok'
+        except OSError as e:
+            r = errno.errorcode.get(e.errno, str(e.errno)).encode()
+        os.write(ecrit, r)
+        os._exit(0)
+    os.close(ecrit)
+    r = os.read(lu, 64).decode()
+    os.close(lu)
+    os.waitpid(pid, 0)
+    return r
+
+
+def cas_pin_session_reelle():
+    """Relevé de x13alx du 2026-12-13, 12 h 15 : le code n'arrivait pas
+    (<run> pas traversable). Ici, en vrai, en root : zmodemd démarre, la
+    session s'ouvre APRÈS et écrit sous SON uid ; un autre utilisateur est
+    refusé ; puis zmodemd redémarre, la session écrit encore."""
+    if os.getuid() != 0:
+        verifie(False, 'session reelle : a lancer en root (wsl -u root)')
+        return
+    b = Banc(pin=(0x03, 0x01), inscription=4, gid_session=SESSION)
+    os.chmod(b.racine, 0o755)               # mkdtemp : 0700 ; /run est traversable sur le téléphone
+    b.lance(0.4, lambda: b.status_lu().get('sim_retries') == '3')
+    p = os.path.join(b.run, 'pin')
+    # la session s'ouvre maintenant (après zmodemd) : rien n'est repris côté démon
+    def ecrire(c):
+        def f():
+            fd = os.open(p, os.O_WRONLY | os.O_NONBLOCK)
+            os.write(fd, c)
+            os.close(fd)
+        return f
+    verifie(en_tant_que(AUTRE, AUTRE, ecrire(b'pin 2580\n')) == 'EACCES',
+            'session reelle : un autre utilisateur ne peut pas ecrire (EACCES)')
+    verifie(en_tant_que(SESSION, SESSION, lambda: os.listdir(b.run)) == 'EACCES',
+            'session reelle : <run> traversable par la session, pas lisible')
+    verifie(en_tant_que(SESSION, SESSION, lambda: open(p, 'rb', buffering=0)) == 'EACCES',
+            'session reelle : la session ne peut pas lire le tube')
+    verifie(en_tant_que(SESSION, SESSION, ecrire(b'pin 2580\n')) == 'ok',
+            'session reelle : ouverte apres zmodemd, la session ecrit le code sous son uid')
+    b.tourne(0.8, lambda: b.status_lu().get('registered') == 'home')
+    st = b.status_lu()
+    verifie(any('code PIN recu : envoye au modem' in l for l in b.lignes) and len(b.modem.pins) == 1
+            and st.get('sim') == 'ready' and st.get('registered') == 'home',
+            'session reelle : code recu, envoye, carte prete, inscription (home)')
+    # zmodemd redémarre (le tube est refait) : la session écrit toujours
+    b.d.arrete()
+    b.d.pin = None
+    b.d.demarre_modem()
+    s = os.stat(p)
+    verifie((s.st_mode & 0o777) == 0o620 and s.st_gid == SESSION
+            and en_tant_que(SESSION, SESSION, ecrire(b'pin 2580\n')) == 'ok',
+            'session reelle : apres un redemarrage de zmodemd, tube refait avec les memes droits')
+    b.d.arrete()
+
+
 def cas_refus():
     b = Banc(inscription=4, act=0x03, inscrit_apres_apn=True)
     b.lance(0.05)
@@ -492,13 +650,84 @@ def cas_redemarrage():
 
 
 def cas_tiroir():
+    """2026-12-13, relevé de x13alx sur la 0.5.2.3 (13 h 10) : code PIN accepté,
+    puis 05:01 NOTI 8200 et 8300, SMS 04:07 et 04:0c, carnet 06:05, puis
+    ouverture de simdetetct_count.dat 4 s après le code : le modem était
+    redémarré. Seul 0x80 qui dure après une carte prête redémarre."""
+    nom = b'simdetetct_count.dat\0'
+    attente = zd.Reglages.attente_carte * 3
+    b = Banc(pin=(0x03, 0x01), inscription=4)
+    b.lance(0.4, lambda: b.status_lu().get('sim') == 'pin')
+    b.tape_pin('pin 2580\n')
+    b.tourne(0.3, lambda: b.status_lu().get('sim') == 'ready')
+    b.modem.inscription(3, etat=7, act=0x21, typ=3)          # limited, 4G (act 0x21)
+    b.modem.envoie(0x05, 0x01, 3, b'\x82\x00')               # carte initialisée
+    b.modem.envoie(0x05, 0x01, 3, b'\x83\x00')               # carnet prêt
+    b.modem.envoie(0x04, 0x07, 3, b'\x00\x00')
+    b.modem.envoie(0x04, 0x0c, 3, b'\x00\x00')
+    b.modem.envoie(0x06, 0x05, 3, b'\x01')
+    b.modem.demande_rfs(0x11, 3, struct.pack('<II', os.O_RDWR | os.O_CREAT, len(nom)) + nom)
+    b.tourne(attente)
+    verifie(b.d.mesures.c['demarrages_modem'] == 1 and b.status_lu().get('sim') == 'ready'
+            and 'carte-changee' not in b.d.minuteries,
+            'tiroir : sequence du releve (0000, 8200, 8300, SMS, PB, simdetetct) sans redemarrage')
+    verifie(any('fichier de detection' in l for l in b.lignes),
+            'tiroir : ouverture de simdetetct_count.dat dite, rien fait')
+    # 0x80 bref, puis la carte revient avant le délai : pas de redémarrage
+    b.modem.envoie(0x05, 0x01, 3, b'\x80\x00')
+    b.tourne(zd.Reglages.attente_carte / 3)
+    b.modem.envoie(0x05, 0x01, 3, b'\x00\x00')
+    b.tourne(attente)
+    verifie(b.d.mesures.c['demarrages_modem'] == 1 and any('pas de redemarrage' in l for l in b.lignes),
+            'tiroir : 0x80 bref puis carte revenue, pas de redemarrage')
+    # 0x80 qui dure : redémarrage, une seule fois
+    b.modem.envoie(0x05, 0x01, 3, b'\x80\x00')
+    b.tourne(attente, lambda: b.d.mesures.c['demarrages_modem'] == 2)
+    b.tourne(attente)
+    verifie(b.d.mesures.c['demarrages_modem'] == 2,
+            'tiroir : 0x80 qui dure apres une carte prete, modem redemarre une fois')
+    # 0x80 qui dure, mais inscription en recherche : reporté tant qu'elle dure
+    b3 = Banc()
+    b3.lance(0.4, lambda: b3.status_lu().get('registered') == 'home')
+    b3.modem.sc['inscription'] = 3          # le faux modem répond « recherche » aux questions
+    b3.modem.inscription(3, typ=3)
+    b3.modem.inscription(2, typ=3)
+    b3.modem.envoie(0x05, 0x01, 3, b'\x80\x00')
+    b3.tourne(attente)
+    verifie(b3.d.mesures.c['demarrages_modem'] == 1 and 'carte-changee' in b3.d.minuteries
+            and any('reporte' in l for l in b3.lignes),
+            'tiroir : inscription en recherche, redemarrage reporte')
+    b3.modem.sc['inscription'] = 4
+    b3.modem.inscription(3, typ=3)
+    b3.modem.inscription(2, typ=3)
+    b3.tourne(attente, lambda: b3.d.mesures.c['demarrages_modem'] == 2)
+    verifie(b3.d.mesures.c['demarrages_modem'] == 2, 'tiroir : recherche finie, carte toujours absente, redemarre')
+    # pas de carte dès le départ : jamais de redémarrage
+    b2 = Banc(pin=(0x80, 0x00), inscription=4, act=0x03)
+    b2.lance(0.3, lambda: b2.status_lu().get('sim') == 'absent')
+    b2.tourne(attente)
+    verifie(b2.d.mesures.c['demarrages_modem'] == 1, 'tiroir : pas de carte des le depart, pas de redemarrage')
+
+
+def cas_sms():
+    """2026-12-13, décision de x13alx : jamais de 04:06 DELIVER_REPORT (ni rien
+    du groupe SMS) tant que les SMS ne sont pas écrits : le réseau garde le
+    SMS et le relivre (samsung-ril sms.c l.301, l.519-558)."""
     b = Banc()
     b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
-    nom = b'simdetetct_count.dat\0'
-    b.modem.demande_rfs(0x11, 3, struct.pack('<II', os.O_RDWR | os.O_CREAT, len(nom)) + nom)
-    b.tourne(0.6, lambda: b.d.mesures.c['demarrages_modem'] == 2
-             and b.status_lu().get('registered') == 'home')
-    verifie(b.d.mesures.c['demarrages_modem'] == 2, 'tiroir de la carte : modem redemarre apres le calme')
+    b.modem.envoie(0x04, 0x07, 3, b'\x02')                           # SMS : modem prêt
+    b.modem.envoie(0x04, 0x0c, 3, b'\x00\x00')                       # état de la mémoire
+    pdu = b'\x00\x04\x0bFAUX-SMS-TEXTE'
+    b.modem.envoie(0x04, 0x02, 3, struct.pack('<BBHBB', 2, 1, 0xffff, 7, len(pdu)) + pdu)
+    b.tourne(0.3)
+    sms = [r for r in b.modem.recus if r[0] == 0x04]
+    verifie(not sms, 'SMS : SMS entrant (04:02), rien envoye au groupe SMS, ni 04:06 ni 04:07')
+    verifie(b.d.envoie(0x04, 0x06, ipc.EXEC, struct.pack('<BHBB', 2, 0, 7, 0)) is None
+            and not [r for r in b.modem.recus if r[0] == 0x04]
+            and any('envoi SMS 04:06 refuse' in l for l in b.lignes),
+            'SMS : 04:06 DELIVER_REPORT demande directement, refuse et dit')
+    verifie(not any('FAUX-SMS' in l for l in b.lignes), 'SMS : contenu jamais au journal')
+    verifie(b.d.mesures.c['demarrages_modem'] == 1, 'SMS : notifications 04:07, 04:0c, 04:02 sans redemarrage')
 
 
 def cas_proprietaire():
@@ -635,10 +864,13 @@ if __name__ == '__main__':
     cas_rfs(b)
     cas_carte_absente()
     cas_pin()
+    cas_pin_saisie()
+    cas_pin_session_reelle()
     cas_refus()
     cas_signal()
     cas_redemarrage()
     cas_tiroir()
+    cas_sms()
     cas_proprietaire()
     cas_nv()
     cas_partitions()

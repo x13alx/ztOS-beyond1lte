@@ -142,6 +142,10 @@ chmod 755 "$R/usr/local/bin/zbatt-pub"
 # (sans Bienvenue ni DotMatrix), posés par la surcouche, exécutables ici
 dans_R "$R/usr/local/bin/zlowbatt" "$R/usr/local/bin/ztmetro-session"
 chmod 755 "$R/usr/local/bin/zlowbatt" "$R/usr/local/bin/ztmetro-session"
+# zchaleur-b1lte (2026-12-13, accord de x13alx, etude-surchauffe.md points 1 et
+# 2) : garde de chaleur de la batterie et contrôle de zthermal
+dans_R "$R/usr/local/sbin/zchaleur-b1lte"
+chmod 755 "$R/usr/local/sbin/zchaleur-b1lte"
 # Wi-Fi au démarrage (ztOS 0.3) : zwlan-b1lte (charge l'hôte PCIe puis
 # brcmfmac), zwifi-join (Paramètres > Wi-Fi, correctif 0007) et zwifi-signal (les barres de la barre d'état), posés par la
 # surcouche, exécutables ici
@@ -369,6 +373,7 @@ want() {
 }
 want sysinit.target zboot-grow zufs-root zboot-guards zvendor-firmware
 want multi-user.target zboot-firstboot zboot-usb-gadget ztouch zbatt-pub zlowbatt zlowbatt-boot zwlan-b1lte zwifi-signal zgpu-b1lte zson-b1lte
+want multi-user.target zchaleur-b1lte
 want graphical.target zwlan-b1lte-ok zgpu-b1lte-ok zson-b1lte-ok zgardes-avertir-b1lte
 # Bluetooth (ztOS 0.5) : zbt-b1lte, réel par défaut depuis la branche
 # 053-defauts (/etc/ztos/bt.on posé plus bas, décision de x13alx du 2026-12-12 ;
@@ -645,6 +650,21 @@ controle_zlowbatt() {
 	code=$(grep -v '^[[:space:]]*#' "$s") || return 1
 	! grep -qiE 'i2c|devmem|> *"?/(sys|proc)/' <<<"$code" &&
 		! grep -oE '/dev/[a-z0-9_/-]*' <<<"$code" | grep -qvxE '/dev/(kmsg|null)'
+}
+# controle_chaleur RACINE (2026-12-13) : zchaleur-b1lte exécutable, lancé
+# par son unité, activée dans multi-user.target, seuils 450 et 550 (0,1 °C) ;
+# dans son code (hors commentaires) : ni i2c, ni devmem, ni écriture dans
+# /sys ou /proc, et aucun /dev/ autre que /dev/kmsg et /dev/input
+controle_chaleur() {
+	local s=$1/usr/local/sbin/zchaleur-b1lte d=$1/etc/systemd/system code
+	[ -x "$s" ] || return 1
+	grep -qx 'ExecStart=/usr/local/sbin/zchaleur-b1lte' "$d/zchaleur-b1lte.service" 2>/dev/null || return 1
+	[ "$(readlink "$d/multi-user.target.wants/zchaleur-b1lte.service")" = /etc/systemd/system/zchaleur-b1lte.service ] || return 1
+	grep -qF "ALERTE = int(E('ZC_ALERTE', '450'))" "$s" && grep -qF "COUPURE = int(E('ZC_COUPURE', '550'))" "$s" || return 1
+	code=$(grep -v '^[[:space:]]*#' "$s") || return 1
+	! grep -qiE 'i2c|devmem' <<<"$code" &&
+		! grep -qE "open\([^)]*(/sys|/proc)[^)]*'w'" <<<"$code" &&
+		! grep -oE '/dev/[a-z0-9_/-]*' <<<"$code" | grep -qvxE '/dev/(kmsg|input)'
 }
 # controle_taille FICHIER (lot G) : la config de ztMETRO a exactement une
 # ligne display_size, et c'est « display_size = compact » (0.875 de l'échelle
@@ -2095,6 +2115,7 @@ grep -qx 'style=metro' "$R/usr/local/bin/ztmetro-session" || die "ztmetro-sessio
 grep -qx 'LimitMEMLOCK=64M' "$R/etc/systemd/system/greetd.service.d/50-zb1lte-memlock.conf" ||
 	die "greetd : LimitMEMLOCK=64M absent (pages de ztMETRO en mémoire, 0018)"
 controle_zlowbatt "$R" || die "zlowbatt absent, non activé, sans ordre avant greetd, ou avec un accès matériel"
+controle_chaleur "$R" || die "zchaleur-b1lte absent, non activé, seuils changés, ou avec un accès matériel"
 # ztMETRO en français (lot F, 2026-11-23, décision de x13alx ; correctif 0005 :
 # ZT_FR) ; écrit dans skel, que build-b1lte-image.sh copie ensuite dans le
 # dossier de l'utilisateur. Settings > language reste le moyen d'en changer.

@@ -6,17 +6,23 @@
 #   . scripts/version.sh          (depuis un script bash : variables ci-dessous)
 #   scripts/version.sh            (affiche les valeurs ; code 1 si VERSION est faux)
 #
-# VERSION : deux lignes actives exactement (les lignes vides et celles qui
-# commencent par # sont ignorées), chacune une seule fois :
-#   ZTOS_VERSION=X.Y ou X.Y.Z   (nombres sans zéro en tête, sauf 0)
+# VERSION : lignes actives (les lignes vides et celles qui commencent par #
+# sont ignorées), chacune une seule fois :
+#   ZTOS_VERSION=X.Y, X.Y.Z ou X.Y.Z.N   (nombres sans zéro en tête, sauf 0 ;
+#                N >= 1 : correction de l'image seule, décision de x13alx du 2026-12-13)
 #   ZTOS_STAGE=alpha | beta | rc1 à rc9 | (vide : version finale)
+#   ZTOS_NOYAU=X.Y ou X.Y.Z   (facultatif : la série du noyau, celle du BOOT ;
+#                absent, celle de ZTOS_VERSION, qui n'a alors pas de .N)
+#   ZTOS_BOOT=N               (facultatif : le numéro du BOOT pour lequel
+#                l'image est construite ; build-b1lte-image.sh l'exige)
 # Le fichier n'est jamais exécuté : il est lu ligne à ligne.
 #
 # Calculé :
 #   ZTOS_PRETTY      « 0.4 alpha » (« 0.4 » sans étape)
 #   ZTOS_VERSION_ID  « 0.4-alpha » (« 0.4 » sans étape ; champ VERSION_ID d'os-release)
-#   ZTOS_KSUFFIX     « -ztos0.4-beyond1lte » (LOCALVERSION du noyau ; sans l'étape :
-#                    passer d'alpha à beta ne change pas le dossier des modules)
+#   ZTOS_KSUFFIX     « -ztos0.4-beyond1lte » (LOCALVERSION du noyau, depuis
+#                    ZTOS_NOYAU ; sans l'étape : passer d'alpha à beta ne
+#                    change pas le dossier des modules)
 # Fonction :
 #   ztos_balises NOYAU   filtre (entrée -> sortie) qui remplace @ZTOS_VERSION@,
 #                        @ZTOS_PRETTY@, @ZTOS_VERSION_ID@ et @ZTOS_KERNEL@ (NOYAU :
@@ -26,29 +32,47 @@
 # Variable de test : ZTOS_VERSION_FILE (par défaut VERSION à la racine du dépôt).
 
 ztos_version_lire() {
-	local f=$1 l cle val v= s= nv=0 ns=0
+	local f=$1 l cle val v= s= k= b= nv=0 ns=0 nk=0 nb=0 r='(0|[1-9][0-9]{0,2})'
 	[ -f "$f" ] && [ -r "$f" ] || { echo "version.sh : $f absent ou illisible" >&2; return 1; }
 	while IFS= read -r l || [ -n "$l" ]; do
 		case $l in '' | '#'*) continue ;; esac
 		case $l in
 		ZTOS_VERSION=*) val=${l#*=}; v=$val; nv=$((nv + 1)) ;;
 		ZTOS_STAGE=*) val=${l#*=}; s=$val; ns=$((ns + 1)) ;;
+		ZTOS_NOYAU=*) val=${l#*=}; k=$val; nk=$((nk + 1)) ;;
+		ZTOS_BOOT=*) val=${l#*=}; b=$val; nb=$((nb + 1)) ;;
 		*) cle=${l%%=*}; echo "version.sh : ligne inattendue dans $f : « ${cle:0:40} »" >&2; return 1 ;;
 		esac
 	done < "$f"
 	[ "$nv" = 1 ] && [ "$ns" = 1 ] ||
 		{ echo "version.sh : $f doit avoir ZTOS_VERSION et ZTOS_STAGE, une fois chacun" >&2; return 1; }
-	[[ $v =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2}))?$ ]] ||
-		{ echo "version.sh : ZTOS_VERSION « ${v:0:40} » : attendu X.Y ou X.Y.Z" >&2; return 1; }
+	[ "$nk" -le 1 ] && [ "$nb" -le 1 ] ||
+		{ echo "version.sh : $f : ZTOS_NOYAU ou ZTOS_BOOT en double" >&2; return 1; }
+	[[ $v =~ ^$r\.$r(\.$r(\.[1-9][0-9]{0,2})?)?$ ]] ||
+		{ echo "version.sh : ZTOS_VERSION « ${v:0:40} » : attendu X.Y, X.Y.Z ou X.Y.Z.N" >&2; return 1; }
 	case $s in
 	'' | alpha | beta | rc[1-9]) ;;
 	*) echo "version.sh : ZTOS_STAGE « ${s:0:40} » : attendu alpha, beta, rc1 à rc9, ou vide" >&2; return 1 ;;
 	esac
+	# le noyau : ZTOS_NOYAU (X.Y ou X.Y.Z) ; absent, celui de ZTOS_VERSION,
+	# qui ne doit alors pas avoir de 4e nombre (une correction de l'image seule
+	# ne nomme pas de noyau)
+	if [ "$nk" = 0 ]; then
+		[[ $v =~ ^$r\.$r(\.$r)?$ ]] ||
+			{ echo "version.sh : ZTOS_VERSION « $v » (correction de l'image) sans ZTOS_NOYAU" >&2; return 1; }
+		k=$v
+	fi
+	[[ $k =~ ^$r\.$r(\.$r)?$ ]] ||
+		{ echo "version.sh : ZTOS_NOYAU « ${k:0:40} » : attendu X.Y ou X.Y.Z" >&2; return 1; }
+	[ "$nb" = 0 ] || [[ $b =~ ^[1-9][0-9]{0,5}$ ]] ||
+		{ echo "version.sh : ZTOS_BOOT « ${b:0:40} » : attendu un numéro de BOOT (#N)" >&2; return 1; }
 	ZTOS_VERSION=$v
 	ZTOS_STAGE=$s
+	ZTOS_NOYAU=$k
+	ZTOS_BOOT=$b
 	ZTOS_PRETTY=$v${s:+ $s}
 	ZTOS_VERSION_ID=$v${s:+-$s}
-	ZTOS_KSUFFIX="-ztos${ZTOS_VERSION}-beyond1lte"
+	ZTOS_KSUFFIX="-ztos${ZTOS_NOYAU}-beyond1lte"
 }
 
 ztos_balises() {
@@ -87,4 +111,6 @@ if ! (return 0 2>/dev/null); then
 	echo "ZTOS_PRETTY=$ZTOS_PRETTY"
 	echo "ZTOS_VERSION_ID=$ZTOS_VERSION_ID"
 	echo "ZTOS_KSUFFIX=$ZTOS_KSUFFIX"
+	echo "ZTOS_NOYAU=$ZTOS_NOYAU"
+	echo "ZTOS_BOOT=$ZTOS_BOOT"
 fi

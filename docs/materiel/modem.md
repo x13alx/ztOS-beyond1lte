@@ -1,6 +1,6 @@
 # Modem
 
-État : **pas encore**. Essayé en séance : le modem démarre, mais le réseau refuse l'enregistrement ; la carte SIM n'est pas lue. Le modem est **coupé** dans la 0.5.1. L'interface est prête (choix du réseau, barre d'état, nom de l'opérateur). Pas d'appels, de SMS ni de données mobiles à ce jour.
+État : **partiel** (0.5.2.4, 13 décembre 2026). Le modem démarre, lit la carte SIM, prend son code PIN saisi dans les Paramètres et s'inscrit au réseau 4G. Pas encore d'appels, de SMS ni de données mobiles. L'interface est prête (choix du réseau, barre d'état, nom de l'opérateur).
 
 ## Le matériel
 

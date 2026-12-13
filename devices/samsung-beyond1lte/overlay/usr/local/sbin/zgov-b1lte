@@ -8,7 +8,9 @@
 # Dans l'image : /usr/local/sbin/zgov-b1lte (surcouche), zgov-b1lte.service
 # lié dans multi-user.target.wants par layer.sh (controle_gov). Le service est
 # COUPÉ tant que /etc/ztos/gov.on ET /etc/ztos/dvfs.on ne sont pas posés
-# (ConditionPathExists) ; aucun des deux n'est dans l'image.
+# (ConditionPathExists) ; depuis la 0.5.1, layer.sh pose les deux dans
+# l'image (décision de x13alx) : le service est EN MARCHE d'office (corrigé
+# le 2026-12-13, docs/etudes/etude-surchauffe.md 6).
 #
 # zgov-b1lte : gouverneur de fréquence en espace utilisateur du Galaxy S10
 # (beyond1lte, Exynos 9820), pour les trois grappes de cœurs et le G3D. Il ne

@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-13
+# Galaxy S10 (beyond1lte) : garde de chaleur de la batterie (alerte à 45 °C,
+# arrêt propre à 55 °C) et contrôle de zthermal. Voir
+# /usr/local/sbin/zchaleur-b1lte et docs/etudes/etude-surchauffe.md. Lit la
+# jauge du noyau et /proc ; écrit seulement la file de ztMETRO, le vibreur
+# (pilote du noyau) et /dev/kmsg. Activé par layer.sh (multi-user.target).
+[Unit]
+Description=zchaleur-b1lte (Galaxy S10) : garde de chaleur de la batterie, contrôle de zthermal
+After=zboot-guards.service
+
+[Service]
+ExecStart=/usr/local/sbin/zchaleur-b1lte
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+# read-only, pas yes : la file de commandes de ztMETRO est dans /run/user
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

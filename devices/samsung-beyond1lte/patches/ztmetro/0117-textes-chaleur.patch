@@ -1,0 +1,48 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0117 de ztMETRO (textes de la garde
+de chaleur zchaleur-b1lte, en français et en allemand).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0116.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13
+(branche 053-defauts), accord de x13alx du 2026-12-13 (docs/etudes/etude-surchauffe.md,
+points 1 et 2).
+- zchaleur-b1lte envoie ses notifications en anglais par la file de commandes
+  (« notify TITRE|TEXTE ») ; ztMETRO les traduit par sa table. Trois
+  notifications : le téléphone chauffe (45 °C), trop chaud (55 °C, arrêt
+  dans 10 s), garde thermique arrêtée (zthermal absent).
+- Tables seulement : aucun code changé.
+
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1698,6 +1698,13 @@
+ { "Charging stopped", "Laden gestoppt" },
+ { "The battery was too hot, too cold or not in good health. Unplug the cable, then plug it back in: charging starts again once the battery is fine.", "Der Akku war zu heiß, zu kalt oder nicht in gutem Zustand. Kabel abziehen und wieder einstecken: Das Laden beginnt erneut, sobald der Akku in Ordnung ist." },
+ { "Charging stays off until the next start (journalctl -u zchg-b1lte). Unplug the cable.", "Das Laden bleibt bis zum nächsten Start aus (journalctl -u zchg-b1lte). Kabel abziehen." },
++/* ---- ztOS (Galaxy S10), 2026-12-13 (0117): zchaleur-b1lte, battery heat guard and zthermal check ---- */
++{ "Phone is hot", "Das Telefon ist heiß" },
++{ "The battery is above 45 C. Take the phone out of any cover or cushion and let it cool down.", "Der Akku ist über 45 °C. Telefon aus Hülle oder unter dem Kissen hervorholen und abkühlen lassen." },
++{ "Phone too hot", "Telefon zu heiß" },
++{ "The battery is above 55 C. The phone turns off in 10 seconds to protect it.", "Der Akku ist über 55 °C. Das Telefon schaltet sich zu seinem Schutz in 10 Sekunden aus." },
++{ "Thermal guard not running", "Temperaturschutz läuft nicht" },
++{ "The processor is not protected against overheating. Restart the phone; if it happens again, report it.", "Der Prozessor ist nicht vor Überhitzung geschützt. Telefon neu starten; wenn es wieder passiert, bitte melden." },
+ /* ---- ztOS (Galaxy S10), 2026-12-06 (0064): the Bixby key, double and long presses, an app ---- */
+ { "Bixby button, double press", "Bixby-Taste, zweimal drücken" },
+ { "Bixby button, held", "Bixby-Taste, gedrückt halten" },
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1719,6 +1719,13 @@
+ { "Charging stopped", "Charge arrêtée" },
+ { "The battery was too hot, too cold or not in good health. Unplug the cable, then plug it back in: charging starts again once the battery is fine.", "La batterie était trop chaude, trop froide ou en mauvais état. Débranchez le câble, puis rebranchez-le : la charge reprend dès que la batterie va bien." },
+ { "Charging stays off until the next start (journalctl -u zchg-b1lte). Unplug the cable.", "La charge reste coupée jusqu'au prochain démarrage (journalctl -u zchg-b1lte). Débranchez le câble." },
++/* ---- ztOS (Galaxy S10), 2026-12-13 (0117): zchaleur-b1lte, battery heat guard and zthermal check ---- */
++{ "Phone is hot", "Le téléphone chauffe" },
++{ "The battery is above 45 C. Take the phone out of any cover or cushion and let it cool down.", "La batterie dépasse 45 °C. Sortez le téléphone de toute housse ou de sous un coussin et laissez-le refroidir." },
++{ "Phone too hot", "Téléphone trop chaud" },
++{ "The battery is above 55 C. The phone turns off in 10 seconds to protect it.", "La batterie dépasse 55 °C. Le téléphone s'éteint dans 10 secondes pour la protéger." },
++{ "Thermal guard not running", "Garde thermique arrêtée" },
++{ "The processor is not protected against overheating. Restart the phone; if it happens again, report it.", "Le processeur n'est pas protégé contre la surchauffe. Redémarrez le téléphone ; si cela se reproduit, signalez-le." },
+ /* ---- ztOS (Galaxy S10), 2026-12-06 (0064): the Bixby key, double and long presses, an app ---- */
+ { "Bixby button, double press", "Bouton Bixby, double appui" },
+ { "Bixby button, held", "Bouton Bixby, appui long" },

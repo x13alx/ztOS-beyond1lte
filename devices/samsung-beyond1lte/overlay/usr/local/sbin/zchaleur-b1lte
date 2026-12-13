@@ -1,0 +1,289 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-13,
+# branche 053-defauts (docs/etudes/etude-surchauffe.md, points 1 et 2 ; accord
+# de x13alx du 2026-12-13, après une nuit sous un coussin, téléphone presque
+# brûlant).
+#
+# zchaleur-b1lte : la garde de chaleur de la batterie, et le contrôle de
+# zthermal. Le noyau n'a aujourd'hui ni zone thermique du SoC ni point
+# critique (relevé de x13alx : une seule zone, max170xx_battery, aucun
+# refroidissement) ; zchg ne protège la batterie que câble branché. Cette
+# garde tourne toujours, câble branché ou non.
+#
+# 1. Température de la batterie : « temp » du power_supply de type Battery
+#    (pilote de la jauge du noyau, en 0,1 °C), lue toutes les ZC_PERIODE s :
+#    - >= ZC_ALERTE (45,0 °C) : notification de ztMETRO (« Phone is hot ») et
+#      une vibration ; rappel toutes les ZC_RAPPEL s tant que c'est chaud ;
+#      nouvelle alerte dès qu'elle remonte après être redescendue sous
+#      ZC_ALERTE - ZC_ECART (43,0 °C) ;
+#    - >= ZC_COUPURE (55,0 °C) ZC_TOURS_COUPURE fois de suite (deux lectures,
+#      pour qu'une lecture fausse n'éteigne rien) : notification (« Phone too
+#      hot »), vibration longue, ZC_DELAI s, puis arrêt propre
+#      (systemctl poweroff) ;
+#    - une valeur absente, illisible ou hors de [-40, 100] °C n'éteint jamais
+#      rien ; elle est dite une fois au journal.
+#    Repères : Samsung coupe la charge à 50,0 °C (temp_high_threshold_normal,
+#    releves/06-live.dts l.15795) ; seuils 45 et 55 °C décidés par x13alx.
+# 2. zthermal (garde du SoC, lancée par zboot-guards.service) : présence d'un
+#    processus « zthermal » vérifiée à chaque passe, après ZC_GRACE s ; s'il
+#    manque (ou zboot.thermal=off), notification (« Thermal guard not
+#    running ») et noyau averti ; une fois par absence ; son retour est noté.
+#
+# Écritures : la file de commandes de ztMETRO (« notify TITRE|TEXTE »), le
+# vibreur par son pilote du noyau (max77693-haptic, effet FF_RUMBLE, comme
+# core/zrnvibe.h de ztMETRO, correctif 0100), /dev/kmsg, et la commande
+# d'arrêt. Aucun registre, aucun I2C, aucune écriture dans /sys ou /proc.
+# Textes en anglais : ztMETRO les traduit (correctif 0117).
+#
+# Variables (tests, scripts/test-zchaleur-b1lte.py) : ZC_PS
+# (/sys/class/power_supply), ZC_PROC (/proc), ZC_CMDLINE (/proc/cmdline),
+# ZC_CTL (/run/user/*/ztmetro.ctl), ZC_INPUT (/sys/class/input), ZC_DEV
+# (/dev/input), ZC_KMSG (/dev/kmsg), ZC_ARRET (« systemctl poweroff »),
+# ZC_PERIODE (10), ZC_ALERTE (450), ZC_ECART (20), ZC_COUPURE (550),
+# ZC_TOURS_COUPURE (2), ZC_RAPPEL (300), ZC_DELAI (10), ZC_GRACE (60),
+# ZC_TOURS (0 : sans fin).
+import fcntl
+import glob
+import os
+import struct
+import subprocess
+import sys
+import time
+
+E = os.environ.get
+PS = E('ZC_PS', '/sys/class/power_supply')
+PROC = E('ZC_PROC', '/proc')
+CMDLINE = E('ZC_CMDLINE', '/proc/cmdline')
+CTL = E('ZC_CTL', '/run/user/*/ztmetro.ctl')
+INPUT = E('ZC_INPUT', '/sys/class/input')
+DEV = E('ZC_DEV', '/dev/input')
+KMSG = E('ZC_KMSG', '/dev/kmsg')
+ARRET = E('ZC_ARRET', 'systemctl poweroff').split()
+PERIODE = float(E('ZC_PERIODE', '10'))
+ALERTE = int(E('ZC_ALERTE', '450'))
+ECART = int(E('ZC_ECART', '20'))
+COUPURE = int(E('ZC_COUPURE', '550'))
+TOURS_COUPURE = int(E('ZC_TOURS_COUPURE', '2'))
+RAPPEL = float(E('ZC_RAPPEL', '300'))
+DELAI = float(E('ZC_DELAI', '10'))
+GRACE = float(E('ZC_GRACE', '60'))
+TOURS = int(E('ZC_TOURS', '0'))
+
+CHAUD = ('Phone is hot',
+         'The battery is above 45 C. Take the phone out of any cover or cushion and let it cool down.')
+TROP_CHAUD = ('Phone too hot',
+              'The battery is above 55 C. The phone turns off in 10 seconds to protect it.')
+SANS_GARDE = ('Thermal guard not running',
+              'The processor is not protected against overheating. Restart the phone; if it happens again, report it.')
+
+# struct ff_effect (linux/input.h) sur arm64 : type, id, direction,
+# trigger{button, interval}, replay{length, delay}, 2 octets de remplissage,
+# union de 32 octets (rumble : strong, weak) ; 48 octets
+FF_RUMBLE = 0x50
+EV_FF = 0x15
+EVIOCSFF = 0x40304580      # _IOW('E', 0x80, struct ff_effect)
+EVIOCRMFF = 0x40044581     # _IOW('E', 0x81, int)
+
+
+def dit(texte):
+    print('zchaleur-b1lte: ' + texte, flush=True)
+    try:
+        with open(KMSG, 'w') as k:
+            k.write('zboot| chaleur: ' + texte + '\n')
+    except OSError:
+        pass
+
+
+def lit(chemin):
+    try:
+        with open(chemin) as f:
+            return f.readline().strip()
+    except OSError:
+        return None
+
+
+def temperature():
+    """(0,1 °C, nom) de la première batterie du noyau qui a « temp » ;
+    (None, raison) sinon."""
+    for d in sorted(glob.glob(os.path.join(PS, '*'))):
+        if lit(os.path.join(d, 'type')) != 'Battery':
+            continue
+        v = lit(os.path.join(d, 'temp'))
+        if v is None:
+            continue
+        try:
+            t = int(v)
+        except ValueError:
+            return None, '%s/temp illisible (%r)' % (os.path.basename(d), v)
+        if not -400 <= t <= 1000:
+            return None, '%s/temp hors de [-40, 100] C (%d)' % (os.path.basename(d), t)
+        return t, os.path.basename(d)
+    return None, 'aucune batterie avec temp dans %s' % PS
+
+
+def avertir(titre_texte):
+    """« notify TITRE|TEXTE » dans chaque file de ztMETRO ; -> nombre de
+    files atteintes. Ouverture non bloquante : sans lecteur, rien ne bloque."""
+    n = 0
+    ligne = ('notify %s|%s\n' % titre_texte).encode()
+    for c in glob.glob(CTL):
+        try:
+            fd = os.open(c, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            os.write(fd, ligne)
+            n += 1
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return n
+
+
+def vibreur():
+    for d in sorted(glob.glob(os.path.join(INPUT, 'event*'))):
+        if lit(os.path.join(d, 'device', 'name')) == 'max77693-haptic':
+            return os.path.join(DEV, os.path.basename(d))
+    return None
+
+
+def vibre(ms):
+    """Une vibration de ms millisecondes, à pleine force ; -> True si jouée."""
+    p = vibreur()
+    if p is None:
+        dit('vibreur max77693-haptic absent : pas de vibration')
+        return False
+    try:
+        fd = os.open(p, os.O_RDWR | os.O_CLOEXEC)
+    except OSError as e:
+        dit('vibreur %s : %s' % (p, e.strerror))
+        return False
+    try:
+        eff = bytearray(struct.pack('<HhHHHHH2x', FF_RUMBLE, -1, 0, 0, 0, ms, 0)
+                        + struct.pack('<HH', 0xffff, 0xffff) + bytes(28))
+        fcntl.ioctl(fd, EVIOCSFF, eff)
+        ident = struct.unpack_from('<h', eff, 2)[0]
+        os.write(fd, struct.pack('<qqHHi', 0, 0, EV_FF, ident, 1))
+        time.sleep(ms / 1000)
+        try:
+            fcntl.ioctl(fd, EVIOCRMFF, ident)
+        except OSError:
+            pass
+        return True
+    except OSError as e:
+        dit('vibreur %s : %s' % (p, e.strerror))
+        return False
+    finally:
+        os.close(fd)
+
+
+def zthermal_tourne():
+    for c in glob.glob(os.path.join(PROC, '[0-9]*', 'comm')):
+        if lit(c) == 'zthermal':
+            return True
+    return False
+
+
+def zthermal_coupe():
+    return 'zboot.thermal=off' in (lit(CMDLINE) or '').split()
+
+
+class Garde:
+    def __init__(self, horloge=time.monotonic):
+        self.horloge = horloge
+        self.debut = horloge()
+        self.alerte = False          # alerte en cours (au-dessus du seuil)
+        self.dernier_rappel = None
+        self.a_dire = None           # notification pas encore remise
+        self.chauds = 0              # lectures >= COUPURE de suite
+        self.illisible = None
+        self.sans_garde = False      # absence de zthermal déjà signalée
+        self.garde_a_dire = False
+
+    def notifie(self, quoi):
+        if avertir(quoi):
+            return True
+        dit('notification "%s" gardee : pas de file de ztMETRO' % quoi[0])
+        return False
+
+    def passe(self):
+        maintenant = self.horloge()
+        t, nom = temperature()
+        if t is None:
+            if self.illisible != nom:
+                dit('temperature de la batterie inconnue : %s (rien ne s eteint)' % nom)
+            self.illisible = nom
+            self.chauds = 0
+        else:
+            if self.illisible is not None:
+                dit('temperature de la batterie relue : %d (0,1 C, %s)' % (t, nom))
+            self.illisible = None
+            if t >= COUPURE:
+                self.chauds += 1
+                dit('batterie a %d (0,1 C) >= %d : %d/%d' % (t, COUPURE, self.chauds, TOURS_COUPURE))
+                if self.chauds >= TOURS_COUPURE:
+                    return self.coupe(t)
+            else:
+                self.chauds = 0
+            if t >= ALERTE:
+                if not self.alerte:
+                    dit('batterie a %d (0,1 C) >= %d : alerte' % (t, ALERTE))
+                    self.alerte = True
+                    self.a_dire = CHAUD
+                    self.dernier_rappel = maintenant
+                    vibre(800)
+                elif maintenant - self.dernier_rappel >= RAPPEL:
+                    dit('batterie toujours a %d (0,1 C) : rappel' % t)
+                    self.a_dire = CHAUD
+                    self.dernier_rappel = maintenant
+                    vibre(800)
+            elif self.alerte and t < ALERTE - ECART:
+                dit('batterie redescendue a %d (0,1 C) : fin de l alerte' % t)
+                self.alerte = False
+                self.a_dire = None
+        if self.a_dire and self.notifie(self.a_dire):
+            self.a_dire = None
+        # zthermal
+        if maintenant - self.debut >= GRACE:
+            if zthermal_tourne():
+                if self.sans_garde:
+                    dit('zthermal tourne de nouveau')
+                self.sans_garde = False
+                self.garde_a_dire = False
+            elif not self.sans_garde:
+                pourquoi = ' (zboot.thermal=off)' if zthermal_coupe() else ''
+                dit('ALERTE : zthermal ne tourne pas%s : le SoC n est pas garde' % pourquoi)
+                self.sans_garde = True
+                self.garde_a_dire = True
+            if self.garde_a_dire and self.notifie(SANS_GARDE):
+                self.garde_a_dire = False
+        return True
+
+    def coupe(self, t):
+        dit('ARRET : batterie a %d (0,1 C) >= %d, %d lectures de suite ; arret propre dans %g s'
+            % (t, COUPURE, self.chauds, DELAI))
+        self.notifie(TROP_CHAUD)
+        vibre(1500)
+        time.sleep(max(0.0, DELAI - 1.5))
+        dit('arret : %s' % ' '.join(ARRET))
+        subprocess.run(ARRET, check=False)
+        return False
+
+
+def main():
+    dit('garde de chaleur : alerte a %d, arret a %d (0,1 C, %d lectures), toutes les %g s ; zthermal verifie apres %g s'
+        % (ALERTE, COUPURE, TOURS_COUPURE, PERIODE, GRACE))
+    g = Garde()
+    n = 0
+    while g.passe():
+        n += 1
+        if TOURS and n >= TOURS:
+            return 0
+        time.sleep(PERIODE)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

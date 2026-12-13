@@ -62,16 +62,24 @@ EOF
 cat > "$B/modprobe" <<'EOF'
 #!/bin/bash
 echo "modprobe $*" >> "$Z/appels"
-[ "$1" = hci_uart ] && [ "${ZT_HCI:-}" != - ] && mkdir -p "$Z/sys/class/bluetooth/hci0"
+[ "$1" = hci_uart ] && [ "${ZT_HCI:-}" != - ] && mkdir -p "$Z/sys/class/bluetooth/hci0" &&
+	{ [ "${ZT_IDX:-}" = - ] || : > "$Z/index"; }	# installation finie : l'index dans mgmt
 exit 0
 EOF
 cat > "$B/btmgmt" <<'EOF'
 #!/bin/bash
 echo "btmgmt $*" >> "$Z/appels"
 case $* in
+info)	# l'index tel que le noyau le montre
+	[ -e "$Z/index" ] && printf 'hci0:\tPrimary controller\n' || echo 'Index list with 0 items' ;;
 *public-addr*)
 	n=$(cat "$Z/refus" 2>/dev/null || echo 0)
-	if [ "$n" -lt "${ZT_REFUS:-0}" ]; then echo $((n + 1)) > "$Z/refus"; exit 1; fi ;;
+	if [ "$n" -lt "${ZT_REFUS:-0}" ]; then echo $((n + 1)) > "$Z/refus"; exit 1; fi
+	# mgmt.c set_public_address : index retiré ; rouvert et rajouté seulement
+	# si le contrôleur était vraiment éteint (HCIDEVDOWN), sinon perdu
+	# (etude-bt-adresse.md, section 5)
+	rm -f "$Z/index"
+	[ -e "$Z/eteint" ] && : > "$Z/index" ;;
 esac
 exit 0
 EOF
@@ -105,6 +113,13 @@ echo "losetup $*" >> "$Z/appels"
 [ "$1" = -r ] && basename "$3" | sed 's/^sda3$/efs/; s/^sda7$/sec_efs/; s/^sda4$/efs/' > "$Z/dernier-losetup"
 exit 0
 EOF
+# HCIDEVDOWN (hci_eteint de zbt-b1lte) : contrôleur vraiment éteint, sauf ZT_HCIDOWN_KO
+cat > "$B/hcidown" <<'EOF'
+#!/bin/bash
+echo "hcidown $*" >> "$Z/appels"
+[ -z "${ZT_HCIDOWN_KO:-}" ] || exit 1
+: > "$Z/eteint"
+EOF
 chmod 755 "$B"/*
 
 NOEUD=of/soc@0/usi@108400c0/serial@10840000/bluetooth
@@ -136,7 +151,7 @@ mem() { printf '0x%08X\n' "$(($2))" > "$Z/mem/$(printf '%x' "$(($1))")"; }
 zb() {	# zb ARG : zbt-b1lte dans le faux téléphone, sortie dans $Z/sortie
 	PATH=$B:$PATH ZB_CMDLINE=$Z/cmdline ZB_ZTOS=$Z/ztos ZB_DONNEES=$Z/donnees ZB_ETAT=$Z/etat ZB_RUN=$Z/run ZB_SYS=$Z/sys \
 		ZB_DEV=$Z/dev ZB_KREL=$KREL ZB_MODULES=$Z/mod ZB_FW=$Z/fw ZB_MODPROBE=$B/modprobe ZB_DEVMEM=$B/devmem \
-		ZB_BTMGMT=$B/btmgmt ZB_LOSETUP=$B/losetup \
+		ZB_BTMGMT=$B/btmgmt ZB_LOSETUP=$B/losetup ZB_HCIDOWN=$B/hcidown \
 		ZB_BLOCKDEV=$B/blockdev ZB_BLKID=$B/blkid ZB_MOUNT=$B/mount ZB_UMOUNT=$B/umount ZB_SYNC=true \
 		ZB_SLEEP=true ZB_KMSG=$Z/kmsg ZB_ATTENTE=2 ZB_ATTENTE_ADR=5 ZB_GARDE_LIB=$LIB \
 		ZGARDE_BATT=$Z/batt ZGARDE_ATTENTE=0 ZGARDE_SYNC=true \
@@ -203,8 +218,10 @@ if [ -n "$GARDE" ]; then
 echo "--- O : réel"
 neuf; : > "$Z/ztos/bt.on"; zb charger
 [ -z "$(ecr)" ] && [ ! -s "$Z/lectures" ] && pass "O aucune écriture ni lecture matérielle" || fail "O matériel : $(ecr) $(paste -sd'|' "$Z/lectures")"
-[ "$(grep -E '^(modprobe|btmgmt)' "$Z/appels" | paste -sd'|')" = "modprobe bluetooth|modprobe btbcm|modprobe hci_uart|btmgmt --index 0 power off|btmgmt --index 0 public-addr $ADR" ] &&
-	pass "O modules, puis btmgmt public-addr (contrôleur éteint d'abord)" || fail "O appels : $(grep -E '^(modprobe|btmgmt)' "$Z/appels" | paste -sd'|')"
+[ "$(grep -E '^(modprobe|btmgmt|hcidown)' "$Z/appels" | paste -sd'|')" = "modprobe bluetooth|modprobe btbcm|modprobe hci_uart|btmgmt info|hcidown 0|btmgmt --index 0 public-addr $ADR|btmgmt info" ] &&
+	pass "O modules, index attendu, HCIDEVDOWN, public-addr, index revenu (correction A du 2026-12-13)" || fail "O appels : $(grep -E '^(modprobe|btmgmt|hcidown)' "$Z/appels" | paste -sd'|')"
+grep -q 'hci0 de retour dans btmgmt info apres 0 s' "$Z/sortie" && ! grep -q AVERTISSEMENT "$Z/sortie" &&
+	pass "O « adresse posee » seulement avec l'index revenu" || fail "O retour de l'index : $(cat "$Z/sortie")"
 [ "$(readlink "$Z/fw/brcm/BCM4362A2.hcd")" = bcm4375B1_semco_sem.hcd ] && [ ! -e "$Z/fw/brcm/BCM.hcd" ] &&
 	pass "O brcm/BCM4362A2.hcd -> bcm4375B1_semco_sem.hcd (défaut), plus de BCM.hcd" || fail "O lien"
 [ "$(ctl)" = on ] && grep -q 'veille de la puce interdite' "$Z/sortie" && pass "O power/control = on (veille de la puce interdite, défaut)" || fail "O power/control : $(ctl)"
@@ -223,6 +240,20 @@ neuf; : > "$Z/ztos/bt.on"; export ZT_REFUS=3; zb charger; unset ZT_REFUS
 neuf; : > "$Z/ztos/bt.on"; export ZT_REFUS=99; zb charger; unset ZT_REFUS
 [ "$(grep -c 'public-addr' "$Z/appels")" = 6 ] && grep -q 'AVERTISSEMENT : btmgmt public-addr refuse pendant 5 s' "$Z/sortie" && [ -e "$Z/run/zbt-b1lte.charge" ] &&
 	pass "O adresse toujours refusée : avertissement après ZB_ATTENTE_ADR, Bluetooth chargé quand même" || fail "O refus permanent : $(cat "$Z/sortie")"
+
+# le défaut du 2026-12-13 : contrôleur pas vraiment éteint, index perdu
+neuf; : > "$Z/ztos/bt.on"; export ZT_HCIDOWN_KO=1; zb charger; unset ZT_HCIDOWN_KO
+grep -q 'HCIDEVDOWN refuse (essai 0)' "$Z/sortie" && grep -q "AVERTISSEMENT : adresse acceptee mais hci0 absent de btmgmt info apres 5 s : Bluetooth inutilisable" "$Z/sortie" &&
+	! grep -q 'adresse posee' "$Z/sortie" && sans_adr &&
+	pass "O HCIDEVDOWN refusé, index perdu : avertissement clair, jamais « adresse posee »" || fail "O index perdu : $(cat "$Z/sortie")"
+neuf; : > "$Z/ztos/bt.on"; export ZT_IDX=-; zb charger; unset ZT_IDX
+grep -q 'AVERTISSEMENT : hci0 absent de btmgmt info apres 5 s (installation pas finie ?)' "$Z/sortie" &&
+	pass "O index jamais apparu : dit avant de poser l'adresse" || fail "O index absent : $(cat "$Z/sortie")"
+# l'ioctl lui-même : texte de hci_eteint (HCIDEVDOWN = _IOW('H', 202, int)), Python valide
+grep -q "fcntl.ioctl(s.fileno(), 0x400448ca, int(sys.argv\[1\]))" "$ZBT" && grep -q "python3 -I -c" "$ZBT" &&
+	sed -n "/^python3 -I -c '/,/^' \"\$1\"/p" "$ZBT" 2>/dev/null | sed '1d;$d' | python3 -I -c 'import ast,sys; ast.parse(sys.stdin.read())' &&
+	[ $(( (1 << 30) | (4 << 16) | (0x48 << 8) | 202 )) = $((0x400448ca)) ] &&
+	pass "O HCIDEVDOWN 0x400448ca par python3 -I (texte valide)" || fail "O texte de hci_eteint"
 
 neuf; : > "$Z/ztos/bt.on"; rm "$Z/mod/$KREL/extra/btbcm.ko"; zb charger
 [ "$(mods)" = 0 ] && grep -q 'pas de btbcm.ko' "$Z/sortie" && [ ! -e "$Z/etat/en-cours" ] && pass "O module absent : rien chargé, marque retirée" || fail "O module absent"

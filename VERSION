@@ -1,4 +1,14 @@
 # Version de ztOS pour le Galaxy S10 (beyond1lte) : source unique, lue par
-# scripts/version.sh (format contrôlé). Deux lignes actives, rien d'autre.
-ZTOS_VERSION=0.5.2
+# scripts/version.sh (format contrôlé), à la construction de l'image et du
+# BOOT, et par les contrôles (controle-installation, verdict-052-systeme).
+# Deux numéros distincts (décision de x13alx du 2026-12-13) :
+#   ZTOS_VERSION  la version du système (l'image) : X.Y.Z, puis .N pour
+#                 chaque correction de l'image seule (0.5.2.1, 0.5.2.2…) ;
+#   ZTOS_NOYAU    la série du noyau (le BOOT) : son suffixe -ztosX.Y.Z-beyond1lte ;
+#   ZTOS_BOOT     le numéro du BOOT pour lequel l'image est construite (#N).
+# Une correction de l'image seule change ZTOS_VERSION ; un nouveau BOOT
+# change ZTOS_BOOT (et ZTOS_NOYAU s'il change de série).
+ZTOS_VERSION=0.5.2.4
 ZTOS_STAGE=alpha
+ZTOS_NOYAU=0.5.2
+ZTOS_BOOT=103

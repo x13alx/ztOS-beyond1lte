@@ -49,6 +49,10 @@ k=$(champ ZTOS_KERNEL)
 [[ $k =~ ^([0-9A-Za-z.+_-]+)\ \#([0-9]+)$ ]] || die "ZTOS_KERNEL illisible : « ${k:0:60} »"
 KREL=${BASH_REMATCH[1]} N=${BASH_REMATCH[2]}
 case $KREL in *"$ZTOS_KSUFFIX") ;; *) die "noyau $KREL : pas le suffixe $ZTOS_KSUFFIX de VERSION" ;; esac
+# 2026-12-13 : l'image est construite pour le BOOT que VERSION nomme
+# (ZTOS_BOOT) ; la version de l'image et celle du noyau n'ont pas à être égales
+[ -z "${ZTOS_BOOT:-}" ] || [ "$N" = "$ZTOS_BOOT" ] ||
+	die "l'image est faite pour le BOOT #$N, VERSION attend le BOOT #$ZTOS_BOOT"
 
 zb=$(lit /etc/ztos-build) && [ -n "$zb" ] || die "pas de /etc/ztos-build dans l'image"
 l=$(grep '^noyau ' <<<"$zb")

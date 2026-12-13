@@ -440,6 +440,11 @@ grep -q '^do_root()' "$SRC/kernel/beyond1lte/zufs-b1lte.sh" && grep -q '^do_lock
 [ -n "$MODS" ] || die "--modules DOSSIER obligatoire (NOM.modules de « build-boot-b1lte.sh NOM root »)"
 command -v modinfo >/dev/null || die "modinfo absent (paquet kmod)"
 controle_modules "$MODS" "$ZTOS_KSUFFIX" || die "modules ou image BOOT refusés"
+# 2026-12-13 (décision de x13alx) : l'image est construite pour UN BOOT, celui
+# que VERSION nomme (ZTOS_BOOT) ; les modules doivent venir de lui. La version
+# de l'image (ZTOS_VERSION, 0.5.2.N) n'a pas à être celle du noyau.
+[ -n "${ZTOS_BOOT:-}" ] || die "VERSION sans ZTOS_BOOT : pour quel BOOT construire l'image ?"
+[ "$MOD_BUILD" = "$ZTOS_BOOT" ] || die "modules du BOOT #$MOD_BUILD, VERSION attend le BOOT #$ZTOS_BOOT"
 say "ztOS $ZTOS_PRETTY, noyau $MOD_KERNEL (image BOOT $MOD_BOOT)"
 # les fonds et sonneries de ztOS (version corrective de la 0.5) : le cache,
 # hors du dépôt, vérifié AVANT l'heure de travail. L'image qui les contient

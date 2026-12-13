@@ -15,10 +15,15 @@
 # zmodemd.py. C'est ce qui permettra d'ajouter la VoLTE sans toucher ici.
 import struct
 
-# Types (protocol.h). Les réponses du modem réutilisent les mêmes nombres :
-# 1 indication, 2 réponse, 3 notification (cpd.py les lit comme EXEC, GET, SET).
+# Types (protocol.h l.31-40, libsamsung-ipc 81a412c). Envoyés : EXEC, GET,
+# SET, CFRM, EVENT ; reçus, les mêmes nombres ont un autre sens : 1 INDI
+# (indication), 2 RESP (réponse à une question), 3 NOTI (notification,
+# envoyée par le modem de lui-même). Corrigé le 2026-12-13 : le journal
+# disait « SET » pour les notifications du modem (cpd.py les nomme ainsi).
 EXEC, GET, SET, CFRM, EVENT = 1, 2, 3, 4, 5
+INDI, RESP, NOTI = 1, 2, 3
 TYPE_NOM = {1: 'EXEC', 2: 'GET', 3: 'SET', 4: 'CFRM', 5: 'EVENT'}
+TYPE_RECU = {1: 'INDI', 2: 'RESP', 3: 'NOTI'}
 
 GROUPE_NOM = {0x01: 'PWR', 0x02: 'CALL', 0x04: 'SMS', 0x05: 'SEC', 0x06: 'PB',
               0x07: 'DISP', 0x08: 'NET', 0x09: 'SND', 0x0a: 'MISC', 0x0b: 'SVC',
@@ -30,6 +35,7 @@ PWR_PHONE_STATE = 0x0107          # pwr.h
 SEC_PIN_STATUS = 0x0501           # sec.h
 SEC_RSIM_ACCESS = 0x0505
 SEC_SIM_ICC_TYPE = 0x0507
+SEC_LOCK_INFORMATION = 0x0508     # sec.h l.37 : essais restants
 SEC_SIM_ICCID = 0x050c            # shannon.h
 SEC_SIM_APPS_INFO = 0x050f
 DISP_ICON_INFO = 0x0701           # disp.h
@@ -46,6 +52,7 @@ CFG_VERSION = 0x0f3b              # cpd.py POWER_ON, premier message de rild
 GPRS_LTE_ATTACH_APN_INFO = 0x0d14  # gprs.h l.63, cpd.py l.1029-1035
 GEN_PHONE_RES = 0x8001            # gen.h
 GEN_OK = 0x8000
+GROUPE_SMS = 0x04                  # sms.h : 04:01 envoi … 04:06 DELIVER_REPORT ; zmodemd n'y écrit jamais
 
 # Messages dont les données identifient la personne, la carte ou le lieu :
 # jamais leur contenu dans un journal, seulement la longueur. Liste fermée,
@@ -92,12 +99,17 @@ class Message:
                                 self.type) + self.donnees
 
     def prive(self):
-        return (self.groupe, self.index) in PRIVE
+        # 05:01 de plus de 2 octets : la demande qui porte le code PIN
+        # (l'état reçu en a 2, sec.h ipc_sec_pin_status_response_data)
+        return (self.groupe, self.index) in PRIVE or \
+            (self.commande == SEC_PIN_STATUS and len(self.donnees) > 2)
 
-    def decrit(self):
-        """Une ligne de journal, sans identité."""
+    def decrit(self, recu=False):
+        """Une ligne de journal, sans identité. recu : message du modem
+        (types INDI, RESP, NOTI), sinon envoyé (EXEC, GET, SET...)."""
+        noms = TYPE_RECU if recu else TYPE_NOM
         nom = '%s %02x:%02x %s' % (GROUPE_NOM.get(self.groupe, '?'), self.groupe,
-                                   self.index, TYPE_NOM.get(self.type, self.type))
+                                   self.index, noms.get(self.type, self.type))
         if self.prive():
             return '%s <%d octets>' % (nom, len(self.donnees))
         if self.commande == GEN_PHONE_RES and len(self.donnees) >= 5:
@@ -177,6 +189,49 @@ ETAT_SIM = 'etat_sim'
 
 def etat_pin():
     return (0x05, 0x01, GET, b'')
+
+
+PIN_TYPE_PIN1 = 0x03                  # sec.h IPC_SEC_PIN_TYPE_PIN1
+
+
+def code_pin_valide(code):
+    """4 à 8 chiffres (3GPP TS 31.101 9.3 ; 8 : la taille du champ pin1)."""
+    return 4 <= len(code) <= 8 and all(0x30 <= c <= 0x39 for c in code)
+
+
+def demande_pin(code):
+    """IPC_SEC_PIN_STATUS en SET : le code PIN1. Format de sec.h l.98-104
+    (ipc_sec_pin_status_request_data, 19 octets : type, pin1_length,
+    pin2_length, pin1[8], pin2[8]), rempli comme ipc_sec_pin_status_setup
+    (samsung-ipc/sec.c l.26-56) ; envoyé ainsi par samsung-ril 73cde24
+    (sim.c l.631 et l.642, ril_request_enter_sim_pin) et par ipc-modem
+    (tools/ipc-modem/ipc-modem.c l.160-164). code : un bytearray, que
+    l'appelant efface ; rend un bytearray, à effacer après l'envoi."""
+    if not code_pin_valide(code):
+        raise ValueError('code PIN : 4 a 8 chiffres')
+    d = bytearray(19)
+    d[0], d[1] = PIN_TYPE_PIN1, len(code)
+    d[3:3 + len(code)] = code
+    return (0x05, 0x01, SET, d)
+
+
+def demande_essais():
+    """IPC_SEC_LOCK_INFORMATION en GET pour PIN1 : magic 1, type PIN1
+    (sec.h l.141-144 ; sec.c l.221-232 ipc_sec_lock_information_setup ;
+    samsung-ril sim.c l.395-401). Non vérifié sur le Shannon 5000."""
+    return (0x05, 0x08, GET, bytes([0x01, PIN_TYPE_PIN1]))
+
+
+def lit_essais(d):
+    """Réponse : unknown, type, key, retry_count (sec.h l.146-151) ;
+    le nombre d'essais restants du PIN1, ou None."""
+    if len(d) < 4 or d[1] != PIN_TYPE_PIN1 or d[3] > 15:
+        return None
+    return d[3]
+
+
+# GEN_PHONE_RES à une demande de code (samsung-ril sim.c l.1286-1290)
+PIN_FAUX, PIN_PLUS_D_ESSAI = 0x10, 0x0c
 
 
 def inscription(domaine):

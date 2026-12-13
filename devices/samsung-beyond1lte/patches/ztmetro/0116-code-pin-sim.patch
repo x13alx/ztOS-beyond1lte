@@ -1,0 +1,327 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0116 de ztMETRO (Paramètres, page
+« réseau cellulaire + SIM » : état de la carte SIM et saisie du code PIN).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0115.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13
+(branche 053-defauts), « PIN court » décidé par x13alx le 2026-12-13 : pas
+d'écran neuf, la saisie dans la page existante.
+- Sous « Enregistrement » : « Carte SIM », lue dans l'état de zmodemd
+  (/run/ztoscorenetworking/status, clé sim) : prête, code PIN demandé, code
+  PUK demandé, pas de carte SIM, bloquée, en erreur, pas encore lue.
+- Code PIN demandé : un champ « Code PIN » (chiffres seulement, 8 au plus,
+  montrés en points), « déverrouiller » et sa note (vérification…, code PIN
+  faux, refusé par le modem, 4 à 8 chiffres), puis « N essais restants »
+  quand zmodemd les connaît (clés sim_pin et sim_retries, nouvelles).
+- Le code part sur le tube de zmodemd, /run/zmodemd/pin (root, groupe de la
+  session, 0620 ; ZT_SIM_PIN_CTL pour les essais), en une ligne
+  « pin CHIFFRES » ; le champ et la ligne sont effacés (explicit_bzero) dès
+  l'envoi, et le champ en quittant la page. Rien n'est écrit dans un fichier.
+- Code PUK demandé : une phrase seulement (le déblocage n'est pas dans ztOS).
+- Complété le 2026-12-13 après le relevé de x13alx de 12 h 15 (le code n'arrivait
+  pas : /run/zmodemd non traversable par la session, échec non dit) :
+  l'écriture se fait par sim_pin_hand (un open et un write, l'erreur rendue),
+  jamais par pipe_tell, qui se tait ; un échec s'affiche (« Le code n'a pas
+  pu être envoyé (raison) ») ; pendant l'attente : « code envoyé, en attente
+  de la réponse… », page redessinée toutes les 250 ms ; sans réponse de
+  zmodemd en 15 s : « Le démon du modem n'a pas reçu le code ».
+- Centre de contrôle (ztmetro.c, ligne sous l'heure) : l'état réel de la
+  carte (code PIN demandé, code PUK demandé, SIM bloquée, SIM en erreur,
+  pas de SIM, SIM pas encore lue) au lieu de « Pas de SIM » pour tout ce qui
+  n'est pas « prête » ; la croix sur les barres (carte inutilisable) reste.
+  Dans la page, « Réseau » dit « Aucun service » et non plus « Pas de SIM »
+  quand la carte n'est pas prête (la ligne « Carte SIM » dit ce qu'elle est).
+- Traductions française et allemande.
+
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1770,3 +1770,26 @@
+ { "on: login over the USB cable (ttyGS0)", "an: Anmeldung über das USB-Kabel (ttyGS0)" },
+ { "not changed (journal: ztos-console-serie)", "nicht geändert (Journal: ztos-console-serie)" },
+ { "A login over the USB cable, for measurement sessions. Off by default; it stays as set when the phone restarts.", "Eine Anmeldung über das USB-Kabel, für Messsitzungen. Standardmäßig aus; die Einstellung bleibt nach einem Neustart erhalten." },
++/* ztOS 0116 (2026-12-13): the SIM card and its PIN, on the cellular page */
++{ "SIM card", "SIM-Karte" },
++{ "Ready", "Bereit" },
++{ "PIN required", "PIN erforderlich" },
++{ "PUK required", "PUK erforderlich" },
++{ "No SIM card", "Keine SIM-Karte" },
++{ "Blocked", "Gesperrt" },
++{ "Card error", "Kartenfehler" },
++{ "Not read yet", "Noch nicht gelesen" },
++{ "PIN code", "PIN" },
++{ "unlock", "entsperren" },
++{ "4 to 8 digits", "4 bis 8 Ziffern" },
++{ "code sent, waiting for the answer…", "gesendet, warte auf die Antwort…" },
++{ "The code could not be sent (%s)", "Der Code konnte nicht gesendet werden (%s)" },
++{ "The modem's daemon did not take the code", "Der Modemdienst hat den Code nicht angenommen" },
++{ "SIM blocked", "SIM gesperrt" },
++{ "SIM error", "SIM-Fehler" },
++{ "SIM not read yet", "SIM noch nicht gelesen" },
++{ "Wrong PIN", "Falsche PIN" },
++{ "The modem refused it", "Vom Modem abgelehnt" },
++{ "type the code, then unlock", "erst den Code eingeben, dann entsperren" },
++{ "%d attempts left", "%d Versuche übrig" },
++{ "The SIM asks for its PUK code. Unblocking it is not in ztOS yet.", "Die SIM verlangt ihre PUK. Das Entsperren gibt es in ztOS noch nicht." },
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1791,3 +1791,26 @@
+ { "on: login over the USB cable (ttyGS0)", "activée : connexion par le câble USB (ttyGS0)" },
+ { "not changed (journal: ztos-console-serie)", "pas modifiée (journal : ztos-console-serie)" },
+ { "A login over the USB cable, for measurement sessions. Off by default; it stays as set when the phone restarts.", "Une connexion par le câble USB, pour les séances de relevés. Désactivée par défaut ; elle reste comme réglée au redémarrage du téléphone." },
++/* ztOS 0116 (2026-12-13): the SIM card and its PIN, on the cellular page */
++{ "SIM card", "Carte SIM" },
++{ "Ready", "Prête" },
++{ "PIN required", "Code PIN demandé" },
++{ "PUK required", "Code PUK demandé" },
++{ "No SIM card", "Pas de carte SIM" },
++{ "Blocked", "Bloquée" },
++{ "Card error", "Carte en erreur" },
++{ "Not read yet", "Pas encore lue" },
++{ "PIN code", "Code PIN" },
++{ "unlock", "déverrouiller" },
++{ "4 to 8 digits", "4 à 8 chiffres" },
++{ "code sent, waiting for the answer…", "code envoyé, en attente de la réponse…" },
++{ "The code could not be sent (%s)", "Le code n'a pas pu être envoyé (%s)" },
++{ "The modem's daemon did not take the code", "Le démon du modem n'a pas reçu le code" },
++{ "SIM blocked", "SIM bloquée" },
++{ "SIM error", "SIM en erreur" },
++{ "SIM not read yet", "SIM pas encore lue" },
++{ "Wrong PIN", "Code PIN faux" },
++{ "The modem refused it", "Refusé par le modem" },
++{ "type the code, then unlock", "tapez le code, puis déverrouillez" },
++{ "%d attempts left", "%d essais restants" },
++{ "The SIM asks for its PUK code. Unblocking it is not in ztOS yet.", "La carte SIM demande son code PUK. Son déblocage n'est pas encore dans ztOS." },
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -303,6 +303,8 @@
+ 	ACT_HAPTIC_GROUP,	/* a slider each: this + 1000 * its index into HAPTIC_GROUPS */
+ 	ACT_HAPTIC_TRY,		/* arg: which pulse */
+ 	ACT_APN_FIELD,		/* arg: which box */
++	ACT_SIM_PIN_FIELD,	/* ztOS 0116 */
++	ACT_SIM_PIN_SEND,
+ 	ACT_APN_AUTH,
+ 	ACT_APN_SAVE,
+ 	ACT_PW_FIELD,		/* arg: which box */
+@@ -1867,8 +1869,24 @@
+ static struct {
+ 	char sim[16], operator[48], registered[16], tech[8], net_mode[8];
+ 	char selection[8];	/* ztOS 0068: "auto" or "manual"; none from a daemon that cannot choose */
++	char sim_pin[8];	/* ztOS 0116: zmodemd's "", envoye, faux, refuse */
++	int sim_retries;	/* ztOS 0116: the PIN's tries left, -1 when not known */
+ 	bool data, data_on, known;
+ } cell;
++
++/* ztOS 0116: the SIM's PIN, typed on this page and handed to zmodemd through
++ * its pipe (root's, writable by the session's group only). Kept only while it
++ * is typed: wiped when sent, and when the page is left. Never written. */
++#define SIM_PIN_CTL "/run/zmodemd/pin"
++static char sim_pin_field[9];
++static bool sim_pin_focus;
++/* After "unlock": waiting for zmodemd's answer (sim_pin= in the status goes
++ * to "envoye", then to "faux", "refuse", or the card to "ready"). Nothing is
++ * silent: a code that could not be written, or no answer, is said. */
++#define SIM_PIN_PATIENCE 15000	/* ms for zmodemd to say it has the code */
++static bool sim_pin_waiting, sim_pin_seen;	/* seen: the status said "envoye" */
++static uint32_t sim_pin_since;
++static char sim_pin_note[96];	/* the failure to say, until the next try */
+ /* (ztOS 0069: empty until zcell has written the SIM's; it was the S9's "dialogbb") */
+ static char apn_field[3][102] = { "", "", "" };	/* apn, user, password */
+ static int apn_auth, apn_focus = -1;
+@@ -1939,6 +1957,7 @@
+  * moves, the seconds count), every three seconds otherwise. */
+ static void cell_pace(void) {
+ 	int ms = zmc.page == PAGE_MOBILE && (cell_scan == CELL_SCAN_RUNNING || cell_data_wish >= 0) ? 250 : 3000;
++	if (zmc.page == PAGE_MOBILE && sim_pin_waiting) ms = 250;	/* ztOS 0116: while a PIN is checked */
+ 	if (ms != cell_tick_ms) {
+ 		cell_tick_ms = ms;
+ 		zmc_every(ms, cell_tick);
+@@ -2011,6 +2030,7 @@
+ 	FILE *f = fopen(cell_path("ZT_CELL_STATUS", CELL_STATUS), "r");
+ 	if (!f) f = fopen("/run/zrn-modem/status", "r");
+ 	memset(&cell, 0, sizeof(cell));
++	cell.sim_retries = -1;	/* ztOS 0116 */
+ 	cell.known = f != NULL;
+ 	while (f && fgets(line, sizeof(line), f)) {
+ 		char *eq = strchr(line, '=');
+@@ -2026,6 +2046,8 @@
+ 		else if (!strcmp(line, "data")) cell.data = atoi(v) > 0;
+ 		else if (!strcmp(line, "data_on")) cell.data_on = atoi(v) > 0;
+ 		else if (!strcmp(line, "selection")) snprintf(cell.selection, sizeof(cell.selection), "%s", v);
++		else if (!strcmp(line, "sim_pin")) snprintf(cell.sim_pin, sizeof(cell.sim_pin), "%s", v);	/* ztOS 0116 */
++		else if (!strcmp(line, "sim_retries") && v[0] >= '0' && v[0] <= '9') cell.sim_retries = atoi(v);
+ 	}
+ 	if (f) fclose(f);
+ 	if (cell_data_wish >= 0) {
+@@ -4801,6 +4823,93 @@
+ 	return y + 64;
+ }
+ 
++/* ztOS 0116: the SIM card's state, and its PIN when it asks for one. */
++static void sim_pin_clear(void) {
++	explicit_bzero(sim_pin_field, sizeof(sim_pin_field));
++	sim_pin_focus = false;
++}
++
++static bool sim_pin_ok(void) {
++	size_t n = strlen(sim_pin_field);
++	return n >= 4 && n <= 8 && strspn(sim_pin_field, "0123456789") == n;
++}
++
++/* The code to zmodemd's pipe, in one write; never pipe_tell(), which says
++ * nothing when it fails. Returns 0, or the errno that stopped it. */
++static int sim_pin_hand(const char *command) {
++	int fd = open(cell_path("ZT_SIM_PIN_CTL", SIM_PIN_CTL), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
++	if (fd < 0) return errno;
++	size_t n = strlen(command);
++	ssize_t w = write(fd, command, n);
++	int e = w < 0 ? errno : (size_t)w != n ? EIO : 0;
++	close(fd);
++	return e;
++}
++
++static void sim_pin_send(void) {
++	char command[16];
++	if (strcmp(cell.sim, "pin") != 0 || !sim_pin_ok() || sim_pin_waiting) return;
++	snprintf(command, sizeof(command), "pin %s\n", sim_pin_field);
++	int e = sim_pin_hand(command);
++	explicit_bzero(command, sizeof(command));
++	sim_pin_clear();
++	zmc_keyboard(false);
++	if (e) {
++		snprintf(sim_pin_note, sizeof(sim_pin_note), ZT_("The code could not be sent (%s)"), strerror(e));
++		return;
++	}
++	sim_pin_note[0] = 0;
++	sim_pin_waiting = true;
++	sim_pin_seen = false;
++	sim_pin_since = zmc_now_ms();
++	cell_pace();
++}
++
++/* Follows zmodemd's answer to the code sent (each time the page is drawn). */
++static void sim_pin_follow(void) {
++	if (!sim_pin_waiting) return;
++	if (!strcmp(cell.sim_pin, "envoye")) {
++		sim_pin_seen = true;
++	} else if (sim_pin_seen || strcmp(cell.sim, "pin") != 0) {
++		sim_pin_waiting = false;	/* answered: wrong, refused, or the card is open */
++	} else if (zmc_now_ms() - sim_pin_since > SIM_PIN_PATIENCE) {
++		sim_pin_waiting = false;
++		snprintf(sim_pin_note, sizeof(sim_pin_note), "%s", ZT_("The modem's daemon did not take the code"));
++	}
++	if (!sim_pin_waiting) cell_pace();
++}
++
++static double draw_sim(cairo_t *cr, double y) {
++	double w = zmc.width - 2 * MARGIN;
++	char text[96];
++	const char *s = cell.sim;
++	sim_pin_follow();
++	y = zmc_field(cr, y, "SIM card", !strcmp(s, "ready") ? "Ready" : !strcmp(s, "pin") ? "PIN required" :
++		!strcmp(s, "puk") ? "PUK required" : !strcmp(s, "absent") ? "No SIM card" :
++		!strcmp(s, "bloquee") ? "Blocked" : !strcmp(s, "error") ? "Card error" : "Not read yet");
++	if (!strcmp(s, "pin")) {
++		char shown[40] = "";
++		for (size_t k = 0; sim_pin_field[k] && k < 8; k++) strcat(shown, "•");
++		y = zmc_textbox(cr, y, "PIN code", shown, sim_pin_focus, ACT_SIM_PIN_FIELD, 0);
++		const char *note = sim_pin_note[0] ? sim_pin_note :
++			sim_pin_waiting || !strcmp(cell.sim_pin, "envoye") ? "code sent, waiting for the answer…" :
++			sim_pin_field[0] && !sim_pin_ok() ? "4 to 8 digits" :
++			!strcmp(cell.sim_pin, "faux") ? "Wrong PIN" :
++			!strcmp(cell.sim_pin, "refuse") ? "The modem refused it" : "type the code, then unlock";
++		y = zmc_entry(cr, y, "unlock", note, ACT_SIM_PIN_SEND, 0);
++		if (cell.sim_retries >= 0) {
++			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++			snprintf(text, sizeof(text), ZT_("%d attempts left"), cell.sim_retries);
++			y += zmc_text(cr, text, FONT_REGULAR, 13.5, MARGIN, y, w) + 16;
++		}
++	} else if (!strcmp(s, "puk")) {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		y += zmc_text(cr, "The SIM asks for its PUK code. Unblocking it is not in ztOS yet.",
++			FONT_REGULAR, 13.5, MARGIN, y, w) + 16;
++	}
++	return y;
++}
++
+ static double draw_mobile(cairo_t *cr) {
+ 	cell_load();
+ 	double y = zmc_header(cr, "cellular + SIM");
+@@ -4816,13 +4925,16 @@
+ 		!app.mobile_data ? "Off" : cell.data ? "Connected" : "Connecting, or no connection yet");
+ 	y = zmc_field(cr, y, "Mobile data", value);
+ 
+-	snprintf(value, sizeof(value), "%s%s%s", strcmp(cell.sim, "ready") ? "No SIM" :
++	/* (ztOS 0116: a card that is there but locked is not "No SIM": the
++	 * "SIM card" line below says what it is) */
++	snprintf(value, sizeof(value), "%s%s%s", strcmp(cell.sim, "ready") ? ZT_("No service") :
+ 		cell.operator[0] ? cell.operator : ZT_("No service"), cell.tech[0] ? ", " : "", cell.tech);
+ 	y = zmc_field(cr, y, "Network", value);
+ 	y = zmc_field(cr, y, "Registration", !strcmp(cell.registered, "home") ? "Registered, home network" :
+ 		!strcmp(cell.registered, "roaming") ? "Registered, roaming" :
+ 		!strcmp(cell.registered, "searching") ? "Searching" :
+ 		!strcmp(cell.registered, "denied") ? "Refused by the network" : "Not registered");
++	y = draw_sim(cr, y);	/* ztOS 0116 */
+ 
+ 	/* OmonullOS: zcell reports it; no VoLTE yet, so a call on 4G needs the network's fallback to 3G */
+ 	if (cell.net_mode[0]) {
+@@ -5077,6 +5189,19 @@
+ 		}
+ 		return;
+ 	}
++	if (zmc.page == PAGE_MOBILE && sim_pin_focus) {	/* ztOS 0116: digits only, 8 at most */
++		size_t len = strlen(sim_pin_field);
++		if (text[0] == '\b') {
++			if (len) sim_pin_field[len - 1] = 0;
++		} else if (text[0] == '\n') {
++			sim_pin_send();
++		} else if (len < 8 && text[0] >= '0' && text[0] <= '9') {
++			sim_pin_field[len] = text[0];
++			sim_pin_field[len + 1] = 0;
++		}
++		sim_pin_note[0] = 0;	/* a new try: the last failure is no longer the news */
++		return;
++	}
+ 	if (zmc.page != PAGE_APN || apn_focus < 0) return;
+ 	char *field = apn_field[apn_focus];
+ 	size_t len = strlen(field), max = apn_focus == 0 ? 100 : 32;
+@@ -6988,6 +7113,13 @@
+ 		apn_focus = arg;
+ 		zmc_keyboard(true);
+ 		break;
++	case ACT_SIM_PIN_FIELD:	/* ztOS 0116 */
++		sim_pin_focus = true;
++		zmc_keyboard(true);
++		break;
++	case ACT_SIM_PIN_SEND:
++		sim_pin_send();
++		break;
+ 	case ACT_PW_FIELD:
+ 		pw_focus = arg;
+ 		zmc_keyboard(true);
+@@ -8050,6 +8182,7 @@
+ 	}
+ 	if (zmc.page == PAGE_DATE) { date_focus = -1; zmc_keyboard(false); }
+ 	if (zmc.page == PAGE_PASSWORD) { pw_clear(); pw_note[0] = 0; zmc_keyboard(false); }
++	if (zmc.page == PAGE_MOBILE && (sim_pin_focus || sim_pin_field[0])) { sim_pin_clear(); zmc_keyboard(false); }	/* ztOS 0116 */
+ 	if (zmc.page == PAGE_APN) {
+ 		apn_focus = -1;
+ 		zmc_keyboard(false);
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -6970,7 +6970,13 @@
+ 		/* the SIM, by its network's name */
+ 		const char *sim = server->cell_airplane ? "airplane mode" :
+ 			!server->cell_known ? "No service" :
+-			strcmp(server->cell_sim, "ready") != 0 ? "No SIM" :
++			/* ztOS 0116: the card's real state, not "No SIM" for every one */
++			!strcmp(server->cell_sim, "pin") ? "PIN required" :
++			!strcmp(server->cell_sim, "puk") ? "PUK required" :
++			!strcmp(server->cell_sim, "bloquee") ? "SIM blocked" :
++			!strcmp(server->cell_sim, "error") ? "SIM error" :
++			!strcmp(server->cell_sim, "absent") ? "No SIM" :
++			strcmp(server->cell_sim, "ready") != 0 ? "SIM not read yet" :
+ 			cell_denied(server) ? "Refused by the network" :	/* ztOS 0070 */
+ 			server->cell_operator[0] ? server->cell_operator :
+ 			strcmp(server->cell_reg, "searching") == 0 ? "Searching..." : "No service";

@@ -8,19 +8,34 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\verdict-052-systeme.ps1
 #   retour à la 0.5.1 forme B (son image dit « #94 », écart E1 connu) :
-#   powershell -ExecutionPolicy Bypass -File scripts\verdict-052-systeme.ps1 -Version 0.5.1 -Boot 97 -BootImage 94
+#   powershell -ExecutionPolicy Bypass -File scripts\verdict-052-systeme.ps1 -Version 0.5.1-alpha -Boot 97 -BootImage 94
 #
 # PuTTY doit être FERMÉ (un seul programme peut tenir le port). Le mot de passe
 # n'est ni affiché, ni écrit nulle part : seul ce que le téléphone renvoie est
 # gardé, dans releves\installation-052\ (ignoré par Git, règle 3).
+#
+# 2026-12-13 (décision de x13alx, numéro à une seule source) : sans -Version ni
+# -Boot, les valeurs attendues viennent du fichier VERSION du dépôt :
+# VERSION_ID = ZTOS_VERSION, plus « -ZTOS_STAGE » s'il y a une étape (comme
+# scripts/version.sh ; corrige l'écart « 0.5.2 » contre « 0.5.2-alpha »), et
+# le numéro du BOOT = ZTOS_BOOT.
 param(
 	[string]$Port = '',
-	[string]$Version = '0.5.2',
-	[int]$Boot = 103,
+	[string]$Version = '',
+	[int]$Boot = 0,
 	[int]$BootImage = 0
 )
 $ErrorActionPreference = 'Stop'
 $racine = Split-Path -Parent $PSScriptRoot
+if (-not $Version -or $Boot -eq 0) {
+	$vf = @{}
+	foreach ($l in (Get-Content -Encoding utf8 (Join-Path $racine 'VERSION'))) {
+		if ($l -match '^(ZTOS_[A-Z]+)=(.*)$') { $vf[$Matches[1]] = $Matches[2] }
+	}
+	if (-not $vf['ZTOS_VERSION'] -or -not $vf['ZTOS_BOOT']) { Write-Host "VERDICT systeme ARRET : VERSION sans ZTOS_VERSION ou ZTOS_BOOT"; exit 1 }
+	if (-not $Version) { $Version = $vf['ZTOS_VERSION'] + $(if ($vf['ZTOS_STAGE']) { '-' + $vf['ZTOS_STAGE'] } else { '' }) }
+	if ($Boot -eq 0) { $Boot = [int]$vf['ZTOS_BOOT'] }
+}
 $script = Join-Path $racine 'scripts\telephone\verdict-052-systeme.sh'
 $dossier = Join-Path $racine 'releves\installation-052'
 New-Item -ItemType Directory -Force $dossier | Out-Null

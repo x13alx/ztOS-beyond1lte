@@ -22,6 +22,7 @@ SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # la version du dépôt (VERSION, lue par version.sh) : le nom du noyau attendu
 # en découle (0.5.2 depuis le 2026-12-12, 052-formeb ; 0.5.1 depuis le 2026-12-06 ; 0.5 avant), il n'est plus écrit en dur ici
 . "$SRC/scripts/version.sh" || exit 1
+export ZTOS_VERSION ZTOS_PRETTY ZTOS_VERSION_ID ZTOS_KSUFFIX	# les attentes ci-dessous en découlent (2026-12-13)
 KR=7.1.0$ZTOS_KSUFFIX
 T=$(mktemp -d)
 trap 'rm -rf "${T:?}"' EXIT
@@ -40,20 +41,30 @@ vrai() {	# vrai DESCRIPTION COMMANDE… : la commande doit réussir
 
 # ---------------------------------------------------------------- 1. VERSION
 echo "== 1. VERSION et scripts/version.sh"
-vrai "VERSION du dépôt : ZTOS_VERSION=0.5.2, ZTOS_STAGE=alpha" \
-	bash -c '[ "$(grep -v "^#" "$1" | grep -v "^$")" = "$(printf "ZTOS_VERSION=0.5.2\nZTOS_STAGE=alpha")" ]' _ "$SRC/VERSION"
-vrai "valeurs calculées (0.5.2 alpha, 0.5.2-alpha, -ztos0.5.2-beyond1lte)" bash -c '
+vrai "VERSION du dépôt : image 0.5.2.3 alpha, noyau 0.5.2, BOOT #103 (2026-12-13)" \
+	bash -c '[ "$(grep -v "^#" "$1" | grep -v "^$")" = "$(printf "ZTOS_VERSION=0.5.2.3\nZTOS_STAGE=alpha\nZTOS_NOYAU=0.5.2\nZTOS_BOOT=103")" ]' _ "$SRC/VERSION"
+vrai "valeurs calculées (0.5.2.3 alpha, 0.5.2.3-alpha, noyau -ztos0.5.2-beyond1lte, BOOT 103)" bash -c '
 	. "$1/scripts/version.sh" &&
-	[ "$ZTOS_PRETTY" = "0.5.2 alpha" ] && [ "$ZTOS_VERSION_ID" = "0.5.2-alpha" ] &&
-	[ "$ZTOS_KSUFFIX" = "-ztos0.5.2-beyond1lte" ] && [ "$ZTOS_VERSION" = 0.5.2 ] && [ "$ZTOS_STAGE" = alpha ]' _ "$SRC"
+	[ "$ZTOS_PRETTY" = "0.5.2.3 alpha" ] && [ "$ZTOS_VERSION_ID" = "0.5.2.3-alpha" ] &&
+	[ "$ZTOS_KSUFFIX" = "-ztos0.5.2-beyond1lte" ] && [ "$ZTOS_VERSION" = 0.5.2.3 ] && [ "$ZTOS_STAGE" = alpha ] &&
+	[ "$ZTOS_NOYAU" = 0.5.2 ] && [ "$ZTOS_BOOT" = 103 ]' _ "$SRC"
 v() {	# v NOM CONTENU : un fichier VERSION d'essai
 	printf '%b' "$2" > "$T/V.$1"; echo "$T/V.$1"
 }
 lit() { ZTOS_VERSION_FILE=$1 bash "$SRC/scripts/version.sh"; }
 attendu oui "0.4.1, version finale (étape vide), commentaires et lignes vides" lit "$(v fin '# x\n\nZTOS_VERSION=0.4.1\nZTOS_STAGE=\n')"
 vrai "étape vide : PRETTY « 0.4.1 », VERSION_ID « 0.4.1 », suffixe sans étape" \
-	bash -c '[ "$(ZTOS_VERSION_FILE=$1 bash "$2" | tr "\n" " ")" = "ZTOS_VERSION=0.4.1 ZTOS_STAGE= ZTOS_PRETTY=0.4.1 ZTOS_VERSION_ID=0.4.1 ZTOS_KSUFFIX=-ztos0.4.1-beyond1lte " ]' \
+	bash -c '[ "$(ZTOS_VERSION_FILE=$1 bash "$2" | tr "\n" " ")" = "ZTOS_VERSION=0.4.1 ZTOS_STAGE= ZTOS_PRETTY=0.4.1 ZTOS_VERSION_ID=0.4.1 ZTOS_KSUFFIX=-ztos0.4.1-beyond1lte ZTOS_NOYAU=0.4.1 ZTOS_BOOT= " ]' \
 	_ "$T/V.fin" "$SRC/scripts/version.sh"
+attendu oui "image 0.5.2.3, noyau 0.5.2, BOOT 103" lit "$(v quatre 'ZTOS_VERSION=0.5.2.3\nZTOS_STAGE=alpha\nZTOS_NOYAU=0.5.2\nZTOS_BOOT=103\n')"
+vrai "image 0.5.2.3 : suffixe du noyau tiré de ZTOS_NOYAU (-ztos0.5.2-beyond1lte), pas de l'image" \
+	bash -c 'ZTOS_VERSION_FILE=$1 bash "$2" | grep -qx "ZTOS_KSUFFIX=-ztos0.5.2-beyond1lte"' _ "$T/V.quatre" "$SRC/scripts/version.sh"
+attendu oui "noyau d'une autre série que l'image (0.6 sur un noyau 0.5.2)" lit "$(v serie 'ZTOS_VERSION=0.6\nZTOS_STAGE=alpha\nZTOS_NOYAU=0.5.2\nZTOS_BOOT=103\n')"
+attendu non "image 0.5.2.3 sans ZTOS_NOYAU" lit "$(v sansnoyau 'ZTOS_VERSION=0.5.2.3\nZTOS_STAGE=alpha\n')"
+attendu non "image 0.5.2.0 (N commence à 1)" lit "$(v zero4 'ZTOS_VERSION=0.5.2.0\nZTOS_STAGE=alpha\nZTOS_NOYAU=0.5.2\n')"
+attendu non "noyau à quatre nombres (0.5.2.3)" lit "$(v noyau4 'ZTOS_VERSION=0.5.2.3\nZTOS_STAGE=alpha\nZTOS_NOYAU=0.5.2.3\n')"
+attendu non "ZTOS_BOOT « #103 »" lit "$(v diese 'ZTOS_VERSION=0.5.2\nZTOS_STAGE=alpha\nZTOS_BOOT=#103\n')"
+attendu non "ZTOS_BOOT en double" lit "$(v boot2 'ZTOS_VERSION=0.5.2\nZTOS_STAGE=alpha\nZTOS_BOOT=103\nZTOS_BOOT=104\n')"
 attendu oui "beta, puis rc3" bash -c 'ZTOS_VERSION_FILE=$1 bash "$3" && ZTOS_VERSION_FILE=$2 bash "$3"' _ \
 	"$(v beta 'ZTOS_VERSION=1.0\nZTOS_STAGE=beta\n')" "$(v rc 'ZTOS_STAGE=rc3\nZTOS_VERSION=1.0\n')" "$SRC/scripts/version.sh"
 attendu oui "dernière ligne sans fin de ligne" lit "$(v sansfin 'ZTOS_VERSION=0.4\nZTOS_STAGE=alpha')"
@@ -66,7 +77,8 @@ attendu non "commande cachée « \$(id) » (jamais exécutée)" lit "$(v cmd 'ZT
 attendu non "ligne de shell (export)" lit "$(v export 'export ZTOS_VERSION=0.4\nZTOS_STAGE=alpha\n')"
 attendu non "version « 0.4a »" lit "$(v lettre 'ZTOS_VERSION=0.4a\nZTOS_STAGE=alpha\n')"
 attendu non "version « 04.1 » (zéro en tête)" lit "$(v zero 'ZTOS_VERSION=04.1\nZTOS_STAGE=alpha\n')"
-attendu non "version « 0.4.1.2 »" lit "$(v long 'ZTOS_VERSION=0.4.1.2\nZTOS_STAGE=alpha\n')"
+attendu non "version « 0.4.1.2 » sans ZTOS_NOYAU" lit "$(v long 'ZTOS_VERSION=0.4.1.2\nZTOS_STAGE=alpha\n')"
+attendu non "version « 0.4.1.2.5 » (cinq nombres)" lit "$(v cinq 'ZTOS_VERSION=0.4.1.2.5\nZTOS_STAGE=alpha\nZTOS_NOYAU=0.4.1\n')"
 attendu non "version « 4 »" lit "$(v court 'ZTOS_VERSION=4\nZTOS_STAGE=alpha\n')"
 attendu non "espace : « 0.4 »" lit "$(v espace 'ZTOS_VERSION= 0.4\nZTOS_STAGE=alpha\n')"
 attendu non "fin de ligne Windows (CRLF)" lit "$(v crlf 'ZTOS_VERSION=0.4\r\nZTOS_STAGE=alpha\r\n')"
@@ -79,7 +91,7 @@ vrai "ztos_balises : les quatre balises, plusieurs par ligne" bash -c '
 	. "$1/scripts/version.sh"
 	[ "$(printf "%s\n" "ztOS @ZTOS_PRETTY@ (@ZTOS_VERSION@, @ZTOS_VERSION_ID@), kernel @ZTOS_KERNEL@ / @ZTOS_PRETTY@" |
 		ztos_balises "7.1.0-ztos0.5.2-beyond1lte #47")" = \
-		"ztOS 0.5.2 alpha (0.5.2, 0.5.2-alpha), kernel 7.1.0-ztos0.5.2-beyond1lte #47 / 0.5.2 alpha" ]' _ "$SRC"
+		"ztOS $ZTOS_PRETTY ($ZTOS_VERSION, $ZTOS_VERSION_ID), kernel 7.1.0-ztos0.5.2-beyond1lte #47 / $ZTOS_PRETTY" ]' _ "$SRC"
 bal() { bash -c '. "$1/scripts/version.sh"; echo "@ZTOS_KERNEL@" | ztos_balises "$2"' _ "$SRC" "$1"; }
 attendu non "ztos_balises : noyau sans #N" bal "7.1.0-ztos0.4-beyond1lte"
 attendu non "ztos_balises : noyau avec « | » (sed)" bal "7.1.0|x #4"
@@ -787,13 +799,13 @@ K47="$KR #47"
 r=$(racine bonne)
 attendu oui "remplace_balises" fx remplace_balises "$r" "$K47"
 vrai "os-release rempli : PRETTY_NAME, VERSION, VERSION_ID, ZTOS_KERNEL" bash -c '
-	grep -qx "PRETTY_NAME=\"ztOS 0.5.2 alpha\"" "$1/etc/os-release" && grep -qx "VERSION=\"0.5.2 alpha\"" "$1/etc/os-release" &&
-	grep -qx "VERSION_ID=\"0.5.2-alpha\"" "$1/etc/os-release" && grep -qx "ZTOS_KERNEL=\"$2\"" "$1/etc/os-release" &&
+	grep -qx "PRETTY_NAME=\"ztOS $ZTOS_PRETTY\"" "$1/etc/os-release" && grep -qx "VERSION=\"$ZTOS_PRETTY\"" "$1/etc/os-release" &&
+	grep -qx "VERSION_ID=\"$ZTOS_VERSION_ID\"" "$1/etc/os-release" && grep -qx "ZTOS_KERNEL=\"$2\"" "$1/etc/os-release" &&
 	cmp -s "$1/etc/os-release" "$1/usr/lib/os-release"' _ "$r" "$K47"
-vrai "en-tête « Part of ztOS 0.5.2 alpha, kernel $K47 », droits 755 gardés" bash -c '
-	grep -qx "# Part of ztOS 0.5.2 alpha, kernel $2" "$1/usr/local/sbin/zessai" && [ "$(stat -c %a "$1/usr/local/sbin/zessai")" = 755 ] &&
+vrai "en-tête « Part of ztOS $ZTOS_PRETTY, kernel $K47 », droits 755 gardés" bash -c '
+	grep -qx "# Part of ztOS $ZTOS_PRETTY, kernel $2" "$1/usr/local/sbin/zessai" && [ "$(stat -c %a "$1/usr/local/sbin/zessai")" = 755 ] &&
 	[ ! -e "$1/usr/local/sbin/zessai.balises" ]' _ "$r" "$K47"
-vrai "unité : « ztOS 0.5.2 »" grep -qx 'Description=ztOS 0.5.2' "$r/etc/systemd/system/zessai.service"
+vrai "unité : « ztOS $ZTOS_VERSION »" grep -qx "Description=ztOS $ZTOS_VERSION" "$r/etc/systemd/system/zessai.service"
 vrai "lien : ni suivi ni réécrit (la cible garde sa balise)" bash -c '[ -L "$1/etc/lien-balise" ] && grep -q "@ZTOS_PRETTY@" "$1/hors/cible"' _ "$r"
 attendu non "controle_balises : la balise derrière le lien (hors des dossiers traités) est trouvée" fx controle_balises "$r"
 rm -rf "${r:?}/hors" "$r/etc/lien-balise"
@@ -861,6 +873,23 @@ for f in scripts/build-boot-b1lte.sh scripts/build-b1lte-image.sh devices/samsun
 done
 vrai "test-zwlan-b1lte.sh : la version du noyau vient de version.sh" \
 	bash -c 'grep -qx "KREL=7.1.0\$ZTOS_KSUFFIX" "$1" && grep -qx ". scripts/version.sh || exit 1" "$1"' _ "$SRC/scripts/test-zwlan-b1lte.sh"
+# 2026-12-13 (décision de x13alx, numéro à une seule source) : dans tout ce qui
+# construit l'image et la contrôle, aucune version ni aucun suffixe de noyau en
+# dur, hors commentaires : ni « ztos0.x », ni '0.5.2…' entre guillemets, ni =0.5.2
+RE_DUR="ztos-?0\.[0-9]|['\"]0\.[0-9]+(\.[0-9]+){1,3}(-[a-z0-9]+)?['\"]|=0\.[0-9]+\.[0-9]+"
+for f in scripts/build-boot-b1lte.sh scripts/build-b1lte-image.sh devices/samsung-beyond1lte/layer.sh \
+		scripts/controle-installation-b1lte.sh scripts/verdict-052-systeme.ps1 scripts/telephone/verdict-052-systeme.sh \
+		scripts/publier-vitrine.sh $(cd "$SRC" && git ls-files devices/samsung-beyond1lte/overlay devices/samsung-beyond1lte/overlay-son |
+			grep -vE '\.(png|jpg|svg|wav|ogg)$'); do
+	vrai "$f : aucune version en dur" bash -c '! grep -v "^[[:space:]]*#" "$1" | grep -nE "$2"' _ "$SRC/$f" "$RE_DUR"
+done
+vrai "verdict-052-systeme.ps1 : version et BOOT attendus lus dans VERSION (ZTOS_VERSION, ZTOS_STAGE, ZTOS_BOOT)" \
+	bash -c 'grep -qF "[string]\$Version = '"''"'," "$1" && grep -qF "[int]\$Boot = 0," "$1" &&
+		grep -qF "Join-Path \$racine '"'VERSION'"'" "$1" && grep -qF "\$vf['"'ZTOS_BOOT'"']" "$1"' _ "$SRC/scripts/verdict-052-systeme.ps1"
+vrai "build-b1lte-image.sh : l'image refuse les modules d'un autre BOOT que ZTOS_BOOT" \
+	bash -c 'grep -qF "[ \"\$MOD_BUILD\" = \"\$ZTOS_BOOT\" ] || die" "$1" && grep -qF "VERSION sans ZTOS_BOOT" "$1"' _ "$SRC/scripts/build-b1lte-image.sh"
+vrai "controle-installation-b1lte.sh : le BOOT de l'image est ZTOS_BOOT" \
+	bash -c 'grep -qF "[ \"\$N\" = \"\$ZTOS_BOOT\" ] ||" "$1"' _ "$SRC/scripts/controle-installation-b1lte.sh"
 
 echo "== $ok OK, $ko KO"
 [ "$ko" = 0 ]

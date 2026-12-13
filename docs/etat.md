@@ -1,6 +1,6 @@
 # État du portage
 
-Situation au 13 décembre 2026. Version installée sur le téléphone : **ztOS 0.5.2 alpha** (noyau Linux 7.3.7), depuis le 13 décembre 2026. Les lignes qui disent « vérifié sur la 0.5.1 » n'ont pas encore été revues sur la 0.5.2. Ce qui a changé de version en version : [CHANGELOG.md](../CHANGELOG.md).
+Situation au 13 décembre 2026. Version installée sur le téléphone : **ztOS 0.5.2.4 alpha** (noyau Linux 7.3.7), depuis le 13 décembre 2026. Les lignes qui disent « vérifié sur la 0.5.1 » n'ont pas encore été revues sur la 0.5.2. Ce qui a changé de version en version : [CHANGELOG.md](../CHANGELOG.md).
 
 **Légende**
 
@@ -28,12 +28,13 @@ Situation au 13 décembre 2026. Version installée sur le téléphone : **ztOS 0
 | Horloge | ✅ | RTC du PMIC par le pilote du noyau, avec alarme ; elle n'écrit jamais l'heure ; vérifié sur la 0.5.1 : date et heure justes après plusieurs jours éteint |
 | Processeur | ✅ | 8 cœurs ; gouverneur de fréquence (DVFS) ; repos C2 sur un cœur, avec garde-fou ; essayé en séance, actif, pas encore revu depuis l'installation de la 0.5.1 |
 | Redémarrage, extinction | ✅ | Vers le système, la recovery ou le mode téléchargement |
-| Modem : appels, SMS, données | ⬜ | Notre démon `zmodemd`, dans l'image, démarré par défaut en 0.5.2 ; EFS jamais écrit. Sur le téléphone, il s'arrête faute de copie de NV (corrigé pour la prochaine image). Une fois la copie faite, il démarre et voit le réseau (20801), mais ne s'inscrit pas tant que la SIM attend son code PIN, que ztOS ne sait pas encore demander. Interface prête (choix du réseau, barre d'état) |
-| Bluetooth | ⬜ | Tenu par le noyau en 0.5.2, la puce BCM4375 démarre. Ne marche pas encore : `hci0` apparaît, mais une fois allumé dans les Paramètres il se coupe seul après 10 à 15 s ; la recherche ne trouve aucun appareil et le S10 n'est vu par aucun. Cause recherchée |
+| Modem | 🟡 | Notre démon `zmodemd`, démarré par défaut ; EFS jamais écrit. En 0.5.2.4 : inscription au réseau 4G et saisie du code PIN dans les Paramètres, avec l'état réel de la SIM au centre de contrôle. Données, SMS et appels pas encore. Interface prête (choix du réseau, barre d'état) |
+| Bluetooth | ✅ | Tenu par le noyau (puce BCM4375). Marche en 0.5.2.4 : reste allumé, trouve les appareils |
 | Appareil photo | ⬜ | Identité des capteurs lue seulement. Coupé dans la 0.5.1 |
 | Capteurs | ⬜ | Hub jamais mis sous tension. Coupé dans la 0.5.1 |
 | Veille profonde | ⬜ | Un essai réussi, à compléter. Coupée dans la 0.5.1 : écran éteint, le téléphone reste actif et consomme plus qu'Android |
 | Vibreur | ✅ | Marche en 0.5.2, allumé par défaut : clavier, navigation, appui long, motifs des appels (longs, courts, saccadés, battement de cœur) |
+| Garde de chaleur de la batterie | 🟡 | En 0.5.2.4 : notification et vibration à 45 °C, arrêt propre à 55 °C, et alerte si la garde thermique du processeur ne tourne pas ; essayée sur le PC, pas encore déclenchée sur le téléphone |
 | GPS | ⬜ | |
 | Empreinte | ⬜ | Son bus est réservé au monde sécurisé |
 | NFC | ⬜ | |
@@ -63,5 +64,5 @@ Situation au 13 décembre 2026. Version installée sur le téléphone : **ztOS 0
 ## Limites connues
 
 - **Autonomie** : sans veille profonde, la batterie se vide plus vite que sous Android.
-- **Pas de téléphonie** tant que le modem n'est pas enregistré sur le réseau.
+- **Pas encore de téléphonie** : le modem s'inscrit au réseau 4G, mais les données mobiles, les SMS et les appels ne sont pas encore écrits.
 - **Images non distribuées** : il faut construire soi-même ([installation.md](installation.md)).

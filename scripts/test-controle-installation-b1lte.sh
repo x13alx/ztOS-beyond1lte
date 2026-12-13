@@ -22,6 +22,11 @@ KO=0
 ok() { echo "OK  $*"; }
 ko() { echo "KO  $*"; KO=$((KO + 1)); }
 . "$D/scripts/version.sh" || exit 2
+# 2026-12-13 : VERSION nomme aussi le BOOT attendu (ZTOS_BOOT) ; les images
+# d'ici sont faites pour #98 : un VERSION d'essai, le dépôt pour le reste
+printf 'ZTOS_VERSION=%s\nZTOS_STAGE=%s\nZTOS_NOYAU=%s\nZTOS_BOOT=98\n' "$ZTOS_VERSION" "$ZTOS_STAGE" "$ZTOS_NOYAU" > "$T/V98"
+export ZTOS_VERSION_FILE=$T/V98
+. "$D/scripts/version.sh" || exit 2
 KREL=7.3.7$ZTOS_KSUFFIX
 
 boot() {	# boot FICHIER N [KREL] : un faux BOOT, deux bannières comme un vrai noyau
@@ -52,6 +57,12 @@ boot "$T/b98" 98; boot "$T/b97" 97
 systeme "$T/s98" "$T/b98" 98
 lance "$T/s98" "$T/b98"; oui "système et BOOT de la même construction"
 lance "$T/s98" "$T/b97"; non "système fait pour un autre BOOT" "faite pour le BOOT .* le BOOT donné est .* (#97)"
+systeme "$T/s97" "$T/b97" 97
+lance "$T/s97" "$T/b97"; non "paire #97 cohérente, mais VERSION attend le BOOT #98" "VERSION attend le BOOT #98"
+printf 'ZTOS_VERSION=0.6\nZTOS_STAGE=alpha\nZTOS_NOYAU=%s\nZTOS_BOOT=98\n' "$ZTOS_NOYAU" > "$T/V06"
+systeme "$T/s-06" "$T/b98" 98 "sed -i 's/$ZTOS_VERSION_ID/0.6-alpha/; s/\"$ZTOS_PRETTY\"/\"0.6 alpha\"/; s/\"ztOS $ZTOS_PRETTY\"/\"ztOS 0.6 alpha\"/' etc/os-release usr/lib/os-release"
+OUT=$(ZTOS_VERSION_FILE=$T/V06 bash "$C" "$T/s-06" "$T/b98" 2>&1); RC=$?
+oui "image 0.6 sur un noyau $ZTOS_NOYAU (#98) : versions différentes, même BOOT, acceptée"
 boot "$T/b98bis" 98; printf 'x' >> "$T/b98bis"
 lance "$T/s98" "$T/b98bis"; non "BOOT de même numéro mais autre empreinte" "faite pour le BOOT"
 systeme "$T/s-ban" "$T/b97" 98
@@ -66,7 +77,7 @@ systeme "$T/s-zb" "$T/b98" 98 "sed -i 's/ #98, image/ #97, image/' etc/ztos-buil
 lance "$T/s-zb" "$T/b98"; non "ztos-build et os-release en désaccord" "/etc/ztos-build dit"
 systeme "$T/s-sans" "$T/b98" 98 "rm etc/ztos-build"
 lance "$T/s-sans" "$T/b98"; non "pas de /etc/ztos-build" "pas de /etc/ztos-build"
-systeme "$T/s-suf" "$T/b98" 98 "sed -i 's/ztos$ZTOS_VERSION-/ztos0.4-/' etc/os-release usr/lib/os-release etc/ztos-build"
+systeme "$T/s-suf" "$T/b98" 98 "sed -i 's/ztos$ZTOS_NOYAU-/ztos0.4-/' etc/os-release usr/lib/os-release etc/ztos-build"
 lance "$T/s-suf" "$T/b98"; non "noyau sans le suffixe de VERSION" "pas le suffixe"
 ETIQ=AUTRE systeme "$T/s-etiq" "$T/b98" 98
 lance "$T/s-etiq" "$T/b98"; non "EROFS sans l'étiquette ZR_SYS" "étiquette ZR_SYS"
@@ -77,7 +88,10 @@ echo "--- les vrais fichiers de l'installation du 2026-12-12"
 SR=${SYS_REEL:-$HOME/src/b1-image-formeb/ztos-beyond1lte-system.img}
 B97=${BOOT97_REEL:-$HOME/src/ztos-05-main/releves/phase2d/b1lte-sysdata.img}
 B94=${BOOT94_REEL:-$D/../ztos-device-samsung-beyond1lte/releves/phase2d/b1lte-sysdata.img}
-if [ -f "$SR" ] && [ -f "$B97" ] && [ -f "$B94" ]; then
+# (2026-12-13) le chemin par défaut de SR est celui de chaque construction :
+# la partie 2 ne vaut que si l'image qui s'y trouve est encore la 0.5.1
+if [ -f "$SR" ] && [ -f "$B97" ] && [ -f "$B94" ] &&
+	dump.erofs --cat --path=/etc/os-release "$SR" 2>/dev/null | grep -qx 'VERSION_ID="0.5.1-alpha"'; then
 	printf 'ZTOS_VERSION=0.5.1\nZTOS_STAGE=alpha\n' > "$T/V051"
 	OUT=$(ZTOS_VERSION_FILE=$T/V051 bash "$C" "$SR" "$B97" 2>&1); RC=$?
 	non "écart E1 reproduit : image du système (#94) avec le BOOT #97 installé" "(#97) : image à refaire"
@@ -85,7 +99,7 @@ if [ -f "$SR" ] && [ -f "$B97" ] && [ -f "$B94" ]; then
 	oui "la même image avec le BOOT #94 pour lequel elle a été faite"
 	lance "$SR" "$B94"; non "la même image sous VERSION $ZTOS_PRETTY : à refaire" "le dépôt (VERSION) dit"
 else
-	echo "NOTE : vrais fichiers absents, partie 2 non faite"
+	echo "NOTE : vrais fichiers absents (ou image remplacée par une construction plus récente), partie 2 non faite"
 fi
 
 echo

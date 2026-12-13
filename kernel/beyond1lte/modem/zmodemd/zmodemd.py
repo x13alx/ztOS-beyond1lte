@@ -56,7 +56,10 @@ class Reglages:
     """Délais, en secondes. Les essais les raccourcissent."""
     espacement_ouverture = 0.1     # cpd.py : un message toutes les 0,1 s
     attente_apn = 30.0             # cpd.py apn_tick : 30 s avant, puis entre candidats
-    attente_carte = 5.0            # carte retirée : redémarrage après 5 s de calme (cpd.py)
+    # 2026-12-13 (relevé de x13alx, 0.5.2.3) : seul l'état 0x80 (pas de carte,
+    # sec.h l.53) reçu APRÈS une carte prête, et qui DURE ce délai, redémarre
+    # le modem ; tout autre état reçu entre-temps l'annule
+    attente_carte = 10.0
     attente_en_ligne = 15.0        # après BOOT_OFF, le modem passe en ligne en ~1,5 s (MODEM-SPEC.md)
     pas_en_ligne = 0.5
     reprise = (5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 300.0)
@@ -112,7 +115,7 @@ class Mesures:
         self.chemin, self.horloge = chemin, horloge
         self.debut = horloge()
         self.c = dict(reveils=0, reveils_modem=0, reveils_fichiers=0,
-                      reveils_minuterie=0, reveils_signal=0,
+                      reveils_minuterie=0, reveils_signal=0, reveils_pin=0,
                       messages_recus=0, messages_envoyes=0,
                       demandes_fichiers=0, ecritures_nv=0,
                       demarrages_modem=0, echecs_demarrage=0)
@@ -176,6 +179,8 @@ class Etat:
         self.barres = 0
         self.volte = None
         self.version = None
+        self.essais = None     # essais restants du code PIN (05:08), si le modem le dit
+        self.pin = ''          # '', envoye, faux, refuse : la dernière saisie (jamais le code)
 
     def inscrit(self):
         return any(r and r['etat'] in ('home', 'roaming') for r in (self.voix, self.donnees))
@@ -203,7 +208,9 @@ class Etat:
         barres = self.barres if reg in ('home', 'roaming') else 0
         return ('modem=%s\nsim=%s\noperator=%s\nbars=%d\nregistered=%s\ntech=%s\nairplane=0\n'
                 'data=0\ndata_on=0\ncall=idle\ncall_number=\nnet_mode=lte\n'
-                % (self.modem, sim, op, barres, reg, tech))
+                'sim_retries=%s\nsim_pin=%s\n'
+                % (self.modem, sim, op, barres, reg, tech,
+                   '' if self.essais is None else self.essais, self.pin))
 
     def publie(self):
         t = self.texte()
@@ -213,6 +220,96 @@ class Etat:
         self.publie_texte = t
         self.prevenir()
         return True
+
+
+class CanalPin:
+    """Le canal du code PIN (2026-12-13, « PIN court » de x13alx) : un tube
+    nommé <run>/pin, à root, groupe de l'utilisateur de la session, 0620 :
+    seuls root et la session y écrivent, personne ne le lit. Une ligne
+    « pin CHIFFRES ». Le code est lu dans un bytearray, passé au modem, puis
+    effacé ; jamais gardé, jamais au journal, jamais dans un fichier."""
+
+    def __init__(self, run, gid=None, journal=journal_stdout):
+        self.run, self.chemin = run, os.path.join(run, 'pin')
+        self.journal = journal
+        self.gid = groupe_de_la_session(journal) if gid is None else gid
+        os.makedirs(run, mode=0o700, exist_ok=True)
+        try:
+            os.unlink(self.chemin)
+        except FileNotFoundError:
+            pass
+        os.mkfifo(self.chemin, 0o600)
+        # O_RDWR : le tube reste ouvert entre deux écrivains (pas de POLLHUP)
+        self.fd = os.open(self.chemin, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+        self.groupe()
+
+    def groupe(self):
+        """Corrigé le 2026-12-13 (relevé de x13alx de 12 h 15 : <run> en 0700,
+        la session ne le traversait pas ; le groupe venait de /run/user,
+        donc de l'ordre des démarrages). Désormais : le groupe de
+        l'utilisateur de la session, fixe (groupe_de_la_session), posé dès
+        la création ; <run> root:groupe 0710 (traversable, pas lisible), le
+        tube root:groupe 0620. Sans groupe sûr : 0700 et 0600, root seul, et
+        le journal le dit. Ni 0777 ni écriture pour les autres."""
+        try:
+            if self.gid is None:
+                os.chmod(self.run, 0o700)
+                os.chmod(self.chemin, 0o600)
+                self.journal('canal du code PIN : pas de groupe de session sur, reserve a root')
+                return
+            for p, m in ((self.run, 0o710), (self.chemin, 0o620)):
+                os.chown(p, -1, self.gid)
+                os.chmod(p, m)
+        except OSError as e:
+            self.journal('canal du code PIN : droits non poses (%s)' % e.strerror)
+
+    def lit(self):
+        """-> bytearray du code (à effacer par l'appelant), ou None."""
+        tampon = bytearray(64)
+        try:
+            n = os.readv(self.fd, [tampon])
+        except (BlockingIOError, InterruptedError):
+            return None
+        code = None
+        ligne = tampon[:n].split(b'\n')[0]
+        if ligne.startswith(b'pin '):
+            code = bytearray(ligne[4:])
+        efface(ligne, tampon)
+        return code
+
+    def ferme(self):
+        try:
+            os.close(self.fd)
+            os.unlink(self.chemin)
+        except OSError:
+            pass
+
+
+UTILISATEUR_SESSION = 'metro'   # l'utilisateur de la session (image, layer.sh)
+
+
+def groupe_de_la_session(journal=journal_stdout, nom=UTILISATEUR_SESSION):
+    """Le groupe principal de l'utilisateur de la session, s'il est à lui
+    seul (aucun autre membre) ; sinon None. Ne dépend pas d'une session
+    ouverte : vrai avant comme après l'ouverture, et après sa fermeture."""
+    import grp
+    import pwd
+    try:
+        u = pwd.getpwnam(nom)
+        g = grp.getgrgid(u.pw_gid)
+    except KeyError:
+        journal('canal du code PIN : pas d utilisateur %s' % nom)
+        return None
+    if set(g.gr_mem) - {nom} or any(p.pw_gid == g.gr_gid and p.pw_name != nom for p in pwd.getpwall()):
+        journal('canal du code PIN : le groupe %s n est pas a %s seul' % (g.gr_name, nom))
+        return None
+    return g.gr_gid
+
+
+def efface(*tampons):
+    for t in tampons:
+        if isinstance(t, bytearray):
+            t[:] = bytes(len(t))
 
 
 def previens_ztmetro():
@@ -237,8 +334,10 @@ def previens_ztmetro():
 
 class Demon:
     def __init__(self, mat, radio, etat_dir, run_dir, status, journal=journal_stdout,
-                 horloge=time.monotonic, prevenir=previens_ztmetro):
+                 horloge=time.monotonic, prevenir=previens_ztmetro, gid_session=None):
         self.mat, self.radio = mat, radio
+        self.gid_session = gid_session    # None : groupe_de_la_session()
+        self.pin = None          # CanalPin, ouvert au premier démarrage du modem
         self.etat_dir, self.run_dir = etat_dir, run_dir
         self.journal, self.horloge = journal, horloge
         self.etat = Etat(status, prevenir)
@@ -276,6 +375,14 @@ class Demon:
     def envoie(self, groupe, index, typ, donnees=b'', sur_reponse=None, sur_sim=None):
         if self.fd_ipc is None:
             return None
+        if groupe == ipc.GROUPE_SMS:
+            # Décision de x13alx du 2026-12-13 : aucun message du groupe SMS
+            # vers le modem, surtout pas 04:06 DELIVER_REPORT, tant que les
+            # SMS ne sont pas écrits (reçus ET gardés). C'est l'AP qui
+            # accuse réception (samsung-ril sms.c l.301 et l.519-558) :
+            # sans ce rapport, le réseau garde le SMS et le relivre.
+            self.journal('envoi SMS %02x:%02x refuse : les SMS ne sont pas ecrits' % (groupe, index))
+            return None
         self.mseq = (self.mseq % 255) + 1
         m = ipc.Message(groupe, index, typ, donnees, self.mseq, 0)
         try:
@@ -307,6 +414,11 @@ class Demon:
         return self.nv.prepare()
 
     def demarre_modem(self):
+        if self.pin is None:
+            try:
+                self.pin = CanalPin(self.run_dir, self.gid_session, self.journal)
+            except OSError as e:
+                self.journal('canal du code PIN impossible : %s' % e.strerror)
         self.etat.raz()
         self.etat.modem = 'demarrage'
         self.etat.publie()
@@ -394,7 +506,7 @@ class Demon:
             self.journal('<- trame ecartee (%s)' % e)
             return
         self.mesures.compte('messages_recus')
-        self.journal('<- %s' % m.decrit())
+        self.journal('<- %s' % m.decrit(recu=True))
         if m.commande == ipc.GEN_PHONE_RES:
             r = ipc.lit_reponse_generale(m.donnees)
             if r:
@@ -436,13 +548,65 @@ class Demon:
             self.rfs.traite(idx, ident, d, self.horloge())
         self.mesures.compte('ecritures_nv', self.nv.ecritures - n0)
         if self.rfs.evenement_carte:
-            self.arme('carte-changee', Reglages.attente_carte, self.carte_changee)
+            # 2026-12-13 : le modem ouvre ce fichier aussi pendant
+            # l'initialisation de la carte (relevé de 13 h 10, 4 s après le
+            # code PIN) : ce n'est jamais, seul, un mouvement du tiroir
+            self.journal('fichier de detection de la carte ouvert par le modem : rien fait')
             self.rfs.evenement_carte = 0.0
+
+    def recoit_pin(self):
+        """Un code PIN de la session : envoyé au modem seulement si la carte
+        le demande et qu'aucun n'est en cours ; puis effacé."""
+        code = self.pin.lit()
+        if code is None:
+            return
+        tr = None
+        try:
+            if self.fd_ipc is None or self.etat.sim != 'pin':
+                self.journal('code PIN recu hors demande de la carte : ignore')
+            elif self.etat.pin == 'envoye':
+                self.journal('code PIN recu pendant la verification du precedent : ignore')
+            elif not ipc.code_pin_valide(code):
+                self.journal('code PIN recu : pas 4 a 8 chiffres, ignore')
+            else:
+                tr = ipc.demande_pin(code)
+                self.etat.pin = 'envoye'
+                self.journal('code PIN recu : envoye au modem')
+                self.envoie(*tr, sur_reponse=self._reponse_pin)
+        finally:
+            efface(code, tr[3] if tr else None)
+        self.etat.publie()
+
+    def _reponse_pin(self, code):
+        if code == ipc.GEN_OK:
+            self.journal('code PIN accepte par le modem')
+            self.etat.essais = None
+        elif code & 0xff in (ipc.PIN_FAUX, ipc.PIN_PLUS_D_ESSAI):
+            self.etat.pin = 'faux'
+            self.journal('code PIN faux%s' % (' : plus d essai (PUK)' if code & 0xff == ipc.PIN_PLUS_D_ESSAI else ''))
+            self.envoie(*ipc.demande_essais())
+        else:
+            self.etat.pin = 'refuse'
+            self.journal('code PIN refuse par le modem : 0x%04x' % code)
+        # l'état de la carte, de nouveau (le modem l'envoie aussi de lui-même)
+        self.envoie(*ipc.etat_pin())
 
     def carte_changee(self):
         """Un modem en marche ne relit jamais une nouvelle carte (cpd.py
-        l.1104-1109) : on le redémarre."""
-        self.journal('tiroir de la carte : nouveau demarrage du modem')
+        l.1104-1109) : on le redémarre, mais seulement si la carte est
+        toujours absente (0x80) au bout de Reglages.attente_carte. Jamais
+        pendant que la carte s'initialise, qu'un code PIN attend sa réponse
+        ou qu'une inscription est en cours (2026-12-13)."""
+        if self.etat.sim != 'absent':
+            self.journal('carte de nouveau presente (%s) : pas de redemarrage' % self.etat.sim)
+            return
+        if self.etat.pin == 'envoye' or self.etat.inscription() == 'searching':
+            # reporté, pas annulé : la carte est toujours absente
+            self.journal('carte absente, mais inscription ou code en cours : redemarrage reporte')
+            self.arme('carte-changee', Reglages.attente_carte, self.carte_changee)
+            return
+        self.journal('tiroir de la carte : absente depuis %d s apres avoir ete prete, '
+                     'nouveau demarrage du modem' % Reglages.attente_carte)
         self.ferme_canaux()
         self.echecs = 0
         self.demarre_modem()
@@ -463,7 +627,10 @@ class Demon:
                 p.register(fd, select.POLLIN)
                 fds[fd] = nom
         if not fds and delai is None:
-            return False
+            return False      # ni modem ni échéance : le canal du code PIN seul ne retient pas
+        if self.pin is not None:
+            p.register(self.pin.fd, select.POLLIN)
+            fds[self.pin.fd] = 'pin'
         try:
             evs = p.poll(None if delai is None else int(delai * 1000) + 1)
         except InterruptedError:
@@ -473,6 +640,10 @@ class Demon:
             self.mesures.compte('reveils_minuterie')
         for fd, ev in evs:
             if fd not in fds:
+                continue
+            if fds[fd] == 'pin':
+                self.mesures.compte('reveils_pin')
+                self.recoit_pin()
                 continue
             self.mesures.compte('reveils_modem' if fds[fd] == 'ipc' else 'reveils_fichiers')
             if ev & (select.POLLHUP | select.POLLERR | select.POLLNVAL):
@@ -509,6 +680,9 @@ class Demon:
 
     def arrete(self):
         self.ferme_canaux()
+        if self.pin is not None:
+            self.pin.ferme()
+            self.pin = None
         self.etat.modem = 'arrete'
         self.etat.publie()
         self.mesures.ecrit(force=True)
@@ -528,8 +702,10 @@ class Service:
 
 
 class Carte(Service):
-    """État de la carte (05:01) ; MCC et MNC lus dans la carte (6fad, 6f07)
-    pour l'APN d'attache. Jamais de code PIN envoyé dans ce lot."""
+    """État de la carte (05:01, en réponse ou en notification) ; MCC et MNC
+    lus dans la carte (6fad, 6f07) pour l'APN d'attache. Le code PIN vient
+    seulement de la session, par le canal (CanalPin, Demon.recoit_pin) ;
+    zmodemd n'en garde aucun et n'en envoie jamais de lui-même."""
 
     def en_ligne(self):
         self.aid = None
@@ -547,14 +723,44 @@ class Carte(Service):
             d.etat.sim = r[0]
             if r[0] != avant:
                 d.journal('carte : %s' % r[1])
+            if r[0] in ('pin', 'puk'):
+                # 2026-12-13 : le code se saisit dans les Paramètres ; les
+                # essais restants (05:08) à chaque nouvelle demande
+                if r[0] != avant:
+                    if d.pin is not None:
+                        d.pin.groupe()      # la session a pu s'ouvrir depuis
+                    d.envoie(*ipc.demande_essais())
+                if d.etat.pin == 'envoye' and r[0] == 'puk':
+                    d.etat.pin = 'faux'
+            elif d.etat.pin:
+                if r[0] == 'ready':
+                    # puis suivre l'inscription : redemandée, en plus des
+                    # notifications que le modem envoie de lui-même
+                    d.journal('carte deverrouillee')
+                    d.file([ipc.inscription(3), ipc.inscription(2)])
+                d.etat.pin = ''
+                d.etat.essais = None
             if r[0] == 'ready':
                 self.etait_prete = True
                 if not d.etat.plmn_carte and not self.lecture:
                     self.lecture = True
                     d.envoie(*ipc.applications_sim(), sur_reponse=self._apps_refusees)
-            elif r[0] == 'absent' and self.etait_prete:
-                d.journal('carte retiree apres avoir ete prete')
-                d.arme('carte-changee', Reglages.attente_carte, d.carte_changee)
+            if r[0] == 'absent' and self.etait_prete:
+                # 0x80 seul ; 0x82 (fin d'initialisation) et 0x83 (carnet
+                # prêt) sont « prête » (sec.h l.55-56, samsung-ril sim.c
+                # l.105-108) et ne passent jamais ici
+                if 'carte-changee' not in d.minuteries:
+                    d.journal('carte absente apres avoir ete prete : attente de %d s'
+                              % Reglages.attente_carte)
+                    d.arme('carte-changee', Reglages.attente_carte, d.carte_changee)
+            elif 'carte-changee' in d.minuteries:
+                d.desarme('carte-changee')
+                d.journal('carte de nouveau la (%s) : pas de redemarrage' % r[1])
+        elif m.commande == ipc.SEC_LOCK_INFORMATION:
+            n = ipc.lit_essais(m.donnees)
+            if n is not None and n != d.etat.essais:
+                d.etat.essais = n
+                d.journal('carte : %d essai(s) restant(s)' % n)
         elif m.commande == ipc.SEC_SIM_APPS_INFO and self.lecture:
             for typ, aid in ipc.lit_applications(m.donnees):
                 if aid.startswith(ipc.AID_USIM):

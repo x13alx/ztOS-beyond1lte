@@ -50,6 +50,23 @@
 #        (pendant l'installation, toute demande reçoit « invalid index »,
 #        net/bluetooth/hci_sock.c l.1694-1699 ; rien n'atteint la puce),
 #        ZB_ATTENTE_ADR s au plus ; /run/zbt-b1lte.charge.
+#        Corrigé le 2026-12-13 (docs/etudes/etude-bt-adresse.md, sections 5
+#        et 6, correction A) : à la fin de l'installation le contrôleur reste
+#        allumé 2 s en attente de son extinction automatique (HCI_AUTO_OFF) ;
+#        « btmgmt power off » n'y fait rien, et un public-addr posé alors
+#        retire l'index pour toujours (HCI_CONFIG resté posé). Désormais :
+#        a. attendre que l'index soit dans « btmgmt info » (installation
+#           finie, mgmt_index_added) ;
+#        b. éteindre VRAIMENT le contrôleur : ioctl HCIDEVDOWN (hci_dev_close,
+#           net/bluetooth/hci_core.c l.509-530 de Linux 7.3.7 : annule la
+#           mise en marche et l'extinction automatique, ferme) ; hciconfig
+#           n'est pas dans l'image : quelques lignes de python3 -I, root ;
+#        c. btmgmt public-addr : le noyau ouvre le contrôleur, programme
+#           l'adresse (0xfc01) et rajoute l'index ;
+#        d. vérifier que l'index revient dans « btmgmt info » (ZB_ATTENTE_ADR
+#           s au plus) ; « adresse posee » seulement alors, sinon un
+#           AVERTISSEMENT clair (l'index manque : Bluetooth inutilisable
+#           jusqu'au prochain démarrage).
 #   zbt-b1lte interface-atteinte (zbt-b1lte-ok.service, après greetd) : garde
 #     levée si le Bluetooth est chargé (hci0 présent).
 #   zbt-b1lte lire               À LA MAIN, root : LECTURE SEULE, le relevé
@@ -116,6 +133,7 @@ ZB_MOUNT=${ZB_MOUNT:-mount}
 ZB_UMOUNT=${ZB_UMOUNT:-umount}
 ZB_SYNC=${ZB_SYNC:-sync}
 ZB_SLEEP=${ZB_SLEEP:-sleep}
+ZB_HCIDOWN=${ZB_HCIDOWN:-}	# essais : remplace l'ioctl HCIDEVDOWN (argument : le numéro de hci)
 ZB_KMSG=${ZB_KMSG:-/dev/kmsg}
 ZB_ATTENTE=${ZB_ATTENTE:-20}
 ZB_ATTENTE_ADR=${ZB_ATTENTE_ADR:-40}
@@ -252,6 +270,22 @@ adr_lire() {
 	return 1
 }
 
+# hci_eteint N : HCIDEVDOWN sur hciN, comme « hciconfig hciN down » (absent de
+# l'image). HCIDEVDOWN = _IOW('H', 202, int) = 0x400448ca
+# (include/net/bluetooth/hci_sock.h) ; socket AF_BLUETOOTH (31), SOCK_RAW,
+# BTPROTO_HCI (1), sans bind (canal brut : hci_sock_ioctl l'accepte) ; le
+# numéro passe par valeur (hci_dev_close(arg)) ; CAP_NET_ADMIN : root.
+hci_eteint() {
+	if [ -n "$ZB_HCIDOWN" ]; then $ZB_HCIDOWN "$1"; return; fi
+	python3 -I -c '
+import fcntl, socket, sys
+s = socket.socket(31, socket.SOCK_RAW, 1)
+fcntl.ioctl(s.fileno(), 0x400448ca, int(sys.argv[1]))
+' "$1"
+}
+# index_present : hci0 dans la liste de mgmt (« btmgmt info », ligne « hci0: »)
+index_present() { $ZB_BTMGMT info 2>/dev/null | grep -q '^hci0:'; }
+
 fin_propre() {	# un échec net (pas un blocage) : la garde n'a pas lieu d'être
 	[ "$MODE" = on ] && [ -n "${GARDE:-}" ] && zgarde_leve "$ZB_ETAT"
 	dit "$*"
@@ -326,7 +360,7 @@ charger() {
 		dit "simulation : ecrirait « on » dans power/control de l'appareil (veille de la puce interdite, defaut)"
 	fi
 	if [ "$MODE" = dry ]; then
-		dit "simulation : modprobe $MODS (hci_bcm allume la puce : gpm8-0, gpg2-0), attente de hci0 ($ZB_ATTENTE s), puis btmgmt public-addr $(masque_adr) (controleur eteint, $ZB_ATTENTE_ADR s au plus)"
+		dit "simulation : modprobe $MODS (hci_bcm allume la puce : gpm8-0, gpg2-0), attente de hci0 ($ZB_ATTENTE s), puis HCIDEVDOWN, btmgmt public-addr $(masque_adr) et retour de hci0 dans btmgmt info ($ZB_ATTENTE_ADR s au plus)"
 		dit "simulation terminee : rien n'a ete fait"
 		exit 0
 	fi
@@ -339,17 +373,38 @@ charger() {
 		$ZB_SLEEP 1
 	done
 	[ -e "$ZB_SYS/class/bluetooth/hci0" ] || fin_propre "pas de hci0 apres $ZB_ATTENTE s (journalctl -k | grep -i -e bluetooth -e hci_bcm -e serial)"
-	# 8. l'adresse dans le contrôleur, éteint ; refusée tant que dure l'installation
+	# 8. l'adresse dans le contrôleur, VRAIMENT éteint (correction A du
+	# 2026-12-13, en-tête) ; a. l'installation finie (index dans mgmt)
 	a=$(cat "$ZB_RUN/zbt-b1lte/adresse")
 	for ((r = 0; r <= ZB_ATTENTE_ADR; r++)); do
-		$ZB_BTMGMT --index 0 power off >/dev/null 2>&1
+		index_present && break
+		$ZB_SLEEP 1
+	done
+	[ "$r" -le "$ZB_ATTENTE_ADR" ] || dit "AVERTISSEMENT : hci0 absent de btmgmt info apres $ZB_ATTENTE_ADR s (installation pas finie ?)"
+	# b. HCIDEVDOWN, puis c. public-addr ; réessayés chaque seconde
+	local pose=
+	for ((r = 0; r <= ZB_ATTENTE_ADR; r++)); do
+		hci_eteint 0 >/dev/null 2>&1 || dit "HCIDEVDOWN refuse (essai $r)"
 		if $ZB_BTMGMT --index 0 public-addr "$a" >/dev/null 2>&1; then
-			dit "adresse posee ($(masque_adr)) apres ${r} s"
+			pose=$r
 			break
 		fi
 		$ZB_SLEEP 1
 	done
-	[ "$r" -le "$ZB_ATTENTE_ADR" ] || dit "AVERTISSEMENT : btmgmt public-addr refuse pendant $ZB_ATTENTE_ADR s : adresse par defaut du controleur"
+	if [ -z "$pose" ]; then
+		dit "AVERTISSEMENT : btmgmt public-addr refuse pendant $ZB_ATTENTE_ADR s : adresse par defaut du controleur"
+	else
+		# d. l'index doit revenir : sinon le Bluetooth est perdu jusqu'au prochain démarrage
+		for ((r = 0; r <= ZB_ATTENTE_ADR; r++)); do
+			index_present && break
+			$ZB_SLEEP 1
+		done
+		if [ "$r" -le "$ZB_ATTENTE_ADR" ]; then
+			dit "adresse posee ($(masque_adr)) apres ${pose} s, hci0 de retour dans btmgmt info apres ${r} s"
+		else
+			dit "AVERTISSEMENT : adresse acceptee mais hci0 absent de btmgmt info apres $ZB_ATTENTE_ADR s : Bluetooth inutilisable jusqu'au prochain demarrage (journalctl -k | grep -i hci0)"
+		fi
+	fi
 	mkdir -p "$ZB_RUN" && date '+%F %T' > "$ZB_RUN/zbt-b1lte.charge"
 	dit "Bluetooth charge (hci0, $h)"
 }
