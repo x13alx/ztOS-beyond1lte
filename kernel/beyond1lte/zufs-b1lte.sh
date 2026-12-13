@@ -39,6 +39,17 @@
 #                 de la bonne taille, exceptions de $RUN/zufs.rw, tout le
 #                 reste en lecture seule) ; écrit alors en dernière ligne
 #                 ZUFS_TARGET=/dev/<partition userdata>. Sinon code 1.
+#   zufs system   (recovery, pour « zflash ecrire-system » seulement ;
+#                 2026-12-12) : comme « zufs flash », mais la partition
+#                 rendue écrivable est PARTNAME=system (une seule, de
+#                 SYSTEM_SIZE octets), avec son disque. userdata reste en
+#                 lecture seule, comme tout le reste.
+#   zufs systemok (zflash, avant CHAQUE dd) : comme « flashok », pour
+#                 l'état laissé par « zufs system ».
+#                 flashok et systemok n'écrivent RIEN dans le journal du noyau
+#                 quand tout est conforme (2026-12-12, recovery 1.2 : zdata les
+#                 appelle à chaque relecture, plus de quarante fois par seconde
+#                 pendant l'effacement) ; une alerte, elle, y va toujours.
 #   zufs block    (appelé par le noyau, pas à la main) : un événement
 #                 « add » d'un bloc sd* -> blockdev --setro tout de suite,
 #                 sauf les deux noms laissés écrivables par « zufs root »
@@ -68,7 +79,8 @@
 # place de /sys), ZUFS_DEV (à la place de /dev ; les nœuds n'y sont alors
 # pas des périphériques bloc), ZUFS_RUN (à la place de /run), ZUFS_HOTPLUG
 # (à la place de /proc/sys/kernel/hotplug), ZUFS_MOUNTS (à la place de
-# /proc/mounts), ZUFS_BB (à la place de /bin/busybox).
+# /proc/mounts), ZUFS_BB (à la place de /bin/busybox), ZUFS_KMSG (à la place
+# de /dev/kmsg).
 # Messages en ASCII.
 
 SYS=${ZUFS_SYS:-/sys}
@@ -77,10 +89,12 @@ RUN=${ZUFS_RUN:-/run}
 HOTPLUG=${ZUFS_HOTPLUG:-/proc/sys/kernel/hotplug}
 MOUNTS=${ZUFS_MOUNTS:-/proc/mounts}
 BB=${ZUFS_BB:-/bin/busybox}
+KMSG=${ZUFS_KMSG:-/dev/kmsg}
 MOD=/lib/modules/zboot/ufs-exynos9820.ko
 HOST=$SYS/bus/platform/devices/13d60000.ufs
 RW=$RUN/zufs.rw	# « disque partition » laissés écrivables par zufs root
 USERDATA_SIZE=119126622208	# sda31 « userdata », relevé du 2026-11-22 (blockdev)
+SYSTEM_SIZE=5976883200	# « system », 11 673 600 secteurs (PIT du paquet HWC1 et relevé du 2026-12-12)
 
 # --- appelé par le noyau pour chaque événement (kernel/hotplug) ---------
 # argv[1] = sous-système ; ACTION et DEVNAME dans l'environnement. Le nœud
@@ -92,21 +106,27 @@ if [ "$1" = block ]; then
 		[ -r "$RW" ] && read -r keep < "$RW"
 		case " $keep " in
 		*" $DEVNAME "*)
-			echo "zboot| zufs: $DEVNAME ajoute, laisse ecrivable (zufs root)" 2>/dev/null > /dev/kmsg
+			echo "zboot| zufs: $DEVNAME ajoute, laisse ecrivable (zufs root)" 2>/dev/null >> "$KMSG"
 			;;
 		*)
 			if $BB blockdev --setro "$DEV/$DEVNAME" 2>/dev/null; then r=ok; else r=ECHEC; fi
-			echo "zboot| zufs: $DEVNAME ajoute, setro $r" 2>/dev/null > /dev/kmsg
+			echo "zboot| zufs: $DEVNAME ajoute, setro $r" 2>/dev/null >> "$KMSG"
 			;;
 		esac
 		;;
 	esac
 	exit 0
 fi
-USAGE="usage : zufs [ro|list|root|lock|flash|flashok]"
+USAGE="usage : zufs [ro|list|root|lock|flash|flashok|system|systemok]"
 [ $# -le 1 ] || { echo "$USAGE" >&2; exit 2; }
-case "$1" in ""|ro|list|root|lock|flash|flashok) ;; *) [ -z "$ACTION" ] && { echo "$USAGE" >&2; exit 2; }; exit 0 ;; esac
+case "$1" in ""|ro|list|root|lock|flash|flashok|system|systemok) ;; *) [ -z "$ACTION" ] && { echo "$USAGE" >&2; exit 2; }; exit 0 ;; esac
 MODE=${1:-}
+# la partition que le mode peut ouvrir : system pour system et systemok,
+# userdata pour tous les autres ; jamais les deux à la fois
+case "$MODE" in
+system|systemok) TNAME=system TSIZE=$SYSTEM_SIZE ;;
+*) TNAME=userdata TSIZE=$USERDATA_SIZE ;;
+esac
 
 pm() {
 	echo "$*" > /dev/pmsg0 2>/dev/null
@@ -114,7 +134,14 @@ pm() {
 
 say() {
 	echo "zufs: $*"
-	echo "zboot| zufs: $*" 2>/dev/null > /dev/kmsg
+	echo "zboot| zufs: $*" 2>/dev/null >> "$KMSG"
+}
+
+# fine() : ce qui est conforme. Dans les modes de contrôle (flashok,
+# systemok), rien n'en va au journal du noyau : seulement la sortie.
+QUIET=
+fine() {
+	if [ -n "$QUIET" ]; then echo "zufs: $*"; else say "$*"; fi
 }
 
 rd() {	# rd <nom> <adresse> : lecture 32 bits, notée avant et après
@@ -174,9 +201,9 @@ checkro() {
 	if [ $n -eq 0 ]; then say "aucun disque sd*"; return 1; fi
 	if [ $bad -eq 0 ]; then
 		if [ -z "$1" ]; then
-			say "$n disques et partitions, TOUS en lecture seule (getro=1, ro=1)"
+			fine "$n disques et partitions, TOUS en lecture seule (getro=1, ro=1)"
 		else
-			say "$n disques et partitions : $1 ecrivables, TOUS les autres en lecture seule"
+			fine "$n disques et partitions : $1 ecrivables, TOUS les autres en lecture seule"
 		fi
 		return 0
 	fi
@@ -199,17 +226,17 @@ find_userdata() {
 	UD= UDISK=
 	n=0 p=
 	for u in "$SYS"/class/block/sd*/uevent; do
-		[ -r "$u" ] && grep -qx PARTNAME=userdata "$u" || continue
+		[ -r "$u" ] && grep -qx "PARTNAME=$TNAME" "$u" || continue
 		n=$((n + 1))
 		p=$(sed -n 's/^DEVNAME=//p' "$u")
 	done
-	[ $n = 1 ] || { say "ALERTE : $n partitions PARTNAME=userdata (il en faut une)"; return 1; }
-	case "$p" in sd[a-z]*[0-9]) ;; *) say "ALERTE : userdata = '$p', nom inattendu"; return 1 ;; esac
+	[ $n = 1 ] || { say "ALERTE : $n partitions PARTNAME=$TNAME (il en faut une)"; return 1; }
+	case "$p" in sd[a-z]*[0-9]) ;; *) say "ALERTE : $TNAME = '$p', nom inattendu"; return 1 ;; esac
 	[ -e "$SYS/class/block/$p/partition" ] || { say "ALERTE : $p n'est pas une partition"; return 1; }
 	isblk "$DEV/$p" || { say "ALERTE : $DEV/$p n'est pas un peripherique bloc"; return 1; }
 	sz=$(blockdev --getsize64 "$DEV/$p" 2>/dev/null)
-	[ "$sz" = $USERDATA_SIZE ] || { say "ALERTE : $p fait ${sz:-?} octets, attendu $USERDATA_SIZE"; return 1; }
-	[ $(( $(cat "$SYS/class/block/$p/size") * 512 )) = $USERDATA_SIZE ] ||
+	[ "$sz" = $TSIZE ] || { say "ALERTE : $p fait ${sz:-?} octets, attendu $TSIZE"; return 1; }
+	[ $(( $(cat "$SYS/class/block/$p/size") * 512 )) = $TSIZE ] ||
 		{ say "ALERTE : taille de $p dans /sys differente"; return 1; }
 	disk=${p%%[0-9]*}
 	[ -d "$SYS/class/block/$disk/$p" ] && [ ! -e "$SYS/class/block/$disk/partition" ] &&
@@ -234,32 +261,63 @@ root_fail() {
 # root (initramfs) et flash (zflash) : userdata et son disque écrivables
 do_root() {
 	hotplug_ok || root_fail "protection hotplug absente"
-	if [ "$MODE" = flash ] && grep -q "^$DEV/sd" "$MOUNTS" 2>/dev/null; then
+	if [ "$MODE" != root ] && grep -q "^$DEV/sd" "$MOUNTS" 2>/dev/null; then
 		root_fail "une partition de l'UFS est montee"
 	fi
 	checkro || root_fail "un disque n'etait pas en lecture seule au depart"
-	find_userdata || root_fail "userdata introuvable ou non conforme"
+	find_userdata || root_fail "$TNAME introuvable ou non conforme"
 	# le hotplug doit laisser ces deux-là écrivables : noté AVANT le setrw
 	mkdir -p "$RUN"
 	echo "$UDISK $UD" > "$RW" || root_fail "impossible d'ecrire $RW"
 	blockdev --setrw "$DEV/$UDISK" || root_fail "setrw de $UDISK refuse"
 	blockdev --setrw "$DEV/$UD" || root_fail "setrw de $UD refuse"
 	checkro "$UDISK $UD" || root_fail "etat apres setrw non conforme"
-	say "zufs $MODE : $UD (userdata, $USERDATA_SIZE octets) et son disque $UDISK ecrivables"
+	say "zufs $MODE : $UD ($TNAME, $TSIZE octets) et son disque $UDISK ecrivables"
 	exit 0
 }
 
 # flashok : rien n'est changé ; code 0 et ZUFS_TARGET=... seulement si
 # l'état laissé par « zufs flash » tient toujours
 do_flashok() {
-	hotplug_ok || { say "flashok : protection hotplug absente"; exit 1; }
-	find_userdata || { say "flashok : userdata non conforme"; exit 1; }
+	QUIET=1	# conforme : silence au journal du noyau ; les alertes y vont toujours
+	hotplug_ok || { say "$MODE : protection hotplug absente"; exit 1; }
+	find_userdata || { say "$MODE : $TNAME non conforme"; exit 1; }
 	keep=
 	[ -r "$RW" ] && read -r keep < "$RW"
-	[ "$keep" = "$UDISK $UD" ] || { say "flashok : exceptions '$keep', attendu '$UDISK $UD' (zufs flash ?)"; exit 1; }
-	checkro "$UDISK $UD" >/dev/null || { say "flashok : etat non conforme"; exit 1; }
+	[ "$keep" = "$UDISK $UD" ] || { say "$MODE : exceptions '$keep', attendu '$UDISK $UD' (zufs flash ou system ?)"; exit 1; }
+	checkro "$UDISK $UD" >/dev/null || { say "$MODE : etat non conforme"; exit 1; }
 	echo "ZUFS_TARGET=$DEV/$UD"
 	exit 0
+}
+
+# part_named NOM : la partition sd* de PARTNAME=NOM, s'il y en a exactement une
+part_named() {
+	pn= pc=0
+	for u in "$SYS"/class/block/sd*/uevent; do
+		[ -r "$u" ] && grep -qx "PARTNAME=$1" "$u" || continue
+		pc=$((pc + 1))
+		pn=$(sed -n 's/^DEVNAME=//p' "$u")
+	done
+	[ "$pc" = 1 ] && echo "$pn"
+}
+
+# root_source : d'où vient / (le dernier montage sur /, celui qui sert).
+# Forme à une partition : / sur userdata. Forme B (0.5.2) : / sur system
+# (EROFS ZR_SYS, lecture seule), les données (ZR_DATA) sur userdata, montée
+# à part. Seulement un message : le verrou ne dépend pas de la forme.
+root_source() {
+	rsrc=
+	[ ! -r "$MOUNTS" ] || while read -r rdev rmnt rrest; do
+		[ "$rmnt" != / ] || rsrc=$rdev
+	done < "$MOUNTS"
+	rsys=$(part_named system)
+	if [ "$rsrc" = "$DEV/$UD" ]; then
+		say "/ est monte depuis $DEV/$UD (userdata, systeme et donnees sur une partition)"
+	elif [ -n "$rsys" ] && [ "$rsrc" = "$DEV/$rsys" ] && grep -q "^$DEV/$UD " "$MOUNTS" 2>/dev/null; then
+		say "/ est monte depuis $DEV/$rsys (system, lecture seule) ; donnees sur $DEV/$UD (userdata)"
+	else
+		say "remarque : / est monte depuis ${rsrc:-?}, ni userdata ($DEV/$UD) ni system avec userdata montee"
+	fi
 }
 
 do_lock() {
@@ -271,10 +329,8 @@ do_lock() {
 	fi
 	lockbad=0
 	find_userdata || { say "ALERTE : userdata non conforme ; tout est verrouille quand meme"; lockbad=1; }
-	if [ -n "$UD" ]; then
-		grep -q "^$DEV/$UD / " "$MOUNTS" 2>/dev/null ||
-			say "remarque : / n'est pas monte depuis $DEV/$UD"
-	fi
+	[ -z "$UD" ] || root_source
+
 	rm -f "$RW"
 	[ -z "$UD" ] || blockdev --setro "$DEV/$UD"
 	[ -z "$UDISK" ] || blockdev --setro "$DEV/$UDISK"
@@ -291,13 +347,13 @@ case "$1" in
 list) list; exit 0 ;;
 ro) rm -f "$RW"; setro; checkro; exit $? ;;
 lock) do_lock ;;
-flashok) do_flashok ;;
+flashok|systemok) do_flashok ;;
 esac
 
 if [ -e "$HOST/driver" ]; then
 	say "deja charge"
 	setro
-	case "$1" in root|flash) do_root ;; esac
+	case "$1" in root|flash|system) do_root ;; esac
 	checkro; list
 	exit 0
 fi
@@ -363,5 +419,5 @@ setro
 pm "zufs fin $(cut -d' ' -f1 /proc/uptime)"
 dmesg | grep -i -E 'ufs|scsi|sd[a-f]|zufs' | tail -40
 list
-case "$1" in root|flash) do_root ;; esac
+case "$1" in root|flash|system) do_root ;; esac
 checkro

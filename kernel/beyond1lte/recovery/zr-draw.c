@@ -352,6 +352,16 @@ static void icon_shape(struct shape *sh, enum zr_icon icon)
 		POLY(sh, 0, 12, 9.5f, 17, 14.5f);
 		POLY(sh, 0, 17, 9.5f, 12, 14.5f);
 		break;
+	case ZR_ICON_SHELL_RING:	/* the journal of the work: a prompt, ">_", in a ring */
+		arc(sh, 12, 12, 11, 360, 0);
+		POLY(sh, 0, 7.5f, 8.5f, 11, 12, 7.5f, 15.5f);
+		POLY(sh, 0, 12.5f, 15.5f, 16.5f, 15.5f);
+		break;
+	case ZR_ICON_BACK_RING:		/* back to the follow-up screen: an arrow to the left, in the same ring */
+		arc(sh, 12, 12, 11, 360, 0);
+		POLY(sh, 0, 17, 12, 7, 12);
+		POLY(sh, 0, 11, 8, 7, 12, 11, 16);
+		break;
 	}
 }
 
@@ -397,4 +407,46 @@ void zr_icon(struct zr_canvas *c, enum zr_icon icon, float x, float y, float siz
 	}
 	zr_blend_alpha(c, x0, y0, n, n, alpha, rgb);
 	free(alpha);
+}
+
+/*
+ * The ztOS mark: the two shards of ztMETRO's logo (ztos-core,
+ * ztmetro/assets/logo/ztmetro-logo.svg, view box 73.65 x 68.49), filled by
+ * our own rasteriser at the size asked.
+ */
+#define LOGO_W	73.65f
+#define LOGO_H	68.49f
+
+float zr_logo_height(float w)
+{
+	return w * LOGO_H / LOGO_W;
+}
+
+void zr_logo(struct zr_canvas *c, float x, float y, float w, uint32_t rgb)
+{
+	static const float shards[2][6] = {
+		{ 46.47f, 10.87f, 0.0f, 18.23f, 0.0f, 65.35f },
+		{ 73.65f, 68.49f, 23.23f, 61.63f, 73.64f, 0.0f },
+	};
+	const float k = w * c->s / LOGO_W;
+	const int pw = (int)ceilf(LOGO_W * k) + 1, ph = (int)ceilf(LOGO_H * k) + 1;
+	struct zr_raster r;
+	uint8_t *alpha;
+
+	if (pw <= 1 || ph <= 1 || zr_raster_init(&r, pw, ph))
+		return;
+	alpha = calloc((size_t)pw * ph, 1);
+	if (alpha) {
+		for (int s = 0; s < 2; s++)
+			for (int i = 0; i < 3; i++) {
+				const int j = (i + 1) % 3;
+
+				zr_raster_line(&r, shards[s][2 * i] * k, shards[s][2 * i + 1] * k,
+					       shards[s][2 * j] * k, shards[s][2 * j + 1] * k);
+			}
+		zr_raster_finish(&r, alpha);
+		zr_blend_alpha(c, px_of(c, x), px_of(c, y), pw, ph, alpha, rgb);
+		free(alpha);
+	}
+	zr_raster_free(&r);
 }

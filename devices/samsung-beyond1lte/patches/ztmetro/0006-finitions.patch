@@ -456,7 +456,7 @@ Aucune écriture matérielle nouvelle.
 + * pacman 7.1 (2026-12-03: without it fakeroot fails, always "Could not
 + * check"); pacman's errors kept (stderr). Only with a network (a default
 + * route). It only checks: "sudo pacman -Syu" installs; no old updater. */
-+#define UPD_CHECK "d=$(mktemp -d) || exit 1; ln -s /var/lib/pacman/local \"$d/local\"; " \
++#define UPD_CHECK "d=$(mktemp -d) || exit 1; ln -s \"$(pacman-conf DBPath)local\" \"$d/local\"; " \
 +	"if fakeroot -- pacman -Sy --disable-sandbox-filesystem --dbpath \"$d\" --logfile /dev/null >/dev/null; then " \
 +	"echo \"ok $(pacman -Qqu --dbpath \"$d\" 2>/dev/null | wc -l)\"; else echo fail; fi; " \
 +	"rm -rf \"${d:?}\""

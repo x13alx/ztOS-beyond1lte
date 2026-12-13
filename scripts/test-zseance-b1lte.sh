@@ -16,9 +16,11 @@ ko() { NKO=$((NKO + 1)); echo "KO $*"; }
 chk() { if eval "$2"; then ok "$1"; else ko "$1"; fi; }
 # le correctif du hub : le vrai (son empreinte est dans capteurs.sh)
 CORRECTIF_HUB=${CORRECTIF_HUB:-$HOME/src/capteurs-05/firmware/brcm/bcm4775-shub.patch}
-export HOME=$T/home DEST=$T/servi CLE=$T/cle MODEM=$T/modem CORRECTIF_HUB J=$T/journal
+export HOME=$T/home DEST=$T/servi CLE=$T/cle MODEM=$T/modem M6=$T/m6 CORRECTIF_HUB J=$T/journal
 B=$T/bin R=$T/racine K=7.3.7-ztos0.5-beyond1lte P=18765
 mkdir -p "$HOME" "$B" "$T/out" "$MODEM"
+# séance 5 : un faux module du son (vermagic et mic_mode donnés par le faux modinfo)
+mkdir -p "$M6"; echo module > "$M6/snd-zrn-abox-b1lte.ko"; echo 7.3.7-ztos0.5-beyond1lte > "$M6/kernel.release"; (cd "$M6" && sha256sum snd-zrn-abox-b1lte.ko kernel.release > SHA256SUMS)
 SUITE=$T/suite; export SUITE
 
 # --- faux outils (sudo, systemctl, modinfo...) ---
@@ -27,7 +29,7 @@ faux() { printf '#!/bin/bash\n%s\n' "$2" > "$B/$1"; chmod +x "$B/$1"; }
 {
 faux sudo 'while [[ ${1:-} == -* ]]; do [ "$1" = -v ] && exit 0; shift; done; [ "$1" != install ] || exec install -D -m "$3" "${@: -2}"; exec "$@"'
 faux systemctl 'echo "systemctl $*" >> "$J"'
-faux modinfo 'case $2 in vermagic) echo "7.3.7-ztos0.5-beyond1lte SMP" ;; esac'
+faux modinfo 'case $2 in vermagic) echo "7.3.7-ztos0.5-beyond1lte SMP" ;; parm) echo "mic_mode:0 refused, 1 simulation (default)" ;; esac'
 faux journalctl 'echo "chg[reel] : faux"'
 faux i2cget 'case "$3" in 0x59) cat "$SUITE.pb-$4" 2>/dev/null || echo 0x11 ;; *) echo 0x24 ;; esac'
 faux ztemp 'cat "$SUITE.ztemp" 2>/dev/null || echo "LITTLE 45.2 MID 44.1 BIG 47.9 G3D 43.0 ISP 42.5"'
@@ -54,7 +56,7 @@ mods "$T/out/b1lte-root-05.modules" 73 snd-zrn-abox-b1lte.ko
 echo "x zboot.chg=reel" > "$E.cmdline"
 mods "$E.modules" 90 cam-avant-b1lte.ko bluetooth.ko btbcm.ko ecc.ko ecdh_generic.ko hci_uart.ko kpp.ko
 mods "$E.essai" 90 industrialio.ko kfifo_buf.ko industrialio-triggered-buffer.ko bcm4775-shub.ko s2mpb02-flash-b1lte.ko zrtc-b1lte.ko zrepos-b1lte.ko
-(cd "$MODEM" && for f in modem.sh zrn-modem-b1lte.ko zrn_drb.ko zprops rild-lite; do echo "# $f" > $f; done; sha256sum -- * > SUMS)
+(cd "$MODEM" && for f in modem.sh carte.sh zrn-modem-b1lte.ko zrn_drb.ko zprops rild-lite; do echo "# $f" > $f; done; sha256sum -- * > SUMS)
 
 echo "== A : prepare.sh l (vrais scripts, numéros adaptés)"
 chk "e refusé avant l" '! bash "$SA/prepare.sh" e "$T/out" >/dev/null 2>&1'
@@ -87,8 +89,11 @@ chk "RECU dans le dossier servi refusé" '! /usr/bin/python3 -I "$SA/recoit.py" 
 
 echo "== C : ligne de copie"
 l=${L//IP_PC/127.0.0.1}; l=${l//:8765/:$P}
-chk "la ligne ne lance pas zseance" '[[ $L != *demarrer* ]] && ! grep -q "zseance$" <<<"$L"'
+chk "la ligne ne lance pas zseance" '[[ $L != *"zseance demarrer"* ]] && ! grep -q "zseance$" <<<"$L"'
 chk "COPIE-OK, adresse gardée" '[[ $(cd "$HOME" && bash -c "$l" 2>&1) == *COPIE-OK* ]] && [ "$(cat "$HOME/seance-auto/ip")" = 127.0.0.1 ]'
+# 2026-12-10 : la ligne pose ~/z ; sur le téléphone, « bash ~/z » suffit (demarrer par défaut)
+chk "~/z posé : demarrer par défaut, l argument passe" '[ "$(cat "$HOME/z")" = "#!/bin/bash
+exec bash ~/seance-auto/zseance \"\${@:-demarrer}\"" ] && bash -n "$HOME/z"'
 cp "$DEST/seance.tar" "$T/bon.tar"; echo x >> "$DEST/seance.tar"
 chk "copie altérée refusée" '[[ $(cd "$HOME" && bash -c "$l" 2>&1) != *COPIE-OK* ]]'
 cp "$T/bon.tar" "$DEST/seance.tar"
@@ -103,6 +108,9 @@ n=$(basename "$0" .sh); a=${1:-}
 case $n in
 capteurs) f=capteurs.txt ;;
 micro|bt|modem|swconf) f=$n-$a.txt ;;
+revision) f=modem-revision.txt ;;
+carte) f=modem-carte.txt ;;
+micro-m6) [ "$a" = retour ] && f=micro-m6-retour.txt || f=micro-m6.txt ;;
 *) f=$n.txt ;;
 esac
 c="$n${a:+ $*}"; c=${c/ 127.0.0.1/}; c=${c%% /*}
@@ -133,8 +141,13 @@ afc) echo 1 > "$ZS_R/run/zbatt/online" ;;
 "swconf ecrire") echo depart > "$HOME/swconf-depart.txt"; echo "CAPTEURS_SWCONF=${CAPTEURS_SWCONF:-}" >> "$T/swconf.env" ;;
 "modem lire") echo "R3 : apres sim et un redemarrage, reel 0xaa" >&5 ;;
 "modem reel 0xaa") [ ! -e "$T/refus" ] || { echo "ARRET inscription REFUSEE avec sys_rev=0xaa" >&5; } ;;
+carte) if [ -e "$T/sans-ril" ]; then echo "VERDICT carte : PAS FAITE (lancer d abord modem.sh reel)" >&5; else echo "carte : raws" >&5; fi ;;
 esac
 [ ! -e "$T/echec-$k" ] || { echo "ARRET faux ecart" >&5; rm "$T/echec-$k"; }
+# 2026-12-11 : Ctrl+C reçu par zseance, puis le vieux défaut (CONFORME et FIN
+# quand même) ; « court » : le script dit lui-même sa sortie avant la fin
+[ ! -e "$T/ctrlc-$k" ] || { rm "$T/ctrlc-$k"; kill -INT "$PPID"; sleep 0.3; echo "== resultat : CONFORME" >&5; }
+[ ! -e "$T/court-$k" ] || { rm "$T/court-$k"; echo "interrompu : sortie avant la fin (code 1)" >&5; echo "== resultat : INTERROMPU" >&5; }
 [ ! -e "$T/refus-$k" ] || { echo "REFUS E4a : pas de « oui »" >&5; echo "VERDICT essai : PAS FAITE (refus)" >&5; rm "$T/refus-$k"; }
 [ "$n" != capteurs ] && echo FIN >&5 || echo "FIN $a" >&5
 EOF
@@ -244,7 +257,7 @@ chk "PMIC rendu à la fin : LDO18M éteint, S2MPB02 comme lu en K2, rien d'autre
 chk "afc à 60 % ou moins" '[ "$(cat "$R/run/zbatt/capacity")" -le 60 ]'
 chk "zseance-b1lte retiré à la fin" '[ ! -e "$R/usr/local/sbin/zseance-b1lte" ]'
 chk "originaux de la charge rapide rangés" '[ ! -d "$HOME/afc-essai/orig" ]'
-chk "reprise automatique retirée" '[ ! -e "$HOME/.config/systemd/user/zseance.service" ] && [ ! -e "$HOME/z" ]'
+chk "reprise automatique retirée, ~/z gardé (demarrer)" '[ ! -e "$HOME/.config/systemd/user/zseance.service" ] && grep -q "demarrer" "$HOME/z"'
 chk "compte rendu terminé par FIN, envoyé" 'grep -qx FIN "$T/recu/compte-rendu-seance1.txt"'
 [ $NKO = 0 ] || fait | tr '\n' ','
 
@@ -259,7 +272,7 @@ chk "#90 sans zboot.essai=051 : refusé" '[ $RC = 1 ] && [ -z "$(fait)" ]'
 chk "afc en arrêt : defaire-afc fait, x13alx décide" '[ "$(st afc)" = arret ] && [ "$(fait | tail -1)" = defaire-afc ] && [ ! -d "$HOME/afc-essai/orig" ] && [ ! -e "$ZS_D/fini" ]'
 # shellcheck disable=SC2086
 { rejoue; racine 90 "$U" $N; bat 70 0; touch "$T/meurt-afc"; tourne; }
-chk "redémarrage pendant afc : jamais relancée, defaire-afc fait" '[ "$(st afc)" = arret ] && [ "$(fait | grep -cx afc)" = 1 ] && [ "$(fait | tail -1)" = defaire-afc ]'
+chk "redémarrage pendant afc : jamais relancée, notée interrompue, defaire-afc fait" '[ "$(st afc)" = interrompu ] && [ "$(fait | grep -cx afc)" = 1 ] && [ "$(fait | tail -1)" = defaire-afc ]'
 echo f > "$ZS_TTY"
 # shellcheck disable=SC2086
 { rejoue; racine 90 "$U" $N; bat 70 0; echo 0xe8 > "$SUITE.ldo"; touch "$T/echec-camera-essai"; tourne; }
@@ -312,8 +325,70 @@ chk "séance 2, retour au BOOT normal : modem 0xaa refait (V1), puis fin" '[ "$(
 echo "ok  CP en ligne (ONLINE)" > "$HOME/modem-reel.txt.tmp"; rm -f "$ZS_D/fini"; : > "$J"; tourne; tourne
 chk "reste d un passage interrompu de modem.sh : joint au compte rendu, une seule fois" '[ "$(grep -c "reste d.un passage interrompu de modem.sh : modem-reel.txt.tmp" "$ZS_D/compte-rendu.txt")" = 1 ] && grep -q "^ok  CP en ligne (ONLINE)" "$ZS_D/compte-rendu.txt"'
 chk "séance 2 finie sur le BOOT normal, bilan de la séance 2 seulement" '[ -e "$ZS_D/fini" ] && grep -q "E afc *conforme" "$ZS_D/compte-rendu.txt" && ! grep -q "rp6\|micro-probe" "$ZS_D/compte-rendu.txt"'
-echo 3 > "$ZS_D/numero"; timeout 60 bash "$ZS_D/zseance" demarrer < /dev/null > "$T/s3.txt" 2>&1; RC=$?
-chk "pas de séance 4 (après la 3) : refus, rien rangé" '[ $RC = 1 ] && grep -q "pas d.autre seance prevue" "$T/s3.txt" && [ -e "$ZS_D/fini" ] && [ "$(ls -d "$ZS_D"/anciens/seance-* | wc -l)" = 1 ]'
+# séance 4 (2026-12-10, ztOS 0.5.1) : après la 3, phase L seule, puis la fin
+echo 3 > "$ZS_D/numero"; touch "$R/etc/ztos/micro.on"; : > "$J"; rm -f "$SUITE.reboot"
+timeout 60 bash "$ZS_D/zseance" demarrer < /dev/null > "$T/s3.txt" 2>&1; RC=$?
+chk "séance 4 après la 3 : séance 3 rangée, relevé du micro puis révision du modem, finie sans Odin ni redémarrage, micro.on de l image gardé" '[ $RC = 0 ] && [ "$(cat "$ZS_D/numero")" = 4 ] && [ "$(ls -d "$ZS_D"/anciens/seance-* | wc -l)" = 2 ] && [ "$(fait | tr "\n" ",")" = "micro-releve,revision," ] && [ "$(st micro-releve)$(st modem-revision)" = conformeconforme ] && [ -e "$ZS_D/fini" ] && [ -e "$R/etc/ztos/micro.on" ] && [ ! -e "$SUITE.reboot" ] && [ -s "$HOME/swconf-depart.txt" ] && grep -q "rien a rendre : la seance 4" "$T/s3.txt" || { fait; cat "$T/s3.txt"; false; }'
+# séance 5 (2026-12-10, M6) : après la 4 ; « oui » (ZS_TTY), le module
+# remplacé, TOUJOURS un redémarrage, puis la relecture seule et la fin
+: > "$J"; rm -f "$SUITE.reboot"; cat "$ZS_TTY" > "$T/tty.avant"
+chk "séance 5 : micro-m6.sh, son-releve.sh et le module servis tels quels, bloc args de 53-zrn-micros.conf" '[ $RC = 0 ] && cmp -s "$SRC/scripts/seance-materiel-05/son-releve.sh" "$T/vue/seance-materiel/son-releve.sh" && cmp -s "$SRC/scripts/seance-materiel-05/micro-m6.sh" "$T/vue/m6/micro-m6.sh" && cmp -s "$M6/snd-zrn-abox-b1lte.ko" "$T/vue/m6/snd-zrn-abox-b1lte.ko" && grep -qx "api.alsa.path = \"hw:ZrnAboxB1lte,1\"" "$T/vue/m6/micros.props" && (cd "$T/vue/m6" && sha256sum -c --quiet SHA256SUMS) && grep -q "^PARTIES_L=.* m6" "$T/vue/seance.conf"'
+timeout 60 bash "$ZS_D/zseance" demarrer < /dev/null > "$T/s5.txt" 2>&1; RC=$?
+for _ in 1 2 3; do [ -e "$SUITE.reboot" ] || break; rm -f "$SUITE.reboot"; timeout 60 bash "$ZS_D/zseance" reprendre < /dev/null >> "$T/s5.txt" 2>&1; RC=$?; done
+chk "séance 5 après la 4 : séance 4 rangée, « oui », micro-m6 essai, redémarrage, relecture, relevé du son, finie sans Odin" '[ $RC = 0 ] && [ "$(cat "$ZS_D/numero")" = 5 ] && [ "$(ls -d "$ZS_D"/anciens/seance-* | wc -l)" = 3 ] && [ "$(fait | tr "\n" ",")" = "micro-m6 essai,REBOOT ,micro-m6 retour,son-releve," ] && [ "$(st micro-m6)$(st micro-m6-retour)$(st son-releve)" = conformeconformeconforme ] && grep -q "ECRITURE : M6 : le module du son remplace" "$T/s5.txt" && [ -e "$ZS_D/fini" ] && [ -e "$R/etc/ztos/micro.on" ] && [ ! -e "$SUITE.reboot" ] || { fait; cat "$T/s5.txt"; false; }'
+# 2026-12-11 : ~/z gardé par finir (demarrer par défaut) ; « bash ~/z » seul dit la suite
+chk "séance 5 finie : ~/z gardé, demarrer par défaut" '[ "$(cat "$HOME/z")" = "#!/bin/bash
+exec bash ~/seance-auto/zseance \"\${@:-demarrer}\"" ]'
+timeout 60 bash "$ZS_D/zseance" reprendre < /dev/null > "$T/s5r.txt" 2>&1
+chk "reprendre après la fin : « Seance 5 deja finie », la suivante dite" 'grep -q "Seance 5 deja finie.*la suivante : bash ~/z demarrer" "$T/s5r.txt" && [ "$(cat "$ZS_D/numero")" = 5 ]'
+# séance 6 : la 5 refaite, lancée comme x13alx le fait (« bash ~/z demarrer »)
+: > "$J"; rm -f "$SUITE.reboot"
+timeout 60 bash "$HOME/z" demarrer < /dev/null > "$T/s6.txt" 2>&1; RC=$?
+for _ in 1 2 3; do [ -e "$SUITE.reboot" ] || break; rm -f "$SUITE.reboot"; timeout 60 bash "$ZS_D/zseance" reprendre < /dev/null >> "$T/s6.txt" 2>&1; RC=$?; done
+chk "séance 6 (la 5 refaite) par « bash ~/z demarrer » : séance 5 rangée, mêmes étapes, finie" '[ $RC = 0 ] && [ "$(cat "$ZS_D/numero")" = 6 ] && [ "$(ls -d "$ZS_D"/anciens/seance-* | wc -l)" = 4 ] && grep -q "seance 6 : la 5 refaite" "$T/s6.txt" && [ "$(fait | tr "\n" ",")" = "micro-m6 essai,REBOOT ,micro-m6 retour,son-releve," ] && [ "$(st micro-m6)$(st micro-m6-retour)$(st son-releve)" = conformeconformeconforme ] && [ -e "$ZS_D/fini" ] && [ -s "$T/recu/compte-rendu-seance6.txt" ] && grep -q "x13alx : pret (micro-m6-retour)" "$T/s6.txt" || { fait; cat "$T/s6.txt"; false; }'
+# séance 7 (2026-12-11) : après la 6, « bash ~/z » range la 6 et lance la 7 (la carte SIM)
+: > "$J"; rm -f "$SUITE.reboot"
+timeout 60 bash "$HOME/z" < /dev/null > "$T/s7.txt" 2>&1; RC=$?
+for _ in 1 2 3; do [ -e "$SUITE.reboot" ] || break; rm -f "$SUITE.reboot"; timeout 60 bash "$ZS_D/zseance" reprendre < /dev/null >> "$T/s7.txt" 2>&1; RC=$?; done
+chk "séance 7 après la 6 : la 6 rangée, la carte SIM annoncée, ses étapes, finie sans BOOT d essai" '[ $RC = 0 ] && [ "$(cat "$ZS_D/numero")" = 7 ] && [ "$(ls -d "$ZS_D"/anciens/seance-* | wc -l)" = 5 ] && grep -q "seance 7 : la carte SIM" "$T/s7.txt" && [ "$(fait | tr "\n" ",")" = "modem lire,modem sim,REBOOT ,modem reel 0xaa neuf lecture,carte," ] && [ -e "$ZS_D/fini" ] && ! grep -q "BOOT d.essai unique" "$T/s7.txt" || { fait; tail -n 15 "$T/s7.txt"; false; }'
+timeout 60 bash "$HOME/z" < /dev/null > "$T/s8.txt" 2>&1; RC=$?
+chk "pas de séance 8 (après la 7) : refus, rien rangé" '[ $RC = 1 ] && grep -q "pas d.autre seance prevue" "$T/s8.txt" && [ -e "$ZS_D/fini" ] && [ "$(ls -d "$ZS_D"/anciens/seance-* | wc -l)" = 5 ]'
+# séance 5 sans « oui » : rien changé, pas de redémarrage
+rm -rf "${ZS_D:?}/anciens/seance-5-"*; mv "$ZS_D"/anciens/seance-4-* "$T/s4-range"; mv "$T/s4-range/etat" "$ZS_D/etat"; mv "$T/s4-range/fini" "$T/s4-range/compte-rendu.txt" "$ZS_D/"
+echo 4 > "$ZS_D/numero"; echo non > "$ZS_TTY"; : > "$J"; rm -f "$SUITE.reboot"
+timeout 60 bash "$ZS_D/zseance" demarrer < /dev/null > "$T/s5n.txt" 2>&1; RC=$?
+chk "séance 5, « non » : micro-m6 sautée, rien lancé, pas de redémarrage" '[ "$(st micro-m6)" = saute ] && ! fait | grep -q "micro-m6 essai" && ! grep -q "^REBOOT" "$J" || { fait; cat "$T/s5n.txt"; false; }'
+cp "$T/tty.avant" "$ZS_TTY"
+# 2026-12-11 (séance 6 : son-releve noté conforme après un Ctrl+C) : la
+# séance 5 rejouée après la 4 ; après le redémarrage, « Pret ? » d'abord ;
+# Ctrl+C pendant son-releve : interrompue, jamais conforme, dite au bilan
+rm -rf "${ZS_D:?}/anciens/seance-5-"*; mv "$ZS_D"/anciens/seance-4-* "$T/s4-range2"; mv "$T/s4-range2/etat" "$ZS_D/etat"; mv "$T/s4-range2/fini" "$T/s4-range2/compte-rendu.txt" "$ZS_D/"
+echo 4 > "$ZS_D/numero"; : > "$J"; rm -f "$SUITE.reboot"; touch "$T/ctrlc-son-releve"
+timeout 60 bash "$ZS_D/zseance" demarrer < /dev/null > "$T/si.txt" 2>&1
+chk "interrompu : micro-m6 puis le redémarrage" '[ -e "$SUITE.reboot" ] && [ "$(fait | tr "\n" ",")" = "micro-m6 essai,REBOOT ," ]'
+rm -f "$SUITE.reboot"; echo non > "$ZS_TTY"
+timeout 60 bash "$ZS_D/zseance" reprendre < /dev/null >> "$T/si.txt" 2>&1; RC=$?
+chk "reprise après le redémarrage, « non » à « Pret ? » : rien lancé, rien noté" '[ $RC = 0 ] && grep -q "Pret a lancer la suite (micro-m6-retour) ? o/n" "$T/si.txt" && grep -q "x13alx : pas pret" "$T/si.txt" && [ "$(fait | tr "\n" ",")" = "micro-m6 essai,REBOOT ," ] && [ -z "$(st micro-m6-retour)" ] || { fait; cat "$T/si.txt"; false; }'
+echo oui > "$ZS_TTY"
+timeout 60 bash "$ZS_D/zseance" reprendre < /dev/null >> "$T/si.txt" 2>&1
+chk "Ctrl+C pendant son-releve (son script dit CONFORME, FIN) : interrompue, jamais conforme" '[ "$(st micro-m6-retour)" = conforme ] && [ "$(st son-releve)" = interrompu ] && grep -q "INTERROMPUE : etape son-releve" "$T/si.txt" && ! grep -q "son-releve : CONFORME" "$T/si.txt" || { fait; cat "$T/si.txt"; false; }'
+echo f > "$ZS_TTY"
+timeout 60 bash "$ZS_D/zseance" reprendre < /dev/null >> "$T/si.txt" 2>&1
+chk "bilan : son-releve « interrompu »" 'grep -qE "L son-releve +interrompu" "$ZS_D/compte-rendu.txt" && [ -e "$ZS_D/fini" ] || { tail -n 20 "$ZS_D/compte-rendu.txt"; false; }'
+cp "$T/tty.avant" "$ZS_TTY"
+# « bash ~/z son » : son-releve seul, hors séance, envoyé au PC
+n=$(wc -l < "$ZS_D/compte-rendu.txt"); e=$(cat "$ZS_D"/etat/* | tr "\n" ,); : > "$J"; rm -f "$T"/recu/son-releve-*
+timeout 60 bash "$HOME/z" son < /dev/null > "$T/zson.txt" 2>&1; RC=$?
+chk "bash ~/z son : son-releve seul, envoyé au PC, séance pas touchée" '[ $RC = 0 ] && [ "$(fait | tr "\n" ",")" = "son-releve," ] && ls "$T"/recu/son-releve-*.txt > /dev/null 2>&1 && grep -q "envoye au PC" "$T/zson.txt" && [ "$(wc -l < "$ZS_D/compte-rendu.txt")" = "$n" ] && [ "$(cat "$ZS_D"/etat/* | tr "\n" ,)" = "$e" ] || { fait; cat "$T/zson.txt"; false; }'
+# verdict, fichier par fichier
+( eval "$(sed -n '/^partie() {/p;/^verdict() {/,/^}/p' "$SRC/scripts/seance-auto/zseance")"
+  v() { printf "$1" > "$T/v.txt"; verdict "$T/v.txt"; }
+  [ "$(v 'ok\n== resultat : CONFORME\nFIN\n')" = conforme ] && [ "$(v 'ok\n== resultat : CONFORME\n')" = interrompu ] &&
+  [ "$(v 'interrompu : signal INT\n== resultat : INTERROMPU\nFIN\n')" = interrompu ] &&
+  [ "$(v 'interrompu : sortie avant la fin (code 1)\n== resultat : INTERROMPU\necarts : 0\nFIN\n')" = interrompu ] &&
+  [ "$(v '== resultat : ARRET\nFIN\n')" = arret ] && [ "$(v '== resultat : PAS FAITE\nFIN\n')" = arret ] &&
+  [ "$(v 'REFUS x\n== resultat : PAS FAITE\nFIN\n')" = refus ] && [ "$(v 'ecarts : 0\nFIN\n')" = conforme ] ) &&
+	ok "verdict : sans FIN ou INTERROMPU → interrompu ; dernier résultat pas CONFORME → arret" || ko "verdict"
 # décharge avant la charge rapide : la charge ajoutée s'arrête 2 % avant la borne
 ( R=$T/afcd; BAT=$R/run/zbatt; D=$T/afcd; mkdir -p "$BAT"; echo 70 > "$BAT/capacity"; echo 0 > "$BAT/online"; echo 400000 > "$BAT/current_now"
   dit() { echo "$*"; }; capa() { cat "$BAT/capacity"; }; champ() { [ "$2" = 4 ] && echo 20 || echo 60; }; attend_cable() { :; }; online() { echo 0; }
@@ -394,7 +469,10 @@ cp "$X/neuf" "$ZI"; r=$(PATH=$B:$PATH btr zbt_remet "$ZI" "$X/garde")
 chk "zbt-b1lte : remis au retour, à l empreinte de départ, la garde vidée" '[ "$r" = remis ] && [ "$(sha256sum < "$ZI")" = "$ha" ] && [ ! -e "$X/garde" ] && [ "$(PATH=$B:$PATH btr zbt_remet "$ZI" "$X/garde")" = rien ]'
 PATH=$B:$PATH btr zbt_pose "$X/neuf" "$ZI" "$X/garde" > /dev/null; echo x >> "$X/garde/zbt-b1lte"
 chk "zbt-b1lte : ancien gardé altéré : rien n est remis" '! PATH=$B:$PATH btr zbt_remet "$ZI" "$X/garde" > /dev/null && cmp -s "$ZI" "$X/neuf"'
-chk "copie servie : le zbt-b1lte corrigé (USI_OPTION) y est, bt.sh lève la garde avec accord" 'grep -q "champ \$USI_OPTION 0x7 0x2" "$T/vue/seance-materiel/zbt-b1lte" && grep -q "accord \"lever la garde du Bluetooth" "$SRC/scripts/seance-materiel-05/bt.sh" && grep -q "zbt_remet \"\$ZBT\" \"\$ZBT_GARDE\"" "$SRC/scripts/seance-materiel-05/bt.sh"'
+# Depuis la 0.5.2 (052-bluetooth, 644b845), zbt-b1lte n'écrit plus rien dans le
+# matériel (USI_OPTION compris : c'est le noyau, patch-exynos-usi-option.py) ;
+# la copie servie est celle du dépôt, telle quelle (2026-12-12, integration-052).
+chk "copie servie : le zbt-b1lte du dépôt tel quel (sans écriture de USI_OPTION), bt.sh lève la garde avec accord" 'cmp -s "$SRC/devices/samsung-beyond1lte/overlay/usr/local/sbin/zbt-b1lte" "$T/vue/seance-materiel/zbt-b1lte" && ! grep -q "champ \$USI_OPTION" "$T/vue/seance-materiel/zbt-b1lte" &&grep -q "accord \"lever la garde du Bluetooth" "$SRC/scripts/seance-materiel-05/bt.sh" && grep -q "zbt_remet \"\$ZBT\" \"\$ZBT_GARDE\"" "$SRC/scripts/seance-materiel-05/bt.sh"'
 chk "bt.sh essai et retour s en servent" 'grep -q "DEJA=\$(poses \"\$EXTRA\"" "$SRC/scripts/seance-materiel-05/bt.sh" && [ "$(grep -c "hcd_reste /usr/lib/firmware/brcm" "$SRC/scripts/seance-materiel-05/bt.sh")" = 2 ] && ! grep -q "existe deja" "$SRC/scripts/seance-materiel-05/bt.sh"'
 
 # un refus de l'écriture qui est le but de l'étape : pas faite, jamais conforme
@@ -511,13 +589,13 @@ echo "== G : arrêts"
 neuf; racine 73 "x zboot.chg=reel"; bat 60 0; touch "$T/echec-dvfs" "$R/etc/ztos/dvfs.on"; tourne
 chk "arrêt d'une étape : séance arrêtée, état sûr" '[ "$(st dvfs)" = arret ] && [ ! -e "$R/etc/ztos/dvfs.on" ] && ! fait | grep -q "micro probe"'
 echo f > "$ZS_TTY"; neuf; racine 73 "x zboot.chg=reel"; bat 60 0; touch "$T/echec-micro-lire"; tourne
-chk "f : fin propre" '[ -e "$ZS_D/fini" ] && [ ! -e "$HOME/z" ] && [ "$(fait | tail -1)" = "micro lire" ]'
+chk "f : fin propre" '[ -e "$ZS_D/fini" ] && grep -q demarrer "$HOME/z" && [ "$(fait | tail -1)" = "micro lire" ]'
 echo s > "$ZS_TTY"; neuf; racine 73 "x zboot.chg=reel"; bat 60 0; touch "$T/echec-micro-lire"; cp "$DEST"/essai.* "$T/" ; tourne
 chk "s : on continue, les étapes dépendantes sautées" '[ "$(st micro-probe)" = saute ] && [ "$(st modem-sim)" = conforme ]'
 echo r > "$ZS_TTY"; neuf; racine 73 "x zboot.chg=reel"; bat 60 0; touch "$T/echec-micro-lire"; tourne
 chk "r : refaite, conforme" '[ "$(st micro-lire)" = conforme ] && [ "$(fait | grep -cx "micro lire")" = 2 ]'
 echo non > "$ZS_TTY"; neuf; racine 73 "x zboot.chg=reel"; bat 60 0; touch "$T/meurt-bt-horloge"; tourne
-chk "redémarrage imprévu : jamais relancée seule" '[ "$(st bt-horloge)" = arret ] && [ "$(fait | grep -cx "bt horloge")" = 1 ] && grep -q "redemarre tout seul pendant bt-horloge" "$ZS_D/compte-rendu.txt"'
+chk "redémarrage imprévu : jamais relancée seule, notée interrompue" '[ "$(st bt-horloge)" = interrompu ] && [ "$(fait | grep -cx "bt horloge")" = 1 ] && grep -q "redemarre tout seul pendant bt-horloge" "$ZS_D/compte-rendu.txt"'
 echo oui > "$ZS_TTY"; neuf; racine 73 "x zboot.chg=reel"; bat 60 0; touch "$T/refus"; tourne
 chk "inscription refusée : 0xae après un redémarrage" 'fait | tr "\n" "," | grep -q "modem reel 0xaa,REBOOT ,modem reel 0xae,REBOOT "'
 neuf; racine 73 "x zboot.chg=reel"; bat 30 0; tourne
@@ -569,5 +647,89 @@ chk "archive changée après la signature : refusée" '[ "$(sha256sum < "$ZS_D/z
 chk "pendant une étape (.en-cours) : jamais de mise à jour" 'grep -qx PAS-RELANCE "$T/maj.txt" && [ "$(sha256sum < "$ZS_D/zseance")" = "$h1" ]'
 rm -f "$ZS_D/etat/.en-cours" "$ZS_D/etat/.en-cours.essai"
 kill $SRV 2>/dev/null
+
+echo "== P : séance 4 sur un téléphone réinstallé (aucun état d'avant, SEANCE=4)"
+chk "SEANCE hors de 1 à 7 refusé" '! SEANCE=9 DEST=$T/servi9 bash "$SA/prepare.sh" l "$T/out/b1lte-root-05.modules" > /dev/null 2>&1'
+SEANCE=4 DEST=$T/servi4 bash "$SA/prepare.sh" l "$T/out/b1lte-root-05.modules" > "$T/l4.txt" 2>&1
+chk "prepare l SEANCE=4 : SEANCE=4 dans seance.conf, micro-releve.sh et revision.sh tels quels, partie revision" 'grep -qx SEANCE=4 "$T/servi4/seance.conf" && mkdir "$T/vue4" && tar -xf "$T/servi4/seance.tar" -C "$T/vue4" && cmp -s "$SRC/scripts/seance-materiel-05/micro-releve.sh" "$T/vue4/seance-materiel/micro-releve.sh" && cmp -s "$SRC/kernel/beyond1lte/modem/revision.sh" "$T/vue4/revision/revision.sh" && grep -q "^PARTIES_L=.* revision" "$T/servi4/seance.conf"'
+rm -rf "${HOME:?}" "${R:?}"; mkdir -p "$ZS_D"; : > "$J"; rm -f "$SUITE".*
+tar -xf "$T/servi4/seance.tar" -C "$ZS_D"; cp "$T/servi4/seance.sum" "$ZS_D/"; faussaire
+racine 73 "x zboot.chg=reel"; bat 60 0; touch "$R/etc/ztos/micro.on"
+# comme après la ligne de copie : l'adresse, et ~/z tel que la ligne le pose ; x13alx tape « bash ~/z »
+echo 127.0.0.1 > "$ZS_D/ip"; eval "$(grep -o "printf '#!/bin/bash[^>]*> z" <<<"$L" | sed 's/> z$/> "$HOME\/z"/')"
+timeout 60 bash "$HOME/z" < /dev/null > "$T/p4.txt" 2>&1; RC=$?
+chk "téléphone neuf : séance 4, relevé du micro puis révision du modem, finie, micro.on gardé, sudoers retiré, PC injoignable sans blocage" '[ $RC = 0 ] && [ ! -e "$ZS_D/numero" ] && [ "$(fait | tr "\n" ",")" = "micro-releve,revision," ] && [ "$(st micro-releve)$(st modem-revision)" = conformeconforme ] && [ -e "$ZS_D/fini" ] && [ -e "$R/etc/ztos/micro.on" ] && [ ! -e "$R/etc/sudoers.d/zseance" ] && [ ! -e "$SUITE.reboot" ] || { fait; cat "$T/p4.txt"; false; }'
+
+echo "== S7 : séance 7, la carte SIM sur la 0.5.1 (2026-12-11)"
+SEANCE=7 DEST=$T/servi7 bash "$SA/prepare.sh" l "$T/out/b1lte-root-05.modules" > "$T/l7.txt" 2>&1
+chk "prepare l SEANCE=7 : SEANCE=7, partie modem servie avec carte.sh" 'grep -qx SEANCE=7 "$T/servi7/seance.conf" && grep -q "^PARTIES_L=.* modem" "$T/servi7/seance.conf" && tar -tf "$T/servi7/seance.tar" | grep -qx "./modem-essai/carte.sh"'
+# s7 [sans-ril] : téléphone neuf, ~/z (demarrer), puis « reprendre » après chaque redémarrage (Pret ? : o)
+s7() {
+	local i a=
+	rm -rf "${HOME:?}" "${R:?}"; mkdir -p "$ZS_D"; : > "$J"; rm -f "$SUITE".* "$T/sans-ril"; : > "$T/s7.txt"
+	[ -z "${1:-}" ] || : > "$T/sans-ril"
+	tar -xf "$T/servi7/seance.tar" -C "$ZS_D"; cp "$T/servi7/seance.sum" "$ZS_D/"; faussaire
+	racine 73 "x zboot.chg=reel"; bat 60 0; touch "$R/etc/ztos/micro.on"; echo o > "$ZS_TTY"
+	echo 127.0.0.1 > "$ZS_D/ip"; eval "$(grep -o "printf '#!/bin/bash[^>]*> z" <<<"$L" | sed 's/> z$/> "$HOME\/z"/')"
+	for ((i = 0; i < 6; i++)); do
+		rm -f "$SUITE.reboot"
+		# shellcheck disable=SC2086
+		timeout 60 bash "$HOME/z" $a < /dev/null >> "$T/s7.txt" 2>&1; RC=$?
+		a=reprendre; [ -e "$SUITE.reboot" ] || break
+	done
+}
+s7
+chk "séance 7 : modem lire, sim, UN redémarrage, Pret ? o, reel 0xaa neuf lecture, carte ; finie, toutes conformes" '[ $RC = 0 ] && [ "$(fait | sed "s/^REBOOT .*/REBOOT/" | tr "\n" ",")" = "modem lire,modem sim,REBOOT,modem reel 0xaa neuf lecture,carte," ] && [ "$(st modem-lire)$(st modem-sim)$(st modem-carte-reel)$(st modem-carte)" = conformeconformeconformeconforme ] && [ -e "$ZS_D/fini" ] && grep -q "x13alx : pret (modem-carte-reel)" "$ZS_D/compte-rendu.txt" && [ "$(grep -c "Pret a lancer" "$T/s7.txt")" = 1 ] || { fait; tail -n 20 "$T/s7.txt"; false; }'
+chk "séance 7 : le verdict de la carte au compte rendu" 'grep -q "carte : raws" "$ZS_D/compte-rendu.txt"'
+s7 sans-ril
+chk "séance 7, rild-lite absent : carte « PAS FAITE », notée pas faite, jamais conforme" '[ "$(st modem-carte)" = saute ] && grep -q "modem-carte : rild-lite ne tournait pas, rien lu" "$ZS_D/compte-rendu.txt" && ! grep -q "modem-carte : CONFORME" "$ZS_D/compte-rendu.txt" || { fait; tail -n 20 "$T/s7.txt"; false; }'
+timeout 30 bash "$HOME/z" < /dev/null > "$T/s7b.txt" 2>&1
+chk "après la séance 7 : pas d autre séance prévue, rien relancé" 'grep -q "pas d.autre seance prevue" "$T/s7b.txt" || { cat "$T/s7b.txt"; false; }'
+
+
+echo "== Q : codec.on de l'image 0.5.2 (2026-12-11), et la 0.5.1 comme avant"
+# q VERSION DEPART(0|1 : codec.on au début) POSE(0|1 : la séance en pose un ensuite) :
+# codec_noter (à « demarrer »), puis le retour de LDO18M (pmic_retour) et etat_sur ;
+# écrit GARDE ou RETIRE (codec.on à la fin) dans $T/q.txt
+q() {
+	local r=$T/q; rm -rf "${r:?}"; mkdir -p "$r/racine/etc/ztos" "$r/racine/usr/lib" "$r/d/etat" "$r/home"
+	echo "VERSION_ID=\"$1\"" > "$r/racine/usr/lib/os-release"
+	[ "$2" = 0 ] || : > "$r/racine/etc/ztos/codec.on"
+	echo "zacpm[read]: LDO18M (0x57, vdd_codec_1p2 1200 mV) : lu 0x28 (vsel 40, bits 7:6 = 0)" > "$r/home/micro-lire.txt"
+	echo 0xe8 > "$SUITE.ldo"
+	# FORMEB (4e argument, 1) : /etc en couche (2026-12-12) ; dvfs.on et micro.on
+	# dans l'image (absents de MODIFIE), bt.on posé par la séance (donc aussi
+	# dans MODIFIE, comme le ferait la couche) ; écrit aussi DVFS, BT, MICRO-MTIME
+	if [ "${4:-0}" = 1 ]; then
+		mkdir -p "$r/racine/run/ztos/donnees/etc/modifie/ztos"
+		: > "$r/racine/etc/ztos/dvfs.on"; : > "$r/racine/etc/ztos/micro.on"; touch -d @1000 "$r/racine/etc/ztos/micro.on"
+		: > "$r/racine/etc/ztos/bt.on"; : > "$r/racine/run/ztos/donnees/etc/modifie/ztos/bt.on"
+	fi
+	( R=$r/racine; Z=$R/etc/ztos; MODIFIE=$R/run/ztos/donnees/etc/modifie; D=$r/d; ET=$D/etat; NUM=7; HOME=$r/home; CR=$r/cr; dit() { echo "$*"; }; oui() { :; }
+	  eval "$(sed -n '/^version_image() {/p;/^codec_image() {/p;/^de_image() {/p;/^retire() {/p;/^pose() {/p;/^LU18=/p;/^codec_noter() {/,/^}$/p;/^pmic_lit18() {/,/^}$/p;/^pmic_retour() {/,/^}$/p;/^etat_sur() {/,/^}$/p' "$SA/zseance")"
+	  codec_noter; [ "$3" = 0 ] || : > "$Z/codec.on"
+	  pmic_retour; [ -e "$Z/codec.on" ] && echo "APRES-PMIC GARDE" || echo "APRES-PMIC RETIRE"
+	  if [ "${4:-0}" = 1 ]; then pose micro.on; echo "MICRO-MTIME $(stat -c %Y "$Z/micro.on")"; fi
+	  etat_sur; [ -e "$Z/codec.on" ] && echo GARDE || echo RETIRE; echo "note $(cat "$D/codec-image")"
+	  if [ "${4:-0}" = 1 ]; then [ -e "$Z/dvfs.on" ] && echo "DVFS GARDE" || echo "DVFS RETIRE"; [ -e "$Z/bt.on" ] && echo "BT GARDE" || echo "BT RETIRE"; fi ) > "$T/q.txt" 2>&1
+}
+qa() { grep -qx -- "$1" "$T/q.txt"; }
+q 0.5.2 1 0
+chk "0.5.2, codec.on de l'image : noté, gardé par le retour du PMIC et par etat_sur" 'qa "note 1" && qa "APRES-PMIC GARDE" && qa GARDE && grep -q "0x57 : relu 0x28, rendu" "$T/q.txt" && grep -q "codec.on de l.image (0.5.2) : garde" "$T/q.txt" || { cat "$T/q.txt"; false; }'
+q 0.5.1 0 1
+chk "0.5.1, codec.on posé par la séance : retiré (comme avant)" 'qa "note 0" && qa RETIRE'
+q 0.5.1 1 0
+chk "0.5.1, codec.on trouvé au départ : un reste de séance, retiré" 'qa "note 0" && qa RETIRE'
+q 0.5.1 0 0
+chk "0.5.1 sans codec.on : le retour du PMIC pose puis retire le sien" 'qa "note 0" && qa "APRES-PMIC RETIRE" && grep -q "0x57 : relu 0x28, rendu" "$T/q.txt" || { cat "$T/q.txt"; false; }'
+q 0.5.2 0 1
+chk "0.5.2 sans codec.on au départ, posé ensuite par la séance : retiré" 'qa "note 0" && qa RETIRE'
+q 0.5.2 1 0 1
+chk "forme B : codec.on et dvfs.on de l image jamais retirés (aucun masque dans les données), bt.on de la séance retiré" 'qa "note 1" && qa GARDE && qa "DVFS GARDE" && qa "BT RETIRE" || { cat "$T/q.txt"; false; }'
+chk "forme B : pose ne touche pas un micro.on déjà là (pas de recopie dans les données)" 'qa "MICRO-MTIME 1000" || { cat "$T/q.txt"; false; }'
+chk "zseance : plus aucun touch ni rm direct dans /etc/ztos (pose et retire seulement)" '! grep -nE "sudo (touch|rm -f) \"\\\$Z/" "$SA/zseance" | grep -vE "^[0-9]+:(retire|pose)\(\) \{"'
+L18=$(sed -n "s/^LU18='\(.*\)'$/\1/p" "$SA/zseance")
+chk "LDO18M lu en mode on (codec.on de l image) comme en mode read, jamais en dry" '[ "$(echo "zacpm[on]: LDO18M (0x57, x) : lu 0xe8 (vsel 40)" | sed -n "$L18")" = 0xe8 ] && [ "$(echo "zacpm[read]: LDO18M (0x57, x) : lu 0x28 (vsel 40)" | sed -n "$L18")" = 0x28 ] && [ -z "$(echo "zacpm[dry]: LDO18M (0x57, x) : lu 0xe8 (vsel 40)" | sed -n "$L18")" ]'
+chk "codec-image rangé avec la séance (nouvelle_seance)" 'grep -qF "k2-depart.* \"\$D/codec-image\"" "$SA/zseance"'
 echo "== $NOK OK, $NKO KO"
 [ $NKO = 0 ]

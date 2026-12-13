@@ -27,7 +27,7 @@ Licence : celle des fichiers modifiés, GPL-2.0-or-later.
 - Recherche des réseaux : « Cela peut durer quelques minutes. » (elle peut
   durer 3 minutes) ; abandon de l'attente à 240 s (180 avant).
 - Le contrat de 0068 n'est plus provisoire (décision de x13alx) : il est dans
-  docs/contrat-reseau.md, le côté zcell est le correctif du modem 0009 ; la
+  docs/materiel/contrat-reseau.md, le côté zcell est le correctif du modem 0009 ; la
   technologie d'un réseau n'est affichée que si zcell en donne une.
 - Rendus : ZT_CELL_APN nomme un autre fichier de point d'accès ;
   ZT_RENDER_CELL_ACT=data touche le curseur avant « --render mobile ».
@@ -90,9 +90,9 @@ index 723f1f2..61fffe6 100644
  /* ---- ztOS 0068: choosing the network by hand (Settings > cellular + SIM) ----
 - * PROVISIONAL contract: the modem's side is not written yet, and the page was
 - * drawn on made-up data. Everything that depends on it is in this block:
-+ * The contract with zcell is docs/contrat-reseau.md (ztOS 0069: no longer
-+ * provisional; zcell's side is its patch 0009, and TECH is empty where the RIL
-+ * gives none). Everything that depends on it is in this block:
++ * The contract with zcell is docs/materiel/contrat-reseau.md (ztOS 0069: no
++ * longer provisional; zcell's side is its patch 0009, and TECH is empty where
++ * the RIL gives none). Everything that depends on it is in this block:
   *   the status file   selection=auto|manual
   *   CELL_NETS         scan=idle|running|done|failed, then a line per network,
   *                     net=PLMN<TAB>NAME<TAB>TECH<TAB>available|current|forbidden

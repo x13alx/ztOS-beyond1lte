@@ -229,9 +229,14 @@ done
 # définition (les deux alias mis à part). ztOS 0.5 : les dtsi du hub, du
 # flash et de la caméra, inclus seulement avec HUB=1, FLASH=1 et CAM=1, sont
 # les consommateurs déclarés (relus par scripts/test-essai-capteurs-b1lte.sh,
-# controle_dtb_cam et test-cam-boot-b1lte)
-egal "aucune référence &gp[pgcdh]N ni &pinctrl_peric dans les sources (hors alias, dtsi de H2a, du hub, du flash et de la caméra)" 0 \
-	"$(ls "$K"/*.dts "$K"/*.dtsi | grep -v -e '-hub\.dtsi$' -e '-flash\.dtsi$' -e '/exynos9820-beyond1lte-cam\.dtsi$' | xargs cat | grep -v '^	*pinctrl[56] = &pinctrl_peric[01];$' | grep -v '^&pinctrl_peric[01] {$' |
+# controle_dtb_cam et test-cam-boot-b1lte). ztOS 0.5.2 (052-bluetooth,
+# ajouté à la fusion dans integration-052) : le dtsi du Bluetooth, inclus
+# seulement avec BT=1 (qui exige PERIC=1), BT_WAKE sur gpg2-0 (relu par
+# controle_dtb_bt et test-zbt-b1lte). ztOS 0.5.2 (052-max77705-m3) : le dtsi
+# du vibreur, inclus seulement avec VIBREUR=1 (qui exige PERIC=1), gpg1-7 et
+# gpp3-1 (relu par controle_dtb_vibreur et test-vibreur-b1lte)
+egal "aucune référence &gp[pgcdh]N ni &pinctrl_peric dans les sources (hors alias, dtsi de H2a, du hub, du flash, de la caméra, du Bluetooth et du vibreur)" 0 \
+	"$(ls "$K"/*.dts "$K"/*.dtsi | grep -v -e '-hub\.dtsi$' -e '-flash\.dtsi$' -e '/exynos9820-beyond1lte-cam\.dtsi$' -e '/exynos9820-beyond1lte-bt\.dtsi$' -e '/exynos9820-beyond1lte-vibreur\.dtsi$' | xargs cat | grep -v '^	*pinctrl[56] = &pinctrl_peric[01];$' | grep -v '^&pinctrl_peric[01] {$' |
 		grep -c '&\(gp[pgcdh][0-9]\|pinctrl_peric[01]\)\b' || true)"
 egal "dtsi de H2a : seulement status = \"okay\" sur les deux nœuds" '&pinctrl_peric0 {|status = "okay";|};|&pinctrl_peric1 {|status = "okay";|};' \
 	"$(grep -v '^ \*\|^/\*\|^//\|^$' "$K/exynos9820-beyond1lte-peric.dtsi" | sed 's/^\t*//' | paste -sd'|')"
@@ -261,13 +266,13 @@ faux "choix_peric oui, root : refusé" choix_peric oui root
 # la ligne qui ajoute le dtsi, telle quelle, et la place des contrôles
 INC='[ "$PE" = 0 ] || printf '"'"'#include "exynos9820-beyond1lte-peric.dtsi"\n'"'"' >> "$E/$DTS"'
 vrai "build-boot-b1lte.sh : dtsi de H2a inclus seulement avec PE=1" grep -qxF "$INC" "$BB"
-for m in 'PE=$(choix_peric "${PERIC:-0}" "$PROFILE") || exit 1' 'controle_dtb_peric "$DTBP" "$PE" "$HO" "$FO" || exit 1'; do
+for m in 'PE=$(choix_peric "${PERIC:-0}" "$PROFILE") || exit 1' 'controle_dtb_peric "$DTBP" "$PE" "$HO" "$FO" "$BO" "$VO" || exit 1'; do
 	vrai "build-boot-b1lte.sh : ${m%% *}…" grep -qxF "$m" "$BB"
 done
 L4=$(ligne "$INC")
 L5=$(ligne '[ "$SW" = 0 ] || printf '"'"'#include "exynos9820-beyond1lte-swreset.dtsi"\n'"'"' >> "$E/$DTS"')
 L6=$(ligne 'DTB=$SRC/$KOUT/arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dtb')
-L7=$(ligne 'controle_dtb_peric "$DTBP" "$PE" "$HO" "$FO" || exit 1')
+L7=$(ligne 'controle_dtb_peric "$DTBP" "$PE" "$HO" "$FO" "$BO" "$VO" || exit 1')
 L8=$(ligne 'echo "=== uniLoader ==="')
 vrai "build-boot-b1lte.sh : dtsi après celui de SWRESET (l.$L5 < l.$L4)" test "${L5:-0}" -lt "${L4:-0}"
 vrai "build-boot-b1lte.sh : contrôle après le DTB, avant uniLoader (l.$L6 < l.$L7 < l.$L8)" \

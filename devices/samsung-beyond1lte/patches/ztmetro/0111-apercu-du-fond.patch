@@ -1,0 +1,470 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0111 de ztMETRO (aperçu plein
+écran d'un fond avant de le choisir).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0079, 0090, 0091
+et 0110 (écrit sur 0001 à 0070 et 0110, repris sur integration-052).
+Accordé le 2026-12-12 à 0079 (fusion dans integration-052) : la grille tient
+aussi les photos téléchargées dans les données (/var/local/share, forme B),
+chacune par son chemin entier (walls[], walls_scan) ; l'aperçu les montre
+et « appliquer » les choisit comme celles de l'image. Le code n'a pas
+changé, un commentaire le dit (wall_preview_open).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12
+(branche 052-interface, ztOS 0.5.2), point 4 des retours d'interface de la
+0.5.1 (docs/versions/retours-interface-051.md, « Demandes de x13alx ») : un
+aperçu plein écran avant de valider. La forme de l'aperçu de l'accueil est à
+choisir par x13alx (docs/versions/052-interface-2.md, section 2) ; ce correctif
+porte la forme recommandée, et l'autre forme écrite est à une ligne
+(WALL_PREVIEW_FORM).
+
+- Paramètres (settings/ztsettings.c) : dans une catégorie de fonds, un appui
+  sur une photo ouvre la page d'aperçu (PAGE_WALL_PREVIEW) au lieu de la
+  choisir ; « aucun » reste choisi aussitôt. En bas, au-dessus de la place
+  de la ligne de navigation, deux boutons ronds : « annuler » (ou retour) et
+  « appliquer » ; puis retour aux photos de la catégorie, qui pivotent de
+  nouveau en entrant.
+- Aperçu de l'accueil, forme WALL_PREVIEW_TILES (par défaut) : des tuiles
+  sur fond noir, placées comme le shell les place (place_tiles : gouttière,
+  marge, 14 points en haut, colonnes de Paramètres, petites tuiles par quatre
+  dans une place moyenne), la photo vue au travers comme sur l'accueil (une
+  photo de 1,6 écran de haut, 0,2 écran au-dessus du haut, voile noir de
+  0,15). Les tuiles ne sont pas celles de l'utilisateur. Forme
+  WALL_PREVIEW_PHOTO : la photo entière, plein écran.
+- Aperçu de l'écran de verrouillage : la photo, l'ombre du shell
+  (draw_lock), l'heure et la date.
+- La photo est faite à la taille de l'écran sur un fil à part (thumb_cover),
+  la vignette de la grille la remplaçant en attendant ; relevée par
+  wall_tick ; une photo encore en cours quand on revient est jetée à son
+  arrivée.
+- --render : pages « wallpaper-preview » et « lock-wallpaper-preview »,
+  photo dans ZT_RENDER_PREVIEW, forme dans ZT_RENDER_PREVIEW_FORM (tiles ou
+  photo).
+- Tables française et allemande : « apply » (appliquer, übernehmen).
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index bc08eb6..ce18f10 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -221,6 +221,7 @@
+ { "lock screen background", "Sperrbildschirm-Hintergrund" },
+ { "same as start", "wie Start" },
+ { "lock", "Sperre" }, /* the lock screen picker's title */
++{ "apply", "übernehmen" }, /* ztOS 0111: a photo seen full screen, chosen */
+ { "Shell style", "Oberflächenstil" },
+ { "Changing it restarts the shell and closes open apps", "Eine Änderung startet die Oberfläche neu und schließt geöffnete Apps" },
+ { "Emoji", "Emoji" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index adb3c1f..7dfb4e7 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -226,6 +226,7 @@
+ { "lock screen background", "fond de verrouillage" },
+ { "same as start", "comme l'accueil" },
+ { "lock", "verrouillage" },	/* the lock screen picker's title */
++{ "apply", "appliquer" },	/* ztOS 0111: a photo seen full screen, chosen */
+ { "Shell style", "Style de l'interface" },
+ { "Changing it restarts the shell and closes open apps", "Le changer redémarre l'interface et ferme les applications ouvertes" },
+ { "Emoji", "Emoji" },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 48e7f50..548ca60 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -84,6 +84,9 @@
+  *   nor for the same values written again.
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0053): back from a category of photos turns
+  *   the page back to the categories only once no page is turning any more.
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0111): a photo of the picker is seen full screen
++ *   before it is chosen ("cancel", "apply"): Start's as tiles over black that the photo shows
++ *   through (WALL_PREVIEW_FORM: or the photo whole), the lock screen's with the time and date.
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0054): the main page's display summary says
+  *   the screen's timeout from the display page's own list (TIMEOUT_NAMES), not "1 min"
+  *   whatever it was.
+@@ -184,6 +187,7 @@ enum page {
+ 	PAGE_BLUETOOTH,
+ 	PAGE_ACCENTS,	/* the accent picker, full screen */
+ 	PAGE_WALLS,	/* the background photo picker: categories, then one */
++	PAGE_WALL_PREVIEW,	/* ztOS 0111: a photo full screen, before it is chosen */
+ 	PAGE_NAVIGATION,
+ 	PAGE_BOOST,	/* Dynamic Boost System: RapidBoost and IntelligentBoost */
+ 	PAGE_WIFI_HIDDEN,	/* ztOS 0007: a hidden network, its name and password typed */
+@@ -215,6 +219,9 @@ enum action {
+ 	ACT_WALL_TARGET,	/* arg: 1 Start, 2 lock: the picker opens for it (0027) */
+ 	ACT_WALL_SAME,		/* ztOS 0027: the lock screen takes Start's photo again */
+ 	ACT_WALL_CAT,		/* arg: the category to open (a folder of photos) */
++	ACT_WALL_PREVIEW,	/* ztOS 0111: arg: the photo walls[arg - 1], seen full screen */
++	ACT_WALL_APPLY,		/* ztOS 0111: the photo looked at is chosen */
++	ACT_WALL_CANCEL,	/* ztOS 0111: back to the photos, nothing chosen */
+ 	ACT_BT_POWER,
+ 	ACT_BT_DEVICE,		/* arg: which device: pair, connect or disconnect it */
+ 	ACT_BT_FORGET,		/* arg: which device */
+@@ -3091,6 +3098,91 @@ static void wall_kick(void) {
+ 	}
+ }
+ 
++/* ztOS 0111: a photo seen full screen before it is chosen (x13alx, 2026-12-10).
++ * A photo of the grid opens it; "apply" chooses the photo, "cancel" or back
++ * goes back to the photos and nothing is chosen; "none" is chosen at once.
++ * The photo is made at the screen's pixels on a thread of its own; the
++ * grid's thumbnail stands in for it meanwhile. Start's preview has two forms
++ * (WALL_PREVIEW_FORM, x13alx's choice: docs/versions/052-interface-2.md): tiles
++ * over black that the photo shows through, as Start shows it, or the photo
++ * whole. The lock screen's is its own: the photo with the time and date.
++ * The grid's photos are the image's and, with 0079 (form B), the ones
++ * downloaded into the data (/var/local/share): walls[] holds each one's whole
++ * path (walls_scan, walls_add), so either is seen and chosen alike.
++ */
++enum { WALL_PREVIEW_TILES, WALL_PREVIEW_PHOTO };
++#define WALL_PREVIEW_FORM	WALL_PREVIEW_TILES
++#define WALL_PREVIEW_BAR	76	/* points: cancel and apply, at the bottom */
++#define WALL_PREVIEW_TALL	1.6	/* Start's photo, screens tall (the shell's WALL_TALL) */
++#define WALL_PREVIEW_ABOVE	0.2	/* of a screen, above the top (the shell's WALL_MARGIN) */
++static int wall_preview_form = WALL_PREVIEW_FORM;	/* (--render: ZT_RENDER_PREVIEW_FORM) */
++static char wall_preview_path[256];	/* the photo looked at */
++static int wall_preview_k = -1;		/* its place in walls, for the thumbnail; -1 none */
++static cairo_surface_t *wall_preview_img;	/* made at the screen's pixels */
++static unsigned wall_preview_gen;	/* the photo now looked at; an older one's is dropped */
++static int wall_preview_jobs;		/* photos still being made */
++static bool wall_preview_sync;		/* --render: made at once, while drawing */
++static GAsyncQueue *wall_preview_done;
++
++struct wall_preview_job {
++	unsigned gen;
++	char path[256];
++	int pw, ph;
++	cairo_surface_t *img;
++};
++
++static gpointer wall_preview_worker(gpointer data) {
++	struct wall_preview_job *j = data;
++	j->img = thumb_cover(j->path, j->pw, j->ph);
++	g_async_queue_push(wall_preview_done, j);
++	return NULL;
++}
++
++/* the photo's pixels: the window's, Start's taller in the tiles' form (its
++ * parallax: the shell's photo is WALL_PREVIEW_TALL screens tall) */
++static void wall_preview_size(int *pw, int *ph) {
++	int s = zmc.scale > 0 ? zmc.scale : 1;
++	bool tall = app.wall_target != 2 && wall_preview_form == WALL_PREVIEW_TILES;
++	*pw = (int)ceil(zmc.width * s);
++	*ph = (int)ceil(zmc.height * (tall ? WALL_PREVIEW_TALL : 1.0) * s);
++}
++
++/* the made photos handed back (wall_tick): the one looked at is kept */
++static bool wall_preview_take(void) {
++	struct wall_preview_job *j;
++	bool got = false;
++	while (wall_preview_done && (j = g_async_queue_try_pop(wall_preview_done))) {
++		wall_preview_jobs--;
++		if (j->gen == wall_preview_gen && j->img) {
++			if (wall_preview_img) cairo_surface_destroy(wall_preview_img);
++			wall_preview_img = j->img;
++			got = true;
++		} else if (j->img) {
++			cairo_surface_destroy(j->img);
++		}
++		g_free(j);
++	}
++	return got;
++}
++
++static void wall_preview_open(int k) {
++	if (k < 0 || k >= n_walls) return;
++	wall_preview_k = k;
++	snprintf(wall_preview_path, sizeof(wall_preview_path), "%s", walls[k]);
++	if (wall_preview_img) cairo_surface_destroy(wall_preview_img);
++	wall_preview_img = NULL;
++	wall_preview_gen++;
++	struct wall_preview_job *j = g_new0(struct wall_preview_job, 1);
++	j->gen = wall_preview_gen;
++	snprintf(j->path, sizeof(j->path), "%s", wall_preview_path);
++	wall_preview_size(&j->pw, &j->ph);
++	if (!wall_preview_done) wall_preview_done = g_async_queue_new();
++	wall_preview_jobs++;
++	g_thread_unref(g_thread_new("wallpaper-preview", wall_preview_worker, j));
++	wall_ticking = false;	/* (another page may have taken the timer since) */
++	wall_kick();
++}
++
+ /* Only the worker touches compressed images and disk. The UI receives a
+  * finished immutable surface through the queue, then uploads it on first draw. */
+ struct wall_result {
+@@ -3193,7 +3285,10 @@ static void wall_tick(void) {
+ 		wall_cat_open = -1;
+ 	}
+ 	if (made && wall_cat_open < 0 && !wall_pending && wall_q_head == wall_q_n) zmc_redraw();	/* the categories' photos are in their page */
+-	bool busy = wall_leave_at || wall_pending || wall_q_head < wall_q_n || (int32_t)(wall_busy_until - now) > 0;
++	/* ztOS 0111: the photo looked at, made at the screen's pixels */
++	if (wall_preview_take() && zmc.page == PAGE_WALL_PREVIEW) zmc_redraw();
++	bool busy = wall_leave_at || wall_pending || wall_q_head < wall_q_n || (int32_t)(wall_busy_until - now) > 0 ||
++		wall_preview_jobs > 0;
+ 	if (busy) {
+ 		zmc_present();
+ 		return;
+@@ -3385,7 +3480,7 @@ static double draw_wall_grid(cairo_t *cr, double y) {
+ 			int k = cat_first[c] + i - 1;
+ 			wall_thumb(k);		/* made in the background; the cell and photo are wall_overlay's */
+ 			chosen = wall_is_current(walls[k]);
+-			zmc_add_hit(x, ty, tw, th, ACT_WALL, k + 1);
++			zmc_add_hit(x, ty, tw, th, ACT_WALL_PREVIEW, k + 1);	/* ztOS 0111: seen first */
+ 		}
+ 		if (chosen) {
+ 			zmc_set_rgb(cr, ACCENTS[app.accent].color);
+@@ -3451,6 +3546,180 @@ static double draw_wallpapers(cairo_t *cr) {
+ 	return y + 24;
+ }
+ 
++/* ---- ztOS 0111: the preview page ------------------------------------------- */
++
++/* the photo looked at, covering x, y, w, h: the one made at the screen's
++ * pixels, else the grid's thumbnail meanwhile (grey if neither is made) */
++static void wall_preview_photo(cairo_t *cr, double x, double y, double w, double h) {
++	if (!wall_preview_img && wall_preview_sync && wall_preview_path[0]) {
++		int pw, ph;
++		wall_preview_size(&pw, &ph);
++		wall_preview_img = thumb_cover(wall_preview_path, pw, ph);
++	}
++	cairo_surface_t *img = wall_preview_img;
++	if (!img && wall_preview_k >= 0 && wall_preview_k < n_walls && wall_state[wall_preview_k] == 2) {
++		img = wall_thumbs[wall_preview_k];
++	}
++	draw_wall_tile(cr, img, x, y, w, h);
++}
++
++/* Start, tiles over black that the photo shows through, as the shell draws
++ * them (ztmetro.c: place_tiles, wall_under, WALL_TINT): its gutter, margin
++ * and top, the columns chosen in Settings, a set of tiles of each size laid
++ * out as the shell lays them (a small tile in a quarter of a medium one's
++ * place). The tiles are not the user's: the photo is what is looked at. */
++static void wall_preview_tiles(cairo_t *cr, double bottom) {
++	static const char sizes[] = "mmwssssmmwmmssssmmw";	/* small, medium, wide */
++	enum { U = 8, ROWS = 40 };
++	int units = app.columns < 2 ? 4 : app.columns > 4 ? 8 : app.columns * 2;
++	double w = zmc.width, gutter = round(w * 0.02), margin = 2 * gutter;
++	double unit = (w - 2 * margin - (units - 1) * gutter) / units;
++	bool taken[ROWS][U] = { { false } };
++	cairo_set_source_rgb(cr, 0, 0, 0);
++	cairo_paint(cr);
++	for (const char *t = sizes; *t; t++) {
++		int cw = *t == 's' ? 1 : *t == 'm' ? 2 : 4, ch = *t == 's' ? 1 : 2, r = -1, c = -1;
++		if (cw > units) continue;
++		/* a small tile: the first free quarter of a medium tile's place */
++		for (int block = 0; *t == 's' && r < 0 && block < ROWS / 2 * (units / 2); block++) {
++			int br = block / (units / 2) * 2, bc = block % (units / 2) * 2;
++			for (int k = 0; k < 4 && r < 0; k++) {
++				if (!taken[br + k / 2][bc + k % 2]) { r = br + k / 2; c = bc + k % 2; }
++			}
++		}
++		/* the others: the first free place on even cells */
++		for (int cell = 0; *t != 's' && r < 0 && cell < ROWS * units; cell++) {
++			int br = cell / units, bc = cell % units;
++			if (bc + cw > units || (cw > 1 && bc % 2) || (ch > 1 && br % 2) || br + ch > ROWS) continue;
++			bool free_here = true;
++			for (int y = br; y < br + ch; y++)
++				for (int x = bc; x < bc + cw; x++) free_here = free_here && !taken[y][x];
++			if (free_here) { r = br; c = bc; }
++		}
++		if (r < 0) break;
++		for (int y = r; y < r + ch; y++)
++			for (int x = c; x < c + cw; x++) taken[y][x] = true;
++		double tx = margin + c * (unit + gutter), ty = 14 + r * (unit + gutter);
++		double tw = cw * unit + (cw - 1) * gutter, th = ch * unit + (ch - 1) * gutter;
++		if (ty >= bottom) break;
++		cairo_save(cr);
++		cairo_rectangle(cr, tx, ty, tw, fmin(th, bottom - ty));
++		cairo_clip(cr);
++		/* the photo as Start places it: taller than the screen, a band above it */
++		wall_preview_photo(cr, 0, -WALL_PREVIEW_ABOVE * zmc.height, zmc.width, zmc.height * WALL_PREVIEW_TALL);
++		cairo_set_source_rgba(cr, 0, 0, 0, 0.15);	/* the shell's WALL_TINT */
++		cairo_paint(cr);
++		if (*t != 's') {	/* where a name goes */
++			cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
++			cairo_rectangle(cr, tx + 8, ty + th - 14, fmin(tw * 0.4, 60), 4);
++			cairo_fill(cr);
++		}
++		cairo_restore(cr);
++	}
++}
++
++/* the lock screen: the photo, shaded as the shell shades it (draw_lock), the
++ * time and the date over it */
++static void wall_preview_lock(cairo_t *cr, double bottom) {
++	wall_preview_photo(cr, 0, 0, zmc.width, zmc.height);
++	cairo_pattern_t *shade = cairo_pattern_create_linear(0, 0, 0, zmc.height);
++	cairo_pattern_add_color_stop_rgba(shade, 0.0, 0, 0, 0, 0.25);
++	cairo_pattern_add_color_stop_rgba(shade, 0.15, 0, 0, 0, 0.0);
++	cairo_pattern_add_color_stop_rgba(shade, 0.55, 0, 0, 0, 0.0);
++	cairo_pattern_add_color_stop_rgba(shade, 1.0, 0, 0, 0, 0.5);
++	cairo_set_source(cr, shade);
++	cairo_paint(cr);
++	cairo_pattern_destroy(shade);
++	time_t now = time(NULL);
++	struct tm tm;
++	localtime_r(&now, &tm);
++	char when[32], day[64];
++	zt_time(when, sizeof(when), &tm, 0);
++	zt_strftime(day, sizeof(day), "%A %d %B", &tm);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	zmc_text(cr, when, FONT_LIGHT, 72, MARGIN, bottom - 150, 0);
++	zmc_text(cr, day, FONT_SEMILIGHT, 20, MARGIN + 4, bottom - 56, 0);
++}
++
++/* a round button of the bar, its glyph (0 a cross, 1 a tick) and its word */
++static void wall_preview_button(cairo_t *cr, double cx, double y, int glyph, const char *word, int action) {
++	double r = 19, cy = y + 8 + r;
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	cairo_set_line_width(cr, 2);
++	cairo_new_path(cr);
++	cairo_arc(cr, cx, cy, r, 0, 2 * M_PI);
++	cairo_stroke(cr);
++	if (glyph == 0) {
++		cairo_move_to(cr, cx - 6, cy - 6);
++		cairo_line_to(cr, cx + 6, cy + 6);
++		cairo_move_to(cr, cx + 6, cy - 6);
++		cairo_line_to(cr, cx - 6, cy + 6);
++	} else {
++		cairo_move_to(cr, cx - 8, cy);
++		cairo_line_to(cr, cx - 2, cy + 6);
++		cairo_line_to(cr, cx + 9, cy - 6);
++	}
++	cairo_stroke(cr);
++	double tw = zmc_text_width(word, FONT_REGULAR, 11);
++	zmc_text(cr, word, FONT_REGULAR, 11, cx - tw / 2, cy + r + 4, 0);
++	zmc_add_hit(cx - 60, y, 120, WALL_PREVIEW_BAR, action, 0);
++}
++
++static double draw_wall_preview(cairo_t *cr) {
++	double bar = zmc.height - zmc.safe_bottom - WALL_PREVIEW_BAR;
++	cairo_set_source_rgb(cr, 0, 0, 0);
++	cairo_paint(cr);
++	if (app.wall_target == 2) wall_preview_lock(cr, bar);
++	else if (wall_preview_form == WALL_PREVIEW_TILES) wall_preview_tiles(cr, bar);
++	else wall_preview_photo(cr, 0, 0, zmc.width, zmc.height);
++	/* what it is, at the top, over a little shade */
++	cairo_pattern_t *top = cairo_pattern_create_linear(0, 0, 0, 44);
++	cairo_pattern_add_color_stop_rgba(top, 0, 0, 0, 0, 0.55);
++	cairo_pattern_add_color_stop_rgba(top, 1, 0, 0, 0, 0);
++	cairo_set_source(cr, top);
++	cairo_rectangle(cr, 0, 0, zmc.width, 44);
++	cairo_fill(cr);
++	cairo_pattern_destroy(top);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	zmc_text(cr, app.wall_target == 2 ? "lock screen background" : "start background", FONT_SEMIBOLD, 12,
++		MARGIN, 10, 0);
++	/* the bar: cancel and apply, the nav line's room under it kept dark */
++	cairo_set_source_rgba(cr, 0, 0, 0, 0.8);
++	cairo_rectangle(cr, 0, bar, zmc.width, zmc.height - bar);
++	cairo_fill(cr);
++	wall_preview_button(cr, zmc.width / 2 - 60, bar, 0, "cancel", ACT_WALL_CANCEL);
++	wall_preview_button(cr, zmc.width / 2 + 60, bar, 1, "apply", ACT_WALL_APPLY);
++	return zmc.height;
++}
++
++/* ztOS 0027, 0111: the photo chosen, Start's or the lock screen's own (no
++ * longer Start's) */
++static void wall_choose(const char *path) {
++	if (app.wall_target == 2) {
++		app.lock_same = false;
++		snprintf(app.lock_wall, sizeof(app.lock_wall), "%s", path);
++	} else {
++		snprintf(app.start_wall, sizeof(app.start_wall), "%s", path);
++	}
++	config_save();
++}
++
++/* back to the category's photos, which swivel in again as the page turns */
++static void wall_preview_close(void) {
++	wall_preview_gen++;	/* a photo still being made is dropped when it comes */
++	if (wall_preview_img) cairo_surface_destroy(wall_preview_img);
++	wall_preview_img = NULL;
++	wall_preview_k = -1;
++	if (wall_cat_open >= 0) {
++		uint32_t now = zmc_now_ms();
++		wall_open_at = now + WALL_TURN_MS;
++		wall_busy_until = now + WALL_TURN_MS + (uint32_t)(zb_delay(cat_count[wall_cat_open]) + ZB_SWIVEL_IN_MS) + 50;
++	}
++	wall_ticking = false;	/* (another page may have taken the timer since) */
++	wall_kick();
++	zmc_go(PAGE_WALLS, -1);
++}
++
+ /* the theme page's rows: the photo each has now, opening the picker for it
+  * (ztOS 0027: Start's and the lock screen's, apart; the lock screen's says
+  * "same as start" while it takes Start's) */
+@@ -6462,6 +6731,7 @@ static double render_page_content(cairo_t *cr, int p) {
+ 	case PAGE_THEME: return draw_theme(cr);
+ 	case PAGE_ACCENTS: return draw_accents(cr);
+ 	case PAGE_WALLS: return draw_wallpapers(cr);
++	case PAGE_WALL_PREVIEW: return draw_wall_preview(cr);	/* ztOS 0111 */
+ 	case PAGE_NAVIGATION: {
+ 		static const char *names[] = { "ztMETRO logo", "ZRN text", "Start square", "Four panes", "Circle" };
+ 		double y = zmc_header(cr, "navigation bar");
+@@ -6855,18 +7125,22 @@ static void activate(int action, int arg) {
+ 			wall_cat_open = arg;
+ 		}
+ 		break;
+-	case ACT_WALL: {
+-		const char *path = arg > 0 && arg <= n_walls ? walls[arg - 1] : "";
+-		/* ztOS 0027: Start's photo, or the lock screen's own (no longer Start's) */
+-		if (app.wall_target == 2) {
+-			app.lock_same = false;
+-			snprintf(app.lock_wall, sizeof(app.lock_wall), "%s", path);
+-		} else {
+-			snprintf(app.start_wall, sizeof(app.start_wall), "%s", path);
++	case ACT_WALL:	/* "none", at once (ztOS 0111: a photo is seen first) */
++		wall_choose(arg > 0 && arg <= n_walls ? walls[arg - 1] : "");
++		break;
++	case ACT_WALL_PREVIEW:	/* ztOS 0111 */
++		if (arg > 0 && arg <= n_walls) {
++			wall_preview_open(arg - 1);
++			zmc_go(PAGE_WALL_PREVIEW, 1);
+ 		}
+-		config_save();
+ 		break;
+-	}
++	case ACT_WALL_APPLY:
++		if (wall_preview_path[0]) wall_choose(wall_preview_path);
++		wall_preview_close();
++		break;
++	case ACT_WALL_CANCEL:
++		wall_preview_close();
++		break;
+ 	case ACT_COLUMNS:
+ 		app.columns = arg;
+ 		config_save();
+@@ -7631,6 +7905,10 @@ static bool back(void) {
+ 		zmc_go(PAGE_AUDIO, -1);
+ 		return true;
+ 	}
++	if (zmc.page == PAGE_WALL_PREVIEW) {	/* ztOS 0111: nothing chosen (the timer is taken again) */
++		wall_preview_close();
++		return true;
++	}
+ 	if (zmc.page == PAGE_WALLS) {
+ 		if (wall_cat_open >= 0) {	/* a category: its photos swivel out, then back to the categories */
+ 			if (!wall_leave_at) {
+@@ -7747,6 +8025,7 @@ static const struct { const char *name; enum page page; } pages[] = {
+ 	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "app", PAGE_APP_DETAIL }, { "app-logs", PAGE_APP_LOGS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "display", PAGE_DISPLAY },
+ 	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
+ 	{ "ringtones", PAGE_RINGTONES },	/* ztOS 0065 */
++	{ "wallpaper-preview", PAGE_WALL_PREVIEW }, { "lock-wallpaper-preview", PAGE_WALL_PREVIEW },	/* ztOS 0111 (render) */
+ 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
+ 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
+ 	{ "monitor", PAGE_MONITOR },	/* ztOS 0031 */
+@@ -7833,6 +8112,14 @@ static int render_to_file(const char *name, const char *path) {
+ 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
+ 			if (pages[i].page >= PAGE_PASSCODE && pages[i].page <= PAGE_PASSCODE_KEY) pc_render_prepare(pages[i].page);
+ 			if (pages[i].page == PAGE_WALLS) app.wall_target = strcmp(name, "lock-wallpapers") == 0 ? 2 : 1;
++			if (pages[i].page == PAGE_WALL_PREVIEW) {
++				/* ztOS 0111: ZT_RENDER_PREVIEW the photo, ZT_RENDER_PREVIEW_FORM tiles or photo */
++				const char *photo = getenv("ZT_RENDER_PREVIEW"), *form = getenv("ZT_RENDER_PREVIEW_FORM");
++				app.wall_target = strcmp(name, "lock-wallpaper-preview") == 0 ? 2 : 1;
++				if (form) wall_preview_form = strcmp(form, "photo") == 0 ? WALL_PREVIEW_PHOTO : WALL_PREVIEW_TILES;
++				snprintf(wall_preview_path, sizeof(wall_preview_path), "%s", photo ? photo : "");
++				wall_preview_sync = true;
++			}
+ 			/* 664 points: the app area on the phone; ZT_RENDER_HEIGHT for a whole long page */
+ 			int height = getenv("ZT_RENDER_HEIGHT") ? atoi(getenv("ZT_RENDER_HEIGHT")) : 664;
+ 			return zmc_render_png(&settings, pages[i].page, height > 0 ? height : 664, path);

@@ -1,0 +1,191 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0076 de ztMETRO (Paramètres →
+À propos → « options pour les développeurs » ; ZrnDevTest quitte la liste
+des applications).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0060, 0062 à 0066, 0068 à 0075 (0020, 0043, 0048, 0061 et
+0067 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12
+(branche integration-052), d'après la demande de x13alx pour la 0.5.2, ligne 7
+(reference/39, 3.2 : Paramètres appelle ZrnDevTest, qui disparaît de la
+liste des applications).
+- Paramètres, page « about » (draw_about) : après les mises à jour, une
+  ligne « options pour les développeurs » qui ouvre une page nouvelle
+  (PAGE_DEVOPTS, draw_devopts ; « ztsettings devopts » l'ouvre aussi).
+- Cette page regroupe trois lignes : ZrnDevTest (lancé comme avant, par
+  ACT_DEV_OPEN_TEST), « tests pour les développeurs » (PAGE_DEV, inchangée)
+  et « moniteur de ressources » (PAGE_MONITOR, 0031, inchangé). Elle
+  n'écrit rien : chaque ligne ouvre une page ou l'application.
+- Retour : de cette page vers « about » ; de « tests pour les développeurs »
+  et du moniteur, vers cette page quand ils ont été ouverts d'ici
+  (devopts_in, posé à l'arrivée sur la page, levé à l'arrivée sur le hub ou
+  sur « about »). Ouverts depuis le hub, ils reviennent au hub comme avant.
+- Onglet « applications » du hub (draw_apps) : les lignes « tests pour les
+  développeurs » et « ZrnDevTest » sont retirées.
+- Shell (ztmetro.c, load_builtin_tiles) : plus de tuile ZrnDevTest parmi les
+  tuiles par défaut de l'accueil (celles d'un accueil sans fichier de
+  tuiles). La tuile du fichier de la couche (etc/skel) est retirée à part,
+  dans la couche ; un accueil déjà créé garde la sienne jusqu'à ce qu'on la
+  détache.
+- Tables : quatre textes en français et en allemand.
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index cf314cf..d231099 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1719,3 +1719,8 @@
+ { "Turning off…", "Wird ausgeschaltet…" },
+ /* ---- ztOS (Galaxy S10), 2026-12-12 (0073): the display line, the screen never timing out ---- */
+ { "%d%% brightness, no timeout", "%d%% Helligkeit, keine Bildschirmsperre" },
++/* ---- ztOS (Galaxy S10), 2026-12-12 (0076): developer options, under "about" ---- */
++{ "developer options", "Entwickleroptionen" },
++{ "ZrnDevTest, developer tests, resource monitor", "ZrnDevTest, Entwicklertests, Ressourcenmonitor" },
++{ "logs, sensors, hardware, animations", "Protokolle, Sensoren, Hardware, Animationen" },
++{ "slow motion, animation speed, touches", "Zeitlupe, Animationsgeschwindigkeit, Berührungen" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 8cc9ce7..7d139cf 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1740,3 +1740,8 @@
+ { "Turning off…", "Désactivation…" },
+ /* ---- ztOS (Galaxy S10), 2026-12-12 (0073): the display line, the screen never timing out ---- */
+ { "%d%% brightness, no timeout", "luminosité %d%%, pas de mise en veille" },
++/* ---- ztOS (Galaxy S10), 2026-12-12 (0076): developer options, under "about" ---- */
++{ "developer options", "options pour les développeurs" },
++{ "ZrnDevTest, developer tests, resource monitor", "ZrnDevTest, tests pour les développeurs, moniteur de ressources" },
++{ "logs, sensors, hardware, animations", "journaux, capteurs, matériel, animations" },
++{ "slow motion, animation speed, touches", "ralenti, vitesse des animations, appuis" },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 0fff5e7..13f6dfa 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -97,6 +97,9 @@
+  *   timeout" when the screen never times out, not "Never timeout" ("veille après Jamais").
+  * Modified for ztOS (Galaxy S10), 2026-12-12 (0074): the ringtones' page has rows 40 points
+  *   high, 52 before: less space between the names, the text as large.
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0076): "developer options", under "about":
++ *   ZrnDevTest, the developer tests and the resource monitor in one place; ZrnDevTest and
++ *   the developer tests leave the applications tab. Back from what it opens returns to it.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -186,6 +189,7 @@ enum page {
+ 	PAGE_APP_LOGS,	/* ztOS 0038: an app's lines in the journal and the session log */
+ 	PAGE_BIXBY_APP,	/* ztOS 0064: the app a Bixby press opens */
+ 	PAGE_RINGTONES,	/* ztOS 0065: the ringtones, full screen */
++	PAGE_DEVOPTS,	/* ztOS 0076: the developer options, under "about" */
+ };
+ 
+ enum action {
+@@ -2854,10 +2858,7 @@ static double draw_apps(cairo_t *cr) {
+ 	y = zmc_entry(cr, y, "power mode", detail, ACT_OPEN_PAGE, PAGE_PERF);
+ 	y = zmc_entry(cr, y, "Dynamic Boost System", "RapidBoost and IntelligentBoost: what they do, live",
+ 		ACT_OPEN_PAGE, PAGE_BOOST);
+-
+-	y = zmc_entry(cr, y, "developer tests", "slow motion, ZrnDevTest", ACT_OPEN_PAGE, PAGE_DEV);
+-
+-	y = zmc_entry(cr, y, "ZrnDevTest", "logs, sensors and system state", ACT_DEV_OPEN_TEST, 0);
++	/* (ztOS 0076: the developer tests and ZrnDevTest are under about, developer options) */
+ 	return y + 20;
+ }
+ 
+@@ -6018,6 +6019,10 @@ static double draw_about(cairo_t *cr) {
+ 
+ 	y = draw_updates(cr, y);	/* ztOS 0006 */
+ 
++	/* ztOS 0076: after the updates, as x13alx asked (reference/39, 3.2) */
++	y = zmc_entry(cr, y, "developer options", "ZrnDevTest, developer tests, resource monitor",
++		ACT_OPEN_PAGE, PAGE_DEVOPTS);
++
+ 	/* ztOS (Galaxy S10): the three credits, a tap shows where each lives */
+ 	double start_y = y;
+ 	y = about_credit(cr, y, "built on ztOS, a project by", "Zerone Brainstorm AKA Ometh Abeyrathne",
+@@ -6086,6 +6091,21 @@ static double draw_dev(cairo_t *cr) {
+ 	return y + 20;
+ }
+ 
++/* ztOS 0076: the developer options (reference/39, 3.2): what was scattered,
++ * in one place, under "about". ZrnDevTest is called from here (it has no
++ * place among the apps any more). Each line only opens a page or the app;
++ * nothing here writes. A page opened from here returns here (devopts_in). */
++static bool devopts_in;
++
++static double draw_devopts(cairo_t *cr) {
++	double y = zmc_header(cr, "developer options");
++	y = zmc_entry(cr, y, "ZrnDevTest", "logs, sensors, hardware, animations", ACT_DEV_OPEN_TEST, 0);
++	y = zmc_entry(cr, y, "developer tests", "slow motion, animation speed, touches", ACT_OPEN_PAGE, PAGE_DEV);
++	y = zmc_entry(cr, y, "resource monitor", "processor, memory, network and storage, live",
++		ACT_OPEN_PAGE, PAGE_MONITOR);
++	return y + 20;
++}
++
+ /* OmonullOS: the language the shell and our apps speak (core/ztlang.h). The
+  * names are each in its own language, so they are not translated. */
+ static double draw_language(cairo_t *cr) {
+@@ -6107,6 +6127,7 @@ static double render_page_content(cairo_t *cr, int p) {
+ 	case PAGE_PERF: return draw_perf(cr);
+ 	case PAGE_BOOST: return draw_boost(cr);
+ 	case PAGE_DEV: return draw_dev(cr);
++	case PAGE_DEVOPTS: return draw_devopts(cr);	/* ztOS 0076 */
+ 	case PAGE_MAIN: return draw_main(cr);
+ 	case PAGE_APPS: return draw_apps(cr);
+ 	case PAGE_INSTALLED_APPS: return draw_installed_apps(cr);
+@@ -7242,6 +7263,15 @@ static bool back(void) {
+ 	if (pc_back()) return true;	/* ztOS 0021: entry and key pages, back to the passcode page */
+ 	if (zmc.page == PAGE_INSTALLED_APPS) { zmc_go(PAGE_APPS, -1); return true; }
+ 	zmc_every(0, NULL);	/* the performance page's refresh, if it was running */
++	/* ztOS 0076: the developer options are under "about", what they opened under them */
++	if (zmc.page == PAGE_DEVOPTS) {
++		zmc_go(PAGE_ABOUT, -1);
++		return true;
++	}
++	if (devopts_in && (zmc.page == PAGE_DEV || zmc.page == PAGE_MONITOR)) {
++		zmc_go(PAGE_DEVOPTS, -1);
++		return true;
++	}
+ 	if (zmc.page == PAGE_WIFI && wifi_menu >= 0) {
+ 		wifi_menu = -1;	/* back puts the menu away first */
+ 		zmc_redraw();
+@@ -7306,6 +7336,9 @@ static void arrived(int page) {
+ 	if (page == PAGE_MAIN || page == PAGE_APPS) {
+ 		hub_tab = page;	/* swiped to: where back returns to from under it */
+ 	}
++	/* ztOS 0076: opened from the developer options, or from elsewhere */
++	if (page == PAGE_DEVOPTS) devopts_in = true;
++	else if (page == PAGE_MAIN || page == PAGE_APPS || page == PAGE_ABOUT) devopts_in = false;
+ 	if (page == PAGE_MOBILE) {
+ 		cell_load();
+ 		apn_load();	/* ztOS 0069: the page's last line showed the built-in default until the access point's page was opened */
+@@ -7385,7 +7418,7 @@ static const struct { const char *name; enum page page; } pages[] = {
+ 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
+ 	{ "monitor", PAGE_MONITOR },	/* ztOS 0031 */
+ 	{ "language", PAGE_LANGUAGE },	/* ztOS (Galaxy S10), 0005: for the language's renders */
+-	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "wifihidden", PAGE_WIFI_HIDDEN },{ "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
++	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "devopts", PAGE_DEVOPTS } /* ztOS 0076 */, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "wifihidden", PAGE_WIFI_HIDDEN },{ "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
+ 	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY },	/* ztOS 0021 */
+ 	{ "lock-wallpapers", PAGE_WALLS },	/* ztOS 0027: the lock screen's picker (render) */
+ };
+diff --git a/ztmetro.c b/ztmetro.c
+index 9561259..1786d92 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -170,6 +170,8 @@
+  *   is its only way, as before 0059.
+  * Modified for ztOS (Galaxy S10), 2026-12-12 (0075): "ö" (and "Ö" with shift) held from "o",
+  *   after "ô" and "œ": 17 accented letters, each on its own key code ("ç" and "ÿ" one further).
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0076): no ZrnDevTest tile among Start's own
++ *   (used when there is no tiles file): it is opened from Settings, developer options.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -4164,7 +4166,6 @@ static void load_builtin_tiles(struct zt_server *server) {
+ 	} builtin[] = {
+ 		{ TILE_MEDIUM, "accent", "Terminal", "terminal", "foot" },
+ 		{ TILE_MEDIUM, "accent", "Settings", "gear", "ztsettings" },
+-		{ TILE_MEDIUM, "steel", "ZrnDevTest", "code", "zrndevtest" },
+ 		{ TILE_WIDE,   "emerald", "Files", "folder", "dolphin" },
+ 		{ TILE_MEDIUM, "orange", "Firefox", "globe", "firefox" },
+ 		{ TILE_MEDIUM, "accent", "Console", "terminal", "kgx" },

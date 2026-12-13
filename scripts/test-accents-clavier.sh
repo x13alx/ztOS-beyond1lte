@@ -10,7 +10,8 @@
 # build-b1lte-image.sh). La table OSK_ACCENTS, utf8_put et la boucle de main
 # qui donne une touche à chaque lettre accentuée sont extraites TELLES QUELLES
 # de ztmetro.c, puis un petit programme vérifie :
-# - les 16 lettres du français (à â æ ç é è ê ë î ï ô œ ù û ü ÿ), chacune avec
+# - les 16 lettres du français (à â æ ç é è ê ë î ï ô œ ù û ü ÿ) et « ö »
+#   (correctif 0075, 2026-12-12), 17 en tout, chacune avec
 #   sa capitale (towupper) et sous sa lettre de base ;
 # - la table de touches compilée par xkbcommon comme le fait le shell (celle
 #   par défaut, puis la nôtre par-dessus) : chaque code donne la lettre, et la
@@ -82,8 +83,8 @@ static void verdict(int good, const char *what) {
 int main(void) {
 	setlocale(LC_ALL, "C.UTF-8");
 	static const uint32_t french[] = { 0xe0, 0xe2, 0xe6, 0xe7, 0xe9, 0xe8, 0xea, 0xeb, 0xee, 0xef,
-		0xf4, 0x153, 0xf9, 0xfb, 0xfc, 0xff };
-	verdict(OSK_N_ACCENTS == 16, "16 lettres accentuées");
+		0xf4, 0x153, 0xf6, 0xf9, 0xfb, 0xfc, 0xff };	/* 0xf6 : « ö », 0075 */
+	verdict(OSK_N_ACCENTS == 17, "17 lettres accentuées (16 du français, et « ö » de 0075)");
 	for (size_t k = 0; k < sizeof(french) / sizeof(french[0]); k++) {
 		int found = 0;
 		for (int i = 0; i < OSK_N_ACCENTS; i++) found += OSK_ACCENTS[i].lower == french[k];
@@ -100,6 +101,13 @@ int main(void) {
 		verdict(towupper(OSK_ACCENTS[i].lower) == (wint_t)OSK_ACCENTS[i].upper &&
 			strchr("aceiouy", OSK_ACCENTS[i].base) != NULL, what);
 	}
+	/* la bande d'une lettre prend la table à partir de sa première entrée
+	 * (accent_first + i) : les lettres d'une même base se suivent (0075) */
+	int suivies = 1;
+	for (int i = 0; i < OSK_N_ACCENTS; i++)
+		for (int j = i + 2; j < OSK_N_ACCENTS; j++)
+			if (OSK_ACCENTS[j].base == OSK_ACCENTS[i].base && OSK_ACCENTS[j - 1].base != OSK_ACCENTS[i].base) suivies = 0;
+	verdict(suivies, "les lettres d'une même base se suivent dans la table (bande de la lettre tenue)");
 	verdict(OSK_ACCENT_CODE0 == KEY_F13 + 24, "les codes suivent ceux des 24 émojis (KEY_F13 + 24)");
 	/* la table du shell : celle par défaut (set_default_keymap), puis la nôtre */
 	struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);

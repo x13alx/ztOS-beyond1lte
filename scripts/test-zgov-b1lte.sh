@@ -304,7 +304,7 @@ sed -n '/^# >>> controles-couche$/,/^# <<< controles-couche$/p' "$L" > "$T/f.sh"
 grep -q '^controle_gov()' "$T/f.sh" || { echo "extraction ratée"; exit 1; }
 # shellcheck disable=SC1090
 . "$T/f.sh"
-sed -n '/^# la DVFS (voie A de docs\/etude-dvfs.md, décision de x13alx du 2026-12-03) :$/,/^ln -sfT .*zgov-b1lte.service"$/p' "$L" > "$T/bloc.sh"
+sed -n '/^# la DVFS (voie A de docs\/etudes\/etude-dvfs.md, décision de x13alx du 2026-12-03) :$/,/^ln -sfT .*zgov-b1lte.service"$/p' "$L" > "$T/bloc.sh"
 [ "$(grep -c '' "$T/bloc.sh")" -ge 8 ] && grep -q '^chmod 755 ' "$T/bloc.sh" || { echo "bloc de layer.sh non trouvé"; exit 1; }
 dans_R() { :; }
 pas_lien() { local f; for f in "$@"; do [ ! -L "$f" ] || { echo "lien : $f"; exit 1; }; done; }

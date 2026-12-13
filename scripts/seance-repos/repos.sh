@@ -77,19 +77,33 @@ ARRETS=0
 KREL=$(uname -r)
 
 sudo -v || { echo "sudo refuse : rien n'est fait" >&2; exit 2; }
-exec > >(tee "$SORTIE") 2>&1
+# le tee dans sa propre session (setsid) : ni Ctrl+C ni la fermeture du
+# Terminal ne l'atteignent, le résultat arrive toujours au fichier (un trap ''
+# dans la substitution ne tient pas à l'exec : vérifié le 2026-12-11)
+exec > >(exec setsid tee "$SORTIE") 2>&1
 # sudo reste ouvert pendant les relevés (jusqu'à 2 x 7200 s)
 ( while sleep 60; do sudo -n -v 2>/dev/null; done ) &
 GARDE_SUDO=$!
 
+# CONFORME seulement si la dernière ligne utile est atteinte (FINI=1) ; un
+# signal ou une sortie avant : INTERROMPU (2026-12-11)
+FINI=0 SIGNAL=''
 fin() {
+	local rc=$? r
 	kill "$GARDE_SUDO" 2>/dev/null
 	rm -rf "${T:?}"
-	echo "== resultat : $([ "$ARRETS" = 0 ] && echo CONFORME || echo ARRET)"
+	if [ -n "$SIGNAL" ]; then echo "interrompu : signal $SIGNAL"; r=INTERROMPU
+	elif [ "$ARRETS" != 0 ]; then r=ARRET
+	elif [ "$FINI" = 1 ]; then r=CONFORME
+	else echo "interrompu : sortie avant la fin (code $rc)"; r=INTERROMPU; fi
+	echo "== resultat : $r"
 	echo FIN
 	sync
 }
 trap fin EXIT
+trap 'SIGNAL=INT; exit 130' INT
+trap 'SIGNAL=TERM; exit 143' TERM
+trap 'SIGNAL=HUP; exit 129' HUP
 section() { echo; echo "== $*"; sync; }
 stop() { echo "ARRET $*"; ARRETS=1; exit 1; }
 accord() {
@@ -348,3 +362,4 @@ echo "-- reveils : AVANT $(cat "$T/AVANT.reveils") ; APRES $(cat "$T/APRES.revei
 echo "-- SSH n'existe pas dans ztOS : le Terminal a repondu jusqu'ici ; ecran, tactile : a noter par x13alx"
 [ -z "$ECARTS" ] || stop "ecarts :$ECARTS (compteurs attendus a 0, sauf c2_returned juge ci-dessus ; C2 attendu sur chaque coeur du masque)"
 echo "Retour : sudo reboot (le module ne se retire pas)."
+FINI=1

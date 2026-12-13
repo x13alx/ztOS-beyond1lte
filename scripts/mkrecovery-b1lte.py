@@ -141,7 +141,7 @@ def lire(a):
             if h["doff"] != fin:
                 print(f"ATTENTION : table à {h['doff']}, attendue à {fin}"); ok = False
         else:
-            print("table jointe : AUCUNE (le chargeur répond « DT Load Fail » pour une recovery)")
+            print("table jointe : AUCUNE (normal pour BOOT ; pour une recovery, le chargeur répond « DT Load Fail »)")
         calc = identifiant((k, r, s, dt)).ljust(32, b"\0")
         if h["id"] == calc:
             print("identifiant : conforme (SHA-1 de mkbootimg)")

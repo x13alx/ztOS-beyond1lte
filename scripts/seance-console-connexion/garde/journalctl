@@ -1,0 +1,18 @@
+#!/bin/sh
+# garde journalctl (relevé 052-console-connexion) : lecture seulement. Options
+# permises : -b, -q, -k, --no-pager, -o FORMAT, -u UNITÉ, et des filtres
+# CHAMP=VALEUR. Tout le reste (--vacuum-*, --rotate, --flush, --sync,
+# --relinquish-var, --setup-keys, --update-catalog…) est refusé.
+refus() { echo "garde journalctl : REFUS ($*)" >&2; exit 1; }
+suite=
+for a in "$@"; do
+	if [ -n "$suite" ]; then suite=; continue; fi
+	case $a in
+	-b|-q|-k|--no-pager) ;;
+	-o|-u) suite=1 ;;
+	[A-Z_]*=*) ;;
+	*) refus "$@" ;;
+	esac
+done
+[ -n "${VRAI_JOURNALCTL:-}" ] || refus "journalctl introuvable"
+exec "$VRAI_JOURNALCTL" "$@"

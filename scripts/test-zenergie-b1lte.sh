@@ -162,7 +162,7 @@ sed -n '/^# >>> controles-couche$/,/^# <<< controles-couche$/p' "$L" > "$T/f.sh"
 grep -q '^controle_energie()' "$T/f.sh" || { echo "extraction ratée"; exit 1; }
 # shellcheck disable=SC1090
 . "$T/f.sh"
-sed -n '/^# le mode d.énergie (lot 4, 2026-12-04, docs\/etude-amont-integration.md$/,/^ln -sfT .*zenergie-b1lte.service"$/p' "$L" > "$T/bloc.sh"
+sed -n '/^# le mode d.énergie (lot 4, 2026-12-04, docs\/etudes\/etude-amont-integration.md$/,/^ln -sfT .*zenergie-b1lte.service"$/p' "$L" > "$T/bloc.sh"
 [ "$(grep -c '' "$T/bloc.sh")" -ge 8 ] && grep -q '^chmod 755 ' "$T/bloc.sh" || { echo "bloc de layer.sh non trouvé"; exit 1; }
 dans_R() { :; }
 racine() {

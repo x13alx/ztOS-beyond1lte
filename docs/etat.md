@@ -1,6 +1,6 @@
 # État du portage
 
-Situation au 10 décembre 2026. Version installée sur le téléphone : **ztOS 0.5.1 alpha** (noyau Linux 7.3.7), depuis le 8 décembre 2026. Ce qui a changé de version en version : [CHANGELOG.md](../CHANGELOG.md).
+Situation au 13 décembre 2026. Version installée sur le téléphone : **ztOS 0.5.2 alpha** (noyau Linux 7.3.7), depuis le 13 décembre 2026. Les lignes qui disent « vérifié sur la 0.5.1 » n'ont pas encore été revues sur la 0.5.2. Ce qui a changé de version en version : [CHANGELOG.md](../CHANGELOG.md).
 
 **Légende**
 
@@ -18,22 +18,23 @@ Situation au 10 décembre 2026. Version installée sur le téléphone : **ztOS 0
 | Tactile | ✅ | Contrôleur Y771 (`s6sy761`) |
 | Boutons | ✅ | Marche, volume ; Bixby : une action au choix pour l'appui simple, le double appui et l'appui long |
 | GPU | ✅ | Mali-G76 MP12 par Panfrost (OpenGL ES 3.1) ; le shell rend sur le GPU |
-| Son, sortie | 🟡 | DSP ABOX + 2 amplis CS35L40. Une seule sortie à la fois, choisie dans le bandeau de lecture : haut-parleur du bas (marche) ou écouteur (pas encore vérifié sur la 0.5.1) |
+| Son, sortie | 🟡 | DSP ABOX + 2 amplis CS35L40. Deux sorties, choisies dans le bandeau de lecture : « Haut-parleurs » (les deux ensemble, en stéréo) et « Écouteur » (l'écouteur seul). Défaut connu en 0.5.1 : sur « Haut-parleurs », l'écouteur sonne plus fort que le haut-parleur du bas |
 | Micro | 🟡 | Pilote actif dans l'image et essayé en séance (+24 dB), mais aucune source n'apparaît dans PipeWire : l'Enregistreur n'enregistre rien |
 | Prise jack | ⬜ | |
 | Wi-Fi | ✅ | BCM4375 en PCIe (`brcmfmac`) ; une relance automatique si la sonde rate au démarrage |
 | Lampe | ✅ | Flash arrière en lampe, dans le centre de notifications |
-| Charge | 🟡 | 5 V, 1 500 mA au plus : marche ; essayé en séance, actif, pas encore revu depuis l'installation de la 0.5.1. Charge rapide 9 V (AFC, 15 W) : simulation seulement |
+| Charge | 🟡 | 5 V, 1 500 mA au plus : marche, vérifié sur la 0.5.1. Charge rapide 9 V (AFC, 15 W) : simulation seulement |
 | Batterie | ✅ | Jauge, pourcentage et état dans le shell |
-| Horloge | ✅ | RTC du PMIC par le pilote du noyau, avec alarme ; elle n'écrit jamais l'heure ; essayé en séance, actif, pas encore revu depuis l'installation de la 0.5.1 |
+| Horloge | ✅ | RTC du PMIC par le pilote du noyau, avec alarme ; elle n'écrit jamais l'heure ; vérifié sur la 0.5.1 : date et heure justes après plusieurs jours éteint |
 | Processeur | ✅ | 8 cœurs ; gouverneur de fréquence (DVFS) ; repos C2 sur un cœur, avec garde-fou ; essayé en séance, actif, pas encore revu depuis l'installation de la 0.5.1 |
 | Redémarrage, extinction | ✅ | Vers le système, la recovery ou le mode téléchargement |
-| Modem : appels, SMS, données | ⬜ | Essayé en séance : le modem démarre, mais le réseau refuse l'enregistrement. Coupé dans la 0.5.1. Interface prête (choix du réseau, barre d'état) |
-| Bluetooth | ⬜ | Essayé en séance : réception brouillée. Coupé dans la 0.5.1 |
+| Modem : appels, SMS, données | ⬜ | Notre démon `zmodemd`, dans l'image, démarré par défaut en 0.5.2 ; EFS jamais écrit. Sur le téléphone, il s'arrête faute de copie de NV (corrigé pour la prochaine image). Pas encore d'inscription au réseau en 0.5.2. Interface prête (choix du réseau, barre d'état) |
+| Bluetooth | ⬜ | Tenu par le noyau en 0.5.2, la puce BCM4375 démarre. Ne marche pas encore : `hci0` apparaît, mais une fois allumé dans les Paramètres il se coupe seul après 10 à 15 s ; la recherche ne trouve aucun appareil et le S10 n'est vu par aucun. Cause recherchée |
 | Appareil photo | ⬜ | Identité des capteurs lue seulement. Coupé dans la 0.5.1 |
 | Capteurs | ⬜ | Hub jamais mis sous tension. Coupé dans la 0.5.1 |
 | Veille profonde | ⬜ | Un essai réussi, à compléter. Coupée dans la 0.5.1 : écran éteint, le téléphone reste actif et consomme plus qu'Android |
-| Vibreur, GPS | ⬜ | |
+| Vibreur | ✅ | Marche en 0.5.2, allumé par défaut : clavier, navigation, appui long, motifs des appels (longs, courts, saccadés, battement de cœur) |
+| GPS | ⬜ | |
 | Empreinte | ⬜ | Son bus est réservé au monde sécurisé |
 | NFC | ⬜ | |
 
@@ -57,7 +58,7 @@ Situation au 10 décembre 2026. Version installée sur le téléphone : **ztOS 0
 | Store | ✅ | Installe des paquets Arch Linux ARM (Firefox essayé) |
 | Garde-fous | ✅ | Un pilote qui plante deux fois de suite (GPU, Wi-Fi, son) n'est plus relancé, sans boucle de démarrage ; une coupure de courant ne compte pas ; notification, et déblocage par un geste sur le volet d'arrêt |
 | Mises à jour | ⬜ | Celles de ztOS amont sont retirées : elles installeraient des versions qui ne sont pas faites pour le S10 |
-| Applis Android (Waydroid) | ⬜ | Pas de binder dans le noyau pour l'instant |
+| Applis Android (Waydroid) | ⬜ | Binder est dans le noyau de la 0.5.1 ; Waydroid pas essayé |
 
 ## Limites connues
 

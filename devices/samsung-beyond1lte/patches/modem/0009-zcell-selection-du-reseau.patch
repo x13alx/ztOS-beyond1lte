@@ -7,7 +7,7 @@ après 0001 à 0008.
 Licence : celle du dépôt d'origine pour ces fichiers, GPL-3.0-or-later.
 Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-07
 (branche reseau-051), d'après les réponses de x13alx du 2026-12-07 (points 2 et
-6). Contrat : docs/contrat-reseau.md. Les demandes sont celles de zreseau.py
+6). Contrat : docs/materiel/contrat-reseau.md. Les demandes sont celles de zreseau.py
 (shell 2). Rien n'est activé dans l'image ; jamais essayé sur le téléphone.
 - Sur le tube : « plmn scan » (48, QUERY_AVAILABLE_NETWORKS), « plmn auto »
   (46), « plmn manual MCCMNC » (47, la chaîne MCCMNC par rawz ; 5 ou 6
@@ -54,7 +54,7 @@ Licence : celle du dépôt d'origine pour ces fichiers, GPL-3.0-or-later.
  		print('net: modem set to %d' % nettype['have'], flush=True)
  
 +# ztOS (modem 0009): the network chosen by the phone or by hand (Settings >
-+# cellular + SIM, ztMETRO 0068; the contract is docs/contrat-reseau.md).
++# cellular + SIM, ztMETRO 0068; the contract is docs/materiel/contrat-reseau.md).
 +#   on CTL    "plmn scan", "plmn auto", "plmn manual MCCMNC"
 +#   STATUS    selection=auto|manual, once the modem has said which (45)
 +#   NETS      scan=idle|running|done|failed, then a line per network found:

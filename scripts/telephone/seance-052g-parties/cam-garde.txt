@@ -1,0 +1,11 @@
+# Lignes à ajouter à scripts/telephone/seance-052g/garde/devmem pour la partie
+# « cam » (docs/procedures/seance-052g-partie-cam.md, section 2), juste avant
+# la ligne « *) refus "$@" ;; » du case. 0x1a24 (CMU_CMU), 0x1080 (CMU_PERIC1)
+# et 0x1586 (PMU) sont déjà permis. Adresses exactes seulement ; la garde relit
+# elle-même l'état de pd_isppre (PMU 0x15862504, bit 0) et refuse si éteint.
+1700????|1721????)	# partie cam : CMU_ISPPRE et SysMMU, domaine ISPPRE allumé seulement
+	case $h in 17000100|17001804|17002060|17003050|1700305c|17003088|17210000|17210004|17210008|1721000c|17210034) ;; *) refus "$@" ;; esac
+	[ -n "${VRAI_DEVMEM:-}" ] || refus "devmem introuvable"
+	p=$("$VRAI_DEVMEM" 0x15862504 32 2>/dev/null) || refus "$@ (état de pd_isppre illisible)"
+	case $p in 0x*|0X*) ;; *) refus "$@ (état de pd_isppre illisible)" ;; esac
+	[ $(( p & 1 )) = 1 ] || refus "$@ (pd_isppre éteint)" ;;

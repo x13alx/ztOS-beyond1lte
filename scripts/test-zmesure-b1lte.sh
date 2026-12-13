@@ -77,13 +77,13 @@ MAINTENANT=1795000000
 Z=
 neuf() {	# un téléphone sous ztOS 0.4 : zbatt-pub publie, pas de cpufreq ni devfreq
 	Z=$(mktemp -d "$T/z.XXXXXX")
-	mkdir -p "$Z/proc" "$Z/sys/class/backlight/panel" "$Z/zbatt" "$Z/run" "$Z/conf"
+	mkdir -p "$Z/proc" "$Z/sys/class/backlight/panel" "$Z/sys/class/drm/card0-DSI-1" "$Z/zbatt" "$Z/run" "$Z/conf"
 	echo 64 > "$Z/zbatt/capacity"; echo Discharging > "$Z/zbatt/status"
 	echo -312500 > "$Z/zbatt/current_now"; echo 3850000 > "$Z/zbatt/voltage_now"
 	echo 'cpu  100 0 100 800 0 0 0 0 0 0' > "$Z/proc/stat"
 	printf 'MemTotal:        7740000 kB\nMemFree:          100000 kB\nMemAvailable:    5692000 kB\nSwapTotal:       2097148 kB\nSwapFree:        2097148 kB\n' > "$Z/proc/meminfo"
 	echo 'console=tty0 zboot.acpm=on' > "$Z/proc/cmdline"
-	echo 0 > "$Z/sys/class/backlight/panel/bl_power"
+	echo 0 > "$Z/sys/class/backlight/panel/bl_power"; echo enabled > "$Z/sys/class/drm/card0-DSI-1/enabled"; echo On > "$Z/sys/class/drm/card0-DSI-1/dpms"
 	memoire_tmu
 	: > "$Z/devmem.log"
 }
@@ -105,6 +105,7 @@ neuf; zm mesure; s=$?
 [ "$s" = 0 ] && [ "$(head -n 1 "$Z/log/mesures.csv")" = "$COLS" ] && pass "première mesure : en-tête des 24 colonnes, code 0" || fail "en-tête : $s $(head -n 1 "$Z/log/mesures.csv" 2>&1)"
 ATT="$H,$MAINTENANT,64,Discharging,-312,3850,,,2000,7558,0,2047,,,,41.0,45.0,50.0,34.0,simulation,0,156,,1"
 [ "$(derniere)" = "$ATT" ] && pass "première mesure : la ligne attendue (processeur vide, sans cpufreq ni température de batterie)" || fail "ligne : $(derniere) / attendu $ATT"
+[ ! -s "$Z/sortie" ] && pass "première mesure (pas encore de run/stat) : rien sur la sortie (séance 052-2 : « line 128: …/stat: No such file »)" || fail "première mesure, sortie : $(cat "$Z/sortie")"
 echo 'cpu  200 0 200 1500 0 0 0 0 0 0' > "$Z/proc/stat"; QUAND=$((MAINTENANT + 60)) zm mesure
 [ "$(champ cpu_pct)" = 22.2 ] && pass "deuxième mesure : processeur 22.2 % (200 occupés sur 900)" || fail "cpu : $(champ cpu_pct)"
 [ "$(wc -l < "$Z/log/mesures.csv")" = 3 ] && pass "deux mesures : en-tête + 2 lignes" || fail "lignes : $(wc -l < "$Z/log/mesures.csv")"
@@ -112,6 +113,10 @@ echo 'cpu  200 0 200 1500 0 0 0 0 0 0' > "$Z/proc/stat"; QUAND=$((MAINTENANT + 6
 	pass "devmem : toujours deux arguments (lecture, 32 bits), $(wc -l < "$Z/devmem.log") appels" || fail "devmem : $(sort -u "$Z/devmem.log" | head -3)"
 [ -z "$(find "$Z/sys" "$Z/proc" "$Z/zbatt" -newer "$Z/mem" -type f ! -name stat)" ] &&
 	pass "rien d'écrit dans le faux /sys, /proc ni /run/zbatt" || fail "écrit : $(find "$Z/sys" "$Z/proc" "$Z/zbatt" -newer "$Z/mem" -type f)"
+neuf; rm -rf "$Z/run"; zm mesure
+[ ! -s "$Z/sortie" ] && [ -s "$Z/run/stat" ] && pass "première mesure sans dossier run : rien sur la sortie, stat créé" || fail "sans run : $(cat "$Z/sortie")"
+chk "aucune redirection « < FICHIER 2>/dev/null » (l'erreur d'ouverture sortirait)" \
+	bash -c '! grep -nE "<[[:space:]]*\"[^\"]*\"[[:space:]]*2>/dev/null" "$1"' _ "$ZM"
 
 # sources absentes : colonnes vides, jamais d'erreur
 neuf; rm -rf "$Z/zbatt" "$Z/sys" "$Z/proc/meminfo" "$Z/proc/stat"; DM_FAIL=1 zm mesure; s=$?
@@ -142,7 +147,7 @@ echo 2730000 > "$Z/sys/devices/system/cpu/cpufreq/policy6/scaling_cur_freq"
 mkdir -p "$Z/sys/class/devfreq/18500000.gpu" "$Z/sys/bus/platform/drivers/panfrost/18500000.gpu" "$Z/sys/class/power_supply/battery"
 echo 260000000 > "$Z/sys/class/devfreq/18500000.gpu/cur_freq"; echo '37@260000000Hz' > "$Z/sys/class/devfreq/18500000.gpu/load"
 echo 285 > "$Z/sys/class/power_supply/battery/temp"; : > "$Z/conf/gpu.on"
-rm -rf "$Z/sys/class/backlight"; mkdir -p "$Z/sys/class/drm/card0-DSI-1"
+rm -f "$Z/sys/class/drm/card0-DSI-1/enabled"
 echo connected > "$Z/sys/class/drm/card0-DSI-1/status"; echo Off > "$Z/sys/class/drm/card0-DSI-1/dpms"
 zm mesure
 [ "$(champ f_little),$(champ f_mid),$(champ f_big)" = 1950,2314,2730 ] && pass "cpufreq présent : 1950, 2314, 2730 MHz" || fail "cpufreq : $(derniere)"
@@ -150,7 +155,7 @@ zm mesure
 	pass "GPU réel (gpu.on), lié, devfreq 260 MHz, charge 37 %" || fail "GPU : $(derniere)"
 ! grep -q "|$(printf '0x%x' "$PLL") 32" "$Z/devmem.log" && pass "devfreq présent : PLL_G3D non lue" || fail "PLL lue malgré devfreq"
 [ "$(champ bat_temp_c)" = 28.5 ] && pass "température de batterie de power_supply : 28.5 °C" || fail "temp batterie : $(champ bat_temp_c)"
-[ "$(champ ecran)" = 0 ] && pass "écran : DPMS Off du connecteur DRM branché : 0" || fail "écran DRM : $(champ ecran)"
+[ "$(champ ecran)" = 0 ] && pass "écran : sans « enabled », DPMS Off du connecteur DSI : 0" || fail "écran DRM : $(champ ecran)"
 # PLL_G3D jamais lue sur le S10 : seulement si le domaine G3D est prouvé allumé
 pll_lue() { grep -qE "\|(0x1a240140|$PLL) 32$" "$Z/devmem.log"; }
 pmu_lu() { grep -qE "\|(0x15862104|$PMU) 32$" "$Z/devmem.log"; }
@@ -179,8 +184,8 @@ neuf; lie_on; sed -i "/^$PMU /d" "$Z/mem"; zm mesure
 [ -z "$(champ gpu_mhz)" ] && ! pll_lue && pass "panfrost lié + power/control = on + PMU illisible : PLL_G3D jamais lue" || fail "lié + PMU illisible : $(champ gpu_mhz)"
 neuf; echo 'console=tty0 zboot.gpu=off' > "$Z/proc/cmdline"; : > "$Z/conf/gpu.on"; zm mesure
 [ "$(champ gpu_mode)" = arret ] && pass "zboot.gpu=off l'emporte sur gpu.on : arret (règle de zgpu-b1lte)" || fail "mode : $(champ gpu_mode)"
-neuf; : > "$Z/conf/gpu.read"; echo 1 > "$Z/sys/class/backlight/panel/bl_power"; zm mesure
-[ "$(champ gpu_mode)" = lecture ] && [ "$(champ ecran)" = 0 ] && pass "gpu.read : lecture ; bl_power 1 : écran éteint" || fail "lecture/écran : $(derniere)"
+neuf; : > "$Z/conf/gpu.read"; echo disabled > "$Z/sys/class/drm/card0-DSI-1/enabled"; zm mesure
+[ "$(champ gpu_mode)" = lecture ] && [ "$(champ ecran)" = 0 ] && pass "gpu.read : lecture ; DSI disabled, bl_power resté à 0 (cas réel) : écran éteint" || fail "lecture/écran : $(derniere)"
 
 # rotation : taille plafonnée, 4 anciens gardés
 neuf

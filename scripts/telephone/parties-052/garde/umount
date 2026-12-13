@@ -1,0 +1,8 @@
+#!/bin/sh
+# garde umount (partie modem de la 0.5.2) : seulement le point de montage de
+# « zmodemd copie-nv », /run/zmodemd/efs. Tout le reste : refus.
+refus() { echo "garde umount : REFUS ($*)" >&2; exit 1; }
+[ $# -eq 1 ] || refus "$@"
+[ "$1" = "${PARTIES_RACINE:-}/run/zmodemd/efs" ] || [ "$1" = /run/zmodemd/efs ] || refus "$@"
+[ -n "${VRAI_UMOUNT:-}" ] || refus "umount introuvable"
+exec "$VRAI_UMOUNT" "$@"

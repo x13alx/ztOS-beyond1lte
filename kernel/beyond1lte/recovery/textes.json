@@ -134,13 +134,6 @@
   "es": "reinstalar ztOS",
   "pt": "reinstalar o ztOS"
  },
- "carte SD ou USB": {
-  "en": "SD card or USB",
-  "de": "SD-Karte oder USB",
-  "it": "scheda SD o USB",
-  "es": "tarjeta SD o USB",
-  "pt": "cartão SD ou USB"
- },
  "remise à zéro": {
   "en": "reset",
   "de": "zurücksetzen",
@@ -168,6 +161,62 @@
   "it": "spenta per impostazione predefinita",
   "es": "apagado por defecto",
   "pt": "desligada por predefinição"
+ },
+ "console série de ztOS": {
+  "en": "ztOS serial console",
+  "de": "serielle Konsole von ztOS",
+  "it": "console seriale di ztOS",
+  "es": "consola serie de ztOS",
+  "pt": "consola série do ztOS"
+ },
+ "allumée : connexion par le câble USB au démarrage de ztOS": {
+  "en": "on: login over the USB cable when ztOS starts",
+  "de": "an: Anmeldung über das USB-Kabel beim Start von ztOS",
+  "it": "attiva: accesso dal cavo USB all'avvio di ztOS",
+  "es": "activada: acceso por el cable USB al arrancar ztOS",
+  "pt": "ligada: acesso pelo cabo USB ao iniciar o ztOS"
+ },
+ "éteinte (par défaut)": {
+  "en": "off (the default)",
+  "de": "aus (Standard)",
+  "it": "disattivata (predefinito)",
+  "es": "desactivada (por defecto)",
+  "pt": "desligada (predefinição)"
+ },
+ "pas modifiée (détails : /run/zrecovery-travail.log)": {
+  "en": "not changed (details: /run/zrecovery-travail.log)",
+  "de": "nicht geändert (Details: /run/zrecovery-travail.log)",
+  "it": "non modificata (dettagli: /run/zrecovery-travail.log)",
+  "es": "sin cambios (detalles: /run/zrecovery-travail.log)",
+  "pt": "não alterada (detalhes: /run/zrecovery-travail.log)"
+ },
+ "modification...": {
+  "en": "changing...",
+  "de": "wird geändert...",
+  "it": "modifica in corso...",
+  "es": "cambiando...",
+  "pt": "a alterar..."
+ },
+ "aucune donnée de ztOS : rien à régler": {
+  "en": "no ztOS data: nothing to set",
+  "de": "keine ztOS-Daten: nichts einzustellen",
+  "it": "nessun dato di ztOS: niente da impostare",
+  "es": "no hay datos de ztOS: nada que ajustar",
+  "pt": "sem dados do ztOS: nada a ajustar"
+ },
+ "ztOS n'a pas encore démarré sur ces données : rien à régler": {
+  "en": "ztOS has not started on these data yet: nothing to set",
+  "de": "ztOS ist mit diesen Daten noch nie gestartet: nichts einzustellen",
+  "it": "ztOS non è ancora stato avviato su questi dati: niente da impostare",
+  "es": "ztOS aún no ha arrancado con estos datos: nada que ajustar",
+  "pt": "o ztOS ainda não iniciou com estes dados: nada a ajustar"
+ },
+ "état illisible : rien à régler": {
+  "en": "state unreadable: nothing to set",
+  "de": "Zustand nicht lesbar: nichts einzustellen",
+  "it": "stato illeggibile: niente da impostare",
+  "es": "estado ilegible: nada que ajustar",
+  "pt": "estado ilegível: nada a ajustar"
  },
  "informations sur l'appareil": {
   "en": "device information",
@@ -337,12 +386,12 @@
   "es": "chip gráfico",
   "pt": "chip gráfico"
  },
- "mémoire": {
-  "en": "memory",
+ "mémoire vive": {
+  "en": "RAM",
   "de": "Arbeitsspeicher",
-  "it": "memoria",
-  "es": "memoria",
-  "pt": "memória"
+  "it": "memoria RAM",
+  "es": "memoria RAM",
+  "pt": "memória RAM"
  },
  "stockage": {
   "en": "storage",
@@ -428,6 +477,20 @@
   "es": "no leído",
   "pt": "não lido"
  },
+ "non disponible": {
+  "en": "not available",
+  "de": "nicht verfügbar",
+  "it": "non disponibile",
+  "es": "no disponible",
+  "pt": "não disponível"
+ },
+ "intégré au processeur": {
+  "en": "built into the processor",
+  "de": "im Prozessor integriert",
+  "it": "integrato nel processore",
+  "es": "integrado en el procesador",
+  "pt": "integrado no processador"
+ },
  "allumé": {
   "en": "on",
   "de": "eingeschaltet",
@@ -441,13 +504,6 @@
   "it": "nessun registro trovato",
   "es": "no se encontró ningún registro",
   "pt": "nenhum registo encontrado"
- },
- "ztOS sera réinstallé depuis le PC, par le câble USB. Tout ce qui est sur le téléphone sera remplacé : système, comptes, réglages, fichiers.": {
-  "en": "ztOS will be reinstalled from the PC, over the USB cable. Everything on the phone will be replaced: system, accounts, settings, files.",
-  "de": "ztOS wird vom PC aus über das USB-Kabel neu installiert. Alles auf dem Telefon wird ersetzt: System, Konten, Einstellungen, Dateien.",
-  "it": "ztOS sarà reinstallato dal PC, tramite il cavo USB. Tutto ciò che è sul telefono sarà sostituito: sistema, account, impostazioni, file.",
-  "es": "ztOS se reinstalará desde el PC, por el cable USB. Todo lo que hay en el teléfono será reemplazado: sistema, cuentas, ajustes, archivos.",
-  "pt": "O ztOS será reinstalado a partir do PC, pelo cabo USB. Tudo o que está no telefone será substituído: sistema, contas, definições, ficheiros."
  },
  "installer": {
   "en": "install",
@@ -470,32 +526,207 @@
   "es": "Conecta el teléfono al PC e inicia la instalación de ztOS desde el PC. La escritura empieza cuando el PC se conecta.",
   "pt": "Ligue o telefone ao PC e inicie a instalação do ztOS a partir do PC. A escrita começa quando o PC se liga."
  },
- "remise à zéro en cours": {
-  "en": "reset in progress",
-  "de": "Zurücksetzen läuft",
-  "it": "ripristino in corso",
-  "es": "restablecimiento en curso",
-  "pt": "reposição em curso"
- },
- "terminé": {
-  "en": "done",
-  "de": "fertig",
-  "it": "completato",
-  "es": "terminado",
-  "pt": "concluído"
- },
- "échec : voir les journaux": {
-  "en": "failed: see the logs",
-  "de": "fehlgeschlagen: siehe Protokolle",
-  "it": "non riuscito: vedere i registri",
-  "es": "error: consulte los registros",
-  "pt": "falhou: consulte os registos"
- },
  "Ne pas éteindre le téléphone.": {
   "en": "Do not power off the phone.",
   "de": "Das Telefon nicht ausschalten.",
   "it": "Non spegnere il telefono.",
   "es": "No apagues el teléfono.",
   "pt": "Não desligue o telefone."
+ },
+ "vérification": {
+  "en": "checking",
+  "de": "Prüfung",
+  "it": "verifica",
+  "es": "comprobación",
+  "pt": "verificação"
+ },
+ "effacement des données": {
+  "en": "erasing the data",
+  "de": "Daten werden gelöscht",
+  "it": "cancellazione dei dati",
+  "es": "borrado de los datos",
+  "pt": "a apagar os dados"
+ },
+ "copie du système": {
+  "en": "copying the system",
+  "de": "System wird kopiert",
+  "it": "copia del sistema",
+  "es": "copia del sistema",
+  "pt": "cópia do sistema"
+ },
+ "vérification de la copie": {
+  "en": "checking the copy",
+  "de": "Kopie wird geprüft",
+  "it": "verifica della copia",
+  "es": "comprobación de la copia",
+  "pt": "verificação da cópia"
+ },
+ "création des données": {
+  "en": "creating the data",
+  "de": "Daten werden angelegt",
+  "it": "creazione dei dati",
+  "es": "creación de los datos",
+  "pt": "criação dos dados"
+ },
+ "données gardées": {
+  "en": "data kept",
+  "de": "Daten behalten",
+  "it": "dati conservati",
+  "es": "datos conservados",
+  "pt": "dados mantidos"
+ },
+ "échec": {
+  "en": "failed",
+  "de": "fehlgeschlagen",
+  "it": "operazione non riuscita",
+  "es": "ha fallado",
+  "pt": "falhou"
+ },
+ "Rien de plus n'a été écrit. Les journaux disent pourquoi.": {
+  "en": "Nothing more was written. The logs say why.",
+  "de": "Es wurde nichts weiter geschrieben. Die Protokolle sagen, warum.",
+  "it": "Non è stato scritto altro. I registri dicono perché.",
+  "es": "No se ha escrito nada más. Los registros dicen por qué.",
+  "pt": "Nada mais foi escrito. Os registos dizem porquê."
+ },
+ "remise à zéro terminée": {
+  "en": "reset complete",
+  "de": "Zurücksetzen abgeschlossen",
+  "it": "ripristino completato",
+  "es": "restablecimiento terminado",
+  "pt": "reposição concluída"
+ },
+ "installation terminée": {
+  "en": "installation complete",
+  "de": "Installation abgeschlossen",
+  "it": "installazione completata",
+  "es": "instalación terminada",
+  "pt": "instalação concluída"
+ },
+ "réinstallation terminée": {
+  "en": "reinstallation complete",
+  "de": "Neuinstallation abgeschlossen",
+  "it": "reinstallazione completata",
+  "es": "reinstalación terminada",
+  "pt": "reinstalação concluída"
+ },
+ "installation de ztOS": {
+  "en": "installing ztOS",
+  "de": "ztOS wird installiert",
+  "it": "installazione di ztOS",
+  "es": "instalación de ztOS",
+  "pt": "instalação do ztOS"
+ },
+ "réinstallation de ztOS": {
+  "en": "reinstalling ztOS",
+  "de": "ztOS wird neu installiert",
+  "it": "reinstallazione di ztOS",
+  "es": "reinstalación de ztOS",
+  "pt": "reinstalação do ztOS"
+ },
+ "batterie": {
+  "en": "battery",
+  "de": "Akku",
+  "it": "batteria",
+  "es": "batería",
+  "pt": "bateria"
+ },
+ "version de la recovery": {
+  "en": "recovery version",
+  "de": "Version der Recovery",
+  "it": "versione della recovery",
+  "es": "versión de la recovery",
+  "pt": "versão da recovery"
+ },
+ "ztOS sera installé depuis le PC, par le câble USB. Le système est remplacé. Vos données (comptes, réglages, fichiers) sont gardées si elles existent, sinon elles sont créées.": {
+  "en": "ztOS will be installed from the PC, over the USB cable. The system is replaced. Your data (accounts, settings, files) is kept if it exists, otherwise it is created.",
+  "de": "ztOS wird vom PC über das USB-Kabel installiert. Das System wird ersetzt. Ihre Daten (Konten, Einstellungen, Dateien) bleiben erhalten, wenn sie vorhanden sind, sonst werden sie angelegt.",
+  "it": "ztOS sarà installato dal PC, tramite il cavo USB. Il sistema viene sostituito. I tuoi dati (account, impostazioni, file) vengono conservati se esistono, altrimenti vengono creati.",
+  "es": "ztOS se instalará desde el PC, por el cable USB. El sistema se sustituye. Tus datos (cuentas, ajustes, archivos) se conservan si existen; si no, se crean.",
+  "pt": "O ztOS será instalado a partir do PC, pelo cabo USB. O sistema é substituído. Os seus dados (contas, definições, ficheiros) são mantidos se existirem; caso contrário, são criados."
+ },
+ "depuis le PC, par USB": {
+  "en": "from the PC, over USB",
+  "de": "vom PC, über USB",
+  "it": "dal PC, via USB",
+  "es": "desde el PC, por USB",
+  "pt": "a partir do PC, por USB"
+ },
+ "partition : SYSTEM, trouvée par son nom": {
+  "en": "partition: SYSTEM, found by its name",
+  "de": "Partition: SYSTEM, anhand des Namens gefunden",
+  "it": "partizione: SYSTEM, trovata dal nome",
+  "es": "partición: SYSTEM, encontrada por su nombre",
+  "pt": "partição: SYSTEM, encontrada pelo nome"
+ },
+ "annulation": {
+  "en": "cancelling",
+  "de": "wird abgebrochen",
+  "it": "annullamento",
+  "es": "cancelando",
+  "pt": "a cancelar"
+ },
+ "garder mes données": {
+  "en": "keep my data",
+  "de": "meine Daten behalten",
+  "it": "conserva i miei dati",
+  "es": "conservar mis datos",
+  "pt": "manter os meus dados"
+ },
+ "allumé : comptes, réglages et fichiers gardés": {
+  "en": "on: accounts, settings and files kept",
+  "de": "eingeschaltet: Konten, Einstellungen und Dateien bleiben erhalten",
+  "it": "accesa: account, impostazioni e file conservati",
+  "es": "encendido: cuentas, ajustes y archivos conservados",
+  "pt": "ligada: contas, definições e ficheiros mantidos"
+ },
+ "éteint : données effacées après la copie du système": {
+  "en": "off: data erased after the system is copied",
+  "de": "ausgeschaltet: Daten werden nach dem Kopieren des Systems gelöscht",
+  "it": "spenta: dati cancellati dopo la copia del sistema",
+  "es": "apagado: datos borrados después de la copia del sistema",
+  "pt": "desligada: dados apagados depois da cópia do sistema"
+ },
+ "ztOS sera installé depuis le PC, par le câble USB. Le système est remplacé. Vos données (comptes, réglages, fichiers) sont gardées.": {
+  "en": "ztOS will be installed from the PC, over the USB cable. The system is replaced. Your data (accounts, settings, files) is kept.",
+  "de": "ztOS wird vom PC über das USB-Kabel installiert. Das System wird ersetzt. Ihre Daten (Konten, Einstellungen, Dateien) bleiben erhalten.",
+  "it": "ztOS sarà installato dal PC, tramite il cavo USB. Il sistema viene sostituito. I tuoi dati (account, impostazioni, file) vengono conservati.",
+  "es": "ztOS se instalará desde el PC, por el cable USB. El sistema se sustituye. Tus datos (cuentas, ajustes, archivos) se conservan.",
+  "pt": "O ztOS será instalado a partir do PC, pelo cabo USB. O sistema é substituído. Os seus dados (contas, definições, ficheiros) são mantidos."
+ },
+ "ztOS sera installé depuis le PC, par le câble USB. Le système est remplacé. Vos données (comptes, réglages, fichiers) seront effacées, puis recréées vides après la copie du système.": {
+  "en": "ztOS will be installed from the PC, over the USB cable. The system is replaced. Your data (accounts, settings, files) will be erased, then created again, empty, after the system is copied.",
+  "de": "ztOS wird vom PC über das USB-Kabel installiert. Das System wird ersetzt. Ihre Daten (Konten, Einstellungen, Dateien) werden gelöscht und nach dem Kopieren des Systems leer neu angelegt.",
+  "it": "ztOS sarà installato dal PC, tramite il cavo USB. Il sistema viene sostituito. I tuoi dati (account, impostazioni, file) saranno cancellati, poi ricreati vuoti dopo la copia del sistema.",
+  "es": "ztOS se instalará desde el PC, por el cable USB. El sistema se sustituye. Tus datos (cuentas, ajustes, archivos) se borrarán y se volverán a crear vacíos después de la copia del sistema.",
+  "pt": "O ztOS será instalado a partir do PC, pelo cabo USB. O sistema é substituído. Os seus dados (contas, definições, ficheiros) serão apagados e depois criados de novo, vazios, após a cópia do sistema."
+ },
+ "ztOS sera installé depuis le PC, par le câble USB. Le système est remplacé. Aucune donnée de ztOS n'a été trouvée : elles seront créées, vides, après la copie du système.": {
+  "en": "ztOS will be installed from the PC, over the USB cable. The system is replaced. No ztOS data was found: it will be created, empty, after the system is copied.",
+  "de": "ztOS wird vom PC über das USB-Kabel installiert. Das System wird ersetzt. Es wurden keine Daten von ztOS gefunden: Sie werden nach dem Kopieren des Systems leer angelegt.",
+  "it": "ztOS sarà installato dal PC, tramite il cavo USB. Il sistema viene sostituito. Non è stato trovato alcun dato di ztOS: i dati saranno creati, vuoti, dopo la copia del sistema.",
+  "es": "ztOS se instalará desde el PC, por el cable USB. El sistema se sustituye. No se ha encontrado ningún dato de ztOS: se crearán, vacíos, después de la copia del sistema.",
+  "pt": "O ztOS será instalado a partir do PC, pelo cabo USB. O sistema é substituído. Não foram encontrados dados do ztOS: serão criados, vazios, após a cópia do sistema."
+ },
+ "partitions : SYSTEM et USERDATA, trouvées par leur nom": {
+  "en": "partitions: SYSTEM and USERDATA, found by their names",
+  "de": "Partitionen: SYSTEM und USERDATA, anhand ihrer Namen gefunden",
+  "it": "partizioni: SYSTEM e USERDATA, trovate dal nome",
+  "es": "particiones: SYSTEM y USERDATA, encontradas por su nombre",
+  "pt": "partições: SYSTEM e USERDATA, encontradas pelo nome"
+ },
+ "journal de l'installation": {
+  "en": "installation log",
+  "de": "Installationsprotokoll",
+  "it": "registro dell'installazione",
+  "es": "registro de la instalación",
+  "pt": "registo da instalação"
+ },
+ "journal de la remise à zéro": {
+  "en": "reset log",
+  "de": "Protokoll des Zurücksetzens",
+  "it": "registro del ripristino",
+  "es": "registro del restablecimiento",
+  "pt": "registo da reposição"
  }
 }

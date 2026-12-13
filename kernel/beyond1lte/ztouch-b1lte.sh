@@ -16,10 +16,11 @@
 #                   nouvelle liaison ; 3 essais au plus
 #   ztouch-b1lte off   déliaison (si lié), puis zacpm-b1lte touch off
 #
-# Lancé au démarrage SEULEMENT dans le profil touchboot (accord de x13alx,
+# Lancé au démarrage dans le profil touchboot (accord de x13alx,
 # 2026-11-22 : images de test avec zboot.acpm=on, mêmes écritures 0x58/0x60
 # que validées à la main) : pre-usb.sh, après muic() qui charge
-# i2c-exynos5, en /bin/ztouch, en arrière-plan.
+# i2c-exynos5, en /bin/ztouch, en arrière-plan. Aussi dans root (0.4 à 0.5.1) et
+# recoveryram (2026-12-12, demande de x13alx).
 #
 # Rails : zacpm-b1lte (kernel/beyond1lte/zacpm-b1lte.sh) n'écrit que les bits 7:6
 # de 0x58 (LDO19M) et 0x60 (LDO27M) du S2MPS19, avec les attentes de

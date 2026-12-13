@@ -12,6 +12,10 @@
 
 #define ZR_W 390.0f
 
+/* The recovery has a version of its own, apart from the ztOS it serves. Change it here, nowhere else. */
+#define ZR_RECOVERY_NAME "ztOS Recovery"
+#define ZR_RECOVERY_VERSION "1.2"
+
 /* ---- canvas (zr-draw.c) ---- */
 struct zr_canvas {
 	int w, h;		/* pixels */
@@ -46,8 +50,13 @@ void zr_raster_free(struct zr_raster *r);
 enum zr_icon {
 	ZR_ICON_RESTART, ZR_ICON_POWER, ZR_ICON_DOWNLOAD, ZR_ICON_LOGS, ZR_ICON_INSTALL,
 	ZR_ICON_TRASH, ZR_ICON_UP, ZR_ICON_NEXT, ZR_ICON_BACKSPACE,
+	ZR_ICON_SHELL_RING, ZR_ICON_BACK_RING,	/* a ring with a prompt in it, or with an arrow going back */
 };
 void zr_icon(struct zr_canvas *c, enum zr_icon icon, float x, float y, float size, float stroke, uint32_t rgb);
+
+/* The ztOS mark (ztMETRO's two shards), w units wide; its height is zr_logo_height(w). */
+void zr_logo(struct zr_canvas *c, float x, float y, float w, uint32_t rgb);
+float zr_logo_height(float w);
 
 /* ---- fonts (zr-font.c) ---- */
 enum { ZR_LIGHT = 300, ZR_REGULAR = 400, ZR_BOLD = 600, ZR_MONO = 1400 };
@@ -66,15 +75,32 @@ const char *zr_tr(enum zr_lang lang, const char *fr);
 #define T(fr) zr_tr(ui->lang, fr)
 
 /* ---- screens (zr-ui.c) ---- */
-enum zr_screen { ZR_S_LANG, ZR_S_NOTICE, ZR_S_HOME, ZR_S_CONFIRM, ZR_S_LOGS, ZR_S_DEVICE, ZR_S_WORK };
+/* ZR_S_WORKLOG: the journal of the long action, opened from its follow-up screen while it goes on */
+enum zr_screen { ZR_S_LANG, ZR_S_NOTICE, ZR_S_HOME, ZR_S_CONFIRM, ZR_S_LOGS, ZR_S_DEVICE, ZR_S_WORK, ZR_S_WORKLOG };
 /* keys: volume up, volume down, power; finger: down, moved, lifted */
 enum zr_event { ZR_EV_UP, ZR_EV_DOWN, ZR_EV_SELECT, ZR_EV_PRESS, ZR_EV_DRAG, ZR_EV_RELEASE };
 enum zr_action {
 	ZR_ACT_RESTART, ZR_ACT_POWEROFF, ZR_ACT_DOWNLOAD, ZR_ACT_USB_SHELL_ON, ZR_ACT_USB_SHELL_OFF,
-	ZR_ACT_COPY_LOGS, ZR_ACT_RESET, ZR_ACT_REINSTALL,
+	ZR_ACT_COPY_LOGS, ZR_ACT_RESET,
+	ZR_ACT_REINSTALL,		/* the data are kept if they are valid, created otherwise */
+	ZR_ACT_REINSTALL_FRESH,		/* the data are erased and created again after the system: chosen on the screen */
+	ZR_ACT_CANCEL,			/* while the reinstallation waits for the PC, before anything is written */
+	ZR_ACT_CONSOLE_ON, ZR_ACT_CONSOLE_OFF,	/* the serial console of ztOS: its mark in the data, put or taken away */
 };
 /* a long action (reset, reinstallation) started by the screens */
-enum zr_job { ZR_JOB_NONE, ZR_JOB_RUNNING, ZR_JOB_DONE, ZR_JOB_FAILED };
+enum zr_job { ZR_JOB_NONE, ZR_JOB_RUNNING, ZR_JOB_DONE, ZR_JOB_FAILED, ZR_JOB_CANCELLED };
+/* what userdata holds, asked before the reinstallation (zdata etat, read only) */
+enum zr_data { ZR_DATA_UNKNOWN = -1, ZR_DATA_NONE = 0, ZR_DATA_VALID = 1 };
+/*
+ * The serial console of ztOS 0.5.2 starts only if its mark is in the data
+ * (zdata console-etat, which mounts them read-only): what is there, never
+ * what was asked. NO_DATA, NEVER_STARTED (ztOS has not started on these data
+ * yet), UNKNOWN: nothing to set. BUSY: being changed.
+ */
+enum zr_console {
+	ZR_CONSOLE_UNKNOWN = -1, ZR_CONSOLE_OFF = 0, ZR_CONSOLE_ON = 1,
+	ZR_CONSOLE_NO_DATA, ZR_CONSOLE_NEVER_STARTED, ZR_CONSOLE_BUSY,
+};
 enum zr_info {
 	ZR_I_BRAND, ZR_I_MODEL, ZR_I_VARIANT, ZR_I_CODENAME, ZR_I_SERIAL, ZR_I_IMEI, ZR_I_CPU, ZR_I_GPU,
 	ZR_I_MEMORY_GB, ZR_I_STORAGE, ZR_I_PMIC, ZR_I_CHARGER, ZR_I_WIFI, ZR_I_BT, ZR_I_MODEM, ZR_I_COUNT,
@@ -95,6 +121,14 @@ struct zr_ops {
 	void (*action)(void *ctx, enum zr_action action);
 	/* where the long action is; line: the last line of its journal, "" if none */
 	enum zr_job (*job)(void *ctx, char *line, size_t size);
+	/* battery level, 0 to 100, and the current in mA (above 0: charging); 0 if the gauge could not be read */
+	int (*battery)(void *ctx, int *percent, int *ma);
+	/* whether userdata holds valid ztOS data; never writes */
+	enum zr_data (*data)(void *ctx);
+	/* the journal of the long action at work (/run/zrecovery-travail.log), as it grows */
+	size_t (*worklog)(void *ctx, const struct zr_log_line **lines);
+	/* the serial console of ztOS, as its mark says; failed: the last change was refused or failed */
+	enum zr_console (*console)(void *ctx, int *failed);
 	const char *version;		/* "0.5.2", from the installed system or the last one seen */
 	int version_from_system;
 	const char *kernel;		/* "7.3.7" */
@@ -113,9 +147,14 @@ struct zr_ui {
 	int focus;		/* index in hot[], used with the keys */
 	int focus_shown;	/* a key was used: show where the focus is */
 	int usb_shell;
+	int console_shown;	/* the console's state last drawn: its switch slides when the state read changes */
 	enum zr_log_tab tab;
 	char word[32];		/* typed on the confirmation screen */
 	int reinstall;		/* what is being confirmed, then done: 0 reset, 1 reinstallation */
+	enum zr_data data;	/* read when the reinstallation is confirmed: the switch is offered only on valid data */
+	int keep_data;		/* the switch "keep my data": on by default */
+	int cancelling;		/* "cancel" was asked while waiting for the PC */
+	int follow;		/* the journal of the work stays on its last line while it grows */
 	struct zr_hot hot[ZR_MAX_HOT];
 	int hots;
 	/* finger */
@@ -126,9 +165,12 @@ struct zr_ui {
 	float scroll, scroll_max;	/* units */
 	int scrolling;		/* the volume keys scroll the log instead of moving the focus */
 	/* motion: when it started (milliseconds), or "starts at the next draw" */
-	long screen_since, usb_since;
-	int screen_starts, usb_starts;
+	long screen_since, usb_since, console_since;
+	int screen_starts, usb_starts, console_starts;
 	int screen_dir;		/* 1: forward, -1: back */
+	/* rest: with nobody at the screen, it goes dark (black pixels of this panel draw no current) */
+	long idle_since;
+	int idle_starts, asleep, swallow;	/* swallow: the touch that woke the screen does nothing else */
 	long now;
 };
 
@@ -137,6 +179,9 @@ void zr_ui_init(struct zr_ui *ui, const struct zr_ops *ops);
 void zr_ui_draw(struct zr_ui *ui, struct zr_canvas *c, long now);
 /* Something is still moving: draw again soon. */
 int zr_ui_busy(const struct zr_ui *ui, long now);
+/* Call it regularly. Returns 1 when the screen has just gone dark and must be drawn again. */
+int zr_ui_rest(struct zr_ui *ui, long now);
+#define ZR_REST_MS 60000L
 /* x, y in units for the finger events. Returns 1 if the screen must be drawn again. */
 int zr_ui_event(struct zr_ui *ui, enum zr_event ev, float x, float y);
 
@@ -155,13 +200,24 @@ struct zr_sys {
 	int from_system;
 	char dt[ZR_I_COUNT][64];	/* what the device tree says, once read */
 	int dry;		/* on the PC: actions are written to <root>/actions instead of done */
+	int no_storage;		/* test image without any storage driver: reset and reinstallation fail */
+	int batt_percent, batt_ma, batt_ok;	/* the last reading of the gauge... */
+	long batt_at;		/* ...and when (seconds), 0: never */
 	/* the logs of the last start, read once per tab */
 	long job_pid;		/* the script doing a reset or a reinstallation, 0 if none */
 	int job_kind, job_state;
+	/* the serial console: the hook changing it (0 if none), its state as last read */
+	long console_pid;
+	int console_state, console_read, console_failed;
 	char *log_text[ZR_LOG_TABS];
 	struct zr_log_line *log_lines[ZR_LOG_TABS];
 	size_t log_count[ZR_LOG_TABS];
 	int log_read[ZR_LOG_TABS];
+	/* the journal of the work, read again only when it has grown, at most twice a second */
+	char *wl_text;
+	struct zr_log_line *wl_lines;
+	size_t wl_count;
+	long wl_size, wl_at;	/* bytes read, when (ms) */
 };
 
 void zr_sys_init(struct zr_sys *s, const char *root, const char *system, const char *state);

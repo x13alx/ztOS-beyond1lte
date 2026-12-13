@@ -1,0 +1,241 @@
+#!/bin/bash
+# zvib-b1lte : le vibreur du Galaxy S10 (beyond1lte), moteur LRA commandé par
+# la MAX77705 (MCONFIG 0x66:0x10) et le PWM n°1 du SoC (10510000, sortie
+# gpp3-1). Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic),
+# 2026-12-12, 0.5.2, ligne 4, marche 3 (branche 052-max77705-m3,
+# docs/versions/052-max77705.md section 14).
+#
+# Ce script n'écrit RIEN dans le matériel. Le BOOT construit avec VIBREUR=1
+# décrit tout dans l'arbre (exynos9820-beyond1lte-vibreur.dtsi) ; les deux
+# pilotes sont des modules en liste noire pour udev
+# (/etc/modprobe.d/zb1lte-premier-demarrage.conf) : tant que ce script ne
+# les charge pas, le PWM et le vibreur ne sont pas sondés, et rien n'est
+# écrit au PWM, à gpp3-1 ni à MCONFIG. C'est la coupure au démarrage.
+#
+#   zvib-b1lte charger   (zvib-b1lte.service)
+#     1. mode : « off » si vibreur.off (l'emporte toujours) : rien ; « on »
+#        si vibreur.on ; sinon « dry » (DÉFAUT) : chaque étape dite, aucun
+#        module chargé. Chaque témoin est cherché d'abord dans
+#        /var/lib/ztos (les données : en forme B, /etc est en lecture seule ;
+#        décision de x13alx du 2026-12-12), puis dans /etc/ztos ; aucun n'est
+#        dans l'image (controle_vibreur). Pas de zboot.vibreur : la ligne de
+#        commande est forcée dans le BOOT (CMDLINE_FORCE).
+#     2. (on) garde anti-boucle commune (/usr/local/lib/ztos/zgarde-b1lte) :
+#        la sonde du PWM lit et écrit ses registres ; si son horloge était
+#        coupée, l'accès pourrait figer le téléphone. Une marque « en-cours »
+#        restée compte comme un échec (sauf coupure d'alimentation) ;
+#        « bloque » au 2e échec : plus rien n'est chargé.
+#     3. contrôles : pwm-samsung, ff-memless et max77693-haptic de CE noyau
+#        (dans extra/), les nœuds du vibreur dans l'arbre en marche (BOOT
+#        VIBREUR=1), aucun des deux pilotes déjà chargé ;
+#     4. modprobe pwm-samsung, puis max77693-haptic (ff-memless suit) ;
+#        attente de l'entrée « max77693-haptic » (ZV_ATTENTE s) ;
+#        /run/zvib-b1lte.charge ; garde levée.
+#   zvib-b1lte lire      À LA MAIN, root : LECTURE SEULE, le relevé d'avant et
+#     d'après (section 14 du document) : porte et canal Q de l'horloge du PWM
+#     (CMU_PERIC0), les registres du PWM SEULEMENT si sa porte n'est pas
+#     fermée à la main (une lecture d'un bloc sans horloge peut figer),
+#     gpp3 et gpg1 (CON, DAT, PUD, DRV), MAINCTRL1 et MCONFIG de la MAX77705
+#     (i2ctransfer, pointeur puis lecture), l'état des pilotes. Sortie
+#     stable, « nom : adresse = valeur », à comparer avec diff.
+#   zvib-b1lte etat      le mode, la garde, ce qui est chargé ; rien lu dans le
+#     matériel.
+#
+# Variables de test (scripts/test-vibreur-b1lte.sh) : ZV_ZTOS (/etc/ztos),
+# ZV_DONNEES (/var/lib/ztos), ZV_ETAT
+# (/var/lib/zvib-b1lte), ZV_RUN (/run), ZV_SYS (/sys), ZV_DT
+# (/sys/firmware/devicetree/base), ZV_KREL (uname -r), ZV_MODULES
+# (/usr/lib/modules), ZV_MODPROBE, ZV_DEVMEM, ZV_I2CTRANSFER, ZV_SYNC,
+# ZV_SLEEP, ZV_KMSG, ZV_ATTENTE (10 s), ZV_GARDE_LIB.
+set -u
+ZV_ZTOS=${ZV_ZTOS:-/etc/ztos}
+ZV_DONNEES=${ZV_DONNEES:-/var/lib/ztos}
+ZV_ETAT=${ZV_ETAT:-/var/lib/zvib-b1lte}
+ZV_RUN=${ZV_RUN:-/run}
+ZV_SYS=${ZV_SYS:-/sys}
+ZV_DT=${ZV_DT:-/sys/firmware/devicetree/base}
+ZV_KREL=${ZV_KREL:-$(uname -r)}
+ZV_MODULES=${ZV_MODULES:-/usr/lib/modules}
+ZV_MODPROBE=${ZV_MODPROBE:-modprobe}
+ZV_DEVMEM=${ZV_DEVMEM:-devmem}
+ZV_I2CTRANSFER=${ZV_I2CTRANSFER:-i2ctransfer}
+ZV_SYNC=${ZV_SYNC:-sync}
+ZV_SLEEP=${ZV_SLEEP:-sleep}
+ZV_KMSG=${ZV_KMSG:-/dev/kmsg}
+ZV_ATTENTE=${ZV_ATTENTE:-10}
+ZV_GARDE_LIB=${ZV_GARDE_LIB:-/usr/local/lib/ztos/zgarde-b1lte}
+# les fichiers .ko, et les noms de modules pour modprobe et /sys/module
+KOS="pwm-samsung ff-memless max77693-haptic"
+NOEUD_PWM=soc@0/pwm@10510000
+NOEUD_VIB=soc@0/i2c@15d60000/pmic@66/haptic
+ENTREE=max77693-haptic
+# registres (lecture seule, « lire ») : CMU_PERIC0 = 0x10400000 (Samsung
+# a412cfaf8, cmucal-sfr.c l.36) ; porte du PWM 0x2020 (l.1652 ; bits 21
+# CG_VAL, 20 MANUAL, 28 automatique, l.7279-7281) ; canal Q 0x3014 (l.2559 ;
+# bit 0 ENABLE, l.10606) ; PWM 10510000 (06-live.dts l.12621) : TCFG0 0x00,
+# TCFG1 0x04, TCON 0x08, canal 1 : TCNTB 0x18, TCMPB 0x1c, TCNTO 0x20
+# (drivers/pwm/pwm-samsung.c de 7.3.7, REG_*) ; PERIC0 (pinctrl) 10430000 :
+# gpp3 +0x60, gpg1 +0xa0 (CON, DAT +4, PUD +8, DRV +0xc).
+G_PWM=0x10402020 QCH_PWM=0x10403014 PWM=0x10510000 PERIC0=0x10430000
+
+dit() {	# dans le journal de l'unité, et dans celui du noyau
+	echo "zvib-b1lte: $*"
+	{ echo "zvib-b1lte: $*" > "$ZV_KMSG"; } 2>/dev/null || true
+}
+hex() { printf '0x%08x' "$(($1))"; }
+
+# interrupteur NOM : le chemin du témoin NOM, d'abord dans les données
+# ($ZV_DONNEES), puis dans l'image ($ZV_ZTOS) ; code 1 s'il n'est nulle part
+interrupteur() {
+	if [ -e "$ZV_DONNEES/$1" ]; then echo "$ZV_DONNEES/$1"
+	elif [ -e "$ZV_ZTOS/$1" ]; then echo "$ZV_ZTOS/$1"
+	else return 1; fi
+}
+# mode : off, on, ou dry (défaut) ; vibreur.off (données ou image)
+# l'emporte toujours, même sur un vibreur.on de l'autre dossier
+mode() {
+	if interrupteur vibreur.off > /dev/null; then echo off; return; fi
+	if interrupteur vibreur.on > /dev/null; then echo on; else echo dry; fi
+}
+mod() { echo "${1//-/_}"; }	# nom dans /sys/module
+charge() { [ -e "$ZV_SYS/module/$(mod "$1")" ]; }
+# entree : le dossier de l'entrée du vibreur, s'il y en a exactement une
+entree() {
+	local d n=0 r=
+	for d in "$ZV_SYS"/class/input/input*; do
+		[ "$(cat "$d/name" 2>/dev/null)" = "$ENTREE" ] || continue
+		n=$((n + 1)); r=$d
+	done
+	[ "$n" = 1 ] && echo "$r"
+}
+
+fin_propre() {	# un échec net (pas un blocage) : la garde n'a pas lieu d'être
+	[ "$MODE" = on ] && [ -n "${GARDE:-}" ] && zgarde_leve "$ZV_ETAT"
+	dit "$*"
+	exit 0
+}
+
+charger() {
+	MODE=$(mode)
+	case $MODE in
+	off) dit "desactive ($(interrupteur vibreur.off)) : aucun module charge"; exit 0 ;;
+	dry) dit "SIMULATION (defaut) : aucun module charge ; reel : $ZV_DONNEES/vibreur.on (accord de x13alx)" ;;
+	on) dit "MODE REEL ($(interrupteur vibreur.on))" ;;
+	esac
+	local k r i=0 e
+	if [ "$MODE" = on ]; then
+		[ -r "$ZV_GARDE_LIB" ] || { dit "garde commune absente ($ZV_GARDE_LIB) : rien n'est fait"; exit 0; }
+		# shellcheck source=/dev/null
+		. "$ZV_GARDE_LIB"
+		GARDE=1
+		ZGARDE_SYNC=$ZV_SYNC
+		if [ -e "$ZV_ETAT/bloque" ]; then
+			dit "BLOQUE depuis $(cat "$ZV_ETAT/bloque") ; reprise : rm $ZV_ETAT/bloque"; exit 0
+		fi
+		if [ -e "$ZV_ETAT/en-cours" ]; then
+			r=$(zgarde_reste "$ZV_ETAT" "blocage pendant le chargement du vibreur")
+			case $r in
+			alim) dit "marque restee d'une coupure d'alimentation (batterie presque vide) : pas un echec" ;;
+			essai) dit "marque restee : 1er echec, nouvel essai" ;;
+			*) dit "marque restee : 2e echec de suite, BLOQUE ; reprise : rm $ZV_ETAT/bloque"; exit 0 ;;
+			esac
+		fi
+		zgarde_marque "$ZV_ETAT" || { dit "marque en-cours impossible : rien n'est fait"; exit 0; }
+	fi
+	for k in $KOS; do
+		[ -e "$ZV_MODULES/$ZV_KREL/extra/$k.ko" ] ||
+			fin_propre "rien a charger : pas de $k.ko pour le noyau $ZV_KREL (BOOT construit avec VIBREUR=1 ?)"
+	done
+	[ -e "$ZV_DT/$NOEUD_PWM" ] && [ -e "$ZV_DT/$NOEUD_VIB" ] ||
+		fin_propre "noeuds du vibreur absents de l'arbre ($NOEUD_PWM, $NOEUD_VIB) : BOOT sans VIBREUR=1"
+	for k in pwm-samsung max77693-haptic; do
+		! charge "$k" || fin_propre "$k deja charge (pas par ce script) : rien n'est fait"
+	done
+	if [ "$MODE" != on ]; then
+		dit "simulation : chargerait pwm-samsung puis max77693-haptic, attendrait l'entree $ENTREE"
+		exit 0
+	fi
+	# la sonde du PWM : TCON, inverseur de la sortie 1 (pwm-samsung.c l.578-580)
+	"$ZV_MODPROBE" pwm-samsung || fin_propre "modprobe pwm-samsung : echec"
+	# la sonde du vibreur : gpp3-1 en fonction 2 (pinctrl), aucune écriture à
+	# la puce (max77693-haptic.c l.311-373) ; MCONFIG au premier effet
+	"$ZV_MODPROBE" max77693-haptic || fin_propre "modprobe max77693-haptic : echec"
+	while ! e=$(entree); do
+		i=$((i + 1))
+		[ "$i" -le "$ZV_ATTENTE" ] || fin_propre "entree $ENTREE absente apres $ZV_ATTENTE s (dmesg)"
+		"$ZV_SLEEP" 1
+	done
+	: > "$ZV_RUN/zvib-b1lte.charge"
+	zgarde_leve "$ZV_ETAT"
+	dit "vibreur charge (${e##*/}, $ENTREE)"
+}
+
+lire() {	# le relevé d'avant et d'après : lecture seule, à la main
+	MODE=$(mode)
+	[ "$MODE" != off ] || { dit "desactive : rien n'est lu"; exit 4; }
+	local g q a bus= x v r k
+	echo "== zvib-b1lte lire $(date '+%Y-%m-%d %H:%M:%S'), noyau $ZV_KREL, mode $MODE"
+	g=$("$ZV_DEVMEM" "$G_PWM" 32 2>/dev/null) || g=
+	q=$("$ZV_DEVMEM" "$QCH_PWM" 32 2>/dev/null) || q=
+	echo "cmu_peric0 porte PWM : $G_PWM = $( [ -n "$g" ] && hex "$g" || echo '??')"
+	echo "cmu_peric0 canal Q PWM : $QCH_PWM = $( [ -n "$q" ] && hex "$q" || echo '??')"
+	# horloge allumée seulement si : MANUAL (bit 20) et CG_VAL (bit 21) à 1
+	# (ouverte à la main), ou MANUAL à 0 et HWACG (bit 28) à 1 (porte
+	# automatique, ouverte à l'accès) ; tout autre cas : rien n'est lu
+	if [ -z "$g" ]; then
+		echo "pwm : NON LU (porte illisible)"
+	elif [ $(( (g >> 20) & 3 )) = 1 ]; then	# MANUAL à 1, CG_VAL à 0 : fermée
+		echo "pwm : NON LU (porte fermee a la main : MANUAL 1, CG_VAL 0)"
+	elif [ $(( (g >> 20) & 1 )) = 0 ] && [ $(( (g >> 28) & 1 )) = 0 ]; then
+		echo "pwm : NON LU (porte ni ouverte a la main ni automatique : MANUAL 0, HWACG 0)"
+	else
+		for x in tcfg0:0x00 tcfg1:0x04 tcon:0x08 tcntb1:0x18 tcmpb1:0x1c tcnto1:0x20; do
+			a=$(hex $((PWM + ${x#*:})))
+			v=$("$ZV_DEVMEM" "$a" 32 2>/dev/null) && v=$(hex "$v") || v='??'
+			echo "pwm ${x%%:*} : $a = $v"
+		done
+	fi
+	for x in gpp3:0x60 gpg1:0xa0; do
+		for r in con:0 dat:4 pud:8 drv:12; do
+			a=$(hex $((PERIC0 + ${x#*:} + ${r#*:})))
+			v=$("$ZV_DEVMEM" "$a" 32 2>/dev/null) && v=$(hex "$v") || v='??'
+			echo "${x%%:*} ${r%%:*} : $a = $v"
+		done
+	done
+	# la MAX77705 : le bus par son contrôleur, jamais par son numéro (règle 12)
+	for a in "$ZV_SYS"/bus/i2c/devices/i2c-*; do
+		case $(readlink -f "$a") in */15d60000.i2c/*) bus=${a##*/i2c-} ;; esac
+	done
+	if [ -z "$bus" ]; then
+		echo "max77705 : NON LU (bus 15d60000.i2c introuvable)"
+	else
+		for x in mainctrl1:0x02 mconfig:0x10; do
+			v=$("$ZV_I2CTRANSFER" -y "$bus" w1@0x66 "${x#*:}" r1 2>/dev/null) || v='??'
+			echo "max77705 ${x%%:*} : 0x66:${x#*:} = $v"
+		done
+	fi
+	for k in pwm-samsung ff-memless max77693-haptic; do
+		charge "$k" && echo "module $k : charge" || echo "module $k : absent"
+	done
+	[ -e "$ZV_DT/$NOEUD_VIB" ] && echo "arbre : noeud du vibreur present" || echo "arbre : pas de noeud du vibreur"
+	x=$(entree) && echo "entree : ${x##*/} ($ENTREE)" || echo "entree : aucune"
+}
+
+etat() {
+	local k
+	echo "mode : $(mode)"
+	if [ -e "$ZV_ETAT/bloque" ]; then echo "garde : BLOQUE ($(cat "$ZV_ETAT/bloque"))"
+	elif [ -e "$ZV_ETAT/en-cours" ]; then echo "garde : marque en-cours"
+	else echo "garde : libre"; fi
+	for k in pwm-samsung ff-memless max77693-haptic; do
+		charge "$k" && echo "module $k : charge" || echo "module $k : absent"
+	done
+	[ -e "$ZV_RUN/zvib-b1lte.charge" ] && echo "charge par zvib-b1lte : oui" || echo "charge par zvib-b1lte : non"
+}
+
+case ${1:-} in
+charger) charger ;;
+lire) lire ;;
+etat) etat ;;
+*) echo "usage : zvib-b1lte charger | lire | etat" >&2; exit 2 ;;
+esac

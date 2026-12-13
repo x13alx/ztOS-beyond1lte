@@ -5,6 +5,12 @@
 # attendus : docs/procedures/procedure-bluetooth.md et docs/etudes/etude-bluetooth.md (elles
 # font foi en cas d'écart).
 #
+# DÉPASSÉ depuis la 0.5.2 (2026-12-12, branche 052-bluetooth,
+# docs/versions/052-bluetooth.md) : zbt-b1lte n'écrit plus rien dans le
+# matériel et n'a plus de mode capture ni de btattach ; ce script ne sert plus
+# qu'avec un BOOT et une image 0.5 ou 0.5.1. Avec la 0.5.2 : « zbt-b1lte lire »
+# et la liste d'essais du document de version.
+#
 # Sur le téléphone, utilisateur ordinaire (sudo demandé au début) :
 #   bash bt.sh horloge [LECTURES]   BOOT normal : l'horloge de UART_BT seulement
 #                        (CMU, LECTURE SEULE ; LECTURES : lectures-h2a.sh) ;
@@ -46,14 +52,29 @@ KREL=$(uname -r)
 EXTRA=/usr/lib/modules/$KREL/extra
 
 sudo -v || { echo "sudo refusé : rien n'est fait" >&2; exit 2; }
-exec > >(sed -u -E 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/xx:xx:xx:xx:xx:xx/g' | tee "$SORTIE") 2>&1
+# le tee dans sa propre session (setsid) : ni Ctrl+C ni la fermeture du
+# Terminal ne l'atteignent, le résultat arrive toujours au fichier (un trap ''
+# dans la substitution ne tient pas à l'exec : vérifié le 2026-12-11)
+exec > >(setsid sed -u -E 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/xx:xx:xx:xx:xx:xx/g' | setsid tee "$SORTIE") 2>&1
 
+# CONFORME seulement si la dernière ligne utile est atteinte (FINI=1) ; un
+# signal ou une sortie avant : INTERROMPU (2026-12-11, son-releve noté
+# conforme après un Ctrl+C)
+FINI=0 SIGNAL=''
 fin() {
-	echo "== resultat : $([ "$ARRETS" = 0 ] && echo CONFORME || echo ARRET)"
+	local rc=$? r
+	if [ -n "$SIGNAL" ]; then echo "interrompu : signal $SIGNAL"; r=INTERROMPU
+	elif [ "$ARRETS" != 0 ]; then r=ARRET
+	elif [ "$FINI" = 1 ]; then r=CONFORME
+	else echo "interrompu : sortie avant la fin (code $rc)"; r=INTERROMPU; fi
+	echo "== resultat : $r"
 	echo FIN
 	sync
 }
 trap fin EXIT
+trap 'SIGNAL=INT; exit 130' INT
+trap 'SIGNAL=TERM; exit 143' TERM
+trap 'SIGNAL=HUP; exit 129' HUP
 section() { echo; echo "== $*"; sync; }
 stop() { echo "ARRET $*"; ARRETS=1; exit 1; }
 demande() {	# demande "texte" : 0 si x13alx tape oui
@@ -378,4 +399,5 @@ retour)
 	echo "Suite : sudo systemctl reboot --reboot-argument=download, puis Odin du BOOT normal (case AP seule)"
 	;;
 esac
+FINI=1
 exit 0

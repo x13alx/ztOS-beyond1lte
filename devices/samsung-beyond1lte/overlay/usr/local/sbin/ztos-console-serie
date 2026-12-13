@@ -1,0 +1,89 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-12, ztOS 0.5.2
+# (branche integration-052 ; décision de x13alx du 2026-12-12 : console série
+# éteinte par défaut, allumée par un interrupteur des options développeur ;
+# docs/versions/052-formeb.md, section 3).
+#
+# ztos-console-serie : allume ou éteint la console série, c'est-à-dire la
+# connexion (agetty, identifiant puis mot de passe) sur ttyGS0, le port ACM
+# du gadget USB. Le gadget USB n'est pas touché : il reste en place
+# (zboot-usb-gadget), port série compris ; personne ne lit le port tant que
+# la console est éteinte.
+#
+#   ztos-console-serie on    pose le témoin, démarre serial-getty@ttyGS0
+#   ztos-console-serie off   retire le témoin, arrête serial-getty@ttyGS0 et
+#                            raccroche une session encore ouverte sur ttyGS0
+#
+# Le témoin : /var/lib/ztos/console-serie.on, dans les DONNÉES (/var est
+# dans USERDATA en forme B), jamais dans l'image. serial-getty@ttyGS0 ne
+# démarre que s'il existe (ConditionPathExists=, dans
+# /usr/lib/systemd/system/serial-getty@ttyGS0.service.d/ztos-temoin.conf),
+# au démarrage comme à la main. Il survit au redémarrage et à une
+# réinstallation qui garde les données ; une remise à zéro l'efface (console
+# éteinte, comme une installation neuve).
+#
+# Lancé par ztMETRO (correctif 0114) : systemctl start
+# ztos-console-serie@on.service ou @off.service, au travers de polkit
+# (/etc/polkit-1/rules.d/50-ztos-console-serie.rules : ce démarrage
+# seulement, par la session active). Pas de sudo. Sans l'interface : la
+# recovery (docs/versions/052-etat.md, section 7.1).
+#
+# Variables de TEST seulement (scripts/test-console-serie-b1lte.sh) :
+# ZCONSOLE_DIR, ZCONSOLE_SYS, ZCONSOLE_KMSG ; systemctl et pkill sont pris
+# dans le PATH. Elles n'existent pas sur le téléphone.
+set -u
+DIR=${ZCONSOLE_DIR:-/var/lib/ztos}
+SYS=${ZCONSOLE_SYS:-/sys}
+KMSG=${ZCONSOLE_KMSG:-/dev/kmsg}
+TEMOIN=$DIR/console-serie.on
+UNITE=serial-getty@ttyGS0.service
+
+case "${1:-}:$#" in
+on:1|off:1) ;;
+*) echo "usage : ztos-console-serie on|off" >&2; exit 2 ;;
+esac
+
+say() {
+	echo "ztos-console-serie: $*"
+	[ -w "$KMSG" ] && echo "zboot| ztos-console-serie: $*" > "$KMSG"
+	return 0
+}
+
+if [ "$1" = on ]; then
+	# le port d'abord : sans lui, rien n'est posé (le gadget USB manque)
+	[ -e "$SYS/class/tty/ttyGS0" ] || { say "pas de ttyGS0 (gadget USB absent) : rien n'est fait"; exit 1; }
+	# le dossier vient de StateDirectory= de l'unité : root, 0755
+	[ -d "$DIR" ] && [ ! -L "$DIR" ] || { say "$DIR absent ou lien : rien n'est fait"; exit 1; }
+	if [ -L "$TEMOIN" ] || { [ -e "$TEMOIN" ] && [ ! -f "$TEMOIN" ]; }; then
+		say "$TEMOIN n'est pas un fichier ordinaire : rien n'est fait"
+		exit 1
+	fi
+	if [ ! -e "$TEMOIN" ] && ! : > "$TEMOIN"; then
+		say "temoin impossible a poser : rien n'est fait"
+		exit 1
+	fi
+	if ! systemctl start "$UNITE"; then
+		say "temoin pose, mais $UNITE n'a pas demarre"
+		exit 1
+	fi
+	say "console serie allumee (temoin pose, $UNITE demarre)"
+	exit 0
+fi
+
+# off : le témoin d'abord (plus de redémarrage automatique), puis la connexion
+if ! rm -f -- "$TEMOIN" || [ -e "$TEMOIN" ] || [ -L "$TEMOIN" ]; then
+	say "temoin impossible a retirer : rien d'autre n'est fait"
+	exit 1
+fi
+if ! systemctl stop "$UNITE"; then
+	say "temoin retire, mais $UNITE ne s'est pas arrete"
+	exit 1
+fi
+# une session ouverte sur ttyGS0 n'est plus dans l'unité (pam_systemd la met
+# dans sa propre portée) : elle reçoit le raccrochage, comme à la fermeture du
+# port par le PC. Code 1 de pkill : aucune session, rien à faire.
+pkill -HUP -t ttyGS0
+case $? in 0|1) ;; *) say "raccrochage des sessions de ttyGS0 impossible"; exit 1 ;; esac
+say "console serie eteinte (temoin retire, $UNITE arrete)"
+exit 0

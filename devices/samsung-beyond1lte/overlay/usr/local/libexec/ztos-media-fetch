@@ -20,11 +20,20 @@
 # Modified for ztOS (Galaxy S10), 2026-11-24 (ztOS 0.3): the notifications are
 # English keys, translated by the shell (ztlang: French on the S10), no more
 # Uzbek; the reason stays in the status file for Settings > theme.
+# Modified for ztOS (Galaxy S10), 2026-12-12 (0.5.2, form B: the system is
+# read-only, docs/versions/052-formeb.md): nothing is written in /usr any
+# more. The image carries this set (build-b1lte-image.sh --media): when its
+# mark says this commit, there is nothing to fetch. Otherwise the set goes to
+# the data, /var/local/share (the FHS place for /usr/local's variable data),
+# in the same folders; only the files the image does not have are kept, and
+# nothing already in the data is replaced. ztMETRO (correctif 0079) lists both.
 set -u
 COMMIT=b3bff4734727cea7e6d9c5092abdce415516daf2
 BASE="https://raw.githubusercontent.com/Zerone-Laboratories/ztOS/$COMMIT/prebuilts/ztos-media"
 STATUS=/run/ztos-media.status
-MARK=/usr/local/share/backgrounds/ztos/.ztos-media
+SYS=/usr/local/share
+DL=/var/local/share
+MARK=$DL/backgrounds/ztos/.ztos-media
 
 # the parts' sizes added up (prebuilts/ztos-media at $COMMIT)
 TOTAL=192409012
@@ -41,7 +50,14 @@ stop_mon() { [ -n "$MON" ] && kill "$MON" 2>/dev/null; MON=""; }
 fail() { stop_mon; say "error: $1"; tell "Download failed" "Lumia wallpapers and ringtones: see Settings > theme."; exit 1; }
 say busy
 
-# 184 MB of parts, then ~215 MB unpacked
+# the image has it already: nothing to fetch, nothing written
+if [ "$(cat "$SYS/backgrounds/ztos/.ztos-media" 2>/dev/null)" = "$COMMIT" ]; then
+	say ok
+	exit 0
+fi
+
+# 184 MB of parts, then ~215 MB unpacked (both in the data)
+mkdir -p "$DL" || fail "no folder for the downloads"
 free=$(df -Pk /var/tmp | awk 'NR==2 {print $4}')
 [ "${free:-0}" -gt 460000 ] || fail "not enough free space (450 MB needed)"
 TMP=$(mktemp -d /var/tmp/ztos-media.XXXXXX) || fail "no temporary folder"
@@ -92,11 +108,23 @@ stop_mon
 # unpacking: the same line again every few seconds, so it is not taken for stale
 ( while :; do echo unpack > "$STATUS"; sleep 5; done ) &
 MON=$!
-cat "$TMP"/ztos-media.tar.xz.part* | tar -C / --no-same-owner --no-same-permissions --skip-old-files \
+# unpacked next to the parts (the data too), then moved file by file: what
+# the image has stays the image's, what the data has already is kept
+mkdir "$TMP/x" || fail "no folder to unpack into"
+cat "$TMP"/ztos-media.tar.xz.part* | tar -C "$TMP/x" --no-same-owner --no-same-permissions \
 	-xJf - usr/local/share/backgrounds usr/local/share/sounds ||
 	fail "could not unpack"
-chmod -R a+rX /usr/local/share/backgrounds/ztos /usr/local/share/sounds/ztos
+U=$TMP/x/usr/local/share
+(cd "$U" && find backgrounds sounds -type f) | while IFS= read -r f; do
+	[ -e "$SYS/$f" ] || [ -e "$DL/$f" ] || [ -L "$DL/$f" ] && continue
+	mkdir -p "$DL/${f%/*}" && mv "$U/$f" "$DL/$f" || exit 1
+done || fail "could not keep the files"
+mkdir -p "$DL/backgrounds/ztos" "$DL/sounds/ztos"
+chmod -R a+rX "$DL/backgrounds" "$DL/sounds"
 echo "$COMMIT" > "$MARK"
+chmod 644 "$MARK"
 stop_mon
 say ok
 tell "Wallpapers and ringtones downloaded" "The new wallpapers and ringtones are in the lists now."
+# the download is done: a notification nobody could receive is not a failure
+exit 0

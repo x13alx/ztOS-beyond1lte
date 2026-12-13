@@ -1,0 +1,16 @@
+#!/bin/sh
+# garde devmem (séance 052-1) : LECTURE seule, exactement « ADRESSE 32 », et
+# seulement dans les blocs que les relevés lisent :
+#   1002 CMU_PERIS (portes du TMU)       1009 TMU TOP      100a TMU SUB
+#   1043 PERIC0 (gpg2)                   1080 CMU_PERIC1   1082 SYSREG_PERIC1 (SW_CONF)
+#   1084 USI et UART_BT                  1585 ALIVE (gpq0, gpa2)
+#   1586 PMU (statut du G3D)             15c3 CMGP (gpm, EINT)   1a24 PLL_G3D
+# Tout le reste est refusé, et rien n'est jamais écrit (pas de 3e argument).
+refus() { echo "garde devmem : REFUS ($*)" >&2; exit 1; }
+[ $# -eq 2 ] && [ "$2" = 32 ] || refus "$@"
+case $1 in ''|*[!0-9a-fA-FxX]*) refus "$@" ;; esac
+a=$(( $1 )) 2>/dev/null || refus "$@"
+h=$(printf '%08x' "$a")
+case $h in 1002????|1009????|100a????|1043????|1080????|1082????|1084????|1585????|1586????|15c3????|1a24????) ;; *) refus "$@" ;; esac
+[ -n "${VRAI_DEVMEM:-}" ] || refus "devmem introuvable"
+exec "$VRAI_DEVMEM" "0x$h" 32

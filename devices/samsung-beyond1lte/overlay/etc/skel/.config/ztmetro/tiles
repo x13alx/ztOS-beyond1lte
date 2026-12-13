@@ -5,8 +5,9 @@
 # de le corriger ensuite. Terminal lance foot ; ni Bienvenue ni Mises à jour
 # (programmes de beyondx jamais construits pour ztOS) ; le reste inchangé.
 # 2026-12-06 (ztOS 0.5, correctif ztMETRO 0047) : la tuile de l'Enregistreur.
+# 2026-12-12 (ztOS 0.5.2, correctif ztMETRO 0076) : plus de tuile ZrnDevTest ;
+# il s'ouvre par Paramètres → À propos → options pour les développeurs.
 medium | accent | Settings | gear | ztsettings
 medium | accent | Terminal | terminal | foot
-wide | steel | ZrnDevTest | code | zrndevtest
 medium | accent | People | @ztcontacts | ztcontacts
 medium | accent | Recorder | @ztrecorder | ztrecorder

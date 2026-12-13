@@ -4,7 +4,7 @@
 #   scripts/test-zsuper-b1lte.sh COPIE [SHELL]
 #
 # COPIE : les 1 premiers Mio (au moins) de la partition `system` (sda25),
-# HORS DÉPÔT (copie de travail de A:\Sauvegardes\...\system-sda25.img ;
+# HORS DÉPÔT (copie de travail de la sauvegarde system-sda25.img ;
 # l'original n'est jamais ouvert en écriture). Elle n'est pas modifiée :
 # chaque cas abîmé travaille sur sa propre copie dans un dossier temporaire.
 # SHELL : le shell qui lance zsuper-b1lte (dash par défaut ; busybox sh si

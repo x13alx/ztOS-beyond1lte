@@ -1,0 +1,14 @@
+#!/bin/sh
+# garde mount (partie modem de la 0.5.2) : un seul montage permis, celui de
+# « zmodemd copie-nv » (zmodem_nv.py copie_nv) :
+#   mount -t ext4 -o ro,noload,nosuid,nodev,noexec <EFS> /run/zmodemd/efs
+# où <EFS> est la partition trouvée par son PARTNAME et sa taille par
+# modem.sh (PARTIES_EFS), déjà en lecture seule. Tout le reste : refus.
+refus() { echo "garde mount : REFUS ($*)" >&2; exit 1; }
+[ $# -eq 6 ] || refus "$@"
+[ "$1" = -t ] && [ "$2" = ext4 ] && [ "$3" = -o ] && [ "$4" = ro,noload,nosuid,nodev,noexec ] || refus "$@"
+[ -n "${PARTIES_EFS:-}" ] && [ "$5" = "$PARTIES_EFS" ] || refus "$@"
+[ "$6" = "${PARTIES_RACINE:-}/run/zmodemd/efs" ] || [ "$6" = /run/zmodemd/efs ] || refus "$@"
+[ "$(cat "${PARTIES_RACINE:-}/sys/class/block/${5##*/}/ro" 2>/dev/null)" = 1 ] || refus "$5 pas en lecture seule"
+[ -n "${VRAI_MOUNT:-}" ] || refus "mount introuvable"
+exec "$VRAI_MOUNT" "$@"

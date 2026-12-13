@@ -1,0 +1,22 @@
+# zmodemd-b1lte@.service : notre démon du modem (zmodemd), ztOS 0.5.2.
+# Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12.
+# DÉMARRÉ EN RÉEL PAR DÉFAUT depuis la branche 053-defauts (décision de x13alx
+# du 2026-12-12) : layer.sh lie zmodemd-b1lte@reel.service à
+# multi-user.target (contrôlé par controle_modem). Coupures, sans rien
+# reconstruire : modem.off dans /var/lib/ztos ou /etc/ztos (lu par le
+# lanceur avant tout), ou « zboot.modem=off » sur la ligne de commande.
+# À la main, en root, pour une séance :
+#   systemctl start zmodemd-b1lte@sim     module en simulation (sim=1)
+#   systemctl start zmodemd-b1lte@reel    module en réel (sim=0, sys_rev=0xaa)
+[Unit]
+Description=ztOS : modem, notre démon zmodemd (%i)
+ConditionKernelCommandLine=!zboot.modem=off
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/zmodemd-b1lte demarrer %i
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

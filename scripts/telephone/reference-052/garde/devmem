@@ -1,0 +1,17 @@
+#!/bin/sh
+# garde devmem (relevé de référence) : LECTURE seule, exactement
+# « ADRESSE 32 », et seulement dans les blocs que zmesure-b1lte lit :
+#   1002 CMU_PERIS (portes du TMU), 1009 TMU TOP, 100a TMU SUB,
+#   1586 PMU (statut du G3D), 1a24 PLL_G3D.
+# Tout le reste est refusé, et rien n'est jamais écrit (pas de 3e argument).
+refus() { echo "garde devmem : REFUS ($*)" >&2; exit 1; }
+[ $# -eq 2 ] && [ "$2" = 32 ] || refus "$@"
+case $1 in ''|*[!0-9a-fA-FxX]*) refus "$@" ;; esac
+a=$(( $1 )) 2>/dev/null || refus "$@"
+h=$(printf '%08x' "$a")
+case $h in
+1002????|1009????|100a????|1586????|1a24????) ;;
+*) refus "$@" ;;
+esac
+[ -n "${VRAI_DEVMEM:-}" ] || refus "devmem introuvable"
+exec "$VRAI_DEVMEM" "0x$h" 32

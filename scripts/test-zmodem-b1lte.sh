@@ -6,8 +6,9 @@
 #
 # SYSTEM : la sauvegarde de la partition `system` (sda25) ou une copie d'au
 #   moins son premier Mio ; seul ce premier Mio est lu (dd), vers un dossier
-#   temporaire. Défaut : /mnt/a/Sauvegardes/S10-beyond1lte/2026-11-22/
-#   system-sda25.img (jamais ouvert en écriture, règle 4).
+#   temporaire. Défaut : $SAUVEGARDES/S10-beyond1lte/2026-11-22/system-sda25.img,
+#   SAUVEGARDES valant ~/sauvegardes s'il n'est pas donné (jamais ouvert en
+#   écriture, règle 4).
 # EXTRAITS : les extractions du 2026-11-26 (docs/materiel/releves-modem.md) : system.img,
 #   product.img, system_ext.img (ext4, lus par debugfs), vendor-x/ (vendor
 #   déplié). Défaut : ~/src/releves-modem.
@@ -33,7 +34,8 @@
 #   k  aucune partition de démarrage ni EFS nommée dans une commande
 #   l  la sauvegarde n'a pas changé (taille et date)
 set -u
-SYSTEM=${1:-/mnt/a/Sauvegardes/S10-beyond1lte/2026-11-22/system-sda25.img}
+SAUVEGARDES=${SAUVEGARDES:-$HOME/sauvegardes}
+SYSTEM=${1:-$SAUVEGARDES/S10-beyond1lte/2026-11-22/system-sda25.img}
 EXTR=${2:-$HOME/src/releves-modem}
 SH=${3:-dash}
 cd "$(dirname "$0")/.."

@@ -6,7 +6,7 @@
 #   FLASH_I2C_HZ=… HUB_SPI_HZ=… BT_UART_HZ=… CAM_I2C_HZ=… \
 #   KREL=7.3.7-ztos0.5-beyond1lte scripts/build-essai-051.sh [construire]
 #
-#   scripts/build-essai-051.sh /mnt/a/Projets/ztos-device-samsung-beyond1lte/releves/seance-recue/valeurs.txt [construire]
+#   scripts/build-essai-051.sh ATELIER/releves/seance-recue/valeurs.txt [construire]
 #       les cinq valeurs lues par zseance (docs/seances/seance-auto.md), telles quelles ;
 #       refus si une lecture n'est pas conforme (LECTURES=) ou si FIN manque
 #

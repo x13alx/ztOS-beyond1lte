@@ -74,7 +74,10 @@ else
 	say "TMU SUB gate differs from TOP: G3D and ISP not watched"
 fi
 
-hottest() {	# whole degrees, the hottest of TOP sensors 0-10 and SUB 1-4, 8, 9
+# hottest: HOTTEST = whole degrees, the hottest of TOP sensors 0-10 and SUB
+# 1-4, 8, 9. Sets a variable instead of printing, so no subshell is forked
+# (ztOS, 2026-12-12, docs/etudes/etude-reveils.md: same reads, same order)
+hottest() {
 	max=-100
 	s=0
 	for o in 0x84 0x88 0x8c 0x90 0x94 0x98; do
@@ -91,7 +94,7 @@ hottest() {	# whole degrees, the hottest of TOP sensors 0-10 and SUB 1-4, 8, 9
 			s=$((s + 1))
 		done
 	done
-	[ "$sub" -eq 1 ] || { echo $max; return; }
+	[ "$sub" -eq 1 ] || { HOTTEST=$max; return; }
 	for s in 1 2 3 4 8 9; do
 		w=$(devmem $((SUB + 0x84 + 4 * (s / 2))) 32)
 		code=$(((w >> (16 * (s % 2))) & 0x1ff))
@@ -103,7 +106,7 @@ hottest() {	# whole degrees, the hottest of TOP sensors 0-10 and SUB 1-4, 8, 9
 		fi
 		[ $v -gt $max ] && max=$v
 	done
-	echo $max
+	HOTTEST=$max
 }
 
 affinity() {	# affinity <mask>: every task that allows it
@@ -113,9 +116,10 @@ affinity() {	# affinity <mask>: every task that allows it
 }
 
 state=normal
-say "on: soft $SOFT, hard $HARD, crit $CRIT, clear $CLEAR C; now $(hottest) C"
+hottest
+say "on: soft $SOFT, hard $HARD, crit $CRIT, clear $CLEAR C; now $HOTTEST C"
 while :; do
-	T=$(hottest)
+	hottest; T=$HOTTEST
 	if [ "$T" -ge "$CRIT" ]; then
 		say "$T C >= $CRIT: resetting now"
 		touch /run/zboot.nopet

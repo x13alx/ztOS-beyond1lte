@@ -64,7 +64,34 @@
 #                                        branche repos-051)
 #   test-modem-seance-b1lte.sh           modem.sh de la séance à vide : faux
 #                                        devmem et zmodem-b1lte (modem-05)
+#   test-revision-b1lte.sh               revision.sh et carte.sh à vide : faux
+#                                        devmem, fausse RIL (modem-052)
+#   test-micro-m6-b1lte.sh               micro-m6.sh de la séance 5 à vide :
+#                                        doublures de rmmod, zson, PipeWire
+#                                        (micro-052)
+#   test-micro-codec-b1lte.sh            micro.sh face au codec.on de l'image
+#                                        0.5.2 (gardé) et sur la 0.5.1
+#   test-interrompu-b1lte.sh             aucun script de séance interrompu ne
+#                                        dit CONFORME (Ctrl+C, sortie avant)
+#   test-ssh-b1lte.sh                    ssh-on et ssh-off à vide (0.5.2)
 #   test-zseance-b1lte.sh                la séance automatique à vide (0.5.1)
+#   test-zmodemd-b1lte.sh                zmodemd contre un faux modem : démarrage,
+#                                        carte, inscription, signal, reprises, NV,
+#                                        aucune identité (2026-12-12, 052-modem)
+#   test-parties-052-micro.sh            parties « micro » de la séance groupée
+#                                        de la 0.5.2 (micro-gain, micro-veille), à
+#                                        vide (2026-12-12, 052-micro-modem-seances)
+#   test-parties-052-modem.sh            partie « modem » (T1 à T11, zmodemd)
+#                                        contre un faux modem (même branche)
+#   test-etat-charge-zbatt.sh            l'état de charge de zbatt quand la jauge
+#                                        du noyau dit « Unknown » (0113, E17)
+#   test-zbatt-adc-b1lte.sh              lecture de l'ADC de zbatt et verrou
+#                                        /run/adc.lock (2026-12-12, 052-reveils)
+#   test-console-serie-b1lte.sh          console série éteinte par défaut :
+#                                        ztos-console-serie et l'interrupteur
+#                                        de 0114 (2026-12-12)
+#   test-verdict-052.sh                  contrôles de l'installation de la 0.5.2
+#                                        (installation-052.md, 2026-12-12)
 # La sortie complète de chacun va dans releves/tests-rapides/<essai>.log
 # (ignoré par Git). Ici : ses lignes KO et AV, sa dernière ligne, son code et sa
 # durée, puis le total. Code de sortie : 0 seulement si tous réussissent.
@@ -104,11 +131,25 @@ ESSAIS=(
 	"repos|test-repos-b1lte.sh|"
 	"seance|test-seance-b1lte.sh|"
 	"modem-seance|test-modem-seance-b1lte.sh|"
+	"revision|test-revision-b1lte.sh|"
+	"son-releve|test-son-releve-b1lte.sh|"
+	"son-mesure|test-son-mesure-b1lte.sh|"
+	"micro-m6|test-micro-m6-b1lte.sh|"
+	"micro-codec|test-micro-codec-b1lte.sh|"
+	"interrompu|test-interrompu-b1lte.sh|"
+	"ssh|test-ssh-b1lte.sh|"
+	"zmodemd|test-zmodemd-b1lte.sh|"
+	"parties-micro|test-parties-052-micro.sh|"
+	"parties-modem|test-parties-052-modem.sh|"
+	"etat-charge|test-etat-charge-zbatt.sh|"
+	"zbatt-adc|test-zbatt-adc-b1lte.sh|"
+	"console-serie|test-console-serie-b1lte.sh|"
 	"gph-verrou|test-gph-verrou-b1lte.sh|"
 	"repos-rtc|test-zrepos-zrtc-b1lte.sh|"
 	"zrecovery|test-zrecovery-b1lte.sh|"
 	"pre-root-sysdata|test-pre-root-sysdata-b1lte.sh|"
 	"mkrecovery|test-mkrecovery-b1lte.sh|"
+	"verdict-052|test-verdict-052.sh|"
 )
 mkdir -p "$OUT"
 T=$(mktemp -d "${TMPDIR:-/tmp}/zt-rapides.XXXXXX")

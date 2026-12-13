@@ -80,8 +80,8 @@ EOS
 : > "$T/mem"
 printf '#!/bin/sh\necho "USLEEP $*" >> %s/usleep.log\n' "$T" > "$T/bin/usleep"
 chmod +x "$T"/bin/*
-mkdir -p "$T/conf"
-sed -e "s#/proc/cmdline#$T/cmdline#; s#> /dev/kmsg#>> $T/kmsg#; s#/run/#$T/run/#g; s#/etc/ztos#$T/conf#g" "$Z" > "$T/z.sh"
+mkdir -p "$T/conf" "$T/donnees"
+sed -e "s#/proc/cmdline#$T/cmdline#; s#> /dev/kmsg#>> $T/kmsg#; s#/run/#$T/run/#g; s#/etc/ztos#$T/conf#g; s#/var/lib/ztos#$T/donnees#g" "$Z" > "$T/z.sh"
 
 FAIL=0
 ok() { echo "  OK   $1"; }
@@ -446,6 +446,18 @@ touch "$T/conf/codec.on"
 run "s7 : codec.on" "$DRY" "codec mode"
 [ "$(cat "$T/out")" = on ] && ok "codec.on : on" || ko "mode $(cat "$T/out")"
 rm -f "$T/conf/codec.on"
+# 0.5.2 (forme B, décision de x13alx du 2026-12-12) : les témoins dans les données
+touch "$T/donnees/codec.off" "$T/conf/codec.on"
+run "s8 : codec.off des données l'emporte sur codec.on de l'image et zboot.codec=on" "console=tty0 zboot.codec=on" "codec on"
+[ $RC -eq 4 ] && has "codec coupe" && ok "code 4, rien lu ni ecrit" || ko "code $RC"
+no_hw
+rm -f "$T/donnees/codec.off"; touch "$T/donnees/codec.read"
+run "s9 : codec.read des données avant codec.on de l'image" "$DRY" "codec mode"
+[ "$(cat "$T/out")" = read ] && ok "codec.read des données : read" || ko "mode $(cat "$T/out")"
+touch "$T/donnees/codec.on"
+run "s10 : codec.on des données avant codec.read des données" "$DRY" "codec mode"
+[ "$(cat "$T/out")" = on ] && ok "codec.on des données : on" || ko "mode $(cat "$T/out")"
+rm -f "$T/donnees/codec.on" "$T/donnees/codec.read" "$T/conf/codec.on"
 
 [ -z "$(ls "$T/run")" ] && ok "verrou libere" || ko "verrou reste : $(ls "$T/run")"
 echo

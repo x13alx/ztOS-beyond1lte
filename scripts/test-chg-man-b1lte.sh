@@ -6,7 +6,8 @@
 #   bash scripts/test-chg-man-b1lte.sh
 # Depuis Windows (PowerShell, à la racine du dépôt) :
 #   wsl -e bash scripts/test-chg-man-b1lte.sh
-# Il faut : bash, dash, sed, grep, awk, coreutils (timeout). Durée : ~30 s.
+# Il faut : bash, dash, sed, grep, awk, coreutils (timeout). Durée : ~4 min (240 s
+# relevées le 2026-12-12).
 #
 # Tout tourne dans un dossier temporaire (mktemp -d, effacé à la fin) ; les
 # chemins /proc/cmdline, /dev/kmsg, /run, /sys/bus et /usr/local/bin/zchg des
@@ -30,14 +31,19 @@
 #   E relu différent : arrêt, CNFG_09 remis, code 2
 #   F batterie 52 °C : ni CNFG_00 ni CNFG_04, valeurs de S-Boot, arrêt
 #   G CHGPROT verrouillé : aucune écriture, arrêt
-#   H signal TERM : valeurs de S-Boot remises, arrêt
+#   H signal TERM : valeurs de S-Boot remises, arrêt ; H2 à H10 (2026-12-12) :
+#     TERM pendant la lecture de l'ADC (verrou /run/adc.lock rendu), lecture
+#     de CON1 vide (ni écriture ni arrêt fatal), verrou de zbatt laissé, rm
+#     du verrou tué avant d'agir (refait), puis après (verrou repris par
+#     zbatt, laissé), dry tué pendant la lecture (verrou rendu, code 143),
+#     détenteur mort par KILL (verrou repris par marqueur exclusif)
 #   I deux zchg : le 2e refuse, aucune écriture
 #   J dry inchangé : aucune écriture, pas de relance du chien de garde
 #   K wdt-pet.sh en dry, on, off et sans zboot.chg ; en man : sans zchg
 #     (relances continues), puis /run/zchg.pid qui apparaît (plus aucune
 #     relance ensuite, même pid effacé), puis marque déjà posée
 #   L guards/zchg en dry, man et on
-#   M build-boot-b1lte.sh : choix_chg pour les 13 profils, contrôles
+#   M build-boot-b1lte.sh : choix_chg pour les 14 profils, contrôles
 #   N S-Boot CNFG_02 0x52 (valeur brute relevée : bits 7:6 = OTG_ILIM 900 mA,
 #     max77705_charger.h:182-188, posés par max77705_charger.c:927-930) :
 #     écriture 0x5e relue, retour 0x52 au débranchement et à l'arrêt (TERM,
@@ -68,6 +74,9 @@
 #     rien avant le « oui ».
 #   R arrêt de condition, reprise au rebranchement (3 fois au plus), arrêt
 #     définitif ensuite ; /run/zchg.arret et l'avertissement (faux systemctl).
+# Modifié le 2026-12-12 (constat S2, branche 052-charge-demarrage) : plus de
+#   règle du câble du départ ; O3, O8a, O8d, O8e, Q8, Q10, V7 attendent la
+#   conduite d'un câble branché après le démarrage.
 set -u
 cd "$(dirname "$0")/.."
 REPO=$PWD
@@ -77,7 +86,12 @@ G=$REPO/devices/samsung-beyond1lte/overlay/usr/local/lib/zboot/guards/zchg
 BB=$REPO/scripts/build-boot-b1lte.sh
 for f in "$Z" "$W" "$G" "$BB"; do [ -f "$f" ] || { echo "absent : $f" >&2; exit 2; }; done
 T=$(mktemp -d)
-trap 'rm -rf "${T:?}"' EXIT
+# verrou de l'ADC (2026-12-12) : VIF, un PID vivant (zbatt qui tient le
+# verrou) ; MORT et MORT2, des PID de processus finis (détenteurs tués par KILL)
+VIF=$(sh -c 'sleep 100000 > /dev/null 2>&1 & echo $!')	# hors des tâches du shell : un « wait » du banc ne l'attend pas
+( : ) & MORT=$!; wait "$MORT"
+( : ) & MORT2=$!; wait "$MORT2"
+trap 'kill "$VIF" 2>/dev/null; rm -rf "${T:?}"' EXIT
 FAIL=0 NOK=0
 ok() { echo "  ok  $*"; NOK=$((NOK + 1)); }
 ko() { echo "  KO  $*"; FAIL=1; }
@@ -120,14 +134,23 @@ case "\$*" in
 esac
 exit 0
 EOS
+# devmem : écritures notées dans $T/dm (pas dans seq, que A à R lisent) ;
+# H2, H7 : $T/term_con2, TERM à zchg (pid de /run/zchg.pid, sinon le shell
+# appelant : dry n'écrit pas de pid) pendant la lecture de CON2, verrou de
+# l'ADC tenu, une fois ; H3 : $T/con1_vide, lecture de CON1 vide (devmem tué)
 cat > "$T/bin/devmem" <<EOS
 #!/bin/sh
 a=\$((\$1))
 if [ \$# -ge 3 ]; then
+	echo "\$a \$3" >> $T/dm
 	[ "\$a" = \$((0x15c40004)) ] && echo \$((\$3 & 0xf)) > $T/ch
 	[ "\$a" = \$((0x10050008)) ] && echo R >> $T/seq
 	exit 0
 fi
+if [ "\$a" = \$((0x15c40004)) ] && [ -f $T/term_con2 ]; then
+	/bin/rm -f $T/term_con2; p=\$(cat $T/run/zchg.pid 2>/dev/null) || p=\$PPID; kill -TERM "\$p"
+fi
+[ "\$a" = \$((0x15c40000)) ] && [ -f $T/con1_vide ] && exit 0
 case \$a in
 \$((0x10050000))) echo 0x0000ff39 ;;
 \$((0x10050004))) echo 0x00005cfd ;;
@@ -135,6 +158,22 @@ case \$a in
 \$((0x15c40008))) echo \$((0x80000000 | \$(cat $T/raw\$(cat $T/ch)))) ;;
 *) echo 0 ;;
 esac
+EOS
+# rm du verrou de l'ADC (H5, H6), une fois, sinon le vrai rm :
+# $T/rm_tue_avant : TERM à zchg et sortie « tué » (143) sans rien retirer ;
+# $T/rm_tue_apres : retiré, puis zbatt le reprend aussitôt (PID vivant VIF),
+# puis TERM à zchg et sortie « tué » (143)
+cat > "$T/bin/rm" <<EOS
+#!/bin/sh
+case "\$*" in
+*adc.lock*)
+	if [ -f $T/rm_tue_avant ]; then
+		/bin/rm -f $T/rm_tue_avant; kill -TERM "\$(cat $T/run/zchg.pid)"; exit 143
+	elif [ -f $T/rm_tue_apres ]; then
+		/bin/rm -f $T/rm_tue_apres "\$@"; echo $VIF > $T/run/adc.lock; kill -TERM "\$(cat $T/run/zchg.pid)"; exit 143
+	fi ;;
+esac
+exec /bin/rm "\$@"
 EOS
 # faux systemctl : la demande d'avertissement (zgardes-avertir-b1lte) notée
 cat > "$T/bin/systemctl" <<EOS
@@ -144,16 +183,22 @@ EOS
 chmod +x "$T"/bin/*
 echo 0 > "$T/ch"
 
-# copie de zchg-b1lte : chemins redirigés, tours de 0,2 s au lieu de 3 s
-sed -e "s#/proc/cmdline#$T/cmdline#; s#> /dev/kmsg#>> $T/kmsg#; s#/run/#$T/run/#g; s#/sys/bus#$T/sys/bus#; s#sleep 3#sleep 0.2#; s#^\t\tsleep 0.5\$#\t\tsleep 0.04#; s#_b=\$(r8 0x25 0x08)#_b=\$((\$(cat $T/bc 2>/dev/null || echo -1)))#" "$Z" > "$T/z.sh"
-grep -q '_b=$(($(cat ' "$T/z.sh" || { echo "essai : la lecture de l'attente n'a pas été remplacée"; exit 1; }
+# copie de zchg-b1lte : chemins redirigés, tours de 0,2 s au lieu de 3 s.
+# La lecture de BC_STATUS de l'attente lit $T/bc (sans « P » dans seq), sur
+# le modèle de lire8 : variable, puis calcul, -1 si la lecture échoue. Avant
+# le 2026-12-12 : « _b=$(($(cat … || echo -1))) » ; un TERM de timeout
+# pendant ce cat (sous-shell tué) laissait « $(( )) » vide, erreur fatale de
+# dash, zchg mort sans son piège : O9, N et Q5 en KO, 2 à 10 % des passages
+# (défaut du banc, absent de zchg ; voir docs/journal.md, 2026-12-12).
+sed -e "s#/proc/cmdline#$T/cmdline#; s#> /dev/kmsg#>> $T/kmsg#; s#/run/#$T/run/#g; s#/sys/bus#$T/sys/bus#; s#sleep 3#sleep 0.2#; s#^\t\tsleep 0.5\$#\t\tsleep 0.04#; s#lire8 0x25 0x08; _b=\$R8#if _b=\$(cat $T/bc 2>/dev/null); then _b=\$((_b)); else _b=-1; fi#" "$Z" > "$T/z.sh"
+grep -q 'if _b=$(cat ' "$T/z.sh" || { echo "essai : la lecture de l'attente n'a pas été remplacée"; exit 1; }
 
 # set_in <brut batterie> <brut chargeur> <brut usb> <VCELL mV> (tables NTC du S10,
 # comme scripts/test-zchg-b1lte.sh : 1828 / 1787 / 1816 = 30 °C, 1001 = 52 °C)
 set_in() { echo "$1" > "$T/raw4"; echo "$2" > "$T/raw3"; echo "$3" > "$T/raw1"; echo $(( $4 * 1000000 / 78125 )) > "$T/vc"; }
 reset() {	# reset <cmdline> [CNFG_02, 0x52 par défaut, brut relevé sur le téléphone] : registres de S-Boot, journaux vides
 	echo "console=tty0 $1" > "$T/cmdline"
-	rm -rf "${T:?}"/run/* "${T:?}"/r/* "${T:?}"/stuck_* "${T:?}"/vb "${T:?}"/vb9 "${T:?}"/afcresp
+	rm -rf "${T:?}"/run/* "${T:?}"/r/* "${T:?}"/stuck_* "${T:?}"/vb "${T:?}"/vb9 "${T:?}"/afcresp "${T:?}"/term_con2 "${T:?}"/con1_vide "${T:?}"/rm_tue_avant "${T:?}"/rm_tue_apres "${T:?}"/dm
 	echo 0x23 > "$T/r/0x69_0xc0"; echo "${2:-0x52}" > "$T/r/0x69_0xb9"; echo 0x05 > "$T/r/0x69_0xb7"
 	echo 0x13 > "$T/r/0x69_0xbb"; echo 0x0c > "$T/r/0x69_0xbd"; echo 0x08 > "$T/r/0x69_0xc3"
 	: > "$T/kmsg"; : > "$T/seq"; : > "$T/writes"; rm -f "$T/sysctl"
@@ -256,6 +301,53 @@ runz 1.5 TERM
 show
 chk '[ "$(wlist)" = "0xc0 0x3b 0xb9 0x5e 0xc0 0x23 0xb9 0x52" ]' "H référence remise (vu : $(wlist))"
 chk '[ "$(kmsg "ARRET : signal recu")" = 1 ] && [ "$(reg 0xc0)" = 0x23 ] && [ "$(reg 0xb9)" = 0x52 ]' "H relues 0x23 / 0x52"
+# H2 à H7 (2026-12-12) : TERM et lecture de l'ADC. systemctl stop envoie TERM
+# à toute l'unité ; un devmem tué rend une lecture vide. Le verrou de l'ADC :
+# le fichier /run/adc.lock, qui contient le PID de son détenteur.
+# H2 : TERM pendant la lecture de CON2, verrou /run/adc.lock tenu par zchg
+reset "zboot.chg=man"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"; touch "$T/term_con2"
+runz 2 KILL
+chk '[ ! -e "$T/term_con2" ] && [ "$(kmsg "ARRET : signal recu")" = 1 ] && [ ! -e "$T/run/adc.lock" ]' "H2 TERM pendant lire_adc : arrêt, verrou de l'ADC rendu"
+chk '[ "$(reg 0xc0)" = 0x23 ] && [ "$(reg 0xb9)" = 0x52 ] && [ ! -e "$T/run/zchg.pid" ]' "H2 référence 0x23 / 0x52, pid effacé (vu : $(reg 0xc0) / $(reg 0xb9))"
+# H3 : lecture de CON1 vide : ni écriture de CON1 ni arrêt fatal ; santé ntc
+reset "zboot.chg=man"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"; touch "$T/con1_vide"
+runz 1.5 TERM
+chk '[ -s "$T/dm" ] && ! grep -q "^$((0x15c40000)) " "$T/dm" && [ ! -e "$T/run/adc.lock" ]' "H3 CON1 illisible : CON1 jamais écrit, verrou rendu à chaque lecture"
+chk '[ "$(kmsg "sante ntc")" -ge 1 ] && [ "$(kmsg "ARRET : signal recu")" = 1 ] && [ "$(reg 0xc0)" = 0x23 ] && [ "$(reg 0xb9)" = 0x52 ]' "H3 santé ntc, puis TERM : arrêt par le piège, référence 0x23 / 0x52"
+# H4 : verrou tenu par zbatt (PID vivant VIF) pendant tout l'essai : zchg attend,
+# ne le prend pas, et l'arrêt ne le retire pas
+reset "zboot.chg=man"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"; echo "$VIF" > "$T/run/adc.lock"
+runz 1 TERM
+chk '[ "$(kmsg "ARRET : signal recu")" = 1 ] && [ "$(cat "$T/run/adc.lock")" = "$VIF" ] && ! grep -q "^$((0x15c40004)) " "$T/dm"' "H4 verrou de zbatt : ADC non touché, arrêt, verrou laissé à zbatt"
+# H5 : TERM pendant le rm qui rend le verrou, rm tué avant d'agir : refait
+reset "zboot.chg=man"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"; touch "$T/rm_tue_avant"
+runz 2 KILL
+chk '[ ! -e "$T/rm_tue_avant" ] && [ "$(kmsg "ARRET : signal recu")" = 1 ] && [ ! -e "$T/run/adc.lock" ] && [ "$(reg 0xc0)" = 0x23 ] && [ "$(reg 0xb9)" = 0x52 ]' "H5 rm du verrou tué avant d'agir : refait, verrou rendu, arrêt, référence 0x23 / 0x52"
+# H6 : rm tué APRÈS avoir retiré le verrou, que zbatt reprend aussitôt :
+# zchg ne retire pas le verrou de zbatt
+reset "zboot.chg=man"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"; touch "$T/rm_tue_apres"
+runz 2 KILL
+chk '[ ! -e "$T/rm_tue_apres" ] && [ "$(kmsg "ARRET : signal recu")" = 1 ] && [ "$(cat "$T/run/adc.lock" 2>/dev/null)" = "$VIF" ] && [ "$(reg 0xc0)" = 0x23 ] && [ "$(reg 0xb9)" = 0x52 ]' "H6 rm tué après avoir agi, verrou repris par zbatt : laissé à zbatt, arrêt, référence 0x23 / 0x52"
+# H7 : dry, TERM pendant la lecture de CON2 : verrou rendu, aucune écriture,
+# zchg mort par TERM comme avant (code 143)
+reset "zboot.chg=dry"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"; touch "$T/term_con2"
+runz 2 KILL
+chk '[ ! -e "$T/term_con2" ] && [ ! -e "$T/run/adc.lock" ] && [ ! -s "$T/writes" ] && [ "$RC" = 143 ]' "H7 dry, TERM pendant lire_adc : verrou rendu, aucune écriture, mort par TERM (code $RC)"
+# H8 à H10 (2026-12-12, décision de x13alx) : verrou laissé par un détenteur mort
+# (KILL, systemd après TimeoutStopSec). H8 : repris, ADC lu, verrou rendu,
+# marqueur de reprise posé. H9 : un preneur vivant tient déjà la reprise de ce
+# mort : zchg n'y touche pas. H10 : le preneur est mort lui aussi : marqueur
+# suivant, repris.
+reset "zboot.chg=man"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"; echo "$MORT" > "$T/run/adc.lock"
+runz 1 TERM
+chk 'grep -q "^$((0x15c40004)) " "$T/dm" && [ ! -e "$T/run/adc.lock" ] && [ -s "$T/run/adc.lock.mort.$MORT" ] && [ "$(kmsg "ARRET : signal recu")" = 1 ]' "H8 détenteur mort : verrou repris, ADC lu, verrou rendu, arrêt"
+chk '[ "$(kmsg "sante ntc")" = 0 ]' "H8 températures lues (aucune santé ntc)"
+reset "zboot.chg=man"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"; echo "$MORT" > "$T/run/adc.lock"; echo "$VIF" > "$T/run/adc.lock.mort.$MORT"
+runz 1 TERM
+chk '! grep -q "^$((0x15c40004)) " "$T/dm" && [ "$(cat "$T/run/adc.lock")" = "$MORT" ] && [ "$(kmsg "ARRET : signal recu")" = 1 ]' "H9 reprise tenue par un vivant : ADC non touché, verrou laissé"
+reset "zboot.chg=man"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"; echo "$MORT" > "$T/run/adc.lock"; echo "$MORT2" > "$T/run/adc.lock.mort.$MORT"
+runz 1 TERM
+chk 'grep -q "^$((0x15c40004)) " "$T/dm" && [ ! -e "$T/run/adc.lock" ] && [ -s "$T/run/adc.lock.mort.$MORT.$MORT2" ]' "H10 preneur mort lui aussi : marqueur suivant, verrou repris puis rendu"
 
 echo "### I : deuxième zchg pendant que le premier tourne"
 reset "zboot.chg=man"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"
@@ -363,7 +455,7 @@ chk 'grep -q "^choix_chg()" "$T/cc.sh" && grep -q "^profil_options()" "$T/cc.sh"
 # shellcheck source=/dev/null
 . "$T/cc.sh"
 mbad=
-for p in rescue1 rescue2a rescue2b rescue2c acpmread acpmon touchboot ufsro superro root verrouram flashram flash; do
+for p in rescue1 rescue2a rescue2b rescue2c acpmread acpmon touchboot ufsro superro root verrouram flashram flash recoveryram; do
 	profil_options "$p" || { mbad="$mbad $p:profil"; continue; }
 	for m in "" dry man reel on xyz; do
 		v=$(choix_chg "$p" "$ZCHG" "$m" 2>/dev/null) && got=$v || got=REFUS
@@ -379,7 +471,7 @@ for p in rescue1 rescue2a rescue2b rescue2c acpmread acpmon touchboot ufsro supe
 		[ "$got" = "$want" ] || mbad="$mbad $p/${m:-vide}:$got"
 	done
 done
-chk '[ -z "$mbad" ]' "M 13 profils x 6 choix : root reel par défaut (0.4.5), dry de secours, man et reel pour root seulement, on et inconnu refusés, off sans zchg${mbad:+ (écarts :$mbad)}"
+chk '[ -z "$mbad" ]' "M 14 profils x 6 choix : root reel par défaut (0.4.5), dry de secours, man et reel pour root seulement, on et inconnu refusés, off sans zchg${mbad:+ (écarts :$mbad)}"
 chk '[ "$(choix_chg root 1 "" 2>/dev/null)" = reel ] && [ "$(choix_chg root 1 dry 2>/dev/null)" = dry ]' "M root : reel sans argument, dry avec l'argument dry (BOOT de secours)"
 sed -n '/^# >>> version-noyau$/,/^# <<< version-noyau$/p' "$BB" > "$T/os.sh"
 chk 'bash -c ". \"\$1\"; options_supp reel && [ \"\$CHGARG\" = reel ] && ! options_supp reel dry 2>/dev/null" _ "$T/os.sh"' "M options_supp : reel accepté, deux modes de charge refusés"
@@ -435,13 +527,15 @@ reset "zboot.chg=reel"; echo 0x81 > "$T/bc"; echo 0x00 > "$T/cc"
 runz 2 KILL
 chk '[ -z "$(wlist)" ] && [ "$(reg 0xc0)" = 0x23 ] && [ "$(reg 0xb9)" = 0x52 ] && grep -q "^K" "$T/seq"' "O2 SDP sans Rp : aucune écriture de réglage (900 / 900 gardé, pas 475 / 550), relance faite (vu : $(wlist))"
 # O3 : chargeur secteur DCP + Rp 3 A branché au départ (S-Boot 900 / 900) :
-# jamais au-dessus, rien d'écrit ; débranché puis rebranché : 1500 / 1500
+# depuis le 2026-12-12 (constat S2, 052-charge-demarrage), comme un câble
+# branché après : 1500 / 1500 dès le départ ; débranché : référence ;
+# rebranché : 1500 / 1500
 reset "zboot.chg=reel"; echo 0x83 > "$T/bc"; echo 0x71 > "$T/cc"
 ( sleep 1.2; echo 0x00 > "$T/bc"; echo 0x00 > "$T/cc"; sleep 1.2; echo 0x83 > "$T/bc"; echo 0x71 > "$T/cc" ) &
 runz 3.8 KILL; wait
 show
-chk '[ "$(wlist)" = "0xc0 0x3b 0xb9 0x5e" ] && [ "$(awk "/^P 0x00/{f=1} /^W /{print f+0; exit}" "$T/seq")" = 1 ] && [ "$(kmsg "AFC 9 V non tentee (reel)")" -ge 1 ]' "O3 DCP du départ : rien écrit tant qu'il reste branché ; rebranché : 0x3b / 0x5e ; AFC non tentée (vu : $(wlist))"
-chk '[ "$(kmsg "cable du depart debranche : plus de plafond")" = 1 ] && [ ! -e "$T/run/zchg.depart" ]' "O3 premier débranchement : plus de plafond, /run/zchg.depart effacé"
+chk '[ "$(wlist)" = "0xc0 0x3b 0xb9 0x5e 0xc0 0x23 0xb9 0x52 0xc0 0x3b 0xb9 0x5e" ] && [ "$(awk "/^P 0x00/{f=1} /^W /{print f+0; exit}" "$T/seq")" = 0 ] && [ "$(kmsg "AFC 9 V non tentee (reel)")" -ge 1 ]' "O3 DCP branché au départ : 0x3b / 0x5e dès le 1er tour, 0x23 / 0x52 débranché, 0x3b / 0x5e rebranché ; AFC non tentée (vu : $(wlist))"
+chk '[ "$(kmsg "cable du depart")" = 0 ] && [ ! -e "$T/run/zchg.depart" ]' "O3 plus de règle du câble du départ (ni ligne, ni /run/zchg.depart)"
 # O4 : froid, 1er palier (12 °C, brut 2600) : référence (pas 750 mA), sans arrêt
 reset "zboot.chg=reel"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"
 ( sleep 1; set_in 2600 1787 1816 4000 ) &
@@ -473,7 +567,7 @@ chk '[ "$(wlist)" = "0xc0 0x23 0xb9 0x52" ] && [ "$(reg 0xc0)" = 0x23 ] && [ "$(
 echo "# O8a : 0x23 / 0x52, démarrage normal, port USB-C du PC (V8)"
 reset "zboot.chg=reel"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"
 runz 2 KILL
-chk '[ "$RC" != 2 ] && [ "$(wlist)" = "0xc0 0x3b 0xb9 0x5e" ] && [ "$(kmsg "depart : CNFG_09 0x23, CNFG_02 0x52 (bruts, laisses par S-Boot) ; BC_STATUS 0x81, CC_STATUS0 0x71, vbadc 9 ;.* cable du depart : jamais au-dessus de 900 / 900 mA, sauf 1500 / 1500 sur USB-C 3 A")" = 1 ]' "O8a 0x23 / 0x52 sur USB-C 3 A : 1500 / 1500 permis (vu : $(wlist))"
+chk '[ "$RC" != 2 ] && [ "$(wlist)" = "0xc0 0x3b 0xb9 0x5e" ] && [ "$(kmsg "depart : CNFG_09 0x23, CNFG_02 0x52 (bruts, laisses par S-Boot) ; BC_STATUS 0x81, CC_STATUS0 0x71, vbadc 9 ; reference 0x23 / 0x12 (900 / 900 mA) pour l.arret et le debranchement$")" = 1 ]' "O8a 0x23 / 0x52 sur USB-C 3 A : 1500 / 1500 (vu : $(wlist))"
 echo "# O8b : 0x47 / 0x6a, mode charge de S-Boot sur EP-TA200 (DCP + Rp 3 A), TERM"
 reset "zboot.chg=reel" 0x6a; echo 0x47 > "$T/r/0x69_0xc0"; echo 0x83 > "$T/bc"; echo 0x71 > "$T/cc"
 runz 2 TERM
@@ -490,18 +584,21 @@ show
 chk '[ "$RC" != 2 ] && [ "$(wlist)" = "0xc0 0x3b 0xb9 0x5e 0xc0 0x23 0xb9 0x52" ] && grep -q "^K" "$T/seq"' "O8c 500 / 450 de S-Boot sur USB-C 3 A : 1500 / 1500 (l'exception), débranché : référence (vu : $(wlist))"
 chk '[ "$(kmsg "demarre ; S-Boot : entree 500 mA, charge 450 mA")" = 1 ] && [ "$(kmsg "depart : CNFG_09 0x13, CNFG_02 0x49 (bruts")" = 1 ]' "O8c valeurs brutes journalisées (500 / 450 mA)"
 b76=; bits76; chk '[ -z "$b76" ]' "O8c bits 7:6 de CNFG_02 gardés à 01${b76:+ (écarts :$b76)}"
-echo "# O8d : 0x13 / 0x49 sur SDP sans Rp (câble USB-A) : rien au-dessus, même à l'arrêt (TERM)"
+# O8d, O8e : depuis le 2026-12-12 (constat S2), le câble branché au départ
+# reçoit ce que reçoit un câble branché après : la référence (ligne SDP sans
+# Rp) ou 1500 / 1500 ; jamais d'autre valeur que 0x23 / 0x52 et 0x3b / 0x5e
+echo "# O8d : 0x13 / 0x49 sur SDP sans Rp (câble USB-A) : la référence, comme branché après ; TERM"
 reset "zboot.chg=reel" 0x49; echo 0x13 > "$T/r/0x69_0xc0"; echo 0x81 > "$T/bc"; echo 0x00 > "$T/cc"
 runz 2 TERM
 show
-chk '[ -z "$(wlist)" ] && [ "$(reg 0xc0)" = 0x13 ] && [ "$(reg 0xb9)" = 0x49 ] && grep -q "^K" "$T/seq"' "O8d aucune écriture de réglage (ni 900, ni 1500), relance faite (vu : $(wlist))"
-chk '[ "$(kmsg "ARRET : CNFG_09 garde a 0x13, sous la reference")" = 1 ] && [ "$(kmsg "ARRET : CNFG_02 garde a 0x49, sous la reference")" = 1 ]' "O8d arrêt : la référence n'est pas montée au-dessus de S-Boot"
-echo "# O8e : 0x13 / 0x49 sur chargeur secteur (DCP + Rp 3 A, pas l'exception), puis 52 °C"
+chk '[ "$(wlist)" = "0xc0 0x23 0xb9 0x52" ] && [ "$(reg 0xc0)" = 0x23 ] && [ "$(reg 0xb9)" = 0x52 ] && grep -q "^K" "$T/seq"' "O8d référence 0x23 / 0x52 (pas 475 / 550), relance faite (vu : $(wlist))"
+chk '[ "$(kmsg "ARRET : CNFG_09 deja a 0x23")" = 1 ] && [ "$(kmsg "ARRET : CNFG_02 deja a 0x52")" = 1 ] && [ "$(kmsg "garde a")" = 0 ]' "O8d arrêt : référence déjà en place"
+echo "# O8e : 0x13 / 0x49 sur chargeur secteur (DCP + Rp 3 A), puis 52 °C"
 reset "zboot.chg=reel" 0x49; echo 0x13 > "$T/r/0x69_0xc0"; echo 0x83 > "$T/bc"; echo 0x71 > "$T/cc"
 ( sleep 1; set_in 1001 1787 1816 4000 ) &
 runz 2.5 KILL; wait
 show
-chk '[ -z "$(wlist)" ] && [ "$(reg 0xc0)" = 0x13 ] && [ "$(reg 0xb9)" = 0x49 ] && [ "$(kmsg "ARRET (1/3) : ta (Rp 3A), sante overheat")" = 1 ] && [ -s "$T/run/zchg.attente" ]' "O8e DCP du départ à 500 / 450 : rien écrit, même à l'arrêt de condition (vu : $(wlist))"
+chk '[ "$(wlist)" = "0xc0 0x3b 0xb9 0x5e 0xc0 0x23 0xb9 0x52" ] && [ "$(kmsg "ARRET (1/3) : ta (Rp 3A), sante overheat")" = 1 ] && [ -s "$T/run/zchg.attente" ]' "O8e DCP au départ à 500 / 450 : 0x3b / 0x5e, puis référence à l'arrêt de condition (vu : $(wlist))"
 echo "# O8f : 0x2f / 0x52 (1200 mA, valeur jamais vue) sur USB-C 3 A : plus d'arrêt"
 reset "zboot.chg=reel"; echo 0x2f > "$T/r/0x69_0xc0"; echo 0x81 > "$T/bc"; echo 0x71 > "$T/cc"
 runz 2 KILL
@@ -621,7 +718,7 @@ grep "^W 0x69 0xc0" "$T/seq" | tr '
 
 # attente : le câble vu en un pas (0,5 s), sinon 3 s ; le vrai code, extrait
 sed -n '/^# >>> attente$/,/^# <<< attente$/p' "$Z" > "$T/att.sh"
-att() { : > "$T/att.n"; T=$T dash -c 'r8() { n=$(wc -l < "$T/att.n"); echo x >> "$T/att.n"; [ "$n" -ge "$CHANGE" ] && echo "$APRES" || echo "$AVANT"; }; sleep() { [ "$1" = 0.5 ] || echo "PAS $1" >> "$T/att.n"; }; . "$T/att.sh"; attente "$0"' "$1"; }
+att() { : > "$T/att.n"; T=$T dash -c 'lire8() { n=$(wc -l < "$T/att.n"); echo x >> "$T/att.n"; if [ "$n" -ge "$CHANGE" ]; then R8=$APRES; else R8=$AVANT; fi; }; sleep() { [ "$1" = 0.5 ] || echo "PAS $1" >> "$T/att.n"; }; . "$T/att.sh"; attente "$0"' "$1"; }
 CHANGE=99 AVANT=0 APRES=0 att 0;      chk '[ "$(grep -c x "$T/att.n")" = 6 ] && ! grep -q PAS "$T/att.n"' "T attente : rien ne change : six pas de 0,5 s (3 s), six lectures de BC_STATUS"
 CHANGE=1 AVANT=0 APRES=131 att 0;     chk '[ "$(grep -c x "$T/att.n")" = 2 ]' "T attente : câble branché pendant l attente (BC_STATUS 0x83) : main rendue au pas suivant"
 CHANGE=0 AVANT=131 APRES=0 att 1;     chk '[ "$(grep -c x "$T/att.n")" = 1 ]' "T attente : câble débranché : main rendue au premier pas"
@@ -648,20 +745,21 @@ runz 2 KILL
 chk '[ "$(tlist 0x46)" = 0 ] && [ "$(kmsg "AFC 9 V non tentee : batterie")" = 1 ]' "Q7 batterie >= 38 °C : pas de demande de 9 V"
 
 # Q8 : reel, CNFG_09 0x41 (valeur de l'AFC) au départ sur DCP : plus d'arrêt ;
-# 1500 / 1500 ne tient pas sous 1650 / 900 : la référence, CNFG_09 baissé seul
+# depuis le 2026-12-12 (constat S2) : comme un câble branché après, 1500 / 1500
 reset "zboot.chg=reel"; echo 0x83 > "$T/bc"; echo 0x71 > "$T/cc"; echo 0x41 > "$T/r/0x69_0xc0"
 runz 2 KILL
-chk '[ "$RC" != 2 ] && [ "$(w69)" = "0xc0 0x23" ] && [ "$(reg 0xb9)" = 0x52 ]' "Q8 reel avec CNFG_09 0x41 au départ : pas d'arrêt, référence 0x23 (vu : $(w69), code $RC)"
+chk '[ "$RC" != 2 ] && [ "$(w69)" = "0xc0 0x3b 0xb9 0x5e" ]' "Q8 reel avec CNFG_09 0x41 au départ : pas d'arrêt, 0x3b / 0x5e comme branché après (vu : $(w69), code $RC)"
 reset "zboot.chg=reel"; echo 0x83 > "$T/bc"; echo 0x71 > "$T/cc"; echo 0x80 > "$T/r/0x25_0x02"
 runz 2 KILL
 chk '! grep -q "^T " "$T/seq" && ! grep -q "^W 0x69 0xc0 0x13" "$T/seq"' "Q9 reel : aucune demande AFC, jamais 0x13"
-# Q10 : afc, même départ que le mode charge de S-Boot (0x47 / 0x6a) sur le
-# câble du départ : 1500 / 1500 dessous, pas de demande de 9 V
+# Q10 : afc, même départ que le mode charge de S-Boot (0x47 / 0x6a), câble
+# branché au départ : depuis le 2026-12-12 (constat S2), comme Q1 (branché
+# après) : 1500 / 1500, puis la demande de 9 V au 2e tour
 reset "zboot.chg=afc" 0x6a; echo 0x47 > "$T/r/0x69_0xc0"; echo 0x83 > "$T/bc"; echo 0x71 > "$T/cc"
 echo 0x80 > "$T/r/0x25_0x02"; echo 0x20 > "$T/vb"; echo 0x60 > "$T/vb9"; echo "0x21 0x00 0x06" > "$T/afcresp"
 runz 2.5 KILL
 show
-chk '[ "$RC" != 2 ] && [ "$(w69)" = "0xc0 0x3b 0xb9 0x5e" ] && [ "$(tlist 0x46)" = 0 ] && [ "$(kmsg "AFC 9 V non tentee : cable du depart")" = 1 ]' "Q10 afc, départ 0x47 / 0x6a : même traitement que reel, 0x3b / 0x5e, pas de 9 V (vu : $(w69))"
+chk '[ "$RC" != 2 ] && [ "$(w69)" = "0xc0 0x3b 0xb9 0x5e 0xc0 0x13 0xc0 0x41 0xb9 0x6f" ] && [ "$(tlist 0x46)" = 1 ] && [ "$(kmsg "cable du depart")" = 0 ]' "Q10 afc, départ 0x47 / 0x6a : mêmes écritures que Q1 (vu : $(w69))"
 
 echo "### Q : wdt-pet.sh en afc"
 chk 'grep -q "^afc) log \"charger: zboot.chg=afc refuse" "$W"' "Q wdt-pet.sh : zchg non lancé en afc (relance du chien de garde gardée)"
@@ -772,7 +870,7 @@ chk '[ "$(kmsg "simulation 9 V : entree 500 mA")" = 2 ] && [ "$(tlist 0x46)" = 0
 
 reset "zboot.chg=reel"; echo 0x83 > "$T/bc"; echo 0x71 > "$T/cc"
 runz 3 KILL; show
-chk '[ "$(kmsg "simulation 9 V : non demande, cable du depart")" = 1 ] && [ "$(kmsg "simulation 9 V : entree")" = 0 ] && [ -z "$(wlist)" ]' "V7 câble du départ : pas de demande, même simulée, rien d'écrit"
+chk '[ "$(kmsg "simulation 9 V : entree 500 mA")" = 1 ] && [ "$(tlist 0x46)" = 0 ] && [ "$(wlist)" = "0xc0 0x3b 0xb9 0x5e" ]' "V7 câble branché au départ (2026-12-12) : comme branché après, 0x3b / 0x5e, demande de 9 V simulée seulement (vu : $(wlist))"
 
 vreset; set_in 1430 1787 1816 4000; runz 3 KILL; show
 chk '[ "$(kmsg "simulation 9 V : non demande, batterie")" = 1 ] && [ "$(kmsg "simulation 9 V : entree")" = 0 ]' "V8 batterie >= 38 °C : pas de demande simulée"

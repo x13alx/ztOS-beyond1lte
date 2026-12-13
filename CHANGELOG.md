@@ -6,10 +6,29 @@ Ce qui a changé à chaque version du portage pour le Galaxy S10, la plus récen
 - **Changed** : ce qui marche autrement.
 - **Fixed** : ce qui était cassé.
 
-## À venir (0.5.2)
+## [0.5.2] - 2026-12-13
+
+Noyau 7.3.7. Installée sur le téléphone de test le 13 décembre 2026, par notre recovery ; contrôlée le même jour (système en lecture seule, données à part, aucune unité en échec). Ce qui suit est éprouvé sur le téléphone, sauf mention contraire.
 
 ### Added
-- **ztOS recovery**, le système de secours du portage : cahier arrêté et écrans validés le 11 décembre 2026, construction commencée. Détail : [docs/recovery.md](docs/recovery.md).
+- **ztOS Recovery 1.2**, notre propre recovery, dans la partition RECOVERY : tactile, six langues, niveau de batterie sur chaque écran, écran au noir après une minute sans personne (un toucher le rallume), mode téléchargement. La 1.1 a installé ztOS sur le nouveau partitionnement le 12 décembre ; la 1.2 est sur le téléphone depuis le 13. Nouveau en 1.2, écrit et essayé sur le PC, pas encore servi sur le téléphone : interrupteur **« garder mes données »** à la réinstallation, bouton « annuler » pendant l'attente du PC, journal du travail ouvert depuis l'écran de suivi, version du système installé dans le titre, shell de secours par USB **éteint par défaut** (interrupteur sur l'accueil). Détail : [docs/recovery.md](docs/recovery.md).
+- **Bluetooth** tenu par le noyau : la puce BCM4375 démarre. **Ne marche pas encore** : `hci0` apparaît, mais une fois allumé dans les Paramètres il se coupe seul après 10 à 15 s ; la recherche ne trouve aucun appareil et le S10 n'est vu par aucun. Cause recherchée.
+- **Vibreur** : marche, allumé par défaut (clavier, navigation, appui long, motifs des appels : longs, courts, saccadés, battement de cœur).
+- **Modem** : notre démon `zmodemd`, dans l'image, démarré par défaut ; EFS jamais écrit. Pas encore d'inscription au réseau relevée en 0.5.2.
+- Chaque fonction allumée par défaut (Bluetooth, vibreur, modem, micro, codec) se coupe sans rien reconstruire, par un témoin `*.off` dans `/var/lib/ztos`, qui l'emporte toujours.
+- Installation de ztOS **depuis la recovery**, par le PC en USB (`scripts/flash-systeme.sh`) : tranches de 256 Mio vérifiées avant et après écriture, première tranche en dernier, reprise après coupure, vérification finale ; empreinte de la partition relue sur le téléphone égale à celle de l'image. Écran de suivi : le logo de ztOS parcouru par une lumière et l'étape en cours.
+- Données de ztOS (`ZR_DATA`) créées par la recovery : effacement relu, puis ext4 à la taille de la partition. Remise à zéro : écrite, essayée sur le PC seulement.
+- Notre propre `vbmeta` (`scripts/mkvbmeta-b1lte.sh`) : vérification désactivée, signé de notre clé, 4 096 octets.
+
+### Changed
+- **Nouveau partitionnement** : système en EROFS, en lecture seule, dans `system` ; données dans `userdata` ; micrologiciels lus dans la partition `vendor` de Samsung. Installation depuis la ROM d'origine de Samsung au lieu d'une ROM tierce. Détail : [docs/partitions.md](docs/partitions.md).
+
+### Problèmes connus
+- Le Store ne peut plus installer de paquets dans le système, en lecture seule (magasin à repenser).
+- Micro : toujours aucune source dans PipeWire, comme en 0.5.1.
+- Modem : au premier démarrage, le démon s'arrête faute de copie de NV (calibration du modem, lue dans EFS) ; corrigé pour la prochaine image (copie faite seule, EFS mis en lecture seule, empreinte comparée avant et après).
+- SIM posée téléphone allumé : il faut redémarrer ; prise en compte à chaud prévue en 0.6.
+- Dans la recovery : numéro de série et IMEI « non disponible » (seul le chargeur de Samsung les donne).
 
 ## [0.5.1] - 2026-12-08
 

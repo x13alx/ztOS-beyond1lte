@@ -1,0 +1,443 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0078 de ztMETRO (options pour les
+développeurs : page « mesures »).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0060, 0062 à 0066, 0068 à 0077 (0020, 0043, 0048, 0061 et
+0067 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12
+(branche integration-052), d'après la demande de x13alx pour la 0.5.2, ligne 7 :
+la page montre ce que mesure déjà zmesure-b1lte (couche, usr/local/sbin).
+Le contenu exact est soumis à x13alx (docs/versions/052-etat.md, ligne 7).
+- Nouvelle page PAGE_MEASURES (draw_measures ; « ztsettings measures »),
+  première ligne des options pour les développeurs (0076). Lecture seule :
+  rien n'est écrit ni lancé. Rafraîchie chaque seconde tant qu'elle est
+  ouverte (meas_tick) ; le relevé de fond est relu toutes les 30 s.
+- En direct, aux mêmes sources que zmesure-b1lte :
+  batterie (/run/zbatt de zbatt-pub, ou le pilote de jauge s'il existe) :
+  niveau, état, courant (mA), tension (mV), puissance (mW, courant ×
+  tension) ; processeur : charge totale (échantillonnage du moniteur, 0031),
+  fréquence de chaque grappe (cpufreq, politiques 0, 4, 6) ; mémoire : vive
+  et swap utilisées sur le total (MemTotal − MemAvailable, en Mio comme
+  zmesure-b1lte) ; GPU : fréquence et charge (devfreq de 18500000.gpu),
+  « pas de pilote » sans devfreq.
+- Depuis le relevé de zmesure-b1lte (/var/log/ztos/mesures/mesures.csv, ses
+  32 derniers Kio) : l'heure de la dernière ligne, les quatre températures
+  (petits, moyens, grands cœurs, GPU), que seul root peut lire (devmem), et
+  la consommation de la dernière heure : la plus ancienne ligne de la
+  dernière suite sur batterie dans l'heure qui précède sa dernière ligne,
+  dix minutes au moins, en % par heure. Sans fichier : une phrase dit que le
+  minuteur de zmesure-b1lte est arrêté (il l'est par défaut) ; fichier
+  illisible ou vide : une phrase aussi.
+- Une phrase dit que la durée du démarrage et les réveils ne sont pas encore
+  mesurés par zmesure-b1lte.
+- La ligne de « about » vers les options nomme les mesures ; la clé de 0076
+  est remplacée dans les deux tables. Tables : 24 textes en français et en
+  allemand (« Power » et « record » existant déjà dans un autre sens, les
+  clés sont « Battery power » et « background record »).
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index b51752e..eb4804c 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1721,9 +1721,35 @@
+ { "%d%% brightness, no timeout", "%d%% Helligkeit, keine Bildschirmsperre" },
+ /* ---- ztOS (Galaxy S10), 2026-12-12 (0076): developer options, under "about" ---- */
+ { "developer options", "Entwickleroptionen" },
+-{ "ZrnDevTest, developer tests, resource monitor", "ZrnDevTest, Entwicklertests, Ressourcenmonitor" },
++{ "measurements, ZrnDevTest, developer tests, resource monitor", "Messwerte, ZrnDevTest, Entwicklertests, Ressourcenmonitor" },
+ { "logs, sensors, hardware, animations", "Protokolle, Sensoren, Hardware, Animationen" },
+ { "slow motion, animation speed, touches", "Zeitlupe, Animationsgeschwindigkeit, Berührungen" },
+ /* ---- ztOS (Galaxy S10), 2026-12-12 (0077): about, the serial number ---- */
+ { "Serial number", "Seriennummer" },
+ { "not available", "nicht verfügbar" },
++/* ---- ztOS (Galaxy S10), 2026-12-12 (0078): developer options, the measurements page ---- */
++{ "measurements", "Messwerte" },
++{ "battery, processor, memory, graphics, temperatures, live", "Akku, Prozessor, Speicher, Grafik, Temperaturen, live" },
++{ "Current", "Strom" },
++{ "Voltage", "Spannung" },
++{ "Battery power", "Leistung" },
++{ "Little cores (Cortex-A55)", "Kleine Kerne (Cortex-A55)" },
++{ "Middle cores (Cortex-A75)", "Mittlere Kerne (Cortex-A75)" },
++{ "Big cores (Exynos M4)", "Große Kerne (Exynos M4)" },
++{ "%ld of %ld MiB", "%ld von %ld MiB" },
++{ "RAM used", "Belegter Arbeitsspeicher" },
++{ "Swap used", "Belegter Swap" },
++{ "background record", "Hintergrundaufzeichnung" },
++{ "Last line", "Letzte Zeile" },
++{ "Temperature, %s", "Temperatur, %s" },
++{ "Little cores", "kleine Kerne" },
++{ "Middle cores", "mittlere Kerne" },
++{ "Big cores", "große Kerne" },
++{ "%.1f %% an hour", "%.1f %% pro Stunde" },
++{ "not enough lines", "zu wenige Zeilen" },
++{ "Battery use, last hour", "Verbrauch, letzte Stunde" },
++{ "zmesure-b1lte's record exists but cannot be read here.", "Die Aufzeichnung von zmesure-b1lte existiert, ist hier aber nicht lesbar." },
++{ "zmesure-b1lte's record has no line yet.", "Die Aufzeichnung von zmesure-b1lte hat noch keine Zeile." },
++{ "No record: zmesure-b1lte's timer is off (it is by default). The temperatures and the battery's use per hour come from it.",
++  "Keine Aufzeichnung: Der Timer von zmesure-b1lte ist aus (standardmäßig). Die Temperaturen und der Verbrauch pro Stunde stammen von ihm." },
++{ "Start-up time and wake-ups are not measured by zmesure-b1lte yet.", "Startdauer und Aufwachvorgänge werden von zmesure-b1lte noch nicht gemessen." },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index c62bd56..bd88d30 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1742,9 +1742,35 @@
+ { "%d%% brightness, no timeout", "luminosité %d%%, pas de mise en veille" },
+ /* ---- ztOS (Galaxy S10), 2026-12-12 (0076): developer options, under "about" ---- */
+ { "developer options", "options pour les développeurs" },
+-{ "ZrnDevTest, developer tests, resource monitor", "ZrnDevTest, tests pour les développeurs, moniteur de ressources" },
++{ "measurements, ZrnDevTest, developer tests, resource monitor", "mesures, ZrnDevTest, tests pour les développeurs, moniteur de ressources" },
+ { "logs, sensors, hardware, animations", "journaux, capteurs, matériel, animations" },
+ { "slow motion, animation speed, touches", "ralenti, vitesse des animations, appuis" },
+ /* ---- ztOS (Galaxy S10), 2026-12-12 (0077): about, the serial number ---- */
+ { "Serial number", "Numéro de série" },
+ { "not available", "non disponible" },
++/* ---- ztOS (Galaxy S10), 2026-12-12 (0078): developer options, the measurements page ---- */
++{ "measurements", "mesures" },
++{ "battery, processor, memory, graphics, temperatures, live", "batterie, processeur, mémoire, graphismes, températures, en direct" },
++{ "Current", "Courant" },
++{ "Voltage", "Tension" },
++{ "Battery power", "Puissance" },
++{ "Little cores (Cortex-A55)", "Petits cœurs (Cortex-A55)" },
++{ "Middle cores (Cortex-A75)", "Cœurs moyens (Cortex-A75)" },
++{ "Big cores (Exynos M4)", "Grands cœurs (Exynos M4)" },
++{ "%ld of %ld MiB", "%ld sur %ld Mio" },
++{ "RAM used", "Mémoire vive utilisée" },
++{ "Swap used", "Swap utilisé" },
++{ "background record", "relevé de fond" },
++{ "Last line", "Dernière ligne" },
++{ "Temperature, %s", "Température, %s" },
++{ "Little cores", "petits cœurs" },
++{ "Middle cores", "cœurs moyens" },
++{ "Big cores", "grands cœurs" },
++{ "%.1f %% an hour", "%.1f %% par heure" },
++{ "not enough lines", "pas assez de lignes" },
++{ "Battery use, last hour", "Consommation, dernière heure" },
++{ "zmesure-b1lte's record exists but cannot be read here.", "Le relevé de zmesure-b1lte existe, mais ne peut pas être lu ici." },
++{ "zmesure-b1lte's record has no line yet.", "Le relevé de zmesure-b1lte n'a pas encore de ligne." },
++{ "No record: zmesure-b1lte's timer is off (it is by default). The temperatures and the battery's use per hour come from it.",
++  "Pas de relevé : le minuteur de zmesure-b1lte est arrêté (il l'est par défaut). Les températures et la consommation par heure viennent de lui." },
++{ "Start-up time and wake-ups are not measured by zmesure-b1lte yet.", "La durée du démarrage et les réveils ne sont pas encore mesurés par zmesure-b1lte." },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 75720be..49b37ce 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -102,11 +102,15 @@
+  *   the developer tests leave the applications tab. Back from what it opens returns to it.
+  * Modified for ztOS (Galaxy S10), 2026-12-12 (0077): "about" shows the serial number, read
+  *   from the device tree or the kernel's command line when either has it, never logged.
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0078): "measurements", first of the developer
++ *   options: what zmesure-b1lte measures, live (battery, processor, memory, GPU) and from its
++ *   record (temperatures, the battery's use over the last hour); read only.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <linux/input-event-codes.h>
++#include <limits.h>	/* ztOS 0078: LONG_MIN */
+ #include <math.h>
+ #include <signal.h>
+ #include <stdbool.h>
+@@ -192,6 +196,7 @@ enum page {
+ 	PAGE_BIXBY_APP,	/* ztOS 0064: the app a Bixby press opens */
+ 	PAGE_RINGTONES,	/* ztOS 0065: the ringtones, full screen */
+ 	PAGE_DEVOPTS,	/* ztOS 0076: the developer options, under "about" */
++	PAGE_MEASURES,	/* ztOS 0078: what zmesure-b1lte measures, live, read only */
+ };
+ 
+ enum action {
+@@ -6060,7 +6065,7 @@ static double draw_about(cairo_t *cr) {
+ 	y = draw_updates(cr, y);	/* ztOS 0006 */
+ 
+ 	/* ztOS 0076: after the updates, as x13alx asked (reference/39, 3.2) */
+-	y = zmc_entry(cr, y, "developer options", "ZrnDevTest, developer tests, resource monitor",
++	y = zmc_entry(cr, y, "developer options", "measurements, ZrnDevTest, developer tests, resource monitor",
+ 		ACT_OPEN_PAGE, PAGE_DEVOPTS);
+ 
+ 	/* ztOS (Galaxy S10): the three credits, a tap shows where each lives */
+@@ -6137,8 +6142,230 @@ static double draw_dev(cairo_t *cr) {
+  * nothing here writes. A page opened from here returns here (devopts_in). */
+ static bool devopts_in;
+ 
++/* ---- ztOS 0078: the measurements page ---------------------------------
++ * What zmesure-b1lte measures, read here once a second while the page is
++ * open; nothing is written, nothing is started. Live: the battery as zbatt
++ * publishes it (/run/zbatt), the processor's load (the monitor's sampling,
++ * 0031), the three clusters' clocks (cpufreq policies 0, 4 and 6), the memory
++ * (/proc/meminfo), the GPU (devfreq of 18500000.gpu). The temperatures need
++ * root (zmesure-b1lte reads the TMU with devmem): they come from its last
++ * line in mesures.csv, as does the battery's use over the last hour, when
++ * its timer runs (it is off by default). Start-up time and wake-ups are not
++ * measured by zmesure-b1lte: the page says so. */
++#define MEAS_CSV	ZT_HW_ROOT "/var/log/ztos/mesures/mesures.csv"
++#define MEAS_GPU	ZT_HW_ROOT "/sys/class/devfreq/18500000.gpu"
++#define MEAS_TAIL	32768	/* the file's end read: two hours of lines, and more */
++#define MEAS_CSV_MS	30000	/* the file is read again every 30 s (a line a minute) */
++#define MEAS_HOUR	3600
++
++static struct {
++	int state;		/* 0 no file, 1 not readable, 2 no line yet, 3 read */
++	char when[24];		/* the last line's local time, as written */
++	char temp[4][12];	/* LITTLE, MID, BIG, G3D in °C, as written; "" not measured */
++	double per_hour;	/* battery % used per hour, last hour on battery; < 0 unknown */
++	uint32_t read_at;
++} meas;
++
++/* field `k` (from 0) of a CSV line without quotes, into out; false if absent */
++static bool meas_field(const char *line, int k, char *out, size_t size) {
++	for (; k > 0 && line; k--) {
++		line = strchr(line, ',');
++		if (line) line++;
++	}
++	if (!line) return false;
++	size_t n = strcspn(line, ",\n");
++	snprintf(out, size, "%.*s", (int)(n < size ? n : size - 1), line);
++	return true;
++}
++
++static void meas_csv_read(void) {
++	memset(&meas, 0, sizeof(meas));
++	meas.per_hour = -1;
++	FILE *f = fopen(MEAS_CSV, "r");
++	if (!f) {
++		meas.state = access(MEAS_CSV, F_OK) == 0 ? 1 : 0;
++		return;
++	}
++	meas.state = 2;
++	static char buf[MEAS_TAIL + 1];
++	size_t got = 0;
++	if (fseek(f, -MEAS_TAIL, SEEK_END) != 0) rewind(f);
++	got = fread(buf, 1, MEAS_TAIL, f);
++	fclose(f);
++	buf[got] = 0;
++	/* the lines of the end read, the first one cut short dropped (unless
++	 * the whole file was read) */
++	char *p = buf;
++	if (got == MEAS_TAIL) {
++		p = strchr(buf, '\n');
++		p = p ? p + 1 : buf + got;
++	}
++	/* the last run on battery: its lines' times and levels (a line without
++	 * them, or on the cable, starts it again) */
++	static long run_at[MEAS_TAIL / 64];
++	static int run_pct[MEAS_TAIL / 64];
++	int n_run = 0;
++	char last[512] = "", v[32], state[24];
++	for (char *line = p; *line; line += strcspn(line, "\n"), line += *line == '\n') {
++		if (!strncmp(line, "horodatage,", 11) || *line == '\n') continue;
++		size_t n = strcspn(line, "\n");
++		if (n >= sizeof(last)) continue;
++		snprintf(last, sizeof(last), "%.*s", (int)n, line);
++		meas.state = 3;
++		long at = meas_field(last, 1, v, sizeof(v)) ? atol(v) : 0;
++		bool level = meas_field(last, 2, v, sizeof(v)) && v[0];
++		int pct = atoi(v);
++		meas_field(last, 3, state, sizeof(state));
++		if (at <= 0 || !level || strcmp(state, "Discharging") != 0) {
++			n_run = 0;
++			continue;
++		}
++		if (n_run == (int)(sizeof(run_at) / sizeof(run_at[0]))) n_run = 0;	/* (cannot happen: 64+ bytes a line) */
++		run_at[n_run] = at;
++		run_pct[n_run++] = pct;
++	}
++	if (meas.state != 3) return;
++	meas_field(last, 0, meas.when, sizeof(meas.when));
++	for (int i = 0; i < 4; i++) meas_field(last, 15 + i, meas.temp[i], sizeof(meas.temp[i]));
++	/* the run's first line within the hour before its last one; ten minutes
++	 * at least, the last line of the file on battery */
++	if (n_run < 2) return;
++	int k = 0;
++	while (k < n_run - 1 && run_at[n_run - 1] - run_at[k] > MEAS_HOUR) k++;
++	long span = run_at[n_run - 1] - run_at[k];
++	if (span >= 600 && run_pct[k] >= run_pct[n_run - 1]) {
++		meas.per_hour = (run_pct[k] - run_pct[n_run - 1]) * 3600.0 / span;
++	}
++}
++
++static void meas_tick(void) {
++	uint32_t now = zmc_now_ms();
++	mon_sample(ZT_HW_ROOT, now);
++	if (now - meas.read_at >= MEAS_CSV_MS) {
++		meas_csv_read();
++		meas.read_at = now;
++	}
++	zmc_redraw();
++}
++
++/* a number read from a file (its first one), or `none` */
++static long meas_long(const char *path, long none) {
++	char text[64];
++	read_sys_file(path, text, sizeof(text));
++	char *end;
++	long v = strtol(text, &end, 10);
++	return text[0] && end != text ? v : none;
++}
++
++/* a line: its name in grey on the left, its value in white on the right */
++static double meas_row(cairo_t *cr, double y, const char *name, const char *value) {
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	zmc_text(cr, name, FONT_REGULAR, 15, MARGIN, y, 0);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	const char *shown = value[0] ? value : "–";
++	double w = zmc_text_width(zt_tr(shown), FONT_REGULAR, 15);
++	zmc_text(cr, shown, FONT_REGULAR, 15, zmc.width - MARGIN - w, y, 0);
++	return y + 26;
++}
++
++static double draw_measures(cairo_t *cr) {
++	double y = zmc_header(cr, "measurements");
++	char value[64], text[64];
++
++	/* the battery, as zbatt publishes it */
++	int pct = battery_level();
++	if (pct >= 0) snprintf(value, sizeof(value), "%d %%", pct);
++	else value[0] = 0;
++	y = mon_title(cr, y, "battery", value);
++	battery_status(text, sizeof(text));
++	for (char *q = text; *q; q++) *q = (char)tolower((unsigned char)*q);
++	y = meas_row(cr, y, "State", text[0] ? ZT_(text) : "");
++	long ua = meas_long(hw_file(hw_battery(), "current_now"), LONG_MIN);
++	if (ua == LONG_MIN) ua = meas_long(ZT_HW_ROOT "/run/zbatt/current_now", LONG_MIN);
++	long uv = battery_microvolts();
++	if (ua != LONG_MIN) snprintf(value, sizeof(value), "%ld mA", ua / 1000);
++	else value[0] = 0;
++	y = meas_row(cr, y, "Current", value);
++	if (uv > 0) snprintf(value, sizeof(value), "%ld mV", uv / 1000);
++	else value[0] = 0;
++	y = meas_row(cr, y, "Voltage", value);
++	if (ua != LONG_MIN && uv > 0) snprintf(value, sizeof(value), "%.0f mW", fabs(ua / 1000.0) * (uv / 1000.0) / 1000.0);
++	else value[0] = 0;
++	y = meas_row(cr, y, "Battery power", value) + 14;
++
++	/* the processor: its load (0031's sampling), each cluster's clock */
++	if (mon.pct[0] >= 0) snprintf(value, sizeof(value), "%d %%", mon.pct[0]);
++	else value[0] = 0;
++	y = mon_title(cr, y, "processor", value);
++	static const struct { int policy; const char *name; } clusters[] = {
++		{ 0, "Little cores (Cortex-A55)" }, { 4, "Middle cores (Cortex-A75)" }, { 6, "Big cores (Exynos M4)" },
++	};
++	for (size_t i = 0; i < sizeof(clusters) / sizeof(clusters[0]); i++) {
++		char path[128];
++		snprintf(path, sizeof(path), ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy%d/scaling_cur_freq",
++			clusters[i].policy);
++		long khz = meas_long(path, -1);
++		if (khz > 0) snprintf(value, sizeof(value), "%ld MHz", khz / 1000);
++		else value[0] = 0;
++		y = meas_row(cr, y, clusters[i].name, value);
++	}
++	y += 14;
++
++	/* the memory, in MiB as zmesure-b1lte writes it */
++	long total = meminfo_kb("MemTotal"), avail = meminfo_kb("MemAvailable");
++	long swap = meminfo_kb("SwapTotal"), swap_free = meminfo_kb("SwapFree");
++	y = mon_title(cr, y, "memory", NULL);
++	if (total > 0 && avail >= 0) snprintf(value, sizeof(value), ZT_("%ld of %ld MiB"), (total - avail) / 1024, total / 1024);
++	else value[0] = 0;
++	y = meas_row(cr, y, "RAM used", value);
++	if (swap > 0 && swap_free >= 0) snprintf(value, sizeof(value), ZT_("%ld of %ld MiB"), (swap - swap_free) / 1024, swap / 1024);
++	else if (swap == 0) snprintf(value, sizeof(value), "%s", ZT_("none"));
++	else value[0] = 0;
++	y = meas_row(cr, y, "Swap used", value) + 14;
++
++	/* the GPU: devfreq, when Panfrost drives it */
++	long hz = meas_long(MEAS_GPU "/cur_freq", -1);
++	if (hz > 0) snprintf(value, sizeof(value), "%ld MHz", hz / 1000000);
++	else snprintf(value, sizeof(value), "%s", ZT_("no driver"));
++	y = mon_title(cr, y, "graphics", value);
++	long load = meas_long(MEAS_GPU "/load", -1);	/* "NN@FREQHz" */
++	if (hz > 0 && load >= 0) snprintf(value, sizeof(value), "%ld %%", load);
++	else value[0] = 0;
++	y = meas_row(cr, y, "Load", value) + 14;
++
++	/* zmesure-b1lte's record: the temperatures, the battery's use */
++	y = mon_title(cr, y, "background record", NULL);
++	if (meas.state == 3) {
++		y = meas_row(cr, y, "Last line", meas.when);
++		static const char *const zones[] = { "Little cores", "Middle cores", "Big cores", "GPU" };
++		for (int i = 0; i < 4; i++) {
++			if (meas.temp[i][0]) snprintf(value, sizeof(value), "%s °C", meas.temp[i]);
++			else value[0] = 0;
++			snprintf(text, sizeof(text), ZT_("Temperature, %s"), ZT_(zones[i]));
++			y = meas_row(cr, y, text, value);
++		}
++		if (meas.per_hour >= 0) snprintf(value, sizeof(value), ZT_("%.1f %% an hour"), meas.per_hour);
++		else snprintf(value, sizeof(value), "%s", ZT_("not enough lines"));
++		y = meas_row(cr, y, "Battery use, last hour", value);
++	} else {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		y += zmc_text(cr, meas.state == 1 ? "zmesure-b1lte's record exists but cannot be read here." :
++			meas.state == 2 ? "zmesure-b1lte's record has no line yet." :
++			"No record: zmesure-b1lte's timer is off (it is by default). The temperatures and the "
++			"battery's use per hour come from it.", FONT_REGULAR, 13, MARGIN, y, zmc.width - 2 * MARGIN) + 12;
++	}
++	y += 14;
++
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "Start-up time and wake-ups are not measured by zmesure-b1lte yet.",
++		FONT_REGULAR, 13, MARGIN, y, zmc.width - 2 * MARGIN);
++	return y + 20;
++}
++
+ static double draw_devopts(cairo_t *cr) {
+ 	double y = zmc_header(cr, "developer options");
++	y = zmc_entry(cr, y, "measurements", "battery, processor, memory, graphics, temperatures, live",
++		ACT_OPEN_PAGE, PAGE_MEASURES);
+ 	y = zmc_entry(cr, y, "ZrnDevTest", "logs, sensors, hardware, animations", ACT_DEV_OPEN_TEST, 0);
+ 	y = zmc_entry(cr, y, "developer tests", "slow motion, animation speed, touches", ACT_OPEN_PAGE, PAGE_DEV);
+ 	y = zmc_entry(cr, y, "resource monitor", "processor, memory, network and storage, live",
+@@ -6168,6 +6395,7 @@ static double render_page_content(cairo_t *cr, int p) {
+ 	case PAGE_BOOST: return draw_boost(cr);
+ 	case PAGE_DEV: return draw_dev(cr);
+ 	case PAGE_DEVOPTS: return draw_devopts(cr);	/* ztOS 0076 */
++	case PAGE_MEASURES: return draw_measures(cr);	/* ztOS 0078 */
+ 	case PAGE_MAIN: return draw_main(cr);
+ 	case PAGE_APPS: return draw_apps(cr);
+ 	case PAGE_INSTALLED_APPS: return draw_installed_apps(cr);
+@@ -7308,7 +7536,7 @@ static bool back(void) {
+ 		zmc_go(PAGE_ABOUT, -1);
+ 		return true;
+ 	}
+-	if (devopts_in && (zmc.page == PAGE_DEV || zmc.page == PAGE_MONITOR)) {
++	if (zmc.page == PAGE_MEASURES || (devopts_in && (zmc.page == PAGE_DEV || zmc.page == PAGE_MONITOR))) {
+ 		zmc_go(PAGE_DEVOPTS, -1);
+ 		return true;
+ 	}
+@@ -7421,6 +7649,15 @@ static void arrived(int page) {
+ 		mon_sample(ZT_HW_ROOT, zmc_now_ms());
+ 		zmc_every(1000, mon_tick);
+ 	}
++	if (page == PAGE_MEASURES) {
++		/* ztOS 0078: the processor's load as the monitor takes it, the
++		 * record read now and every 30 s; once a second while it is open */
++		mon_reset();
++		mon_sample(ZT_HW_ROOT, zmc_now_ms());
++		meas_csv_read();
++		meas.read_at = zmc_now_ms();
++		zmc_every(1000, meas_tick);
++	}
+ 	/* ztOS 0021: the hub's line and the page from the daemon; a wait counts down */
+ 	if (page == PAGE_MAIN || page == PAGE_PASSCODE) pc_refresh();
+ 	if (page == PAGE_PASSCODE || page == PAGE_PASSCODE_ENTRY) zmc_every(1000, pc_tick);
+@@ -7458,7 +7695,7 @@ static const struct { const char *name; enum page page; } pages[] = {
+ 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
+ 	{ "monitor", PAGE_MONITOR },	/* ztOS 0031 */
+ 	{ "language", PAGE_LANGUAGE },	/* ztOS (Galaxy S10), 0005: for the language's renders */
+-	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "devopts", PAGE_DEVOPTS } /* ztOS 0076 */, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "wifihidden", PAGE_WIFI_HIDDEN },{ "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
++	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "devopts", PAGE_DEVOPTS } /* ztOS 0076 */, { "measures", PAGE_MEASURES } /* ztOS 0078 */, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "wifihidden", PAGE_WIFI_HIDDEN },{ "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
+ 	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY },	/* ztOS 0021 */
+ 	{ "lock-wallpapers", PAGE_WALLS },	/* ztOS 0027: the lock screen's picker (render) */
+ };
+@@ -7485,6 +7722,10 @@ static int render_to_file(const char *name, const char *path) {
+ 				wifi_net_set(s ? s : "");
+ 			}
+ 			if (pages[i].page == PAGE_MONITOR) mon_render_prepare();	/* ztOS 0031 */
++			if (pages[i].page == PAGE_MEASURES) {	/* ztOS 0078: as the monitor, and the record */
++				mon_render_prepare();
++				meas_csv_read();
++			}
+ 			if (pages[i].page == PAGE_MOBILE) apn_load();	/* ztOS 0069 */
+ 			if (pages[i].page == PAGE_MOBILE && getenv("ZT_RENDER_CELL_ACT")) {
+ 				if (!strcmp(getenv("ZT_RENDER_CELL_ACT"), "data")) {	/* ztOS 0069: the data switch */

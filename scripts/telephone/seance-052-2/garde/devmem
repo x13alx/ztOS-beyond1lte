@@ -1,0 +1,26 @@
+#!/bin/sh
+# garde devmem (séance 052-2) : LECTURE seule, exactement « ADRESSE 32 », et
+# seulement aux adresses que les relevés lisent :
+#   zmesure-b1lte :  1002 CMU_PERIS (portes du TMU), 1009 TMU TOP, 100a TMU SUB,
+#                    1586 PMU (statut du G3D), 1a24 PLL_G3D (blocs entiers) ;
+#   Bluetooth :      0x1080209c, 0x10802098 (portes de UART_BT),
+#                    0x108400c4, 0x108400c8 (USI_CON, USI_OPTION),
+#                    port 0x10840000 + 0x00, 0x04, 0x08, 0x0c, 0x28 à 0x38
+#                    (jamais 0x10 à 0x24 : lire y vide la file ou efface) ;
+#   ALIVE :          gpa1 CON 0x15850020, DAT 0x15850024 ;
+#                    gpa2 0x15850040 à 0x1585004c, EINT 0x15850708, 0x908, 0xa08.
+# Tout le reste est refusé, et rien n'est jamais écrit (pas de 3e argument).
+refus() { echo "garde devmem : REFUS ($*)" >&2; exit 1; }
+[ $# -eq 2 ] && [ "$2" = 32 ] || refus "$@"
+case $1 in ''|*[!0-9a-fA-FxX]*) refus "$@" ;; esac
+a=$(( $1 )) 2>/dev/null || refus "$@"
+h=$(printf '%08x' "$a")
+case $h in
+1002????|1009????|100a????|1586????|1a24????) ;;
+1080209c|10802098|108400c4|108400c8) ;;
+10840000|10840004|10840008|1084000c|10840028|1084002c|10840030|10840034|10840038) ;;
+15850020|15850024|15850040|15850044|15850048|1585004c|15850708|15850908|15850a08) ;;
+*) refus "$@" ;;
+esac
+[ -n "${VRAI_DEVMEM:-}" ] || refus "devmem introuvable"
+exec "$VRAI_DEVMEM" "0x$h" 32

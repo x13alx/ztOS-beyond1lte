@@ -33,7 +33,7 @@
 #        devient « bloque » (raison : blocage) et rien n'est chargé. Reprise
 #        par x13alx seulement : rm /var/lib/zson-b1lte/bloque ;
 #     3. marque « en-cours » écrite et synchronisée sur le disque ;
-#     4. contrôles : les 16 micrologiciels du son dans /usr/lib/firmware
+#     4. contrôles : les 16 micrologiciels du son dans /run/ztos/firmware
 #        (copiés de VENDOR par zvendor-firmware), le module est là, les options du
 #        module (/etc/modprobe.d/zson-b1lte.conf) donnent les trois gains de
 #        Samsung (1 à 20) et vol_max (-816 à -48 : jamais au-dessus de -6 dB),
@@ -105,7 +105,8 @@
 # tour d'attente), ZS_ATTENTE_CHARGE (30), ZS_ATTENTE_RUN (10), ZS_ATTENTE_CAL
 # (10), ZS_SILENCE_MAX (75), ZS_ATTENTE_SESSION (15) ; 0.5 : ZS_LIB
 # (/usr/local/lib/ztos/zgarde-b1lte), et ZGARDE_* de cette bibliothèque ;
-# ZS_ZTOS (/etc/ztos, les fichiers micro.*).
+# ZS_ZTOS (/etc/ztos, les fichiers micro.*) ; ZS_DONNEES (/var/lib/ztos,
+# les mêmes, lus d'abord).
 #
 # ztOS 0.5 (2026-12-06, branche systeme-05, décision de x13alx après la 0.4.5) :
 # la garde ANTI-BOUCLE (point 2) est celle de zgarde-b1lte, commune avec
@@ -123,14 +124,19 @@
 # pilote, choisi ici et passé à modprobe, jamais par zson-b1lte.conf (refusé
 # par les contrôles) ni par la ligne de commande du noyau
 # (snd_zrn_abox_b1lte.mic_mode : la valeur passée ici l'emporte) :
-#   off   (mic_mode=0) « zboot.micro=off » ou /etc/ztos/micro.off (l'emporte
-#         toujours) : mic_probe=1 et mic=1 refusés, comme en 0.4 ;
+#   off   (mic_mode=0) « zboot.micro=off », ou micro.off dans /var/lib/ztos
+#         (les données ; 0.5.2, forme B, décision de x13alx du 2026-12-12) ou
+#         dans /etc/ztos (l'un ou l'autre l'emporte toujours) : mic_probe=1
+#         et mic=1 refusés, comme en 0.4 ;
 #   dry   (1, DÉFAUT) : simulation, le pilote n'écrit rien et note tout ;
 #   probe (2) « zboot.micro=probe » ou /etc/ztos/micro.probe : mic_probe=1
 #         réel (M4, accord exprès de x13alx) ;
 #   on    (3) « zboot.micro=on » ou /etc/ztos/micro.on : mic=1 réel (M5,
 #         accord exprès de x13alx).
-#   La ligne de commande passe avant les fichiers. Rien n'est écrit au
+#   La ligne de commande passe avant les fichiers. 0.5.2 (forme B, /etc en
+#   lecture seule ; décision de x13alx du 2026-12-12) : chaque fichier micro.*
+#   est aussi lu dans /var/lib/ztos (les données), AVANT /etc/ztos : là,
+#   micro.on puis micro.probe ; micro.off, où qu'il soit, l'emporte toujours. Rien n'est écrit au
 #   chargement dans aucun mode : seuls mic_probe=1 et mic=1, posés à la main,
 #   agissent.
 set -u
@@ -142,7 +148,7 @@ ZS_SYS=${ZS_SYS:-/sys}
 ZS_PROC=${ZS_PROC:-/proc}
 ZS_KREL=${ZS_KREL:-$(uname -r)}
 ZS_MODULES=${ZS_MODULES:-/usr/lib/modules}
-ZS_FW=${ZS_FW:-/usr/lib/firmware}
+ZS_FW=${ZS_FW:-/run/ztos/firmware}	# 2026-12-12 : cible de zvendor-firmware, en mémoire
 ZS_CONF=${ZS_CONF:-/etc/modprobe.d/zson-b1lte.conf}
 ZS_OSREL=${ZS_OSREL:-/etc/os-release}
 ZS_MODPROBE=${ZS_MODPROBE:-modprobe}
@@ -161,6 +167,9 @@ ZS_ATTENTE_CAL=${ZS_ATTENTE_CAL:-10}
 ZS_SILENCE_MAX=${ZS_SILENCE_MAX:-75}
 ZS_ATTENTE_SESSION=${ZS_ATTENTE_SESSION:-15}
 ZS_ZTOS=${ZS_ZTOS:-/etc/ztos}
+# micro.* aussi dans les données, lus d'abord (0.5.2, forme B : /etc est en
+# lecture seule ; décision de x13alx du 2026-12-12)
+ZS_DONNEES=${ZS_DONNEES:-/var/lib/ztos}
 ZS_LIB=${ZS_LIB:-/usr/local/lib/ztos/zgarde-b1lte}
 ZGARDE_SYNC=$ZS_SYNC ZGARDE_KMSG=$ZS_KMSG
 # shellcheck source=/dev/null
@@ -240,10 +249,12 @@ controles() {	# rien sur la sortie si tout va ; sinon la raison
 # micro_mode : « NOM VALEUR » du mode des micros (voir MICROS en tête)
 micro_mode() {
 	local m
-	if [ -e "$ZS_ZTOS/micro.off" ]; then echo "off 0"; return; fi
+	if [ -e "$ZS_DONNEES/micro.off" ] || [ -e "$ZS_ZTOS/micro.off" ]; then echo "off 0"; return; fi
 	m=$(tr ' ' '\n' < "$ZS_CMDLINE" 2>/dev/null | sed -n 's/^zboot\.micro=//p' | tail -n 1)
 	if [ -z "$m" ]; then
-		if [ -e "$ZS_ZTOS/micro.on" ]; then m=on
+		if [ -e "$ZS_DONNEES/micro.on" ]; then m=on
+		elif [ -e "$ZS_DONNEES/micro.probe" ]; then m=probe
+		elif [ -e "$ZS_ZTOS/micro.on" ]; then m=on
 		elif [ -e "$ZS_ZTOS/micro.probe" ]; then m=probe
 		else m=dry
 		fi

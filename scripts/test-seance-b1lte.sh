@@ -115,15 +115,18 @@ if command -v dtc >/dev/null && command -v fdtput >/dev/null && [ -d "$KSRC/incl
 	d=$T/dt; mkdir -p "$d"; cp kernel/beyond1lte/exynos9820* "$d/"; H=100000000
 	{ for f in usb muic touch keys decon ufs pcie gpu mem swreset peric; do echo "#include \"exynos9820-beyond1lte-$f.dtsi\""; done
 	for x in "HUB_SPI_HZ hub" "FLASH_I2C_HZ flash" "CAM_I2C_HZ cam" "BT_UART_HZ bt"; do
-		echo "#define ${x% *} $H"; echo "#include \"exynos9820-beyond1lte-${x#* }.dtsi\""; done
+		echo "#define ${x% *} $H"; [ "${x#* }" != bt ] || echo "#define BT_MAX_SPEED 3000000"
+		echo "#include \"exynos9820-beyond1lte-${x#* }.dtsi\""; done
 	echo '#include "exynos9820-beyond1lte-rtc.dtsi"'; } >> "$d/exynos9820-beyond1lte.dts"
 	chk 'cpp -nostdinc -I"$d" -I"$KSRC/include" -I"$KSRC/scripts/dtc/include-prefixes" -undef -D__DTS__ -x assembler-with-cpp "$d/exynos9820-beyond1lte.dts" > "$d/pp" && dtc -q -I dts -O dtb -o "$d/t.dtb" "$d/pp"' "E1 DT complet compilé"
 	for b in peric essai-capteurs cam bt rtc; do bloc $b scripts/build-boot-b1lte.sh; done > "$T/dtf"; . "$T/dtf"
-	chk 'dtb_sans_cam "$d/t.dtb" "$d/s.dtb" 1 && controle_dtb_peric "$d/s.dtb" 1 1 1' "E2 PERIC"
+	chk 'dtb_sans_cam "$d/t.dtb" "$d/s.dtb" 1 1 && controle_dtb_peric "$d/s.dtb" 1 1 1 1' "E2 PERIC"
+	# BO=0 sur un DT qui porte le Bluetooth : refusé (bt-wake-pins, phandle de gpg2)
+	chk '! controle_dtb_peric "$d/s.dtb" 1 1 1 0 2>/dev/null && dtb_sans_cam "$d/t.dtb" "$d/s0.dtb" 1 && ! controle_dtb_peric "$d/s0.dtb" 1 1 1 1 2>/dev/null' "E2 PERIC : le Bluetooth refusé avec BO=0, et BO=1 sans le phandle de gpg2 refusé"
 	chk 'controle_dtb_hub "$d/t.dtb" 1 $H' "E3 hub"
 	chk 'controle_dtb_flash "$d/t.dtb" 1 $H' "E4 flash"
 	chk 'controle_dtb_cam "$d/t.dtb" 1 $H' "E5 caméra"
-	chk 'controle_dtb_bt "$d/t.dtb" 1 $H' "E6 Bluetooth"
+	chk 'controle_dtb_bt "$d/t.dtb" 1 $H 3000000' "E6 Bluetooth"
 	chk 'controle_dtb_rtc "$d/t.dtb" 1' "E7 RTC"
 	dtc -q -I dtb -O dts "$d/t.dtb" > "$d/t.dts"
 	# une broche, un seul usage (gpc0-4/5 et gpc1-5 : les deux états de la caméra) ;
@@ -132,7 +135,8 @@ if command -v dtc >/dev/null && command -v fdtput >/dev/null && [ -d "$KSRC/incl
 	chk '[ "$P" = "gpc0-4 gpc0-5 gpc1-5" ]' "E8 broches en double : $P"
 	G=$(grep -ohE '&gp[a-z][0-9] [0-9]' "$d"/exynos9820-beyond1lte-{hub,cam,keys}.dtsi | tr -d '&' | tr ' ' -)
 	chk '[ -z "$(sort <<<"$G" | uniq -d)" ]' "E9 gpio en double"
-	I=$(for n in spi@10970000 i2c@10920000 i2c@10880000 serial@10840000 pinctrl@10430000 pinctrl@10830000; do fdtget -t u "$d/t.dtb" /soc@0/$n interrupts; done)
+	# serial@10840000 : sous usi@108400c0 depuis 052-bluetooth (exynos9820-beyond1lte-bt.dtsi)
+	I=$(for n in spi@10970000 i2c@10920000 i2c@10880000 usi@108400c0/serial@10840000 pinctrl@10430000 pinctrl@10830000; do fdtget -t u "$d/t.dtb" /soc@0/$n interrupts; done)
 	chk '[ "$(wc -l <<<"$I")" = 6 ] && [ -z "$(sort <<<"$I" | uniq -d)" ]' "E10 interruptions"
 	for x in $(awk '{print $2}' <<<"$I"); do chk "[ \"\$(grep -ohE 'GIC_SPI $x ' $d/*.dts* | wc -l)\" = 1 ]" "E10 SPI $x une seule fois dans tout le DT"; done
 else echo "SAUTE E (dtc, fdtput ou $KSRC absents)"; fi

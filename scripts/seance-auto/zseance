@@ -15,7 +15,9 @@
 # (docs/seances/boot-unique-051.md) : le numéro de noyau (uname -v) décide, et E veut
 # aussi zboot.essai=051 ; tout autre BOOT est refusé. L'état est sur disque
 # (~/seance-auto/etat). Une étape interrompue (redémarrage imprévu, Terminal
-# fermé) n'est JAMAIS relancée seule : retour à un état sûr, puis x13alx choisit.
+# fermé, Ctrl+C) n'est JAMAIS relancée seule ni notée conforme : statut
+# « interrompu », retour à un état sûr, puis x13alx choisit. Après un
+# redémarrage, rien ne se lance sans « o » à « Pret ? » (2026-12-11).
 #
 # Variables de TEST (scripts/test-zseance-b1lte.sh) : ZS_R (racine), ZS_D,
 # ZS_DORT (sleep), ZS_TTY, ZS_REBOOT, ZS_UV et ZS_UR (uname), ZS_TMP, ZS_PORT.
@@ -26,14 +28,21 @@ DORT=${ZS_DORT:-sleep}
 TTY=${ZS_TTY:-/dev/tty}
 TMPZ=${ZS_TMP:-/tmp}
 PORT=${ZS_PORT:-8765}
-ET=$D/etat			# un fichier par étape terminée : conforme | arret | saute
+ET=$D/etat			# un fichier par étape terminée : conforme | arret | interrompu | saute
 CR=$D/compte-rendu.txt		# LE compte rendu
 BAT=$R/run/zbatt
 Z=$R/etc/ztos
+# Forme B (0.5.2, système en lecture seule) : /etc est une couche ; ce qui y a
+# été posé ou modifié depuis l'installation est dans MODIFIE (USERDATA). Un
+# fichier de /etc/ztos absent de MODIFIE vient de l'image : la séance ne le
+# retire jamais (un retrait laisserait dans les données un masque durable, qui
+# cacherait aussi ce fichier aux versions suivantes) et ne le touche jamais (un
+# « touch » le recopierait dans les données, où il ne suivrait plus l'image).
+MODIFIE=$R/run/ztos/donnees/etc/modifie
 DT=$R/proc/device-tree/soc@0
 ZSEANCE=$R/usr/local/sbin/zseance-b1lte	# seance.sh, là où les scripts le cherchent
 UNITE=$HOME/.config/systemd/user/zseance.service
-PHASE='' SUDO_PID='' DEBUT=0
+PHASE='' SUDO_PID='' DEBUT=0 ZS_INT=0
 LECTURES='capteurs-avant camera-avant bt-horloge'	# dans cet ordre ; valeurs.txt en sort
 RETOUR='le BOOT normal : ztos-0.5-root.tar'
 
@@ -155,8 +164,48 @@ bt-capture-bis|E|-|0|100|~modem-binder-ae|bt|reboot
 bt-capture-lire-bis|E|-|0|100|bt-capture-bis|bt|
 bt-retour-fin-bis|E|-|0|100|~bt-capture-bis ~bt-capture-lire-bis|bt|reboot
 micro-parole|F|-|0|100||seance|reboot'
+# Séance 4 (2026-12-10, branche micro-052) : ztOS 0.5.1 installée (BOOT #85),
+# phase L seulement, puis la fin (aucun BOOT d'essai, aucun Odin). D'abord le
+# relevé du micro, en lecture seule (écart du 2026-12-08) ; puis la révision
+# de la carte du modem (revision.sh, lecture seule, branche modem-052,
+# etude-modem.md 18.5). Pas modem-carte : il faut un module du modem pour la
+# 0.5.1 et un BOOT avec binder.
+ETAPES4='micro-releve|L|-|0|100||seance|
+modem-revision|L|-|0|100|~micro-releve|revision|'
+# Séance 5 (2026-12-10, branche micro-052, décisions de x13alx) : M6 sur le #85
+# sans réinstaller : le module du son avec la capture à la place de celui de
+# l'image (tout dans /run), 5 s enregistrées (rien gardé), puis TOUJOURS un
+# redémarrage (le retour arrière) ; après lui, une relecture seule, puis le
+# relevé du son (son-releve.sh, lecture seule, branche modem-052, son-etude.md 11.4).
+ETAPES5='micro-m6|L|-|0|100||m6|reboot
+micro-m6-retour|L|-|0|100|~micro-m6|m6|
+son-releve|L|-|0|100|~micro-m6-retour|seance|'
+# Séance 6 (2026-12-11) : la 5 refaite. Le 2026-12-11, micro-m6 s'est arrêté
+# sans dommage : la ligne « install » était ignorée par kmod (softdep du
+# pilote), le module de l'image était revenu ; micro-m6.sh monte désormais le
+# module (mount --bind) et le prouve par kallsyms. Mêmes étapes ; la 5
+# (son ARRET) reste rangée dans anciens/ et au PC.
+ETAPES6=$ETAPES5
+# Séance 7 (2026-12-11, branche micro-052, etude-modem.md 18.5 et 18.8) : la
+# lecture de la carte SIM sur la 0.5.1 telle qu'installée (#85, qui a binder),
+# sans Odin, avec le module du modem construit pour 7.3.7-ztos0.5.1. carte.sh
+# ne lance rien : il lit par le socket de rild-lite (MCC et MNC seuls, jamais
+# l'IMSI) ; il faut donc d'abord un modem.sh reel, qui ÉCRIT (règle 11 : ses
+# deux « oui » sur /dev/tty), et aucun redémarrage entre les deux (un ARRET de
+# reel laisse rild-lite lancé : carte le suit quel que soit son verdict).
+# Avant : modem-lire (lecture seule) et modem-sim (aucune écriture matérielle ;
+# USERDATA : /var/lib/zmodem, les copies d'EFS), puis le redémarrage (G4).
+ETAPES7='modem-lire|L|-|0|100||modem|
+modem-sim|L|-|0|100|modem-lire|modem|reboot
+modem-carte-reel|L|-|0|100|modem-sim|modem|
+modem-carte|L|-|0|100|~modem-carte-reel|modem|'
 NUM=1
-numero() { NUM=$(cat "$D/numero" 2>/dev/null); case $NUM in 2) ETAPES=$ETAPES2 ;; 3) ETAPES=$ETAPES3 ;; *) NUM=1; ETAPES=$ETAPES1 ;; esac; }
+# le numéro : ~/seance-auto/numero, sinon SEANCE= de seance.conf (téléphone
+# réinstallé : aucun état d'avant), sinon 1
+numero() {
+	NUM=$(cat "$D/numero" 2>/dev/null) || NUM=$(sed -n 's/^SEANCE=//p' "$D/seance.conf" 2>/dev/null | tail -n 1)
+	case $NUM in 2) ETAPES=$ETAPES2 ;; 3) ETAPES=$ETAPES3 ;; 4) ETAPES=$ETAPES4 ;; 5) ETAPES=$ETAPES5 ;; 6) ETAPES=$ETAPES6 ;; 7) ETAPES=$ETAPES7 ;; *) NUM=1; ETAPES=$ETAPES1 ;; esac
+}
 numero
 # Phases : L, BOOT normal ; E, BOOT d'essai unique ; F, la fin, de retour au
 # BOOT normal (modem refait, PMIC rendu).
@@ -265,14 +314,19 @@ redemarre() {	# redemarre [argument] : le seul endroit qui redémarre
 # partie FICHIER : sa dernière partie (capteurs.txt s'allonge à chaque passage)
 partie() { [ -r "$1" ] && awk '/^== capteurs\.sh /{ s = "" } { s = s $0 "\n" } END { printf "%s", s }' "$1"; }
 joindre() { { echo "----- $1"; partie "$1" || echo "(absent)"; echo "----- fin de ${1##*/}"; } >> "$CR"; }
-# verdict FICHIER : conforme | arret
+# verdict FICHIER : conforme | arret | refus | interrompu
+# Interrompu (2026-12-11 ; son-releve noté conforme après un Ctrl+C) : pas de
+# FIN, ou « == resultat : INTERROMPU » (signal, Terminal fermé, sortie avant
+# la dernière ligne utile). Un script qui écrit « == resultat » n'est conforme
+# que si le dernier est CONFORME.
 verdict() {
 	local t
 	t=$(partie "$1")
-	if ! tail -n 1 <<<"$t" | grep -qE '^FIN( |$)' ||
-		grep -qE '^ *(ARRET( |$)|ECART  |== resultat : ARRET|VERDICT .* : ARRET|ecarts : [1-9])' <<<"$t"; then echo arret
+	if ! tail -n 1 <<<"$t" | grep -qE '^FIN( |$)' || grep -q '^== resultat : INTERROMPU' <<<"$t"; then echo interrompu
+	elif grep -qE '^ *(ARRET( |$)|ECART  |== resultat : ARRET|VERDICT .* : ARRET|ecarts : [1-9])' <<<"$t"; then echo arret
 	# un refus de l'écriture qui est le but de l'étape : pas faite, jamais conforme
 	elif grep -qE '^(REFUS( |$)|VERDICT .* : PAS FAITE)' <<<"$t"; then echo refus
+	elif grep -q '^== resultat : ' <<<"$t" && [ "$(grep '^== resultat : ' <<<"$t" | tail -n 1)" != '== resultat : CONFORME' ]; then echo arret
 	else echo conforme; fi
 }
 # script FICHIER COMMANDE... : un script existant, son compte rendu joint. Sans
@@ -284,7 +338,7 @@ script() {
 	# micro.sh, bt.sh, repos.sh écrivent par un tee détaché : FIN peut tarder
 	while [ $i -lt 5 ] && ! tail -n 1 "$f" 2>/dev/null | grep -q '^FIN'; do sleep 0.4; i=$((i + 1)); done
 	joindre "$f"
-	case $(verdict "$f") in conforme) return 0 ;; refus) return 3 ;; *) return 1 ;; esac
+	case $(verdict "$f") in conforme) return 0 ;; refus) return 3 ;; interrompu) return 4 ;; *) return 1 ;; esac
 }
 
 # ---------- état sûr ----------
@@ -298,8 +352,15 @@ afc_defaire() {	# originaux remis ; orig rangé seulement si c'est conforme
 etat_sur() {
 	local f
 	dit "retour a un etat sur"
-	# rien ne doit écrire au prochain démarrage
-	sudo rm -f "$Z/micro.probe" "$Z/micro.on" "$Z/codec.on" "$Z/codec.read" "$Z/dvfs.on" "$Z/dvfs.read" "$Z/bt.on"
+	# rien ne doit écrire au prochain démarrage ; en forme B, jamais un
+	# fichier de l'image (dvfs.on en est un depuis la 0.5.1)
+	retire micro.probe codec.read dvfs.on dvfs.read bt.on
+	# codec.on : posé par les séances sur la 0.5.1 ; depuis la 0.5.2, il vient
+	# de l'image (layer.sh) : jamais retiré s'il était là au début de la séance
+	codec_image || retire codec.on
+	# micro.on : posé par les séances 1 à 3 ; depuis la 0.5.1 (séance 4), il
+	# vient de l'image (layer.sh) : jamais retiré par la séance
+	[ "$NUM" -ge 4 ] || retire micro.on
 	rm -f "$ET/.arme"
 	# caméra et LED du flash : le retrait du module éteint
 	for f in cam_avant_b1lte s2mpb02_flash_b1lte; do
@@ -315,13 +376,39 @@ etat_sur() {
 #   S2MPS19 0x57 (LDO18M) : départ lu par micro-lire ; par zacpm-b1lte ;
 #   S2MPB02 (flash, caméra) : départ lu par K2, avant toute écriture ; i2c 0x59.
 # Pas ici : l'alarme de la RTC, désarmée, masques remis, par son pilote.
+# codec_image : /etc/ztos/codec.on était là au début de la séance, sur une image
+# 0.5.2 ou plus (VERSION_ID d'os-release ; layer.sh le pose) ; noté une fois
+# par « demarrer », avant toute étape (codec_noter). Sur la 0.5.1, un codec.on
+# trouvé au départ reste un reste de séance : retiré, comme avant.
+version_image() { sed -n 's/^VERSION_ID="\{0,1\}\([0-9][0-9.]*\)"\{0,1\}$/\1/p' "$R/usr/lib/os-release" "$R/etc/os-release" 2>/dev/null | head -n 1; }
+codec_image() { [ "$(cat "$D/codec-image" 2>/dev/null)" = 1 ]; }
+# de_image NOM : forme B (MODIFIE existe) et /etc/ztos/NOM vient de l'image,
+# jamais modifié depuis l'installation. Sur la 0.5.1 (racine écrivable, pas de
+# MODIFIE) : toujours faux, comme avant.
+de_image() { [ -d "$MODIFIE" ] && { [ -e "$Z/$1" ] || [ -L "$Z/$1" ]; } && [ ! -e "$MODIFIE/ztos/$1" ] && [ ! -L "$MODIFIE/ztos/$1" ]; }
+# retire NOM... : retrait de ce que la séance a pu poser, sauf un fichier de l'image
+retire() { local f; for f; do de_image "$f" || sudo rm -f "$Z/$f"; done; }
+# pose NOM : posé seulement s'il manque (un fichier présent n'est pas touché)
+pose() { [ -e "$Z/$1" ] || sudo touch "$Z/$1"; }
+codec_noter() {
+	local v
+	[ ! -s "$D/codec-image" ] || return 0
+	v=$(version_image)
+	if [ -n "$v" ] && [ -f "$Z/codec.on" ] && [ ! -L "$Z/codec.on" ] && [ "$(printf '%s\n' 0.5.2 "$v" | sort -V | head -n 1)" = 0.5.2 ]; then
+		echo 1 > "$D/codec-image"; dit "codec.on de l'image ($v) : garde par la seance"
+	else echo 0 > "$D/codec-image"; fi
+}
+# LDO18M lu par zacpm-b1lte codec etat : la ligne porte le mode, [read] (codec.read
+# posé ici) ou [on] (codec.on de l'image, qui passe avant codec.read) ; les deux
+# lisent vraiment, sans rien écrire
+LU18='s/.*\[\(read\|on\)\].*LDO18M (0x57.* : lu \(0x[0-9a-f]*\) .*/\2/p'
 pmic_lit18() {
-	sudo touch "$Z/codec.read"; sudo zacpm-b1lte codec etat 2>/dev/null | sed -n 's/.*\[read\].*LDO18M (0x57.* : lu \(0x[0-9a-f]*\) .*/\1/p'
-	sudo rm -f "$Z/codec.read"
+	pose codec.read; sudo zacpm-b1lte codec etat 2>/dev/null | sed -n "$LU18"
+	retire codec.read
 }
 pmic_retour() {
-	local l='' r a v bus k=$D/k2-depart.txt
-	a=$(sed -n 's/.*\[read\].*LDO18M (0x57.* : lu \(0x[0-9a-f]*\) .*/\1/p' "$HOME/micro-lire.txt" 2>/dev/null | head -n 1)
+	local l='' r a v c bus k=$D/k2-depart.txt
+	a=$(sed -n "$LU18" "$HOME/micro-lire.txt" 2>/dev/null | head -n 1)
 	if [ -n "$a" ]; then
 		v=$(pmic_lit18)
 		if [ -z "$v" ]; then dit "ATTENTION : LDO18M illisible, pas rendu (depart $a)"
@@ -349,7 +436,10 @@ pmic_retour() {
 	bus=$(ls -d "$R"/sys/bus/platform/devices/10920000.i2c/i2c-* 2>/dev/null | head -n 1); bus=${bus##*/i2c-}
 	while read -r k r v a <&5; do
 		if [ "$k" = 19 ]; then
-			sudo touch "$Z/codec.on"; sudo zacpm-b1lte codec off >> "$CR" 2>&1; sudo rm -f "$Z/codec.on"; v=$(pmic_lit18)
+			# codec.on posé pour ce seul « off », puis retiré ; jamais celui de l'image
+			c=0; [ ! -e "$Z/codec.on" ] || c=1
+			pose codec.on; sudo zacpm-b1lte codec off >> "$CR" 2>&1
+			[ "$c" = 1 ] || retire codec.on; v=$(pmic_lit18)
 		else sudo i2cset -y "$bus" 0x59 "$r" "$a"; v=$(sudo i2cget -y "$bus" 0x59 "$r" 2>/dev/null); fi
 		if [ -n "$v" ] && [ $((v)) = $((a)) ]; then dit "  $r : relu $v, rendu"
 		else dit "ATTENTION : $r relu « $v », $a attendu ; j'arrete la"; return 1; fi
@@ -367,6 +457,10 @@ swconf_retour() {
 	if swconf retour; then : > "$D/swconf-rendu"; else dit "ATTENTION : SW_CONF pas rendu"; fi
 }
 rendre() {	# tout ce que la séance a écrit et qu'un redémarrage ne remet pas
+	# séance 4 (0.5.1) : rien d'écrit, donc rien à rendre. Surtout pas SW_CONF
+	# d'après un swconf-depart.txt resté d'une séance d'avant : la 0.5.1 pose
+	# USI10 au démarrage, un « retour » le déferait.
+	if [ "$NUM" -ge 4 ]; then dit "rien a rendre : la seance $NUM n'ecrit ni PMIC ni SW_CONF"; return 0; fi
 	# le PMIC d'abord : le S2MPB02 se lit par le bus que SW_CONF ouvre ; rendu
 	# après lui (le 2026-12-07, SW_CONF rendu en premier : S2MPB02 illisible)
 	if pmic_retour && [ -d "$BUS" ] && [ -s "$D/k2-depart.txt" ]; then mv "$D/k2-depart.txt" "$D/k2-depart.rendu"; fi
@@ -381,7 +475,7 @@ capteurs_tmp() {
 ta() { script "$HOME/capteurs.txt" bash "$TMPZ/capteurs/capteurs.sh" "$@"; }
 micro() {	# micro probe|on|capture [MODE] : le fichier de mode, un redémarrage, puis le script
 	if [ "$(cat "$ET/.arme" 2>/dev/null)" != "micro-$1" ]; then
-		sudo touch "$Z/micro.${2:-$1}" || return 1
+		pose "micro.${2:-$1}" || return 1
 		rm -f "$ET/.en-cours"; echo "micro-$1" > "$ET/.arme"; redemarre
 	fi
 	rm -f "$ET/.arme"
@@ -416,6 +510,20 @@ etape() {
 	micro-probe) micro probe ;;
 	micro-on) micro on ;;
 	micro-capture-sim) script "$HOME/micro-capture-sim.txt" bash "$HOME/seance-materiel/micro.sh" capture-sim ;;
+	micro-releve) script "$HOME/micro-releve.txt" bash "$HOME/seance-materiel/micro-releve.sh" ;;	# lecture seule (séance 4)
+	modem-revision) script "$HOME/modem-revision.txt" sudo sh "$D/revision/revision.sh" ;;	# lecture seule (séance 4, modem-052)
+	modem-carte-reel) modem reel 0xaa neuf lecture ;;	# séance 7 : ÉCRIT, deux « oui » dans modem.sh ; rild-lite reste lancé
+	modem-carte)	# lecture seule (séance 7, modem-052, 18.5) ; « PAS FAITE » (rild-lite absent) : jamais conforme
+		script "$HOME/modem-carte.txt" sudo sh "$HOME/modem-essai/carte.sh"; t=$?
+		grep -E '^(VERDICT carte|carte) :' "$HOME/modem-carte.txt" 2>/dev/null | tail -n 1 | while read -r l; do dit "$l"; done
+		# « VERDICT … : PAS FAITE » : verdict() rend « refus », donc 3 (pas faite)
+		[ "$t" != 3 ] || dit "modem-carte : rild-lite ne tournait pas, rien lu"
+		return $t ;;
+	micro-m6)	# séance 5 : « oui » AVANT tout changement ; zseance redémarre ensuite
+		oui "M6 : le module du son remplace par celui avec la capture (monte depuis /run, prouve par kallsyms ; si le telephone se fige : appui long sur marche/arret), puis 5 s ou tu parles ; rien garde ni envoye ; ensuite un redemarrage, le retour arriere" || return 3
+		script "$HOME/micro-m6.txt" bash "$D/m6/micro-m6.sh" essai ;;
+	micro-m6-retour) script "$HOME/micro-m6-retour.txt" bash "$D/m6/micro-m6.sh" retour ;;	# lecture seule, après le redémarrage
+	son-releve) script "$HOME/son-releve.txt" bash "$HOME/seance-materiel/son-releve.sh" ;;	# lecture seule (séance 5, modem-052)
 	micro-parole)	# aucun son gardé ni envoyé ; « oui » AVANT le redémarrage qui arme l'essai
 		[ "$(cat "$ET/.arme" 2>/dev/null)" = micro-parole ] || oui "essai des micros : un redemarrage, puis 5 s de silence et 5 s ou tu parles ; aucun son n'est garde" || return 3
 		micro parole on ;;
@@ -515,13 +623,17 @@ relecture() {
 nouvelle_seance() {
 	local a f
 	local s=$((NUM + 1))
-	[ "$NUM" -lt 3 ] || { echo "Seance $NUM finie ($CR) : pas d'autre seance prevue"; return 1; }
+	[ "$NUM" -lt 7 ] || { echo "Seance $NUM finie ($CR) : pas d'autre seance prevue"; return 1; }
 	a=$D/anciens/seance-$NUM-$(date +%Y%m%d-%H%M%S)
 	mkdir -p "$a" && mv "$ET" "$a/etat" || return 1
-	for f in "$CR" "$D/fini" "$D/swconf-rendu" "$D/attente" "$D"/k2-depart.*; do [ ! -e "$f" ] || mv "$f" "$a/" || return 1; done
+	for f in "$CR" "$D/fini" "$D/swconf-rendu" "$D/attente" "$D"/k2-depart.* "$D/codec-image"; do [ ! -e "$f" ] || mv "$f" "$a/" || return 1; done
 	echo "$s" > "$D/numero"; numero
 	case $NUM in
 	2) dit "seance 1 rangee dans $a ; seance 2 : ce qui reste (modem sur le BOOT normal, puis le BOOT d'essai)" ;;
+	4) dit "seance 3 rangee dans $a ; seance 4 : ztOS 0.5.1, releves du micro puis du modem (lecture seule)" ;;
+	5) dit "seance 4 rangee dans $a ; seance 5 : M6, le module du son avec la capture (jusqu au redemarrage), 5 s enregistrees, rien garde" ;;
+	6) dit "seance 5 rangee dans $a ; seance 6 : la 5 refaite (M6, le module monte et prouve par kallsyms), puis le releve du son" ;;
+	7) dit "seance 6 rangee dans $a ; seance 7 : la carte SIM (MCC et MNC seuls) : modem lire, simulation, redemarrage, modem reel (deux « oui »), puis la carte" ;;
 	*) dit "seance $((NUM - 1)) rangee dans $a ; seance $NUM : le BOOT d'essai avec binder (camera, capture Bluetooth, modem), puis les micros" ;;
 	esac
 }
@@ -614,10 +726,10 @@ sans_objet() {
 	# remplace est conforme. Ce n'est pas vrai d'une étape qui DÉFAIT : elle se
 	# juge à son effet. bt-retour-fin-bis sautée parce qu'un retour plus ancien
 	# était conforme a laissé bt.on posé (2026-12-07, repos refusé ensuite).
-	bt-retour-fin-bis) [ -e "$Z/bt.on" ] || [ "$(statut bt-reprise-bis)" = conforme ] || [ "$(statut bt-reprise-bis)" = arret ] || [ -n "$(statut bt-capture-bis)" ] || echo "pas de reprise du Bluetooth, bt.on absent" ;;
+	bt-retour-fin-bis) [ -e "$Z/bt.on" ] || [ "$(statut bt-reprise-bis)" = conforme ] || [ "$(statut bt-reprise-bis)" = arret ] || [ "$(statut bt-reprise-bis)" = interrompu ] || [ -n "$(statut bt-capture-bis)" ] || echo "pas de reprise du Bluetooth, bt.on absent" ;;
 	camera-essai-ter) [ "$(statut camera-essai)" != conforme ] || echo "camera-essai est deja conforme" ;;
 	# -ter : la reprise du Bluetooth avec USI_OPTION ; le retour se juge à son effet
-	bt-retour-fin-ter) [ -e "$Z/bt.on" ] || [ -e "$HOME/bt-zbt-ancien/zbt-b1lte" ] || [ "$(statut bt-reprise-ter)" = conforme ] || [ "$(statut bt-reprise-ter)" = arret ] || echo "pas de reprise du Bluetooth : ni bt.on, ni zbt-b1lte remplace" ;;
+	bt-retour-fin-ter) [ -e "$Z/bt.on" ] || [ -e "$HOME/bt-zbt-ancien/zbt-b1lte" ] || [ "$(statut bt-reprise-ter)" = conforme ] || [ "$(statut bt-reprise-ter)" = arret ] || [ "$(statut bt-reprise-ter)" = interrompu ] || echo "pas de reprise du Bluetooth : ni bt.on, ni zbt-b1lte remplace" ;;
 	bt-diag-bis) ;;	# un diagnostic vaut pour SA reprise : jamais sauté sur un diagnostic plus ancien
 	bt-reprise) [ "$(statut bt-verifier)" != conforme ] || echo "Bluetooth deja conforme" ;;
 	bt-retour-fin) [ -e "$Z/bt.on" ] || [ "$(statut bt-reprise)" != saute ] || echo "pas de reprise du Bluetooth" ;;
@@ -745,12 +857,14 @@ attend_batterie() {	# il n'y a plus qu'à attendre la batterie
 }
 
 # ---------- une étape, un arrêt ----------
-# arret ÉTAPE RAISON : état sûr, message, et x13alx décide
+# arret ÉTAPE RAISON [STATUT] : état sûr, message, et x13alx décide ; STATUT
+# arret (défaut) ou interrompu (jamais conforme, dit tel quel au bilan)
 arret() {
-	local r
+	local r s=${3:-arret}
 	grand ARRET
-	dit "ARRET de l'etape $1 ($2)"
-	marque "$1" arret
+	if [ "$s" = interrompu ]; then dit "INTERROMPUE : etape $1 ($2) ; notee interrompue, jamais conforme"
+	else dit "ARRET de l'etape $1 ($2)"; fi
+	marque "$1" "$s"
 	rm -f "$ET/.en-cours"
 	# depuis le début de CETTE étape seulement
 	tail -n +$((DEBUT + 1)) "$CR" | grep -E '^ *(ARRET|ECART ) ' | tail -n 5
@@ -784,6 +898,26 @@ question() {
 		esac
 	done
 }
+# pret_reprise ÉTAPE : à la reprise (« reprendre », dont l'ouverture seule du
+# Terminal après un redémarrage), la première étape attend « o » de x13alx. Le
+# 2026-12-11, son-releve a joué pendant que le texte défilait, x13alx pas prêt.
+# « n » : on attend (Terminal) ; essais (réponses dans un fichier) : « n »
+# arrête, une autre réponse laisse continuer.
+REPRISE=0
+pret_reprise() {
+	local r
+	[ "$REPRISE" = 1 ] || return 0
+	REPRISE=0
+	while :; do
+		printf '%s' "Pret a lancer la suite ($1) ? o/n : " >&2
+		read -r r < "$TTY" || r=n
+		case $r in
+		o | O | oui) dit "x13alx : pret ($1)"; return 0 ;;
+		n | N | non) dit "x13alx : pas pret, j'attends ($1)"; [ -t 0 ] || exit 0 ;;
+		*) [ -t 0 ] || return 0 ;;
+		esac
+	done
+}
 faut_redemarrer() {	# dvfs : seulement si dvfs.sh le demande
 	[ "$(champ "$1" 8)" = reboot ] || return 1
 	[ "${1%-bis}" != dvfs ] || grep -q '^REDEMARRE' "$HOME/dvfs.txt" 2>/dev/null
@@ -798,10 +932,14 @@ faire() {
 	dit "== $i (phase $PHASE, batterie $(capa) %)"
 	DEBUT=$(wc -l < "$CR")
 	echo "$i $(boot_id)" > "$ET/.en-cours"; sync
+	ZS_INT=0
 	etape "$i"; rc=$?
+	# un Ctrl+C pendant l'étape : interrompue, quoi que dise son script
+	[ "$ZS_INT" = 0 ] || rc=4
 	case $rc in
 	0) dit "$i : CONFORME"; marque "$i" conforme ;;
 	3) dit "$i : PAS FAITE (pas de « oui »)"; marque "$i" saute ;;
+	4) arret "$i" "Ctrl+C, Terminal ferme ou sortie avant la fin" interrompu ;;
 	*)	if [[ $i == modem-aa* ]] && grep -q 'inscription REFUSEE' "$HOME/modem-reel.txt" 2>/dev/null; then
 			dit "$i : inscription refusee, 0xae ensuite (plan)"; marque "$i" arret
 		else arret "$i" "voir le compte rendu"; fi ;;
@@ -897,13 +1035,21 @@ fin_L() {
 	fi
 	vers_odin "le BOOT d'essai unique : $(conf ARCHIVE_E)"
 }
+z_demarrer() {	# ~/z tel que la ligne de copie le pose
+	# shellcheck disable=SC2016
+	printf '#!/bin/bash\nexec bash ~/seance-auto/zseance "${@:-demarrer}"\n' > "$HOME/z"
+}
 finir() {
 	local i p
 	etat_sur
 	rendre
 	[ ! -e "$ZSEANCE" ] || sudo rm -f "$ZSEANCE"
 	systemctl --user disable zseance.service >/dev/null 2>&1
-	rm -f "$UNITE" "$HOME/z"
+	rm -f "$UNITE"
+	# ~/z gardé, « demarrer » par défaut (comme la ligne de copie) : la séance
+	# suivante se lance par « bash ~/z » (2026-12-11 : supprimé, « bash ~/z
+	# demarrer » échouait après la séance 4)
+	z_demarrer
 	systemctl --user daemon-reload >/dev/null 2>&1
 	dit "== bilan"
 	while IFS='|' read -r i p _; do dit "$(printf '%s %-15s %s' "$p" "$i" "$(statut "$i" || echo 'pas faite')")"; done <<<"$ETAPES"
@@ -951,7 +1097,7 @@ lanceur() {	# demande le Terminal à ztMETRO jusqu'à ce que zseance tourne
 principal() {
 	local v u p e
 	exec 9> "$D/verrou"; flock -n 9 || { echo "zseance tourne deja dans un autre Terminal"; exit 1; }
-	[ ! -e "$D/fini" ] || { echo "Seance deja finie : $CR"; exit 0; }
+	[ ! -e "$D/fini" ] || { echo "Seance $NUM deja finie : $CR ; la suivante : bash ~/z demarrer"; exit 0; }
 	rm -f "$D/attente"
 	v=${ZS_UV:-$(uname -v)}; v=${v%% *}; u=${ZS_UR:-$(uname -r)}
 	[ "$u" = "$(conf KREL)" ] || { dit "ARRET : noyau $u, la seance est prevue pour $(conf KREL)"; exit 1; }
@@ -964,7 +1110,7 @@ principal() {
 	(exec 9>&-; while sleep 60 && kill -0 $$ 2>/dev/null; do sudo -n -v 2>/dev/null; done) & SUDO_PID=$!
 	trap 'kill "$SUDO_PID" 2>/dev/null; decharge_arret' EXIT
 	# Ctrl+C : le script en cours fait son propre retour, puis l'étape est en arrêt
-	trap 'dit "interrompu (Ctrl+C)"' INT
+	trap 'ZS_INT=1; dit "interrompu (Ctrl+C)"' INT
 
 	# l'étape en cours au dernier arrêt n'est jamais relancée sans x13alx
 	DEBUT=$(wc -l < "$CR")
@@ -980,7 +1126,7 @@ principal() {
 			joindre "$D/.avant.txt"
 		fi
 		if finie "$e"; then rm -f "$ET/.en-cours"	# déjà jugée : il ne restait que la suite
-		else [ ! -f "$HOME/${e%-bis}.txt" ] || joindre "$HOME/${e%-bis}.txt"; arret "$e" "interrompue"; fi
+		else [ ! -f "$HOME/${e%-bis}.txt" ] || joindre "$HOME/${e%-bis}.txt"; arret "$e" "Terminal ferme ou redemarrage pendant l'etape" interrompu; fi
 		[ "$p" != "$(boot_id)" ] || ! faut_redemarrer "$e" || redemarre
 	fi
 	# modem.sh n'écrit son compte rendu qu'à la fin : après un redémarrage en
@@ -999,7 +1145,7 @@ principal() {
 	# lancé, dont les lignes avaient fait tourner le journal du noyau.
 	if [ -s "$ET/.question" ]; then
 		e=$(cat "$ET/.question"); rm -f "$ET/.question"
-		[ "$(statut "$e")" != arret ] || question "$e"
+		case $(statut "$e") in arret | interrompu) question "$e" ;; esac
 		if faut_redemarrer "$e"; then dit "$e : le redemarrage qui suit l'etape"; redemarre; fi
 	fi
 	# phase E commencée, puis BOOT normal remis à la main : la séance est finie
@@ -1012,11 +1158,12 @@ principal() {
 	while :; do
 		maj
 		choisir
-		if [ -n "$CHOIX" ]; then faire "$CHOIX"
+		if [ -n "$CHOIX" ]; then pret_reprise "$CHOIX"; faire "$CHOIX"
 		elif [ -n "$ATTENTE" ]; then attend_batterie "$ATTENTE"
 		else break; fi
 	done
-	case $PHASE in L) fin_L ;; E) fin_E ;; F) finir ;; esac
+	# séances 4 à 7 : pas de BOOT d'essai ; la phase L finie, la séance l'est
+	case $PHASE:$NUM in L:4 | L:5 | L:6 | L:7) finir ;; L:*) fin_L ;; E:*) fin_E ;; F:*) finir ;; esac
 }
 
 case ${1:-reprendre} in
@@ -1025,12 +1172,25 @@ demarrer)
 	[[ $I =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "usage : zseance demarrer IP_PC" >&2; exit 2; }
 	[ ! -e "$D/fini" ] || nouvelle_seance || exit 1
 	mkdir -p "$ET"; echo "$I" > "$D/ip"
+	codec_noter
 	dit "x13alx : coupe « Sons du clavier » dans les parametres (un clic de touche compte comme un son en cours)"
 	lier; auto_poser; essai_a_jour; principal ;;
 reprendre) [ -s "$D/ip" ] || { echo "zseance : pas demarree" >&2; exit 2; }
+	REPRISE=1
 	principal ;;
 lanceur) lanceur ;;
 etat) while IFS='|' read -r i p _; do printf '%s %-15s %s\n' "$p" "$i" "$(statut "$i")"; done <<<"$ETAPES" ;;
 fin) exec 9> "$D/verrou"; flock -n 9 || { echo "zseance tourne : Ctrl+C d'abord"; exit 1; }; sudo -v && finir ;;
-*) echo "usage : zseance demarrer IP_PC | reprendre | etat | fin" >&2; exit 2 ;;
+son)	# « bash ~/z son » : son-releve.sh seul, hors séance (rien de l'état de la
+	# séance n'est touché), puis son relevé envoyé au PC (2026-12-11)
+	exec 9> "$D/verrou"; flock -n 9 || { echo "zseance tourne : ferme son Terminal d'abord"; exit 1; }
+	[ -s "$D/ip" ] || { echo "pas d'adresse du PC ($D/ip) : la ligne de copie d'abord" >&2; exit 2; }
+	trap ':' INT	# Ctrl+C arrête son-releve.sh (INTERROMPU), pas l'envoi
+	f=$HOME/son-releve.txt; rm -f "$f"
+	bash "$D/seance-materiel/son-releve.sh" 9>&-
+	i=0; while [ $i -lt 5 ] && ! tail -n 1 "$f" 2>/dev/null | grep -q '^FIN'; do sleep 0.4; i=$((i + 1)); done
+	s=$D/son-releve-$(date +%Y%m%d-%H%M%S).txt
+	if [ -f "$f" ]; then cp "$f" "$s" && envoi "$s"; grep '^== resultat' "$f" | tail -n 1
+	else echo "son-releve : pas de relevé ($f)"; fi ;;
+*) echo "usage : zseance demarrer IP_PC | reprendre | etat | fin | son" >&2; exit 2 ;;
 esac

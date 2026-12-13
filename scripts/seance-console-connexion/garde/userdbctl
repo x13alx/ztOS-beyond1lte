@@ -1,0 +1,11 @@
+#!/bin/sh
+# garde userdbctl (relevé 052-console-connexion) : lecture seulement. Permis :
+# « services », et « user metro » avec -s SERVICE ou --with-nss=no. Rien
+# d'autre (ni ssh-authorized-keys, ni load-credentials…).
+refus() { echo "garde userdbctl : REFUS ($*)" >&2; exit 1; }
+case "$*" in
+services|"user metro"|"-s io.systemd.Home user metro"|"--with-nss=no user metro") ;;
+*) refus "$@" ;;
+esac
+[ -n "${VRAI_USERDBCTL:-}" ] || refus "userdbctl introuvable"
+exec "$VRAI_USERDBCTL" "$@"

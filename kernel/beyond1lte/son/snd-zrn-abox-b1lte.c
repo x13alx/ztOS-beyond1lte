@@ -149,6 +149,7 @@
 #include <linux/sizes.h>
 #include <linux/suspend.h>
 #include <linux/workqueue.h>
+#include <linux/umh.h>
 #include <sound/control.h>
 #include <sound/core.h>
 #include <sound/cs35l41.h>
@@ -240,6 +241,7 @@ static const u32 core_power[2] = { 0x2d80, 0x2e00 };
 #define IOVA_RDMA4		0x91400000UL	/* IOVA_RDMA_BUFFER(4): stock's "call" playback */
 #define IOVA_WDMA2		0x92200000UL	/* IOVA_WDMA_BUFFER(2): stock's "call" capture */
 #define IOVA_WDMA1		0x92100000UL	/* IOVA_WDMA_BUFFER(1): route-cp-tx-bridge's VPCMIN source */
+#define CAP_WDMA		1		/* the microphones' capture (M6): abox-wdma@18c53100, samsung,id 1 */
 #define IOVA_WDMA7		0x92700000UL	/* IOVA_WDMA_BUFFER(7): route-cp-tx-bridge's NSRC6 */
 #define IOVA_WDMA4		0x92400000UL	/* IOVA_WDMA_BUFFER(4): stock's "vi-sensing" */
 #define IOVA_VDMA0		0x94000000UL	/* IOVA_VDMA_BUFFER(0): firmware PCM 100's */
@@ -299,6 +301,8 @@ static const u32 core_power[2] = { 0x2d80, 0x2e00 };
 #define  SET_SIFS1_FORMAT	0x11
 #define  SET_SIFM3_RATE		8
 #define  SET_SIFM3_FORMAT	0x17
+#define  SET_SIFM0_RATE		5	/* enum ABOX_CONFIGMSG, abox_ipc.h l.223 */
+#define  SET_SIFM0_FORMAT	0x14	/* abox_ipc.h l.237 */
 #define  PCM_PLTDAI_OPEN	11
 #define  PCM_PLTDAI_CLOSE	12
 #define  PCM_PLTDAI_HW_PARAMS	14
@@ -422,6 +426,9 @@ static struct work_struct gear_work;
 static struct snd_card *card;
 static struct snd_pcm_substream *active;	/* the open stream, for period messages */
 static u32 dsp_pointer;				/* last PCM_PLTDAI_POINTER, an IOVA */
+/* ztOS 0.5.2 (M6): the microphones' capture, WDMA1 as abox_wdma.c drives it */
+static struct snd_pcm_substream *cap_active;	/* the running capture */
+static u32 cap_pointer;				/* WDMA1's last POINTER, an IOVA */
 
 /* The firmware's own PCMs (PCM_PLTDAI_REGISTER, Samsung abox_vdma.c), ids
  * from 100, buffers in its DRAM. Stock media playback is one of these: it
@@ -1290,12 +1297,13 @@ static void gear_tell(struct work_struct *work)
 	ipc_send(m, 6);
 }
 
-/* abox_msg_recv, until the ring from the DSP is empty; true if a period went */
-static bool rx_one(void)
+/* abox_msg_recv, until the ring from the DSP is empty; bit 0 if a playback
+ * period went, bit 1 a capture one (WDMA1, M6) */
+static unsigned int rx_one(void)
 {
 	struct msg_queue *q = msg_q(MSG_RX);
 	unsigned long flags;
-	bool period = false;
+	unsigned int period = 0;
 	u32 w[24];
 
 	spin_lock_irqsave(&rx_lock, flags);
@@ -1326,7 +1334,12 @@ static bool rx_one(void)
 		} else if (w[0] == IPC_PCMPLAYBACK && w[2] == PCM_PLTDAI_POINTER &&
 			   w[3] == (cur_vdma ? cur_vdma->id : 0)) {
 			WRITE_ONCE(dsp_pointer, w[4]);
-			period = true;
+			period |= 1;
+		} else if (w[0] == IPC_PCMCAPTURE && w[2] == PCM_PLTDAI_POINTER &&
+			   w[3] == CAP_WDMA) {
+			/* abox_wdma_ipc_handler: the pointer, then period_elapsed */
+			WRITE_ONCE(cap_pointer, w[4]);
+			period |= 2;
 		} else if ((w[0] == IPC_PCMPLAYBACK || w[0] == IPC_PCMCAPTURE) &&
 			   w[2] == PCM_PLTDAI_REGISTER && vdma_count < ARRAY_SIZE(vdmas)) {
 			/* PCMTASK_HARDWARE: name[32], addr, width min/max, rate
@@ -1356,6 +1369,7 @@ static bool rx_one(void)
 static irqreturn_t abox_isr(int irq, void *unused)
 {
 	irqreturn_t ret = IRQ_NONE;
+	unsigned int periods;
 	int i;
 
 	for (i = 0; i < 32; i++) {
@@ -1373,8 +1387,15 @@ static irqreturn_t abox_isr(int irq, void *unused)
 		ret = IRQ_HANDLED;
 	}
 	/* outside rx_lock: an xrun here stops the stream, which sends a message */
-	if (rx_one()) {
+	periods = rx_one();
+	if (periods & 1) {
 		struct snd_pcm_substream *s = READ_ONCE(active);
+
+		if (s)
+			snd_pcm_period_elapsed(s);
+	}
+	if (periods & 2) {
+		struct snd_pcm_substream *s = READ_ONCE(cap_active);
 
 		if (s)
 			snd_pcm_period_elapsed(s);
@@ -3575,6 +3596,19 @@ static int mic_gain = 12;	/* +6 dB: at 0 the far end found the voice a bit low (
 module_param(mic_gain, int, 0644);
 
 /*
+ * ztOS 0.5.2: cap_gain, the same register (IN3L/IN4L Digital Volume, 0x0321
+ * and 0x0329, 0x80 = 0 dB, 0.5 dB steps: madera_digital_tlv, madera.c l.1597)
+ * when the capture turns the microphones on; mic_gain stays for mic=1 (calls).
+ * 48 = 176 = +24 dB: Samsung's gain-media-mic, the path our capture takes
+ * (dev-dual-mic + route-ap-record), /vendor/etc/mixer_paths.xml l.4500-4503
+ * (relevé R1). At +6 dB, normal voice at 30 cm peaked at -34.3 dBFS on dmic1
+ * (séance 6, 2026-12-11). Decision of x13alx, 2026-12-11.
+ */
+static int cap_gain = 48;
+module_param(cap_gain, int, 0644);
+MODULE_PARM_DESC(cap_gain, "microphone gain over 0 dB for the capture, 0.5 dB steps, 0..63, from the next capture");
+
+/*
  * mic_tone=1: from the next mic=1 the codec sends its own tone generator
  * (1 kHz, at -20 dB through the AIF1TX mixers) instead of the microphones,
  * to tell a dead microphone from an uplink that never reaches the far end.
@@ -3913,9 +3947,9 @@ static void codec_fll_off(void)
 
 /* IN3L (DMIC1) -> AIF1TX1, IN4L (DMIC2) -> AIF1TX2; UAIF0's bit clock must
  * already run */
-static int codec_start(void)
+static int codec_start(int gain)
 {
-	int ret, g = clamp(mic_gain, 0, 63);
+	int ret, g = clamp(gain, 0, 63);
 
 	mutex_lock(&codec_lock);
 	ret = codec_fll_on();
@@ -4038,18 +4072,17 @@ static int mic_allowed(const char *what, int needed)
 	return -EOPNOTSUPP;
 }
 
-static int mic_set(const char *arg, const struct kernel_param *kp)
-{
-	bool on;
-	int ret = kstrtobool(arg, &on);
+/* ztOS 0.5.2: mic=1/0 and the capture (M6) switch the microphones under one
+ * lock; cap_mic: the capture turned them on, and turns them off */
+static DEFINE_MUTEX(mic_lock);
+static bool cap_mic;
 
-	if (ret)
-		return ret;
-	if (on) {	/* ztOS 0.5: mic_mode 1 (simulation) or 3 */
-		ret = mic_allowed("mic", MIC_REAL);
-		if (ret)
-			return ret;
-	}
+/* gain: cap_gain for the capture, mic_gain for mic=1 (unused when off) */
+static int mic_switch(bool on, int gain)
+{
+	int ret;
+
+	lockdep_assert_held(&mic_lock);
 	if (!booted || !gpio0)
 		return -ENODEV;
 	if (on == mic_on)
@@ -4061,7 +4094,7 @@ static int mic_set(const char *arg, const struct kernel_param *kp)
 		mic_bits_now = mic_bits == 32 ? 32 : 16;
 		uaif0_on();
 		usleep_range(1000, 2000);
-		ret = codec_start();
+		ret = codec_start(gain);
 		if (ret) {
 			uaif0_off();
 			return ret;
@@ -4079,6 +4112,26 @@ static int mic_set(const char *arg, const struct kernel_param *kp)
 	return 0;
 }
 
+static int mic_set(const char *arg, const struct kernel_param *kp)
+{
+	bool on;
+	int ret = kstrtobool(arg, &on);
+
+	if (ret)
+		return ret;
+	if (on) {	/* ztOS 0.5: mic_mode 1 (simulation) or 3 */
+		ret = mic_allowed("mic", MIC_REAL);
+		if (ret)
+			return ret;
+	}
+	mutex_lock(&mic_lock);
+	ret = mic_switch(on, mic_gain);
+	if (!ret)
+		cap_mic = false;	/* by hand from now on: the capture leaves them */
+	mutex_unlock(&mic_lock);
+	return ret;
+}
+
 static int mic_get(char *buf, const struct kernel_param *kp)
 {
 	return sysfs_emit(buf, "%d\n", mic_on);
@@ -4087,6 +4140,252 @@ static int mic_get(char *buf, const struct kernel_param *kp)
 static const struct kernel_param_ops mic_ops = { .set = mic_set, .get = mic_get };
 module_param_cb(mic, &mic_ops, NULL, 0644);
 MODULE_PARM_DESC(mic, "1: the CS47L93's microphones on UAIF0 (codec + UAIF0 master), 0: off");
+
+/* ---- capture: the microphones for applications (ztOS 0.5.2, M6) ----------------
+ * pcm device 1 "Microphones", capture only, created only with mic_mode=3.
+ * Samsung's path (k9820 a412cfaf), the one micro-capture.py ran by hand on
+ * 2026-12-07 (micro-parole, +24 dB): UAIF0 -> NSRC0 -> SIFM0 -> WDMA1.
+ *   NSRC0 <- UAIF0: ROUTE_CTRL1 bits 3:0 = 8 (abox_cmpnt_v20.c l.3427-3433,
+ *     nsrcx_texts and nsrc0_enum)
+ *   SIFM0 -> WDMA: SPUM_CTRL0 bit 7 = 0 (abox_cmpnt_v20.c l.3474-3477,
+ *     sifmx_texts and sifm0_enum, ABOX_FUNC_CHAIN_NSRC_OUT_L(0))
+ *   SIFM0 at 48 kHz, 32 bit, 2 channels: SET_SIFM0_RATE and SET_SIFM0_FORMAT,
+ *     the pair abox_cmpnt_v20.c l.1947-1948 gives NSRC0
+ *   WDMA1: IPC_PCMCAPTURE, channel 1: OPEN, SET_BUFFER (IOVA_WDMA_BUFFER(1),
+ *     period bytes, periods), HW_PARAMS (rate, width, channels), PREPARE,
+ *     TRIGGER 1/0, HW_FREE, CLOSE, in abox_wdma.c's order (l.134-317,
+ *     368-448); the DSP's POINTER, an IOVA, then period_elapsed
+ *     (abox_wdma_ipc_handler, l.71-105).
+ * The buffer is bridge_bufs' (64 KiB at IOVA_WDMA1, mapped at probe as
+ * abox_wdma_new does): no new mapping. The microphones (mic=1: codec, UAIF0)
+ * go on at prepare and off at hw_free, if the capture put them on, LDO18M with
+ * them (cap_codec_power). Refused in
+ * a call (NSRC0 is the uplink's) and if NSRC0 is taken.
+ */
+#define CAP_PERIOD	3840	/* 10 ms: 480 frames x 2 x 32 bit, as micro-capture.py */
+static u32 cap_route1, cap_spum0;	/* as found at open */
+
+static const struct snd_pcm_hardware cap_hw = {
+	.info = SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER |
+		SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID,
+	.formats = SNDRV_PCM_FMTBIT_S32_LE,	/* the microphone in bits 31:16 */
+	.rates = SNDRV_PCM_RATE_48000,
+	.rate_min = RATE, .rate_max = RATE,
+	.channels_min = 2, .channels_max = 2,	/* DMIC1 (IN3L), DMIC2 (IN4L) */
+	.buffer_bytes_max = 16 * CAP_PERIOD,	/* within BRIDGE_BYTES */
+	.period_bytes_min = CAP_PERIOD,
+	.period_bytes_max = 8 * CAP_PERIOD,
+	.periods_min = 2, .periods_max = 16,
+};
+
+static int cap_msg(u32 type, u32 a, u32 b, u32 c)
+{
+	return dma_msg(IPC_PCMCAPTURE, CAP_WDMA, type, a, b, c);
+}
+
+/* NSRC0 and SIFM0 as found at open */
+static void cap_routes_back(void)
+{
+	if (cap_spum0 & BIT(7))
+		cwrite(sfr, ABOX_SPUM_CTRL0, cread(sfr, ABOX_SPUM_CTRL0) | BIT(7), "sfr");
+	cwrite(sfr, ABOX_ROUTE_CTRL1, (cread(sfr, ABOX_ROUTE_CTRL1) & ~0xfU) | (cap_route1 & 0xf), "sfr");
+}
+
+static int cap_open(struct snd_pcm_substream *s)
+{
+	u32 r1;
+	int ret;
+
+	if (!booted || !wdma1_buf)
+		return -ENODEV;
+	if (READ_ONCE(call_on))
+		return -EBUSY;
+	r1 = cread(sfr, ABOX_ROUTE_CTRL1);
+	if (r1 & 0xf) {
+		pr_warn(ZLOG "capture refused: NSRC0 already taken (ROUTE_CTRL1 %08x)\n", r1);
+		return -EBUSY;
+	}
+	s->runtime->hw = cap_hw;
+	snd_pcm_hw_constraint_integer(s->runtime, SNDRV_PCM_HW_PARAM_PERIODS);
+	snd_pcm_hw_constraint_step(s->runtime, 0, SNDRV_PCM_HW_PARAM_PERIOD_BYTES, CAP_PERIOD);
+	cap_route1 = r1;
+	cap_spum0 = cread(sfr, ABOX_SPUM_CTRL0);
+	cwrite(sfr, ABOX_ROUTE_CTRL1, (r1 & ~0xfU) | 8, "sfr");		/* NSRC0 <- UAIF0 */
+	if (cap_spum0 & BIT(7))
+		cwrite(sfr, ABOX_SPUM_CTRL0, cap_spum0 & ~BIT(7), "sfr");	/* SIFM0 -> WDMA */
+	ret = config_msg(SET_SIFM0_RATE, RATE, 0);
+	if (!ret)
+		ret = config_msg(SET_SIFM0_FORMAT, 32, 2);
+	if (!ret)
+		ret = cap_msg(PCM_PLTDAI_OPEN, 0, 0, 0);
+	if (ret)
+		cap_routes_back();
+	return ret;
+}
+
+static int cap_close(struct snd_pcm_substream *s)
+{
+	WRITE_ONCE(cap_active, NULL);
+	cap_msg(PCM_PLTDAI_CLOSE, 0, 0, 0);
+	cap_routes_back();
+	return 0;
+}
+
+static int cap_hw_params(struct snd_pcm_substream *s, struct snd_pcm_hw_params *p)
+{
+	struct snd_pcm_runtime *rt = s->runtime;
+	int ret;
+
+	rt->dma_area = wdma1_buf;
+	rt->dma_addr = wdma1_pa;
+	rt->dma_bytes = params_buffer_bytes(p);
+	ret = cap_msg(PCM_SET_BUFFER, IOVA_WDMA1, params_period_bytes(p), params_periods(p));
+	if (!ret)
+		ret = cap_msg(PCM_PLTDAI_HW_PARAMS, params_rate(p), params_width(p), params_channels(p));
+	return ret;
+}
+
+/*
+ * LDO18M (DCVDD, the codec's core) only for the time of a capture (decision
+ * of x13alx, 2026-12-10): on at prepare before the microphones, off at hw_free
+ * after them. Only zacpm-b1lte reaches the ACPM (from user space, under its
+ * lock in /run), so the driver runs it, as the kernel runs modprobe; its own
+ * mode decides what is written (/etc/ztos/codec.on: 0x57 bits 7:6, 0x28 ->
+ * 0xe8 and back, zacpm-b1lte.sh l.1043-1054; by default dry: nothing). With
+ * mic_mode 1 it is not even run, only logged. Left alone when mic=1 was set
+ * by hand (whoever did that powered the codec).
+ */
+#define ZACPM		"/usr/bin/zacpm-b1lte"
+static bool cap_ldo;	/* the capture turned LDO18M on */
+
+/*
+ * ztOS 0.5.2 (codec.on in the image, decision of x13alx, 2026-12-11): how many
+ * times the capture ran zacpm-b1lte codec on / off, and how many of those
+ * runs failed, since the module was loaded (not counted in mic_mode 1). What
+ * zacpm-b1lte wrote is its own mode's business (codec.off wins, dry writes
+ * nothing); its log says what it did. Read by the veille séance: after a
+ * capture, ldo_on = ldo_off and LDO18M read back off (0x28).
+ */
+static unsigned int cap_ldo_on, cap_ldo_off, cap_ldo_failed;
+module_param(cap_ldo_on, uint, 0444);
+MODULE_PARM_DESC(cap_ldo_on, "times the capture ran zacpm-b1lte codec on");
+module_param(cap_ldo_off, uint, 0444);
+MODULE_PARM_DESC(cap_ldo_off, "times the capture ran zacpm-b1lte codec off");
+module_param(cap_ldo_failed, uint, 0444);
+MODULE_PARM_DESC(cap_ldo_failed, "zacpm-b1lte codec on/off runs that failed");
+
+static int cap_codec_power(bool on)
+{
+	char *argv[] = { ZACPM, "codec", on ? "on" : "off", NULL };
+	static char *envp[] = { "HOME=/", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", NULL };
+	int ret;
+
+	if (mic_sim()) {
+		mic_sim_writes++;
+		pr_info(ZLOG "sim: " ZACPM " codec %s (not run)\n", on ? "on" : "off");
+		return 0;
+	}
+	ret = call_usermodehelper(argv[0], argv, envp, UMH_WAIT_PROC);
+	if (on)
+		cap_ldo_on++;
+	else
+		cap_ldo_off++;
+	if (ret)
+		cap_ldo_failed++;
+	pr_info(ZLOG "capture: " ZACPM " codec %s: %s (%d ; on %u, off %u, failed %u)\n", on ? "on" : "off",
+		ret ? "FAILED" : "done", ret, cap_ldo_on, cap_ldo_off, cap_ldo_failed);
+	if (!on) {	/* the codec lost its registers: set up again from scratch */
+		mutex_lock(&codec_lock);
+		codec_up = false;
+		mutex_unlock(&codec_lock);
+	}
+	return ret ? -EIO : 0;
+}
+
+static int cap_hw_free(struct snd_pcm_substream *s)
+{
+	WRITE_ONCE(cap_active, NULL);
+	mutex_lock(&mic_lock);
+	if (cap_mic && !mic_switch(false, 0))
+		cap_mic = false;
+	if (cap_ldo && !mic_on && !cap_codec_power(false))
+		cap_ldo = false;
+	mutex_unlock(&mic_lock);
+	cap_msg(PCM_PLTDAI_HW_FREE, 0, 0, 0);
+	s->runtime->dma_area = NULL;
+	s->runtime->dma_addr = 0;
+	s->runtime->dma_bytes = 0;
+	return 0;
+}
+
+static int cap_prepare(struct snd_pcm_substream *s)
+{
+	int ret;
+
+	memset(s->runtime->dma_area, 0, s->runtime->dma_bytes);
+	WRITE_ONCE(cap_pointer, IOVA_WDMA1);	/* abox_wdma_prepare */
+	ret = cap_msg(PCM_PLTDAI_PREPARE, 0, 0, 0);
+	if (ret)
+		return ret;
+	mutex_lock(&mic_lock);
+	if (!mic_on) {
+		ret = cap_codec_power(true);	/* LDO18M first, then the codec */
+		if (!ret) {
+			cap_ldo = true;
+			ret = mic_switch(true, cap_gain);
+			if (!ret)
+				cap_mic = true;
+			else if (!cap_codec_power(false))
+				cap_ldo = false;
+		}
+	}
+	mutex_unlock(&mic_lock);
+	if (!ret)
+		WRITE_ONCE(cap_active, s);
+	return ret;
+}
+
+static int cap_trigger(struct snd_pcm_substream *s, int cmd)
+{
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		return cap_msg(PCM_PLTDAI_TRIGGER, 1, 0, 0);
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+		return cap_msg(PCM_PLTDAI_TRIGGER, 0, 0, 0);
+	}
+	return -EINVAL;
+}
+
+/* abox_wdma_pointer: the DSP's last pointer, an IOVA in the buffer */
+static snd_pcm_uframes_t cap_pointer_get(struct snd_pcm_substream *s)
+{
+	u32 p = READ_ONCE(cap_pointer);
+	size_t buffer = snd_pcm_lib_buffer_bytes(s);
+
+	if (!buffer || p < IOVA_WDMA1 || p >= IOVA_WDMA1 + buffer)
+		return 0;
+	return bytes_to_frames(s->runtime, p - IOVA_WDMA1);
+}
+
+static int cap_mmap(struct snd_pcm_substream *s, struct vm_area_struct *vma)
+{
+	return dma_mmap_coherent(&pdev->dev, vma, wdma1_buf, wdma1_pa, BRIDGE_BYTES);
+}
+
+static const struct snd_pcm_ops cap_ops = {
+	.open = cap_open,
+	.close = cap_close,
+	.hw_params = cap_hw_params,
+	.hw_free = cap_hw_free,
+	.prepare = cap_prepare,
+	.trigger = cap_trigger,
+	.pointer = cap_pointer_get,
+	.mmap = cap_mmap,
+};
 
 /* mic_probe=1: reset, boot and ID only; reading gives the result */
 static int mic_probe_set(const char *arg, const struct kernel_param *kp)
@@ -4595,7 +4894,7 @@ static int dry_run(void)
 
 static int __init abox_init(void)
 {
-	struct snd_pcm *snd_pcm;
+	struct snd_pcm *snd_pcm, *cap_pcm;
 	struct device *dev;
 	char v[4];
 	int i, ret;
@@ -4676,6 +4975,15 @@ static int __init abox_init(void)
 		strscpy(snd_pcm->name, "Speakers", sizeof(snd_pcm->name));
 		snd_pcm_set_ops(snd_pcm, SNDRV_PCM_STREAM_PLAYBACK, &abox_pcm_ops);
 		ret = snd_ctl_add(card, snd_ctl_new1(&vol_control, NULL));
+	}
+	/* ztOS 0.5.2 (M6): the microphones, only where mic=1 is real (mic_mode 3)
+	 * and WDMA1's buffer is mapped; elsewhere no capture, as before */
+	if (!ret && mic_mode == MIC_REAL && wdma1_buf) {
+		ret = snd_pcm_new(card, "Microphones", 1, 0, 1, &cap_pcm);
+		if (!ret) {
+			strscpy(cap_pcm->name, "Microphones", sizeof(cap_pcm->name));
+			snd_pcm_set_ops(cap_pcm, SNDRV_PCM_STREAM_CAPTURE, &cap_ops);
+		}
 	}
 	if (!ret)
 		ret = snd_ctl_add(card, snd_ctl_new1(&eo_control, NULL));

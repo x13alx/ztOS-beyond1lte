@@ -1,0 +1,200 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0113 de ztMETRO (l'état de charge
+de zbatt quand la jauge du noyau dit « Unknown »).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0079,
+0090, 0091 et 0110 à 0112.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12
+(branche integration-052, ztOS 0.5.2), pour l'écart E17 de
+docs/versions/052-max77705.md (7.5, Q8).
+
+Cause (lue dans le code, 052-max77705.md 7.5) : avec MAX77705=1, le noyau
+tient la jauge (max170xx_battery) sans pilote du chargeur. Aucune
+alimentation ne dit fournir la batterie (power_supply_am_i_supplied rend
+-ENODEV), et max17042_get_status répond « Unknown », toujours. Les lecteurs
+de ztMETRO ne prenaient l'état publié par zbatt-pub (/run/zbatt/status, lu
+dans CHG_DTLS du chargeur) que si le fichier du noyau était vide : Paramètres
+aurait dit « état inconnu » au lieu de « en charge » ou « pleine ».
+
+- core/ztos-hw.h : hw_status_or_zbatt (nouveau), la règle écrite une fois :
+  l'état de la jauge tel que lu ; s'il est vide ou « Unknown », celui de
+  /run/zbatt/status, s'il y en a un ; sinon ce qu'a dit la jauge. Un état que
+  la jauge connaît est gardé (une source à la fois, la jauge d'abord).
+- settings/ztsettings.c (battery_status : page principale, page de la
+  batterie, page « mesures » de 0078), devtest/zrndevtest.c (capteurs),
+  power/ztpower.c (Power Management), ztmetro.c (power_sample, la tuile de
+  Power Management) : la lecture de la jauge passe par hw_status_or_zbatt.
+  ztpower.c et ztmetro.c incluent ztos-hw.h pour cela.
+- Sans jauge du noyau (MAX77705=0, le défaut) : rien ne change, l'état vient
+  de /run/zbatt comme avant (le fichier de la jauge est absent, donc vide).
+
+diff --git a/core/ztos-hw.h b/core/ztos-hw.h
+index 947eafe..569c76b 100644
+--- a/core/ztos-hw.h
++++ b/core/ztos-hw.h
+@@ -6,7 +6,11 @@
+  *	char path[256];
+  *	snprintf(path, sizeof(path), "%s/capacity", hw_battery());
+  *
+- * Header only: each app that includes it gets its own copy. */
++ * Header only: each app that includes it gets its own copy.
++ *
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0113): hw_status_or_zbatt, the
++ *   battery's state when the gauge's node says none or "Unknown": the one
++ *   zbatt-pub publishes (/run/zbatt/status), for every app that shows it. */
+ #ifndef ZTOS_HW_H
+ #define ZTOS_HW_H
+ 
+@@ -119,4 +123,35 @@ static inline int hw_has(const char *capability)
+ 	return -1;
+ }
+ 
++/* ztOS 0113 (E17 of docs/versions/052-max77705.md): the battery's state.
++ * `out` holds what the gauge's power_supply node said ("status", one line,
++ * "" if it has none); when that is "" or "Unknown", it becomes the state
++ * zbatt-pub publishes (/run/zbatt/status: Charging, Full, Not charging,
++ * Discharging, read from the charger's CHG_DTLS), if it publishes one.
++ * "Unknown" is what the kernel's gauge says for good on the S10 with the
++ * MAX77705's core and gauge in the kernel and no charger driver: no supply
++ * says it feeds the battery (power_supply_am_i_supplied: -ENODEV), so
++ * max17042_get_status answers POWER_SUPPLY_STATUS_UNKNOWN. A state the
++ * gauge does know is kept: one source at a time, the gauge first. */
++#ifndef ZT_HW_ROOT
++#define ZT_HW_ROOT ""
++#endif
++#define HW_ZBATT_STATUS	ZT_HW_ROOT "/run/zbatt/status"
++
++static inline void hw_status_or_zbatt(char *out, size_t size)
++{
++	if (size == 0 || (out[0] && strcmp(out, "Unknown") != 0))
++		return;
++	char zbatt[32] = "";
++	FILE *f = fopen(HW_ZBATT_STATUS, "r");
++	if (f) {
++		if (!fgets(zbatt, sizeof(zbatt), f))
++			zbatt[0] = 0;
++		fclose(f);
++	}
++	zbatt[strcspn(zbatt, "\r\n")] = 0;
++	if (zbatt[0])
++		snprintf(out, size, "%s", zbatt);
++}
++
+ #endif
+diff --git a/devtest/zrndevtest.c b/devtest/zrndevtest.c
+index c365758..727fcd0 100644
+--- a/devtest/zrndevtest.c
++++ b/devtest/zrndevtest.c
+@@ -13,6 +13,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-11-23: the lines put together with snprintf passed through ZT_() (French).
+  * Modified for ztOS (Galaxy S10), 2026-11-23 (0006): the system page shows the three load
+  *   averages only.
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0113): with a gauge, its state "Unknown" (no
++ *   charger driver) gives way to zbatt's (hw_status_or_zbatt).
+  */
+ #define _GNU_SOURCE
+ #include <dirent.h>
+@@ -251,6 +253,7 @@ static double draw_sensors(cairo_t *cr) {
+ 	double y = zmc_header(cr, "sensors");
+ 	if (has_file(hw_file(hw_battery(), "capacity"))) {
+ 		zmc_read_file(hw_file(hw_battery(), "status"), a, sizeof(a));
++		hw_status_or_zbatt(a, sizeof(a));	/* ztOS 0113: "Unknown" → zbatt's */
+ 		snprintf(value, sizeof(value), "%ld %%, %s", read_long(hw_file(hw_battery(), "capacity")), a[0] ? a : ZT_("status unknown"));
+ 	} else if (has_file(ZT_HW_ROOT "/run/zbatt/capacity")) {	/* zbatt (lot E) */
+ 		zmc_read_file(ZT_HW_ROOT "/run/zbatt/status", a, sizeof(a));	/* 0004 */
+diff --git a/power/ztpower.c b/power/ztpower.c
+index 863b134..cc1cfbe 100644
+--- a/power/ztpower.c
++++ b/power/ztpower.c
+@@ -14,6 +14,8 @@
+  *   the S10's power IC.
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0045): the hours under the graph in 12 or 24
+  *   hours, as the config says (zt_time).
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0113): the gauge's state "Unknown" (no charger
++ *   driver) gives way to zbatt's, as an empty one did (hw_status_or_zbatt, core/ztos-hw.h).
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
+@@ -31,6 +33,7 @@
+ #include <unistd.h>
+ 
+ #include "zrnmetrocore.h"
++#include "ztos-hw.h"	/* ztOS 0113: hw_status_or_zbatt */
+ 
+ enum page {
+ 	PAGE_SLEEP = 0,
+@@ -222,8 +225,9 @@ static void load_battery_data(void) {
+ 
+ 	pdata.capacity = battery_long("capacity", true, &v) && v >= 0 && v <= 100 ? (int)v : -1;
+ 	read_sysfs_str(BATTERY_PATH "/status", pdata.status, sizeof(pdata.status), "");
+-	if (!pdata.status[0])
+-		read_sysfs_str(ZBATT_PATH "/status", pdata.status, sizeof(pdata.status), "");
++	/* ztOS 0113: zbatt's (ZBATT_PATH/status) when the gauge has none, or
++	 * says "Unknown" (the kernel's gauge without a charger driver, E17) */
++	hw_status_or_zbatt(pdata.status, sizeof(pdata.status));
+ 	pdata.voltage_v = battery_long("voltage_now", true, &v) && v > 0 ? v / 1e6 : -1;
+ 	pdata.has_current = battery_long("current_now", true, &v);
+ 	pdata.current_ma = pdata.has_current ? v / 1000 : 0;
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index f3f2327..91092c2 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -111,6 +111,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-12 (0078): "measurements", first of the developer
+  *   options: what zmesure-b1lte measures, live (battery, processor, memory, GPU) and from its
+  *   record (temperatures, the battery's use over the last hour); read only.
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0113): the battery's state is zbatt's also when
++ *   the gauge says "Unknown" (the kernel's gauge with no charger driver), not "unknown".
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -1056,10 +1058,13 @@ static int battery_level(void) {
+ 
+ /* ztOS (Galaxy S10), 0004: the battery's state (power_supply's words:
+  * "Charging", "Full", "Not charging", "Discharging") from the gauge's driver,
+- * else from zbatt (/run/zbatt/status); "" when neither has it */
++ * else from zbatt (/run/zbatt/status); "" when neither has it. ztOS 0113:
++ * zbatt's also when the gauge says "Unknown" (the kernel's gauge without a
++ * charger driver, E17), through hw_status_or_zbatt (core/ztos-hw.h), as the
++ * hardware test, Power Management and the shell's tile do */
+ static void battery_status(char *out, size_t size) {
+ 	read_sys_file(hw_file(hw_battery(), "status"), out, size);
+-	if (!out[0]) read_sys_file(ZT_HW_ROOT "/run/zbatt/status", out, size);
++	hw_status_or_zbatt(out, size);
+ }
+ 
+ /* the battery's voltage in µV, the same way; -1 when neither has a plausible one */
+diff --git a/ztmetro.c b/ztmetro.c
+index ab7fa61..499916e 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -184,6 +184,8 @@
+  *   file system (a package of ztOS's EROFS system) offers no "uninstall": pacman could not
+  *   remove it, and the menu took its tile off Start, said "Removal started" and nothing
+  *   else. The SDK's and Android's apps, in the data, keep it.
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0113): Power Management's tile takes zbatt's
++ *   state when the gauge says "Unknown" (the kernel's gauge with no charger driver).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -222,6 +224,7 @@
+ #include <unistd.h>
+ #include "core/ztrotate.h"	/* ztOS 0042: the automatic rotation */
+ #include "core/ztosver.h"	/* ztOS 0067: the boot screen's name line */
++#include "core/ztos-hw.h"	/* ztOS 0113: hw_status_or_zbatt */
+ 
+ #include <EGL/egl.h>
+ #include <GLES2/gl2.h>
+@@ -5246,6 +5249,10 @@ static void power_sample(struct zt_server *server) {
+ 		fclose(f);
+ 	}
+ 	status[strcspn(status, "\n")] = 0;
++	/* ztOS 0113: "Unknown" (the kernel's gauge without a charger driver,
++	 * E17) gives way to zbatt-pub's state, as in Settings: "Full" and
++	 * "Not charging" are then told, the sign is not guessed from the current */
++	hw_status_or_zbatt(status, sizeof(status));
+ 	long ua = power_read(dir, "current_now", 0), uv = power_read(dir, "voltage_now", 0);
+ 	long cap = power_read(dir, "capacity", -1);
+ 	long now_uah = power_read(dir, "charge_now", -1), full_uah = power_read(dir, "charge_full", -1);

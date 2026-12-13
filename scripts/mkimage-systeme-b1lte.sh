@@ -11,6 +11,7 @@
 # Contrôles : la racine a /sbin/init, /etc/os-release et le marqueur de
 # premier démarrage ; son fstab ne monte pas « / » (la racine est réunie avant,
 # par pre-root-sysdata.sh) ; l'image tient dans la partition system relevée ;
+# ni identité (machine-id vide, aucune clé d'hôte SSH), ni /var/lib/pacman ;
 # son superbloc est relu (magic EROFS, étiquette ZR_SYS) ; fsck.erofs passe.
 # Sans compression pour l'instant : c'est le format le plus simple à lire pour
 # le noyau, et la racine (environ 4 Gio) tient dans system (5 700 Mio). La
@@ -38,12 +39,20 @@ command -v fsck.erofs >/dev/null || die "fsck.erofs absent (paquet erofs-utils)"
 [ -x "$R/sbin/init" ] || [ -L "$R/sbin/init" ] || die "pas de /sbin/init dans la racine"
 [ -s "$R/etc/os-release" ] || [ -L "$R/etc/os-release" ] || die "pas de /etc/os-release dans la racine"
 [ -e "$R/etc/zboot-firstboot" ] || die "marqueur /etc/zboot-firstboot absent"
+for d in etc var home root; do
+	[ -d "$R/$d" ] || die "pas de /$d dans la racine (points de montage de la forme B)"
+done
 if [ -e "$R/etc/fstab" ] && awk '$1 !~ /^#/ && $2 == "/" { f = 1 } END { exit !f }' "$R/etc/fstab"; then
 	die "le fstab de la racine monte « / » : il ne doit plus le faire sur deux partitions"
 fi
 if grep -rqs "ZR_ARCH" "$R/etc/fstab" "$R/etc/systemd/system" 2>/dev/null; then
 	die "la racine nomme encore ZR_ARCH dans fstab ou dans une unité systemd"
 fi
+# forme B (2026-12-12) : aucune identité dans l'image (créées au premier
+# démarrage, dans les données), base de pacman avec le système
+[ -f "$R/etc/machine-id" ] && [ ! -s "$R/etc/machine-id" ] || die "/etc/machine-id absent ou non vide : l'identité se crée au premier démarrage"
+[ -z "$(find "$R/etc/ssh" -name 'ssh_host_*' 2>/dev/null | head -n 1)" ] || die "clé d'hôte SSH dans la racine"
+[ ! -e "$R/var/lib/pacman" ] || die "/var/lib/pacman dans la racine : la base de pacman suit le système (forme_b)"
 
 rm -f "$OUT"
 # -T 0 et -U fixe : deux constructions de la même racine donnent la même image

@@ -1,0 +1,236 @@
+#!/bin/sh
+# zmodemd-b1lte : lance notre démon du modem (zmodemd) sur le Galaxy S10
+# (beyond1lte, S5000AP intégré). Écrit pour ztOS beyond1lte par x13alx, avec
+# Claude (Anthropic), 2026-12-12, ztOS 0.5.2 (ligne 5 ; décision de x13alx du
+# 2026-12-12 : zmodemd dans l'image, démarrage du modem par zmodemd, EFS
+# jamais écrit). Notre code ; la recherche des partitions reprend celle de
+# kernel/beyond1lte/zmodem-b1lte.sh (0.5.1, notre code aussi).
+#
+# DÉMARRÉ EN RÉEL PAR DÉFAUT depuis la branche 053-defauts (décision de x13alx
+# du 2026-12-12, accord exprès, règles 1 et 11 ; EFS jamais écrit) :
+# zmodemd-b1lte@reel.service est lié à multi-user.target. Coupures sans rien
+# reconstruire, l'une ou l'autre l'emporte toujours : modem.off dans
+# /var/lib/ztos (les données) ou /etc/ztos, ou « zboot.modem=off ». À la
+# main, en root, pour une séance :
+#   systemctl start zmodemd-b1lte@sim    module en simulation (sim=1) : aucune
+#                                        écriture matérielle (zrn_sim.c)
+#   systemctl start zmodemd-b1lte@reel   module en réel (sim=0, sys_rev=0xaa,
+#                                        valeurs de la séance 2)
+#
+#   zmodemd-b1lte demarrer sim|reel   (l'unité) : dans l'ordre
+#     0. coupure : modem.off (données, puis /etc/ztos) -> rien, code 0 ;
+#     1. coupure : « zboot.modem=off » sur la ligne de commande -> rien,
+#        code 0 (l'unité le dit aussi par ConditionKernelCommandLine) ;
+#     2. radio, efs, sec_efs, cpefs : chacune trouvée par son PARTNAME
+#        (exactement une, règle 12), taille vérifiée, EN LECTURE SEULE
+#        (zufs les y a mises au démarrage ; sinon refus : rien n'est mis en
+#        écriture ici, et EFS n'est jamais écrit) ;
+#     2b. premier démarrage, pas de copie d'origine de NV : copie_nv
+#        (ci-dessous ; T3 de la séance, faite seule depuis 053-defauts) ;
+#     3. le module zrn-modem-b1lte.ko de CE noyau (/usr/lib/modules/<uname
+#        -r>/extra) : chargé une seule fois. Déjà chargé : son mode (sim)
+#        doit être celui demandé, sinon refus (jamais de rmmod : on
+#        redémarre). Une marque <etat>/chargement restée d'un chargement
+#        interrompu : refus, pas de nouvel essai ;
+#     4. attente des périphériques /dev/umts_boot0, umts_ipc0, umts_rfs0
+#        (ZM_ATTENTE s) ;
+#     5. exec python3 -I /usr/local/lib/zmodemd/zmodemd.py demon : le
+#        démon devient le processus de l'unité (seul propriétaire du modem).
+#   zmodemd-b1lte etat    la coupure, le module (chargé, sim), les partitions ;
+#                         rien d'écrit.
+#
+# Variables d'essai (scripts/test-zmodemd-lanceur-b1lte.sh) : ZM_CMDLINE
+# (/proc/cmdline), ZM_SYS (/sys), ZM_DEV (/dev), ZM_ETAT (/var/lib/zmodem),
+# ZM_MODULES (/usr/lib/modules), ZM_KREL (uname -r), ZM_DEMON
+# (/usr/local/lib/zmodemd/zmodemd.py), ZM_INSMOD, ZM_BLOCKDEV, ZM_PYTHON,
+# ZM_SYNC, ZM_SLEEP, ZM_KMSG (/dev/kmsg), ZM_SHA256, ZM_ATTENTE (20), ZM_DONNEES
+# (/var/lib/ztos), ZM_ZTOS (/etc/ztos).
+set -u
+CMDLINE=${ZM_CMDLINE:-/proc/cmdline}
+SYS=${ZM_SYS:-/sys}
+DEV=${ZM_DEV:-/dev}
+ETAT=${ZM_ETAT:-/var/lib/zmodem}
+MODULES=${ZM_MODULES:-/usr/lib/modules}
+KREL=${ZM_KREL:-$(uname -r)}
+DEMON=${ZM_DEMON:-/usr/local/lib/zmodemd/zmodemd.py}
+INSMOD=${ZM_INSMOD:-insmod}
+BLOCKDEV=${ZM_BLOCKDEV:-blockdev}
+PYTHON=${ZM_PYTHON:-python3}
+SYNC=${ZM_SYNC:-sync}
+SLEEP=${ZM_SLEEP:-sleep}
+KMSG=${ZM_KMSG:-/dev/kmsg}
+SHA256=${ZM_SHA256:-sha256sum}
+ATTENTE=${ZM_ATTENTE:-20}
+DONNEES=${ZM_DONNEES:-/var/lib/ztos}
+ZTOS=${ZM_ZTOS:-/etc/ztos}
+MOD=$MODULES/$KREL/extra/zrn-modem-b1lte.ko
+MARQUE=$ETAT/chargement
+MARQUE_NV=$ETAT/copie-nv
+# révision de la carte donnée au CP en réel : celle de la séance 2
+# (journal du 2026-12-07 ; docs/versions/052-modem.md, T5). Une autre valeur
+# (T11, 0xae) demande l'accord exprès de x13alx et un changement ici.
+SYS_REV=0xaa
+# PARTNAME et taille en octets (zmodem-b1lte.sh, copies du 2026-11-21)
+TAILLES="radio 52428800
+efs 20971520
+sec_efs 20971520
+cpefs 6291456"
+
+dit() {
+	echo "zmodemd-b1lte: $*"
+	[ -w "$KMSG" ] && echo "zboot| modem: $*" >> "$KMSG" 2>/dev/null
+	return 0
+}
+meurt() { dit "$*"; exit 1; }
+
+# coupe : 0 si « zboot.modem=off » est sur la ligne de commande
+coupe() {
+	tr ' ' '\n' < "$CMDLINE" 2>/dev/null | grep -qx 'zboot\.modem=off'
+}
+
+# modem.off dans les données (/var/lib/ztos) ou dans /etc/ztos : l'emporte toujours
+coupe_temoin() {
+	[ -e "$DONNEES/modem.off" ] || [ -e "$ZTOS/modem.off" ]
+}
+
+# part NOM : /dev/<x> de LA partition PARTNAME=NOM, taille vérifiée
+part() {
+	local n=0 d= u t w
+	for u in "$SYS"/class/block/*/uevent; do
+		[ -r "$u" ] && grep -qx "PARTNAME=$1" "$u" || continue
+		n=$((n + 1)); d=$(sed -n 's/^DEVNAME=//p' "$u")
+	done
+	[ "$n" = 1 ] || { dit "$n partition(s) PARTNAME=$1 (il en faut une)" >&2; return 1; }
+	w=$(echo "$TAILLES" | sed -n "s/^$1 //p")
+	t=$(cat "$SYS/class/block/$d/size" 2>/dev/null) || t=
+	case $t in '' | *[!0-9]*) dit "$1 ($d) : taille illisible" >&2; return 1 ;; esac
+	[ "$((t * 512))" = "$w" ] || { dit "$1 ($d) : $((t * 512)) octets, attendu $w" >&2; return 1; }
+	echo "$d"
+}
+
+# lecture_seule D : 0 si le noyau (ro) ET le bloc (getro) disent lecture seule
+lecture_seule() {
+	[ "$(cat "$SYS/class/block/$1/ro" 2>/dev/null)" = 1 ] &&
+		[ "$("$BLOCKDEV" --getro "$DEV/$1" 2>/dev/null)" = 1 ]
+}
+
+partitions() {
+	local nom taille d mauvais=0
+	while read -r nom taille; do
+		d=$(part "$nom") || { mauvais=1; continue; }
+		if lecture_seule "$d"; then echo "$nom $d lecture_seule=oui"
+		else echo "$nom $d lecture_seule=non"; mauvais=1; fi
+	done <<EOF
+$TAILLES
+EOF
+	return $mauvais
+}
+
+# sim du module chargé : Y, N, ou rien (pas chargé)
+sim_charge() {
+	cat "$SYS/module/zrn_modem_b1lte/parameters/sim" 2>/dev/null
+}
+
+module() {
+	local voulu=$1 a
+	a=$(sim_charge)
+	if [ -n "$a" ]; then
+		[ "$a" = "$voulu" ] || meurt "module deja charge avec sim=$a, demande sim=$voulu : refus (jamais de rmmod ; redemarrer)"
+		dit "module deja charge (sim=$a)"
+		return 0
+	fi
+	[ ! -e "$MARQUE" ] || meurt "le dernier chargement n'a pas abouti ($MARQUE) : pas de nouvel essai"
+	[ -f "$MOD" ] || meurt "$MOD absent (BOOT sans MODEM=1, ou image d'un autre noyau)"
+	mkdir -p "$ETAT" && chmod 700 "$ETAT" || meurt "$ETAT : impossible a creer"
+	: > "$MARQUE" && "$SYNC" || meurt "$MARQUE : impossible a poser"
+	if [ "$voulu" = Y ]; then
+		dit "module en SIMULATION (sim=1) : aucune ecriture materielle"
+		"$INSMOD" "$MOD" sim=1 || meurt "le module ne s'est pas charge (marque gardee : $MARQUE)"
+	else
+		dit "module en REEL (sim=0, sys_rev=$SYS_REV)"
+		"$INSMOD" "$MOD" sim=0 sys_rev=$SYS_REV || meurt "le module ne s'est pas charge (marque gardee : $MARQUE)"
+	fi
+	rm -f "$MARQUE" && "$SYNC"
+}
+
+# copie_nv : au premier démarrage, la copie d'origine de NV (T3 de la séance,
+# docs/versions/052-modem.md l.245 ; scripts/telephone/parties-052/modem/
+# modem.sh prepare), faite ici une seule fois (décision de x13alx du 2026-12-13 :
+# modem en réel, EFS jamais écrit). Déjà là (<etat>/nv/origine.bin) : rien.
+# Sinon : efs par son PARTNAME (part : une seule, taille vérifiée), blockdev
+# --setro, lecture seule vérifiée ; empreinte (sha256) de tout EFS avant ;
+# « zmodemd copie-nv » (EFS monté ro,noload, nv_data.bin lu, copie relue,
+# démonté) ; empreinte après, identique ; EFS toujours en lecture seule ;
+# « zmodemd verifie ». Toute anomalie : modem arrêté, message, et la marque
+# <etat>/copie-nv reste (pas de nouvel essai au démarrage suivant ; x13alx
+# décide). Rien n'écrit jamais dans EFS ici.
+copie_nv() {
+	local e a b r
+	[ ! -e "$ETAT/nv/origine.bin" ] && [ ! -L "$ETAT/nv/origine.bin" ] || return 0
+	[ ! -e "$MARQUE_NV" ] || meurt "la derniere copie de NV n'a pas abouti ($MARQUE_NV) : modem arrete, pas de nouvel essai"
+	e=$(part efs) || meurt "copie de NV : efs introuvable par son nom : modem arrete"
+	mkdir -p "$ETAT" && chmod 700 "$ETAT" || meurt "$ETAT : impossible a creer"
+	: > "$MARQUE_NV" && "$SYNC" || meurt "$MARQUE_NV : impossible a poser"
+	dit "pas de copie d'origine de NV : copie depuis efs ($e), en lecture seule"
+	"$BLOCKDEV" --setro "$DEV/$e" || meurt "copie de NV : blockdev --setro $e en echec : modem arrete"
+	lecture_seule "$e" || meurt "copie de NV : efs ($e) pas en lecture seule : modem arrete"
+	a=$("$SHA256" < "$DEV/$e" | cut -c1-64) && [ ${#a} = 64 ] || meurt "copie de NV : empreinte de efs illisible : modem arrete"
+	"$PYTHON" -I "$DEMON" copie-nv --etat "$ETAT"; r=$?
+	b=$("$SHA256" < "$DEV/$e" | cut -c1-64)
+	[ "$a" = "$b" ] || meurt "copie de NV : EMPREINTE DE EFS CHANGEE ($a -> $b) : modem arrete, rien d'autre n'est fait"
+	lecture_seule "$e" || meurt "copie de NV : efs ($e) n'est plus en lecture seule : modem arrete"
+	[ "$r" = 0 ] || meurt "copie de NV : zmodemd copie-nv en echec (code $r) : modem arrete"
+	"$PYTHON" -I "$DEMON" verifie --etat "$ETAT" || meurt "copie de NV : zmodemd verifie en echec : modem arrete"
+	rm -f "$MARQUE_NV" && "$SYNC"
+	dit "copie d'origine de NV faite et verifiee ; efs inchange (sha256 ${a%"${a#????????????????}"}…)"
+}
+
+peripheriques() {
+	local i=0 p manque
+	while :; do
+		manque=
+		for p in umts_boot0 umts_ipc0 umts_rfs0; do
+			[ -c "$DEV/$p" ] || manque="$manque $p"
+		done
+		[ -z "$manque" ] && return 0
+		[ "$i" -lt "$ATTENTE" ] || meurt "peripheriques absents apres $ATTENTE s :$manque"
+		i=$((i + 1)); "$SLEEP" 1
+	done
+}
+
+demarrer() {
+	local voulu
+	case ${1:-} in
+	sim) voulu=Y ;;
+	reel) voulu=N ;;
+	*) echo "usage : zmodemd-b1lte demarrer sim|reel" >&2; exit 2 ;;
+	esac
+	if coupe_temoin; then dit "coupe (modem.off) : rien n'est fait"; exit 0; fi
+	if coupe; then dit "coupe (zboot.modem=off) : rien n'est fait"; exit 0; fi
+	partitions > /dev/null || { partitions | sed 's/^/zmodemd-b1lte: /'; meurt "partitions du modem pas toutes trouvees en lecture seule : refus"; }
+	copie_nv
+	module "$voulu"
+	peripheriques
+	dit "zmodemd demon (mode ${1})"
+	exec "$PYTHON" -I "$DEMON" demon
+}
+
+etat() {
+	if coupe_temoin; then echo "coupure : modem.off"
+	elif coupe; then echo "coupure : zboot.modem=off"; else echo "coupure : non"; fi
+	a=$(sim_charge)
+	case $a in
+	Y) echo "module : charge, simulation (sim=1)" ;;
+	N) echo "module : charge, REEL (sim=0)" ;;
+	*) echo "module : pas charge" ;;
+	esac
+	[ ! -e "$MARQUE" ] || echo "marque d'un chargement interrompu : $MARQUE"
+	partitions
+	return 0
+}
+
+case ${1:-} in
+demarrer) shift; demarrer "$@" ;;
+etat) etat ;;
+*) echo "usage : zmodemd-b1lte demarrer sim|reel | etat" >&2; exit 2 ;;
+esac

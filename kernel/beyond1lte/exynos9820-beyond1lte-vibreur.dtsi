@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Galaxy S10 (beyond1lte) : le vibreur de la MAX77705 tenu par le noyau,
+ * marche 3 de la ligne 4 de la 0.5.2 (docs/versions/052-max77705.md,
+ * section 14). Écrit pour ztOS beyond1lte, 2026-12-12.
+ * Inclus par scripts/build-boot-b1lte.sh avec VIBREUR=1, qui exige
+ * MAX77705=1 (le cœur, parent du vibreur) et PERIC=1 (gpg1 et gpp3 sont
+ * sur PERIC0). Sans VIBREUR=1, aucun de ces nœuds.
+ *
+ * Pas de voyants : le S10 n'en a pas (aucun nœud de voyant ni « rgb » dans
+ * releves/06-live.dts ; LEDEN 0x66:0x30 = 0x00 au relevé du 2026-12-12) ;
+ * LEDS_MAX77705 reste absent de la configuration.
+ *
+ * Ce qui est pris de l'arbre d'origine (releves/06-live.dts) :
+ *  - haptic l.16080-16091 : PWM n°1 (haptic,pwm_id = <1>), période 48 828 ns
+ *    (haptic,period[0] = 0xbebc), MCONFIG au repos 0x82 (haptic,reg2) ;
+ *  - vib-pwm l.2329-2336 : gpp3-1, fonction 2 (TOUT1), tirage 1 ;
+ *  - motor-boost-en l.2338-2347 : gpg1-7, sortie à 1 ;
+ *  - pwm@10510000 l.12621-12631 : horloge des compteurs « pwm_sclk » =
+ *    l'horloge 1 du CMU = OSCCLK, 26 MHz (include/dt-bindings/clock/
+ *    exynos9820.h de Samsung a412cfaf8, l.15 ; drivers/pwm/pwm-samsung.c
+ *    de Samsung l.214 : les compteurs tournent sur pwm_sclk).
+ * Ce que Samsung en fait (a412cfaf8, drivers/motor/max77705_haptic.c) :
+ * motor_boost_control ne fait rien (l.68-71) : gpg1-7 reste à 1 en
+ * permanence, posé par l'état « default » du cœur (06-live l.10797).
+ *
+ * Relevé du 2026-12-07 (releves/seance-recue/compte-rendu-seance1.txt
+ * l.218-228, l.240-249), sous ztOS : gpp3 CON 0x00003320 (gpp3-1 déjà en
+ * fonction 2), PUD 0x00000010 (gpp3-1 tirage 1), DRV 0x00002222 ;
+ * gpg1 CON 0x10000001 (gpg1-7 déjà en sortie), DAT 0xd6 (gpg1-7 déjà à 1),
+ * PUD 0x01000001 (gpg1-7 sans tirage). Les écritures de ce fichier sur ces
+ * deux broches remettent donc les valeurs trouvées (aucun bit ne change).
+ *
+ * Mêmes nœuds en service ailleurs (forme seulement : aucun des deux projets
+ * ne dit que le vibreur marche) : OM 20f4947 exynos9820.dtsi l.862-870
+ * (pwm, oscclk) et exynos9820-common.dtsi l.128-140, l.222-226 ; BT d8135b2
+ * dts/s10-production-20261026.dts (même téléphone).
+ *
+ * Coupure au démarrage : les pilotes du PWM (pwm-samsung) et du vibreur
+ * (max77693-haptic) sont des MODULES, en liste noire pour udev
+ * (/etc/modprobe.d/zb1lte-premier-demarrage.conf) ; seul zvib-b1lte les
+ * charge, par leur nom, en mode réel (/etc/ztos/vibreur.on), jamais avec
+ * /etc/ztos/vibreur.off. Sans eux, le PWM et la cellule du vibreur ne sont
+ * pas sondés : rien n'est écrit au PWM, à gpp3-1 ni à MCONFIG.
+ * Seule écriture non coupable : le régulateur fixe (intégré) remet gpg1-7
+ * en sortie à 1 à sa sonde (valeurs trouvées, voir plus haut).
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	/*
+	 * L'alimentation du moteur : gpg1-7 (motor-boost-en de Samsung).
+	 * regulator-boot-on : la ligne est demandée à 1 (GPIOD_OUT_HIGH,
+	 * drivers/regulator/fixed.c l.299-300 de 7.3.7), sa valeur trouvée.
+	 * regulator-always-on : comme Samsung, la ligne ne redescend jamais ;
+	 * le noyau n'écrit gpg1 qu'à cette sonde, au démarrage, avant tout
+	 * module : pas d'écriture concurrente avec snd-zrn-abox-b1lte, qui
+	 * modifie gpg1-0 (reset du codec) par lecture-écriture du même DAT.
+	 * Pas de tension déclarée : Samsung nomme VDD_MOTOR_3P3 (06-live
+	 * l.16088) sans régulateur de ce nom ; OM écrit 1,8 V sans source.
+	 * Le pilote du vibreur ne règle pas de tension.
+	 */
+	vib_moteur: regulator-vibreur {
+		compatible = "regulator-fixed";
+		regulator-name = "haptic";
+		gpio = <&gpg1 7 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+};
+
+&soc {
+	/*
+	 * Le PWM du SoC. Une seule sortie déclarée, la n°1 : la sonde ne pose
+	 * l'inverseur (TCON) que des sorties déclarées
+	 * (drivers/pwm/pwm-samsung.c de 7.3.7 l.578-580), donc les canaux 0,
+	 * 2, 3 et 4 ne sont jamais touchés. Horloge des compteurs : OSCCLK,
+	 * 26 MHz (voir l'en-tête). Pas de pinctrl ici : la broche est posée par
+	 * le nœud du vibreur, qui seul s'en sert.
+	 */
+	vib_pwm: pwm@10510000 {
+		compatible = "samsung,exynos4210-pwm";
+		reg = <0x10510000 0x1000>;
+		samsung,pwm-outputs = <1>;
+		#pwm-cells = <3>;
+		clocks = <&oscclk>;
+		clock-names = "timers";
+	};
+};
+
+&pinctrl_peric0 {
+	/*
+	 * gpp3-1 en TOUT1 (fonction 2), tirage 1 : vib-pwm de 06-live
+	 * l.2329-2336, = relevé. Force non posée : l'arbre d'origine dit 0, le
+	 * relevé dit 2 ; on laisse la valeur trouvée.
+	 */
+	vib_pwm_pins: vib-pwm-pins {
+		samsung,pins = "gpp3-1";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <1>;
+	};
+};
+
+&{/soc@0/i2c@15d60000/pmic@66} {
+	/*
+	 * La cellule « max77705-haptic » du cœur (drivers/mfd/max77705.c l.21
+	 * de 7.3.7) prend ce nœud ; pilote max77693-haptic (module).
+	 * pwms : sortie 1, 48 828 ns, polarité normale (06-live l.16085-16087).
+	 * La broche du PWM n'est posée que quand ce pilote se lie.
+	 */
+	haptic {
+		compatible = "maxim,max77705-haptic";
+		haptic-supply = <&vib_moteur>;
+		pwms = <&vib_pwm 1 48828 0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vib_pwm_pins>;
+	};
+};

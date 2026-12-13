@@ -18,6 +18,9 @@
 #                              sélection automatique (46) ; suivi 180 s
 #   zreseau.py suivi           lectures seulement : réglages, puis l'inscription
 #                              relevée 240 s, et le même verdict que « seance »
+#   zreseau.py carte           lecture seule : GET_IMSI sous ses deux formes
+#                              (raw0 11, raws 11 -), MCC et MNC seulement ;
+#                              dernière ligne VERDICT-CARTE (voir carte())
 # Chaque commande écrit ce qu'elle a lu dans le fichier d'état
 # (/run/ztoscorenetworking/reseau, « clé=valeur ») et finit par une ligne
 # « RESEAU ok » ou « RESEAU erreur » (code de sortie 0 ou 1).
@@ -109,6 +112,7 @@ class Ril:
                   'tv': 0, 'td': 0, 'reseaux': None, 'appareil': '', 'mv': None, 'md': None}
         self.radio = 0		# messages spontanés « état de la radio changé »
         self.rep = {}		# dernière réponse par demande : (erreur, suite)
+        self.imsi = None	# dernière réponse à 11 : (erreur, n, longueur, chiffres, MCCMNC)
 
     def t(self):
         return 't+%3d s' % (time.time() - self.t0)
@@ -138,13 +142,17 @@ class Ril:
         u = re.match(r'! (\d+) ', l)
         if u and int(u.group(1)) % 100000 == 1000:	# RADIO_STATE_CHANGED, avec ou sans préfixe
             self.radio += 1
-        m = re.match(r'< (\d+) #\d+ e=(\d+) n=\d+(.*)$', l)
+        m = re.match(r'< (\d+) #\d+ e=(\d+) n=(\d+)(.*)$', l)
         if not m:
             return
-        req, err, suite = int(m.group(1)), int(m.group(2)), m.group(3)
+        req, err, n, suite = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
         if req == 11:
             # seulement MCC et MNC ; la suite de l'identité n'est jamais gardée
+            # (de la réponse : l'erreur, la longueur n, le nombre de chiffres)
             c = re.search(r'"(\d{5})\d*"', suite)
+            q = re.search(r'"([^"]*)"', suite)
+            self.imsi = (err, n, len(q.group(1)) if q else -1, bool(q and q.group(1).isdigit()),
+                         c.group(1) if c and not err else '')
             suite = ''
             if c and not err:
                 self.e['carte'] = c.group(1)
@@ -326,6 +334,54 @@ def attend_carte(r):
                              else 'pas lue en %d s' % CARTE))
 
 
+FORMES = (('raw0 11', 'sans donnee'), ('raws 11 -', 'AID NULL'))
+
+
+def carte(r):
+    """Lecture seule (2026-12-10, modem-052). GET_IMSI (11) sous ses deux formes,
+    tour à tour, toutes les 5 s pendant CARTE secondes (60), jusqu'à ce que les
+    deux aient donné MCC et MNC :
+      raw0 11     : aucune donnée (data NULL, longueur 0), forme de zreseau.py ;
+      raws 11 -   : un tableau d'une chaîne, NULL : l'AID de l'application,
+                    ce que ril.h (v15) décrit pour GET_IMSI.
+    Pour chaque forme, la dernière réponse : pas de réponse, erreur N, acceptée
+    mais vide (n, longueur), ou MCC et MNC. Le reste de l'identité n'est ni
+    gardé ni écrit (règle 3). Dernière ligne : VERDICT-CARTE raws|raw0|les-deux|aucune."""
+    res = {f: ('pas essayee', 0, 0) for f, _ in FORMES}	# (texte, essais, lectures)
+    fin = time.time() + CARTE
+    premier = True
+    while premier or time.time() < fin:
+        premier = False
+        for f, nom in FORMES:
+            r.imsi = None
+            err = r.demande(f, 10.0)
+            i = r.imsi
+            if err is None:
+                x = 'pas de reponse'
+            elif err:
+                x = 'erreur %d' % err
+            elif i and i[4]:
+                x = 'MCC %s MNC %s' % (i[4][:3], i[4][3:])
+            elif i and i[2] > 0 and not i[3]:
+                x = 'acceptee, pas des chiffres (n=%d, %d caracteres)' % (i[1], i[2])
+            else:
+                x = 'acceptee, vide (n=%d)' % (i[1] if i else -1)
+            t, k, lu = res[f]
+            if x != t:
+                dit('%s : carte, %s (%s) : %s' % (r.t(), f, nom, x))
+            res[f] = (x, k + 1, lu + x.startswith('MCC'))
+        if all(v[2] for v in res.values()):
+            break
+        r.lit(min(5.0, max(0.0, fin - time.time())))
+    for f, nom in FORMES:
+        x, k, lu = res[f]
+        dit('CARTE-FORME %s (%s) : %s ; %d essais, MCC et MNC lus %d fois' % (f, nom, x, k, lu))
+    a, b = res['raw0 11'][2] > 0, res['raws 11 -'][2] > 0
+    r.ecrit_etat()
+    dit('VERDICT-CARTE %s' % ('les-deux' if a and b else 'raw0' if a else 'raws' if b else 'aucune'))
+    return 0
+
+
 def service(r):
     """Demande de x13alx du 2026-12-07 (12:30 : réseau courant 20815, celui de la
     carte, voix « denied », données non inscrites ; zcell et zreseau n'ont
@@ -409,18 +465,21 @@ def seance(r):
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ''
-    if cmd not in ('etat', 'liste', 'auto', 'manuel', 'type', 'seance', 'suivi', 'force', 'service') or \
+    if cmd not in ('etat', 'liste', 'auto', 'manuel', 'type', 'seance', 'suivi', 'force', 'service', 'carte') or \
             (cmd == 'force' and len(argv) == 3 and not re.fullmatch(r'\d{5,6}', argv[2])) or \
             (cmd == 'manuel' and (len(argv) != 3 or not re.fullmatch(r'\d{5,6}', argv[2]))) or \
             (cmd == 'type' and len(argv) == 3 and not re.fullmatch(r'\d{1,2}', argv[2])):
-        dit('usage : zreseau.py etat | liste | auto | manuel MCCMNC | type [N] | seance | suivi | force [MCCMNC] | service')
+        dit('usage : zreseau.py etat | liste | auto | manuel MCCMNC | type [N] | seance | suivi | force [MCCMNC] | service | carte')
         return 2
     try:
         r = Ril()
     except OSError as x:
         dit('zreseau : %s injoignable (%s)' % (SOCK, x.strerror))
-        dit('VERDICT-RESEAU rien' if cmd in ('seance', 'suivi', 'force', 'service') else 'RESEAU erreur')
+        dit('VERDICT-CARTE injoignable' if cmd == 'carte' else
+            'VERDICT-RESEAU rien' if cmd in ('seance', 'suivi', 'force', 'service') else 'RESEAU erreur')
         return 1
+    if cmd == 'carte':
+        return carte(r)
     if cmd == 'seance':
         return seance(r)
     if cmd == 'suivi':

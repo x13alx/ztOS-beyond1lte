@@ -585,30 +585,33 @@ echo "--- branchement (build-boot-b1lte.sh, build-b1lte-image.sh, layer.sh)"
 BB=scripts/build-boot-b1lte.sh BI=scripts/build-b1lte-image.sh
 code() { grep -v '^[[:space:]]*#' "$1"; }
 cb=$(code "$BB") ci=$(code "$BI") cl=$(code "$L")
+# le code de build-boot sans commentaires dépasse 128 Kio (taille maximale
+# d'un argument, MAX_ARG_STRLEN) : passé par un fichier, relu dans bash -c
+printf '%s\n' "$cb" > "$T/cb.txt"
 chk "noyau : le son dans le profil root seulement (SON=1, root:1:1:1:1)" \
-	bash -c 'grep -qF "ROOTP=1 WLAN=1 GPU=1 SON=1 ;;" <<<"$1" && grep -qF "root:1:1:1:1|*::::) ;;" <<<"$1" &&
-		[ "$(grep -c "SON=1" <<<"$1")" = 1 ] && grep -qxF "	[ \"\$PROFILE\" = root ] || { echo \"son hors du profil root\" >&2; exit 1; }" <<<"$1"' _ "$cb"
+	bash -c 'set -- "$(cat "$1")"; grep -qF "ROOTP=1 WLAN=1 GPU=1 SON=1 ;;" <<<"$1" && grep -qF "root:1:1:1:1|*::::) ;;" <<<"$1" &&
+		[ "$(grep -c "SON=1" <<<"$1")" = 1 ] && grep -qxF "	[ \"\$PROFILE\" = root ] || { echo \"son hors du profil root\" >&2; exit 1; }" <<<"$1"' _ "$T/cb.txt"
 chk "noyau : le cœur du son en modules, ajouté après la configuration du profil, SND_SOC coupé" \
-	bash -c 'grep -qF "cfg --module SOUND --module SND --module SND_DUMMY --enable SND_DRIVERS --module I2C_ALGOBIT" <<<"$1" &&
+	bash -c 'set -- "$(cat "$1")"; grep -qF "cfg --module SOUND --module SND --module SND_DUMMY --enable SND_DRIVERS --module I2C_ALGOBIT" <<<"$1" &&
 		grep -qF "for s in SOUND=m SND=m SND_TIMER=m SND_PCM=m I2C_ALGOBIT=m REGMAP_I2C=y CRYPTO_LIB_SHA256=y; do" <<<"$1" &&
-		grep -qE "^[[:space:]]*for sym in SND_SOC " <<<"$1"' _ "$cb"
+		grep -qE "^[[:space:]]*for sym in SND_SOC " <<<"$1"' _ "$T/cb.txt"
 chk "noyau : refus si une option intégrée (=y) hors SND_ change" \
-	bash -c 'grep -qF "grep '"'"'=y\$'"'"' \$KOUT/.config | sort > \"\$WORK/config-sans-son.y\"" <<<"$1" &&
+	bash -c 'set -- "$(cat "$1")"; grep -qF "grep '"'"'=y\$'"'"' \$KOUT/.config | sort > \"\$WORK/config-sans-son.y\"" <<<"$1" &&
 		grep -qF "| grep '"'"'^[<>]'"'"' | grep -v '"'"'^> CONFIG_SND_'"'"' || true)" <<<"$1" &&
-		grep -qF "le son change des options intégrées hors SND_" <<<"$1"' _ "$cb"
+		grep -qF "le son change des options intégrées hors SND_" <<<"$1"' _ "$T/cb.txt"
 chk "noyau : hors root, ni SOUND ni SND ; ni zboot.son dans la ligne de commande ; rien du son dans l'initramfs" \
-	bash -c 'grep -qF "bad=\$(grep -E '"'"'^CONFIG_(SOUND|SND)='"'"' \$KOUT/.config || true)" <<<"$1" &&
+	bash -c 'set -- "$(cat "$1")"; grep -qF "bad=\$(grep -E '"'"'^CONFIG_(SOUND|SND)='"'"' \$KOUT/.config || true)" <<<"$1" &&
 		grep -qF "case \" \$CMDLINE \" in *\" zboot.son=\"*) echo" <<<"$1" &&
 		grep -qF "case \" \$CMDLINE \" in *\" zboot.micro=\"* | *\" zboot.codec=\"* | *\"mic_mode\"*)" <<<"$1" &&
 		grep -qF "grep -qx '"'"'static int mic_mode = MIC_SIM;'"'"'" <<<"$1" &&
-		grep -qF "pcie-exynos9820|brcmfmac|cfg80211|brcmutil|panfrost|gpu-sched|soundcore|snd|i2c-algo-bit" <<<"$1"' _ "$cb"
+		grep -qF "pcie-exynos9820|brcmfmac|cfg80211|brcmutil|panfrost|gpu-sched|soundcore|snd|i2c-algo-bit" <<<"$1"' _ "$T/cb.txt"
 chk "noyau : les six modules du son dans NOM.modules, juste après leur construction" \
-	bash -c 'grep -qxF "	SON_MODS=\"soundcore.ko snd.ko snd-timer.ko snd-pcm.ko i2c-algo-bit.ko snd-zrn-abox-b1lte.ko\"" <<<"$1" &&
-		grep -qxF "ROOT_MODS=\"\$WLAN_MODS \$GPU_MODS \$SON_MODS \$BT_MODS \$CAM_MODS \$REPOS_MODS \$RTC_MODS \$FLASH_MODS\"" <<<"$1" &&
+	bash -c 'set -- "$(cat "$1")"; grep -qxF "	SON_MODS=\"soundcore.ko snd.ko snd-timer.ko snd-pcm.ko i2c-algo-bit.ko snd-zrn-abox-b1lte.ko\"" <<<"$1" &&
+		grep -qxF "ROOT_MODS=\"\$WLAN_MODS \$GPU_MODS \$SON_MODS \$BT_MODS \$VIB_MODS \$CAM_MODS \$REPOS_MODS \$RTC_MODS \$FLASH_MODS \$MODEM_MODS\"" <<<"$1" &&
 		grep -qF "make -j\"\$(nproc)\" O=\$KOUT M=\"\$WORK/son-module\" modules" <<<"$1" &&
-		! grep -q "KBUILD_MODPOST_WARN" <<<"$1"' _ "$cb"
+		! grep -q "KBUILD_MODPOST_WARN" <<<"$1"' _ "$T/cb.txt"
 chk "noyau : snd-zrn-abox-b1lte.ko dry=0, vol_max obligatoire, dépend de i2c-algo-bit, snd, snd-pcm" \
-	bash -c 'grep -qF "grep -q '"'"'^dry:0: real (default)'"'"'" <<<"$1" && grep -qF "[ \"\$dep\" = \"i2c-algo-bit snd snd-pcm \" ]" <<<"$1"' _ "$cb"
+	bash -c 'set -- "$(cat "$1")"; grep -qF "grep -q '"'"'^dry:0: real (default)'"'"'" <<<"$1" && grep -qF "[ \"\$dep\" = \"i2c-algo-bit snd snd-pcm \" ]" <<<"$1"' _ "$T/cb.txt"
 # les noms du « make » sont les vrais fichiers de l'arbre (sound/core/Makefile de linux-7.1)
 K71=$HOME/src/linux-7.1
 if [ -f "$K71/sound/core/Makefile" ]; then
@@ -663,14 +666,67 @@ controle_micro "$R" && pass "controle_micro : racine posée comme layer.sh (micr
 rm "$R/etc/ztos/micro.off"; echo "x zboot.micro=dry y" > "$T/cmd-micro"
 [ "$(ZS_ZTOS=$R/etc/ztos ZS_CMDLINE=$T/cmd-micro bash -c '. <(sed -n "/^micro_mode() {\$/,/^}\$/p" "$1"); micro_mode' _ "$R/usr/local/sbin/zson-b1lte")" = "dry 1" ] &&
 	pass "coupure : zboot.micro=dry l'emporte sur le micro.on de l'image" || fail "zboot.micro=dry sans effet"
+# 0.5.2 (forme B, décision de x13alx du 2026-12-12) : micro.off dans les données
+mkdir -p "$T/donnees-micro"; : > "$T/donnees-micro/micro.off"; echo "x zboot.micro=on y" > "$T/cmd-micro"
+[ "$(ZS_DONNEES=$T/donnees-micro ZS_ZTOS=$R/etc/ztos ZS_CMDLINE=$T/cmd-micro bash -c '. <(sed -n "/^micro_mode() {\$/,/^}\$/p" "$1"); micro_mode' _ "$R/usr/local/sbin/zson-b1lte")" = "off 0" ] &&
+	pass "coupure : micro.off des données (/var/lib/ztos) l'emporte sur micro.on et zboot.micro=on" || fail "micro.off des données sans effet"
+rm "$T/donnees-micro/micro.off"; : > "$T/donnees-micro/micro.probe"
+[ "$(ZS_DONNEES=$T/donnees-micro ZS_ZTOS=$R/etc/ztos ZS_CMDLINE=/dev/null bash -c '. <(sed -n "/^micro_mode() {\$/,/^}\$/p" "$1"); micro_mode' _ "$R/usr/local/sbin/zson-b1lte")" = "probe 2" ] &&
+	pass "micro.probe des données passe avant le micro.on de l'image (probe 2)" || fail "micro.probe des données sans effet"
+: > "$T/donnees-micro/micro.on"
+[ "$(ZS_DONNEES=$T/donnees-micro ZS_ZTOS=$R/etc/ztos ZS_CMDLINE=/dev/null bash -c '. <(sed -n "/^micro_mode() {\$/,/^}\$/p" "$1"); micro_mode' _ "$R/usr/local/sbin/zson-b1lte")" = "on 3" ] &&
+	pass "micro.on des données passe avant micro.probe des données (on 3)" || fail "ordre on/probe des données"
+rm -rf "${T:?}/donnees-micro"
 micro_faute "micro.on absent" 'rm "$R/etc/ztos/micro.on"'
 micro_faute "micro.on non vide" 'echo x > "$R/etc/ztos/micro.on"'
 micro_faute "micro.on pas en 644" 'chmod 600 "$R/etc/ztos/micro.on"'
 micro_faute "micro.on est un lien" 'rm "$R/etc/ztos/micro.on" && ln -s /dev/null "$R/etc/ztos/micro.on"'
 micro_faute "micro.probe dans l'image" ': > "$R/etc/ztos/micro.probe"'
 micro_faute "micro.off dans l'image" ': > "$R/etc/ztos/micro.off"'
+micro_faute "micro.off dans /var/lib/ztos de l'image" 'mkdir -p "$R/var/lib/ztos" && : > "$R/var/lib/ztos/micro.off"'
+micro_faute "micro.probe dans /var/lib/ztos de l'image" 'mkdir -p "$R/var/lib/ztos" && : > "$R/var/lib/ztos/micro.probe"'
+micro_faute "micro.probe des données plus lu" 'sed -i "/ZS_DONNEES\/micro.probe/d" "$R/usr/local/sbin/zson-b1lte"'
+micro_faute "données plus lues (ZS_DONNEES retiré)" 'sed -i "s|^ZS_DONNEES=.*|ZS_DONNEES=/etc/ztos|" "$R/usr/local/sbin/zson-b1lte"'
 micro_faute "coupure micro.off retirée de zson-b1lte" 'sed -i "/micro.off\" ]; then echo \"off 0\"/d" "$R/usr/local/sbin/zson-b1lte"'
 micro_faute "micro.on lu avant zboot.micro" 'sed -i "s/^micro_mode() {\$/micro_mode() {\n\tif [ -e \"\$ZS_ZTOS\/micro.on\" ]; then m=on; fi/" "$R/usr/local/sbin/zson-b1lte"'
+
+# --- controle_codec (ztOS 0.5.2, 2026-12-11) : codec.on d'office (LDO18M pour la capture)
+echo "--- controle_codec"
+grep -q '^controle_codec() {$' "$T/couche.sh" || { echo "controle_codec absent du bloc controles-couche de layer.sh"; exit 1; }
+grep -q '^controle_codec "\$R" ||$' "$L" || { echo "controle_codec pas appelé par layer.sh"; exit 1; }
+sed -n '/^# LDO18M pour la capture (ztOS 0.5.2, décision de x13alx du 2026-12-11, option A$/,/^chmod 644 "\$R\/etc\/ztos\/codec.on"$/p' "$L" > "$T/bloc-codec.sh"
+[ "$(grep -c '' "$T/bloc-codec.sh")" -ge 10 ] || { echo "bloc du codec de layer.sh non trouvé"; exit 1; }
+codec_racine() {
+	racine; mkdir -p "$R/etc/ztos" "$R/usr/bin"
+	cp "${D%/devices/samsung-beyond1lte}/kernel/beyond1lte/zacpm-b1lte.sh" "$R/usr/bin/zacpm-b1lte"
+	dans_R() { :; }; pas_lien() { :; }; . "$T/bloc-codec.sh"
+}
+codec_faute() {	# codec_faute DESCRIPTION 'COMMANDE'
+	codec_racine; eval "$2" || { fail "faute non posée : $1"; return; }
+	if controle_codec "$R"; then fail "controle_codec accepte : $1"; else pass "controle_codec refuse : $1"; fi
+}
+# codec_mode de zacpm-b1lte, tel quel, sur la racine (CMDLINE : la ligne du noyau)
+mode_codec() { CODEC_CONF=$R/etc/ztos CMDLINE=$1 bash -c '. <(sed -n "/^codec_mode() {\$/,/^}\$/p" "$1"); codec_mode' _ "$R/usr/bin/zacpm-b1lte"; }
+codec_racine
+controle_codec "$R" && pass "controle_codec : racine posée comme layer.sh (codec.on vide, 644)" || fail "controle_codec refuse la racine posée"
+[ "$(mode_codec '')" = on ] && pass "avec la racine posée, zacpm-b1lte écrit LDO18M (codec on)" || fail "mode du codec sur la racine posée : $(mode_codec '')"
+: > "$R/etc/ztos/codec.off"
+[ "$(mode_codec 'x zboot.codec=on y')" = off ] && pass "coupure : codec.off l'emporte sur codec.on et même sur zboot.codec=on" || fail "codec.off sans effet"
+rm "$R/etc/ztos/codec.off"
+[ "$(mode_codec 'x zboot.codec=dry y')" = dry ] && pass "coupure : zboot.codec=dry l'emporte sur le codec.on de l'image" || fail "zboot.codec=dry sans effet"
+[ "$(mode_codec 'x zboot.codec=off y')" = off ] && pass "coupure : zboot.codec=off l'emporte sur le codec.on de l'image" || fail "zboot.codec=off sans effet"
+codec_faute "codec.on absent" 'rm "$R/etc/ztos/codec.on"'
+codec_faute "codec.on non vide" 'echo x > "$R/etc/ztos/codec.on"'
+codec_faute "codec.on pas en 644" 'chmod 600 "$R/etc/ztos/codec.on"'
+codec_faute "codec.on est un lien" 'rm "$R/etc/ztos/codec.on" && ln -s /dev/null "$R/etc/ztos/codec.on"'
+codec_faute "codec.read dans l'image" ': > "$R/etc/ztos/codec.read"'
+codec_faute "codec.off dans l'image" ': > "$R/etc/ztos/codec.off"'
+codec_faute "zacpm-b1lte absent" 'rm "$R/usr/bin/zacpm-b1lte"'
+codec_faute "coupure codec.off retirée de zacpm-b1lte" 'sed -i "/codec.off\" \]; then echo off; return; fi/d" "$R/usr/bin/zacpm-b1lte"'
+codec_faute "codec.on lu avant zboot.codec" 'sed -i "s/^codec_mode() {\$/codec_mode() {\n\tif [ -e \"\$CODEC_CONF\/codec.on\" ]; then echo on; return; fi/" "$R/usr/bin/zacpm-b1lte"'
+codec_faute "zacpm-b1lte ne lit plus /etc/ztos" 'sed -i "s|^CODEC_CONF=/etc/ztos\$|CODEC_CONF=/run/ztos|" "$R/usr/bin/zacpm-b1lte"'
+codec_faute "zacpm-b1lte ne lit plus les données" 'sed -i "s|^CODEC_DONNEES=/var/lib/ztos$|CODEC_DONNEES=/etc/ztos|" "$R/usr/bin/zacpm-b1lte"'
+codec_faute "codec.off dans /var/lib/ztos de l'image" 'mkdir -p "$R/var/lib/ztos" && : > "$R/var/lib/ztos/codec.off"'
 echo
 echo "$ok OK, $ko KO"
 [ "$ko" = 0 ]

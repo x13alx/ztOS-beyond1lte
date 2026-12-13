@@ -1,0 +1,65 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0091 de ztMETRO, ztOS 0.5.2 (pas de
+« désinstaller » pour un paquet du système en lecture seule).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0070 et 0090.
+Licence : celle du fichier modifié, GPL-2.0-or-later (en-tête SPDX gardé).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12,
+d'après la décision de x13alx (2026-12-12) : aucun paquet installé ni retiré sur
+le système en fonctionnement (docs/versions/052-magasin.md).
+
+Constat (lu dans le code, 2026-12-12) : l'appui long sur une appli de la liste
+propose « désinstaller » dès que pacman -Qo trouve le paquet de son .desktop.
+Le shell retire alors sa tuile de l'accueil (écrit dans ~/.config/ztmetro/tiles),
+affiche « Removal started », puis lance ztos-auth pacman -R : sur le système
+en lecture seule, pacman échoue (base verrouillée impossible), sa sortie ne va
+nulle part, et rien ne le dit ; l'appli reste, sa tuile est perdue.
+
+- ztmetro.c (item_uninstall_target) : un .desktop sur un système de fichiers
+  en lecture seule (statvfs, ST_RDONLY), ou illisible, et « désinstaller »
+  n'est pas proposé pour un paquet. Les applis de la SDK (dans
+  ~/.local/share/ztos/apps) et d'Android, dans les données, le gardent :
+  elles sont vues avant.
+
+Essai : scripts/test-ztstore-lecture-seule.sh (test-desinstaller-lecture-seule.c,
+compilé avec ztmetro.c) et les contrôles du texte de scripts/test-ztmetro-patches.sh.
+Recalé le 2026-12-12 à la fusion dans integration-052 : la ligne
+« Modified for ztOS » suit celles des correctifs d'avant ; les lignes
+ajoutées sont les mêmes.
+
+diff --git a/ztmetro.c b/ztmetro.c
+index 1786d92..2a99481 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -172,6 +172,10 @@
+  *   after "ô" and "œ": 17 accented letters, each on its own key code ("ç" and "ÿ" one further).
+  * Modified for ztOS (Galaxy S10), 2026-12-12 (0076): no ZrnDevTest tile among Start's own
+  *   (used when there is no tiles file): it is opened from Settings, developer options.
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0091): an app whose .desktop is on a read-only
++ *   file system (a package of ztOS's EROFS system) offers no "uninstall": pacman could not
++ *   remove it, and the menu took its tile off Start, said "Removal started" and nothing
++ *   else. The SDK's and Android's apps, in the data, keep it.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -205,6 +209,7 @@
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <sys/stat.h>
++#include <sys/statvfs.h>	/* ztOS 0091 */
+ #include <time.h>
+ #include <unistd.h>
+ #include "core/ztrotate.h"	/* ztOS 0042: the automatic rotation */
+@@ -12128,6 +12133,11 @@ static enum app_uninstall_kind item_uninstall_target(const struct app_item *item
+ 			if (safe) return APP_REMOVE_ANDROID;
+ 		}
+ 	}
++	/* ztOS 0091: a package on a read-only system cannot be removed: not offered */
++	struct statvfs sv;
++	if (!item->desktop_path[0] || statvfs(item->desktop_path, &sv) != 0 || (sv.f_flag & ST_RDONLY)) {
++		return APP_REMOVE_NONE;
++	}
+ 	return package_for_item(item, target) ? APP_REMOVE_PACKAGE : APP_REMOVE_NONE;
+ }
+ 

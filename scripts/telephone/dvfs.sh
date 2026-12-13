@@ -130,16 +130,23 @@ fin() {
 		dit "REDEMARRE le telephone (S-Boot repose ses frequences ; tensions du PMIC : non verifie) : des requetes ont pu laisser les grappes sous le niveau de S-Boot."
 	fi
 	[ -z "$VEILLEUR" ] || kill "$VEILLEUR" 2>/dev/null
+	# « ecarts : 0 » ne vaut que si la dernière ligne utile est atteinte
+	# (FINI=1) ou si un ARRET a été dit ; sinon : INTERROMPU (2026-12-11)
+	if [ -n "$SIGNAL" ]; then w "interrompu : signal $SIGNAL"; w "== resultat : INTERROMPU"
+	elif [ "$FINI" != 1 ] && [ "$ARRETE" != 1 ]; then w "interrompu : sortie avant la fin (code $rc)"; w "== resultat : INTERROMPU"; fi
 	w "ecarts : $ECARTS"
 	w "fin $(date '+%F %T'), code $rc"
 	echo FIN >> "$OUT"
 	exit "$rc"
 }
+FINI=0 ARRETE=0 SIGNAL=
 trap fin EXIT
-trap 'w "interrompu (signal)"; exit 130' INT TERM HUP
+trap 'w "interrompu (signal)"; SIGNAL=INT; exit 130' INT
+trap 'w "interrompu (signal)"; SIGNAL=TERM; exit 143' TERM
+trap 'w "interrompu (signal)"; SIGNAL=HUP; exit 129' HUP
 exec 3< "$TTY"	# les réponses de x13alx (« oui »)
 
-arret() { dit "ARRET : $*"; exit 1; }
+arret() { dit "ARRET : $*"; ARRETE=1; exit 1; }
 
 # --- relevés ---
 zacpm() { sudo -n "$ZACPM" "$@"; }
@@ -454,3 +461,4 @@ for f in /usr/share/sounds/*/stereo/*.oga /usr/share/sounds/*/*.oga; do
 	timeout 10 pw-play "$f" 2>/dev/null; break
 done
 dit "Fin : niveaux de S-Boot remis, dvfs.on retire. Le releve est dans $OUT."
+FINI=1

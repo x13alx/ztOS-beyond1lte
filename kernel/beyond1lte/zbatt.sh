@@ -94,15 +94,73 @@ echo "limits: input $ilim mA, charge $cc mA (set by S-Boot)"
 # clear (Samsung's exynos_adc.c v2/v3 conversion). Tables from the stock
 # tree (battery,*_table_adc/_data, 0.1 C): linear between points, as
 # sec_battery does.
+#
+# Modifié pour ztOS beyond1lte (2026-12-12, décision de x13alx, branche
+# 052-reveils ; comme lire_adc de zchg-b1lte.sh, journal du 2026-12-12) :
+# - plus de « $(( $(devmem $ADC 32) | 1 )) » : une lecture vide (devmem tué)
+#   y est une erreur fatale du shell. CON2 et CON1 sont lus dans une
+#   variable et vérifiés ; illisibles : plus d'écriture, verrou rendu, -1
+#   (comme une conversion qui ne finit pas) ;
+# - zbatt tué (TERM, INT : Ctrl+C, HUP : session fermée) pendant la lecture
+#   laissait /run/adc.lock (environ 1 fois sur 10 sous TERM) : zchg n'avait
+#   plus de températures (santé ntc, arrêt de la charge). Le verrou est
+#   maintenant le FICHIER /run/adc.lock, qui contient le PID de son
+#   détenteur (le même schéma que zchg, voir prendre_adc / rendre_adc dans
+#   zchg-b1lte.sh) : pris par le shell lui-même (set -C, aucun processus
+#   lancé), rendu par rm seulement s'il contient notre PID. Le piège (INT,
+#   TERM, HUP) le rend, puis zbatt meurt par le même signal, comme avant ;
+# - lire_adc pose RA au lieu d'un $(adc …) : sans sous-shell, le piège voit
+#   le verrou. Mêmes accès à l'ADC, dans le même ordre, mêmes valeurs ;
+#   aucune écriture nouvelle (règle 11). Sortie inchangée ;
+# - verrou laissé par un détenteur mort (KILL) : repris, sans processus
+#   lancé, par marqueur exclusif /run/adc.lock.mort.<PID> (même schéma et
+#   mêmes limites que zchg, voir prendre_adc dans zchg-b1lte.sh).
 ADC=0x15c40000
-adc() {	# adc <channel>: 12-bit raw value, or -1 (/run/adc.lock: zchg)
+pid_mort() { case $1 in '' | *[!0-9]*) return 1 ;; esac; [ ! -d "/proc/$1" ]; }
+prendre_adc() {
+	set -C; { echo $$ > /run/adc.lock; } 2>/dev/null; r=$?; set +C
+	[ $r = 0 ] && return 0
+	p=; { read -r p < /run/adc.lock; } 2>/dev/null
+	pid_mort "$p" || return 1
+	m=/run/adc.lock.mort.$p
+	while :; do
+		set -C; { echo $$ > "$m"; } 2>/dev/null; r=$?; set +C
+		[ $r = 0 ] && break
+		q=; { read -r q < "$m"; } 2>/dev/null
+		pid_mort "$q" || return 1
+		m=$m.$q
+	done
+	q=; { read -r q < /run/adc.lock; } 2>/dev/null
+	[ "$q" = "$p" ] || return 1
+	{ echo $$ > /run/adc.lock; } 2>/dev/null
+}
+rendre_adc() {	# rm seulement si le verrou est à zbatt ; refait si rm a été tué
+	for n in 1 2; do
+		p=; { read -r p < /run/adc.lock; } 2>/dev/null
+		[ "$p" = "$$" ] || return 0
+		rm -f /run/adc.lock
+	done
+}
+tue_soi() {	# tue_soi INT|TERM|HUP : verrou rendu s'il est à zbatt, puis le signal
+	trap '' INT TERM HUP
+	set +C
+	rendre_adc
+	trap - "$1"
+	kill -"$1" $$
+	exit 1
+}
+nombre() { case $1 in '' | *[!0-9A-Fa-fx]*) return 1 ;; esac; }
+lire_adc() {	# lire_adc <channel>: RA = 12-bit raw value, or -1 (/run/adc.lock: zchg)
 	k=0
-	until mkdir /run/adc.lock 2>/dev/null; do
-		k=$((k + 1)); [ $k -gt 20 ] && { echo -1; return; }; sleep 0.1
+	until prendre_adc; do
+		k=$((k + 1)); [ $k -gt 20 ] && { RA=-1; return; }; sleep 0.1
 	done
 	c2=$(devmem $((ADC + 4)) 32)
+	nombre "$c2" || { rendre_adc; RA=-1; return; }
 	devmem $((ADC + 4)) 32 $(( (c2 & ~0xf) | $1 ))
-	devmem $ADC 32 $(( $(devmem $ADC 32) | 1 ))
+	c1=$(devmem $ADC 32)
+	nombre "$c1" || { rendre_adc; RA=-1; return; }
+	devmem $ADC 32 $(( c1 | 1 ))
 	i=0
 	while [ $i -lt 100 ]; do
 		d=$(devmem $((ADC + 8)) 32)
@@ -110,9 +168,10 @@ adc() {	# adc <channel>: 12-bit raw value, or -1 (/run/adc.lock: zchg)
 		i=$((i + 1))
 	done
 	devmem $((ADC + 0x14)) 32 1
-	rmdir /run/adc.lock
-	[ $i -lt 100 ] && echo $((d & 0xfff)) || echo -1
+	rendre_adc
+	if [ $i -lt 100 ]; then RA=$((d & 0xfff)); else RA=-1; fi
 }
+trap 'tue_soi INT' INT; trap 'tue_soi TERM' TERM; trap 'tue_soi HUP' HUP
 ntc() {	# ntc <raw> <adc table> <temp table>: 0.1 C, tables low ADC first
 	set -- "$1" $2 -- $3
 	raw=$1; shift
@@ -139,7 +198,7 @@ T_BAT="328 378 437 504 585 680 788 914 1059 1224 1407 1608 1828 2058 2291 2425 2
 T_CHG="282 333 392 460 541 636 745 867 1016 1182 1366 1562 1787 2011 2256 2466 2712 2931 3123 3296 3443 3570 3673"
 T_USB="294 346 408 482 567 667 780 911 1058 1224 1405 1604 1816 2039 2259 2473 2688 2884 3060 3213 3346 3445 3544"
 c10() { [ "$1" -lt 0 ] && echo "-$(( -$1 / 10 )).$(( -$1 % 10 ))" || echo "$(($1 / 10)).$(($1 % 10))"; }
-tb=$(adc 4); tc=$(adc 3); tu=$(adc 1)
+lire_adc 4; tb=$RA; lire_adc 3; tc=$RA; lire_adc 1; tu=$RA
 echo "ntc: battery $(c10 "$(ntc "$tb" "$T_BAT" "$T_DATA")") C, charger $(c10 "$(ntc "$tc" "$T_CHG" "$T_DATA")") C," \
 	"usb port $(c10 "$(ntc "$tu" "$T_USB" "$T_DATA")") C (adc $tb $tc $tu)"
 if [ "$1" = -v ]; then

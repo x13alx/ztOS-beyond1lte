@@ -12,17 +12,23 @@
 #   c  une empreinte différente : ce fichier NON copié, les autres oui, code 1
 #   d  un fichier absent de VENDOR : code 1
 #   e  sans argument : code 2
-#   f  chemin complet (faux /sys, faux outils) : losetup -r -o <décalage de
-#      zsuper>, contrôle getro, mount -t erofs -o ro, puis umount et
-#      losetup -d ; copie faite, code 0
-#   g  le loop n'est pas en lecture seule : arrêt avant tout montage,
-#      losetup -d, rien copié, code 1
-#   h  deux PARTNAME=system : rien (aucun losetup), code 1
-#   i  taille de la partition inattendue : rien (aucun losetup), code 1
+#   f  chemin complet (faux /sys, faux outils ; 2026-12-12, partition vendor
+#      à part) : PARTNAME=vendor, taille, lecture seule vérifiée AVANT
+#      mount -t ext4 -o ro,noload, umount ; ni losetup ni zsuper ; 22
+#      fichiers, aucun .brut ni .new restant (copie vérifiée)
+#   k  firmware_class.path : écrit et relu, inchangé au second passage, posé
+#      même si un fichier est refusé ; absent : code 1 ; cible relative : 2
+#   g  vendor pas en lecture seule : aucun montage, rien copié, path non posé
+#   h  deux PARTNAME=vendor, ou aucune : rien lu ni monté, code 1
+#   i  taille de la partition inattendue : rien monté, code 1
+#   l  le script ne nomme ni /usr/lib/firmware, ni losetup, ni zsuper, ni rw
 #   j  (0.5) les empreintes embarquées des 22 sources sont celles du relevé
 #      releves/13-vendor-firmware.sha256 (hors dépôt ; ZVF_RELEVE pour un
 #      autre chemin ; sauté s'il est absent) ; aucun .hcd B0
 # Modifié le 2026-12-06 (ztOS 0.5, branche bluetooth-05) : les .hcd (a, c, f, j).
+# Modifié le 2026-12-12 (forme B) : vendor à part, cible en mémoire (f à l).
+# Toujours un faux /sys (ZVF_SYS) : le vrai paramètre path de WSL n'est
+# jamais touché.
 set -u
 cd "$(dirname "$0")/.."
 Z=$PWD/kernel/beyond1lte/zvendor-firmware-b1lte.sh
@@ -47,6 +53,8 @@ count() { find "$1" -type f ! -name '*.new' 2>/dev/null | wc -l; }
 
 echo "a : faux VENDOR monté"
 mkv "$T/v"; D=$T/a
+mkdir -p "$T/sysa/module/firmware_class/parameters"; : > "$T/sysa/module/firmware_class/parameters/path"
+ZVF_SYS=$T/sysa; export ZVF_SYS
 OUT=$(ZVF_VENDOR=$T/v ZVF_SUMS=$T/v.sums sh "$Z" "$D" 2>&1); CODE=$?
 [ $CODE = 0 ] && ok "a code 0" || ko "a code $CODE [$OUT]"
 [ "$(count "$D")" = 22 ] && ok "a 22 fichiers" || ko "a $(count "$D") fichiers"
@@ -56,7 +64,7 @@ done
 for f in bcm4375B1_semco_sem.hcd bcm4375B1_semco.hcd bcm4375B1_murata.hcd; do
 	cmp -s "$T/v/firmware/$f" "$D/brcm/$f" || ko "a brcm/$f absent ou modifié"
 done
-[ ! -e "$D/brcm/BCM.hcd" ] && ok "a .hcd copiés tels quels dans brcm/, aucun choisi (pas de BCM.hcd)" || ko "a BCM.hcd créé"
+[ ! -e "$D/brcm/BCM.hcd" ] && [ ! -e "$D/brcm/BCM4362A2.hcd" ] && ok "a .hcd copiés tels quels dans brcm/, aucun choisi (ni BCM.hcd ni BCM4362A2.hcd)" || ko "a BCM.hcd ou BCM4362A2.hcd créé"
 grep -q "$(printf '\r')" "$D/brcm/brcmfmac4375-pcie.txt" && ko "a CR dans la nvram" || ok "a nvram sans CR"
 cmp -s "$T/v/firmware/bcmdhd_sta.bin_b1" "$D/brcm/brcmfmac4375-pcie.bin" && ok "a .bin copié tel quel" || ko "a .bin modifié"
 [ "$(stat -c %a "$D/calliope2.dt")" = 644 ] && ok "a droits 0644" || ko "a droits"
@@ -83,65 +91,85 @@ OUT=$(ZVF_VENDOR=$T/vd ZVF_SUMS=$T/v.sums sh "$Z" "$T/d" 2>&1); CODE=$?
 echo "e : sans argument"
 sh "$Z" >/dev/null 2>&1; [ $? = 2 ] && ok "e code 2" || ko "e"
 
-# --- chemin complet avec faux outils ---
+# --- chemin complet avec faux outils (2026-12-12 : partition vendor à part) ---
 B=$T/bin; mkdir -p "$B"; CALLS=$T/calls
-cat > "$B/losetup" <<EOF
-#!/bin/sh
-echo "losetup \$*" >> $CALLS
-[ "\$1" = -f ] && echo /dev/loop7
-exit 0
-EOF
-cat > "$B/blockdev" <<EOF
+for x in losetup zsuper; do
+	printf '#!/bin/sh\necho "%s $*" >> %s\nexit 1\n' "$x" "$CALLS" > "$B/$x"
+done
+cat > "$B/blockdev" <<FIN
 #!/bin/sh
 echo "blockdev \$*" >> $CALLS
-case "\$1" in --getsize64) echo \${FAKE_SIZE:-5976883200} ;; --getro) echo \${FAKE_RO:-1} ;; esac
-EOF
-cat > "$B/mount" <<EOF
+case "\$1" in --getsize64) echo \${FAKE_SIZE:-1153433600} ;; --getro) echo \${FAKE_RO:-1} ;; esac
+FIN
+cat > "$B/mount" <<FIN
 #!/bin/sh
 echo "mount \$*" >> $CALLS
 eval "dst=\\\${\$#}"; cp -r $T/v/firmware "\$dst/"
-EOF
-cat > "$B/umount" <<EOF
+FIN
+cat > "$B/umount" <<FIN
 #!/bin/sh
 echo "umount \$*" >> $CALLS
 rm -rf "\$1/firmware"
-EOF
-cat > "$B/zsuper" <<EOF
-#!/bin/sh
-echo "zsuper" >> $CALLS
-printf 'system 1048576 1123938304\nvendor 1124990976 197005312\nproduct 1322057728 2891358208\n'
-EOF
+FIN
 chmod 755 "$B"/*
-mksys() { for d in "$@"; do mkdir -p "$T/$S/class/block/$d"; printf 'DEVNAME=%s\nPARTNAME=system\n' "$d" > "$T/$S/class/block/$d/uevent"; done; }
-S=sys1; mksys sda25; mkdir -p "$T/sys1/class/block/sda31"; printf 'DEVNAME=sda31\nPARTNAME=userdata\n' > "$T/sys1/class/block/sda31/uevent"
-S=sys2; mksys sda25 sdb1
-runf() { : > "$CALLS"; mkdir -p "$T/run"
-	OUT=$(PATH=$B:$PATH ZVF_SYS=$T/$1 ZVF_ZSUPER=$B/zsuper ZVF_RUN=$T/run ZVF_SUMS=$T/v.sums sh "$Z" "$2" 2>&1); CODE=$?; }
+mkpart() {	# mkpart SYS DEV PARTNAME
+	mkdir -p "$T/$1/class/block/$2"; printf 'DEVNAME=%s\nPARTNAME=%s\n' "$2" "$3" > "$T/$1/class/block/$2/uevent"
+}
+mkfw() { mkdir -p "$T/$1/module/firmware_class/parameters"; : > "$T/$1/module/firmware_class/parameters/path"; }
+mkpart sys1 sda25 system; mkpart sys1 sda26 vendor; mkpart sys1 sda31 userdata; mkfw sys1
+mkpart sys2 sda26 vendor; mkpart sys2 sdb1 vendor; mkfw sys2
+mkpart sys3 sda25 system; mkfw sys3
+runf() { : > "$CALLS"; mkdir -p "$T/run"; : > "$T/$1/module/firmware_class/parameters/path"
+	OUT=$(PATH=$B:$PATH ZVF_SYS=$T/$1 ZVF_DEV=/dev ZVF_RUN=$T/run ZVF_SUMS=$T/v.sums sh "$Z" "$2" 2>&1); CODE=$?; }
+fwp() { cat "$T/$1/module/firmware_class/parameters/path"; }
 
 echo "f : chemin complet (faux outils)"
 runf sys1 "$T/f"
 [ $CODE = 0 ] && ok "f code 0" || ko "f code $CODE [$OUT]"
-grep -qx "losetup -r -o 1124990976 /dev/loop7 /dev/sda25" "$CALLS" && ok "f losetup -r -o <décalage de zsuper> sur /dev/sda25" || ko "f losetup [$(cat "$CALLS")]"
-grep -qx "blockdev --getro /dev/loop7" "$CALLS" && ok "f getro vérifié" || ko "f getro"
-grep -q "^mount -t erofs -o ro /dev/loop7 " "$CALLS" && ok "f mount erofs ro" || ko "f mount"
-grep -q "^umount " "$CALLS" && grep -qx "losetup -d /dev/loop7" "$CALLS" && ok "f umount et losetup -d" || ko "f nettoyage [$(cat "$CALLS")]"
+grep -qx "blockdev --getsize64 /dev/sda26" "$CALLS" && ok "f vendor = sda26, par PARTNAME, taille lue" || ko "f taille [$(cat "$CALLS")]"
+grep -qx "blockdev --getro /dev/sda26" "$CALLS" && ok "f lecture seule vérifiée" || ko "f getro"
+[ "$(grep -E '^(blockdev --getro|mount)' "$CALLS" | head -1 | cut -c1-16)" = "blockdev --getro" ] &&
+	ok "f lecture seule vérifiée AVANT le montage" || ko "f ordre getro/mount [$(cat "$CALLS")]"
+grep -q "^mount -t ext4 -o ro,noload /dev/sda26 $T/run/zvendor-firmware\." "$CALLS" && ok "f mount ext4 ro,noload" || ko "f mount [$(cat "$CALLS")]"
+grep -qE "^(losetup|zsuper)" "$CALLS" && ko "f losetup ou zsuper appelé" || ok "f ni losetup ni zsuper"
+grep -q "^umount " "$CALLS" && ok "f démonté" || ko "f pas de umount"
 [ "$(count "$T/f")" = 22 ] && ok "f 22 fichiers" || ko "f $(count "$T/f") fichiers"
+[ -z "$(find "$T/f" -name '*.brut' -o -name '*.new')" ] && ok "f aucun .brut ni .new restant" || ko "f fichiers de travail restants"
 [ -z "$(ls "$T/run")" ] && ok "f point de montage retiré" || ko "f reste dans run"
 
-echo "g : loop pas en lecture seule"
+echo "k : chargeur du noyau dirigé vers la cible"
+[ "$(fwp sys1)" = "$T/f" ] && ok "k firmware_class.path = cible" || ko "k path [$(fwp sys1)]"
+OUT=$(PATH=$B:$PATH ZVF_SYS=$T/sys1 ZVF_RUN=$T/run ZVF_SUMS=$T/v.sums sh "$Z" "$T/f" 2>&1); CODE=$?
+[ $CODE = 0 ] && echo "$OUT" | grep -q "rien ne manque" && [ "$(fwp sys1)" = "$T/f" ] &&
+	ok "k second passage : rien recopié, path inchangé" || ko "k second passage $CODE [$OUT]"
+OUT=$(ZVF_VENDOR=$T/v ZVF_SUMS=$T/v.sums ZVF_SYS=$T/sys-vide sh "$Z" "$T/k" 2>&1); CODE=$?
+[ $CODE = 1 ] && echo "$OUT" | grep -q "pas de .*firmware_class" && ok "k sans paramètre path : code 1" || ko "k sans path $CODE [$OUT]"
+sh "$Z" relatif >/dev/null 2>&1; [ $? = 2 ] && ok "k cible relative refusée (code 2)" || ko "k cible relative"
+OUT=$(ZVF_VENDOR=$T/vc ZVF_SUMS=$T/vc.sums ZVF_SYS=$T/sys1 sh "$Z" "$T/k2" 2>&1); CODE=$?
+[ $CODE = 1 ] && [ "$(fwp sys1)" = "$T/k2" ] && [ ! -e "$T/k2/rxse.bin" ] && [ -z "$(find "$T/k2" -name '*.brut')" ] &&
+	ok "k empreinte fausse : copie effacée, path posé pour les fichiers vérifiés" || ko "k partiel $CODE [$OUT]"
+
+echo "g : vendor pas en lecture seule"
 FAKE_RO=0; export FAKE_RO; runf sys1 "$T/g"; unset FAKE_RO
 [ $CODE = 1 ] && ok "g code 1" || ko "g code $CODE"
 grep -q "^mount" "$CALLS" && ko "g montage tenté" || ok "g aucun montage"
-grep -qx "losetup -d /dev/loop7" "$CALLS" && ok "g losetup -d" || ko "g pas de losetup -d"
 [ "$(count "$T/g")" = 0 ] && ok "g rien copié" || ko "g fichiers copiés"
+[ -z "$(fwp sys1)" ] && ok "g path non posé" || ko "g path posé"
 
-echo "h : deux PARTNAME=system"
+echo "h : deux PARTNAME=vendor, ou aucune"
 runf sys2 "$T/h"
-[ $CODE = 1 ] && ! grep -q "^losetup" "$CALLS" && ok "h code 1, aucun losetup" || ko "h code $CODE [$(cat "$CALLS")]"
+[ $CODE = 1 ] && ! grep -q "^mount" "$CALLS" && ! grep -q "^blockdev" "$CALLS" && ok "h deux : code 1, rien lu ni monté" || ko "h code $CODE [$(cat "$CALLS")]"
+runf sys3 "$T/h3"
+[ $CODE = 1 ] && echo "$OUT" | grep -q "0 partitions PARTNAME=vendor" && ! grep -q "^mount" "$CALLS" &&
+	ok "h aucune (system seule, plus de zsuper) : code 1, rien monté" || ko "h3 code $CODE [$OUT]"
 
 echo "i : taille inattendue"
-FAKE_SIZE=123; export FAKE_SIZE; runf sys1 "$T/i"; unset FAKE_SIZE
-[ $CODE = 1 ] && ! grep -q "^losetup" "$CALLS" && ok "i code 1, aucun losetup" || ko "i code $CODE [$(cat "$CALLS")]"
+FAKE_SIZE=5976883200; export FAKE_SIZE; runf sys1 "$T/i"; unset FAKE_SIZE
+[ $CODE = 1 ] && ! grep -q "^mount" "$CALLS" && ! grep -q "getro" "$CALLS" && ok "i code 1, rien monté" || ko "i code $CODE [$(cat "$CALLS")]"
+
+echo "l : n'écrit que dans la cible et le paramètre path"
+grep -v '^[[:space:]]*#' "$Z" | grep -qE 'usr/lib/firmware|losetup|zsuper|setrw|remount|-o rw' &&
+	ko "l le script nomme /usr/lib/firmware, losetup, zsuper ou une écriture" || ok "l ni /usr/lib/firmware, ni losetup, ni zsuper, ni rw"
 
 echo "j : empreintes embarquées et relevé"
 REL=${ZVF_RELEVE:-releves/13-vendor-firmware.sha256}

@@ -85,6 +85,23 @@
 #            dans l'initramfs, hors du fichier order) : l'écran passe de
 #            simpledrm à bx-decon. zboot.decon=off (BOOT de secours) : rien
 #            n'est chargé, simpledrm reste.
+#   sysdata  : root, pour le système sur DEUX partitions en forme B
+#            (2026-12-12, docs/etudes/etude-partitions-distinctes.md,
+#            sections 15 et 16) : /etc/zboot/pre-root est
+#            kernel/beyond1lte/pre-root-sysdata.sh (une partition system par
+#            son nom et sa taille, un ZR_SYS dessus, un ZR_DATA ext4 sur
+#            userdata, aucun ZR_ARCH), puis zroot_assemble : le système
+#            (EROFS) est la racine en lecture seule, /etc en couche d'écriture
+#            limitée, /var, /home et /root sur les données. OVERLAY_FS
+#            intégré (pour /etc). Mêmes options d'essai que root. Le profil
+#            root (ZR_ARCH, 0.5.1) ne change pas : pre-root.sh, overlay en
+#            module.
+#            Depuis le 2026-12-12 (après le premier démarrage en forme B) :
+#            /bin/e2fsck (statique arm64, scripts/build-e2fsck-arm64.sh, en
+#            cache hors dépôt : E2FSCK_BIN, ~/src/e2fsck-1.47.4-arm64/e2fsck)
+#            et /etc/zboot/e2fsck.conf (kernel/beyond1lte/e2fsck-initramfs.conf) :
+#            pre-root-sysdata.sh contrôle les données (e2fsck -p) avant de
+#            les monter.
 #   verrouram : rescue2c (base3) + /bin/zverrou (kernel/beyond1lte/
 #            zverrou-b1lte.sh) + /lib/zboot/verrou.img.gz (ext4 vide fabriqué
 #            ici par scripts/mkverrou-img.sh) : test du verrou sur notre
@@ -100,8 +117,38 @@
 #            la main, avec l'accord de x13alx) : zufs flash / flashok rendent
 #            écrivables la seule userdata (nom et taille) et son disque.
 #            Ni zsuper, ni pre-root, ni zacpm ; zboot.rescue=1.
-#   /bin/zflash : profils flashram et flash seulement ; zflash-b1lte.sh doit
+#   /bin/zflash : profils flashram, flash et recovery seulement ; zflash-b1lte.sh doit
 #            refuser tout lancement sans mot explicite (usage, code 2).
+#   recoveryram : base3 (rescue2c : mémoire, cœurs, touches, tactile, écran)
+#            + le tactile allumé comme dans touchboot et root (2026-12-12,
+#            demande de x13alx : zacpm-b1lte, /bin/ztouch, zboot.acpm=on)
+#            + /bin/zrecovery (kernel/beyond1lte/recovery, compilé ici,
+#            statique arm64, sans avertissement) et /etc/zboot/rescue-ui
+#            (kernel/beyond1lte/zrecovery-ram.sh) : rescue() de init lance
+#            « zrecovery --sans-stockage » sur l'écran à la place du shell de tty0 ;
+#            le shell reste joignable par telnet sur USB. La recovery d'essai
+#            de la marche 7 (2026-12-12, docs/recovery/plan-de-construction.md
+#            section 9). AUCUN pilote de stockage, ni zufs, ni pre-root, ni
+#            zsuper, ni zverrou, ni zflash ; rescue=1.
+#            Sort aussi l'uniLoader (OUT/NOM.uniloader) pour l'image de
+#            RECOVERY (scripts/mkrecovery-b1lte.py faire, puis avbtool).
+#   recovery : la recovery complète (2026-12-12, docs/recovery/
+#            plan-de-construction.md section 14) : recoveryram + l'UFS
+#            (comme le profil flash : pilotes intégrés, module de l'hôte,
+#            /bin/zufs) + /bin/zflash (mot ecrire-system) + /bin/zdata
+#            (kernel/beyond1lte/zdata-b1lte.sh) + /bin/mke2fs (statique
+#            arm64, scripts/build-mke2fs-arm64.sh, en cache hors dépôt :
+#            MKE2FS_BIN, ~/src/mke2fs-1.47.4-arm64/mke2fs) + les crochets
+#            /etc/zrecovery/reinstall et reset (zrecovery-reinstall.sh,
+#            zrecovery-reset.sh). /etc/zboot/rescue-ui est zrecovery-ui.sh :
+#            zufs (tout en lecture seule), puis zrecovery. Ni pre-root, ni
+#            zsuper, ni zverrou, ni zdecon ; rescue=1. Sort l'uniLoader comme
+#            recoveryram. blkdiscard : l'applet de busybox (contrôlée), l'appel
+#            BLKDISCARD est toujours dans le noyau. Recovery 1.2 : + /bin/zsha256
+#            (kernel/beyond1lte/zsha256/, statique arm64, construit par
+#            scripts/build-zsha256-arm64.sh dans un cache hors dépôt indexé
+#            par ses sources : ZSHA256_BIN), les empreintes de zflash ;
+#            zflash le compare à busybox à chaque démarrage.
 #   Wi-Fi du profil root (--wlan ; BCM4375, 2026-11-23, d'abord le profil
 #            rootwlan, fondu dans root en 0.4) : exynos9820-beyond1lte-
 #            pcie.dtsi inclus ; PCI, PCI_MSI, PCI_EXYNOS=m (seulement pour le
@@ -159,14 +206,19 @@
 # profils portent LOCALVERSION=$ZTOS_KSUFFIX (scripts/version.sh, depuis le
 # fichier VERSION : « -ztos0.4-beyond1lte »), jamais « b1 » ni « -wlan ».
 # KBUILD_BUILD_USER=x13alx, KBUILD_BUILD_HOST=ztos ; le numéro #N
-# (KBUILD_BUILD_VERSION) vient du compteur WORK/kbuild-version, HORS du
-# dépôt (repris la première fois de out-b1/.version), augmenté de 1 à chaque
-# construction. La version complète (« 7.1.0-ztos0.4-beyond1lte #47 ») est
+# (KBUILD_BUILD_VERSION) vient d'un compteur HORS du dépôt, augmenté de 1 à
+# chaque construction. Depuis le 2026-12-12 (décision de x13alx), un seul
+# compteur pour le BOOT et la recovery, ZTOS_COMPTEUR (~/src/ztos-numero-noyau),
+# parti du plus grand des anciens compteurs WORK/kbuild-version (b1-build,
+# b1-build-recovery) : jamais deux images avec le même numéro, jamais un
+# numéro qui redescend (numero_construction). La version complète (« 7.1.0-ztos0.4-beyond1lte #47 ») est
 # écrite dans OUT/NOM.kernel, à côté de l'image, et relue dans la bannière
 # de l'image elle-même.
 #
 # Entrées (variables d'environnement, valeurs par défaut) :
 #   WORK      ~/src/b1-build                 répertoire de travail (hors dépôt)
+#   ZTOS_COMPTEUR ~/src/ztos-numero-noyau    compteur commun des numéros #N
+#                                            (BOOT et recovery, hors dépôt)
 #   KVER      7.3.7                          version du noyau (7.1 : l'ancienne)
 #   LINUX_TAR ~/src/linux-$KVER.tar.xz       + linux-sha256sums.asc à côté
 #   UNILOADER ~/src/uniLoader                clone amont, au commit e7c9d7b
@@ -205,14 +257,19 @@
 #   CAM_I2C_HZ (aucune)                      horloge de I2C_CAM2, en Hz, LUE
 #                                            par camera.sh (I2C_CAM2_IPCLK_HZ=,
 #                                            jamais devinée) ; avec CAM=1
-#   BT        0                              1 : BOOT d'essai du Bluetooth
-#                                            (marche B2, profil root
-#                                            seulement) : UART_BT dans le DT,
+#   BT        0                              1 : Bluetooth tenu par le noyau
+#                                            (0.5.2 ; profils root et
+#                                            sysdata, avec PERIC=1) : USI,
+#                                            UART_BT, nœud bluetooth et
+#                                            contrôleur CMGP dans le DT ;
 #                                            bluetooth, btbcm, hci_uart en
 #                                            modules ; exige BT_UART_HZ
 #   BT_UART_HZ (aucune)                      fréquence de l'horloge de UART_BT,
 #                                            en Hz, LUE à la marche B1 (jamais
 #                                            devinée) ; avec BT=1 seulement
+#   BT_MAX_SPEED 3000000                     vitesse du lien (max-speed) ;
+#                                            115200 : repli sans changement
+#                                            de vitesse ; avec BT=1 seulement
 #   ESSAI051  0                              1 : BOOT d'essai unique de la 0.5.1
 #                                            (docs/seances/boot-unique-051.md, lancé par
 #                                            build-essai-051.sh) : toutes les
@@ -237,7 +294,36 @@
 #                                            jamais avec VEILLE) :
 #                                            zboot.chg=afc. Sans AFC,
 #                                            zboot.chg=afc est refusé.
-#   REPOS     0                              1 : BOOT d'essai des états de repos
+#   MAX77705  0                              1 : la MAX77705 tenue par le noyau,
+#                                            marche 2 de la 0.5.2 (profil root
+#                                            seulement) : cœur 0x66 et jauge
+#                                            0x36 dans le DT
+#                                            (exynos9820-beyond1lte-max77705.dtsi),
+#                                            ni chargeur, ni prise, ni vibreur ;
+#                                            0 (défaut) : aucun nœud, nos
+#                                            scripts parlent seuls à la puce
+#   VIBREUR   0                              1 : le vibreur de la MAX77705,
+#                                            marche 3 de la 0.5.2 (exige
+#                                            MAX77705=1 et PERIC=1, profil root
+#                                            seulement) : PWM n°1, gpg1-7,
+#                                            gpp3-1 et nœud haptic du cœur
+#                                            (exynos9820-beyond1lte-vibreur.dtsi) ;
+#                                            pwm-samsung, ff-memless et
+#                                            max77693-haptic en modules, que
+#                                            seul zvib-b1lte charge (coupure
+#                                            au démarrage : vibreur.off) ;
+#                                            0 (défaut) : rien du vibreur
+#   MODEM     0                              1 : le module du modem
+#                                            (zrn-modem-b1lte.ko, construit par
+#                                            build-modem-b1lte.sh contre CE
+#                                            noyau, sim=1 par défaut) dans
+#                                            OUT/NOM.modules, pour zmodemd de
+#                                            l'image (0.5.2, décision de x13alx du
+#                                            2026-12-12 ; profil root ou
+#                                            sysdata seulement). Rien dans
+#                                            l'initramfs ; jamais chargé
+#                                            d'office (controle_modem)
+#   REPOS     0                            1 : BOOT d'essai des états de repos
 #                                            (C2, branche repos-051,
 #                                            docs/etudes/etude-repos.md section 5 ;
 #                                            profil root seulement) : le module
@@ -284,14 +370,18 @@
 # du DT sans les options (leurs dtsi refusés sans elles). Absents des autres
 # profils.
 #
-# Bluetooth (ztOS 0.5, branche bluetooth-05, docs/etudes/etude-bluetooth.md) :
-# BT=1 (profil root seulement) inclut exynos9820-beyond1lte-bt.dtsi, après
-# « #define BT_UART_HZ » ; le pilote série intégré sonde serial@10840000 au
-# démarrage (masque ses interruptions : une écriture, dans ce BOOT d'essai
-# seulement). BT, BT_HCIUART et BT_BCM en modules, BT_HCIUART_BCM ; refus si
-# une option intégrée (=y) hors BT_ change. Les modules (avec ecdh_generic,
-# ecc, kpp) sortent dans OUT/NOM.modules ; seul zbt-b1lte les charge, en mode
-# réel. Sans BT=1 : CONFIG_BT absent, dtsi non inclus (le défaut).
+# Bluetooth (ztOS 0.5.2, branche 052-bluetooth, docs/versions/052-bluetooth.md) :
+# BT=1 (profils root et sysdata, avec PERIC=1) inclut
+# exynos9820-beyond1lte-bt.dtsi, après « #define BT_UART_HZ » et « #define
+# BT_MAX_SPEED ». À CHAQUE démarrage de ce BOOT, par les pilotes intégrés :
+# l'USI de UART_BT (SW_CONF, USI_CON, USI_OPTION), les broches gpq0-0..3 du
+# port, le port lui-même (masque de ses interruptions), et la sonde du
+# contrôleur CMGP (lectures seulement ; une ligne du GIC par banc). La puce,
+# elle, n'est allumée que par hci_bcm, quand zbt-b1lte charge hci_uart (mode
+# réel). BT, BT_HCIUART et BT_BCM en modules, BT_HCIUART_BCM ; refus si une
+# option intégrée (=y) hors BT_ change. Les modules (avec ecdh_generic, ecc,
+# kpp) sortent dans OUT/NOM.modules ; seul zbt-b1lte les charge. Sans BT=1 :
+# CONFIG_BT absent, dtsi non inclus, CMGP désactivé (le défaut).
 #
 # Pinctrl PERIC0/PERIC1 (2026-12-04, marche H2a de docs/etudes/etude-capteurs-2.md,
 # docs/procedures/procedure-capteurs.md) : la table du 9820 est dans le noyau de tous les
@@ -340,7 +430,7 @@ PROFILE=${2:-rescue1}
 # ROOTP, WLAN, GPU et SON ne vont pas ensemble (le Wi-Fi, le GPU et le son sont
 # dans root, et là seulement)
 profil_options() {
-	MEM= SMP= KEYS= TOUCH= DECON= ZCHG= ACPM= UFS= ZTOUCH= ZSUPER= ROOTP= VERROU= ZFLASH= WLAN= GPU= SON=
+	MEM= SMP= KEYS= TOUCH= DECON= ZCHG= ACPM= UFS= ZTOUCH= ZSUPER= ROOTP= VERROU= ZFLASH= ZREC= ZDATA= WLAN= GPU= SON= SYSDATA=
 	case "$1" in
 	rescue1) ;;
 	rescue2a) MEM=1 ZCHG=1 ;;
@@ -352,23 +442,57 @@ profil_options() {
 	ufsro) MEM=1 ZCHG=1 SMP=1 KEYS=1 TOUCH=1 DECON=1 UFS=1 ;;
 	superro) MEM=1 ZCHG=1 SMP=1 KEYS=1 TOUCH=1 DECON=1 UFS=1 ZSUPER=1 ;;
 	root) MEM=1 ZCHG=1 SMP=1 KEYS=1 TOUCH=1 DECON=1 UFS=1 ACPM=on ZTOUCH=1 ROOTP=1 WLAN=1 GPU=1 SON=1 ;;
+	# sysdata (2026-12-12) : root, plus la racine en forme B (SYSDATA)
+	sysdata) profil_options root || return 1; SYSDATA=1; return 0 ;;
 	verrouram) MEM=1 ZCHG=1 SMP=1 KEYS=1 TOUCH=1 DECON=1 VERROU=1 ;;
 	flashram) MEM=1 ZCHG=1 SMP=1 KEYS=1 TOUCH=1 DECON=1 ZFLASH=1 ;;
 	flash) MEM=1 ZCHG=1 SMP=1 KEYS=1 TOUCH=1 DECON=1 UFS=1 ZFLASH=1 ;;
+	recoveryram) MEM=1 ZCHG=1 SMP=1 KEYS=1 TOUCH=1 DECON=1 ACPM=on ZTOUCH=1 ZREC=1 ;;
+	# recovery (2026-12-12) : recoveryram, plus l'UFS, zflash et zdata
+	recovery) MEM=1 ZCHG=1 SMP=1 KEYS=1 TOUCH=1 DECON=1 ACPM=on ZTOUCH=1 ZREC=1 UFS=1 ZFLASH=1 ZDATA=1 ;;
 	*) return 2 ;;
 	esac
 	case "$1:$ROOTP:$WLAN:$GPU:$SON" in root:1:1:1:1|*::::) ;; *) return 1 ;; esac
 }
-# numero_construction COMPTEUR [ANCIEN] : le numéro #N de cette construction,
-# écrit dans COMPTEUR (hors du dépôt) et affiché. La première fois, repris
-# d'ANCIEN (le .version du noyau, s'il existe), sinon de 0. Refuse un
-# compteur qui n'est pas un nombre.
+# numero_construction COMMUN ANCIEN [COMPTEUR…] : le numéro #N de cette
+# construction, affiché.
+# Un seul compteur pour le BOOT et la recovery (décision de x13alx du
+# 2026-12-12) : COMMUN (ZTOS_COMPTEUR, hors du dépôt et hors de tout arbre de
+# travail). Les COMPTEUR sont les anciens compteurs des arbres de travail
+# (WORK/kbuild-version de b1-build, de b1-build-recovery…). Le numéro
+# précédent est le PLUS GRAND de COMMUN et des COMPTEUR qui existent : rien
+# ne redescend, même si l'un d'eux est en retard. ANCIEN (le .version du
+# noyau) n'est lu que si aucun d'eux n'existe (première construction).
+# N = ce plus grand + 1, écrit dans COMMUN, puis dans chaque COMPTEUR qui
+# existe et dans le premier (créé) : un ancien script qui lirait encore le
+# compteur de son arbre partirait au-dessus de N. Refuse tout compteur
+# illisible, sans rien écrire. Verrou (flock) sur COMMUN.verrou : deux
+# constructions en même temps n'ont pas le même numéro.
 numero_construction() {
-	local f=$1 a=${2:-} n
-	if [ -f "$f" ]; then n=$(cat -- "$f"); elif [ -n "$a" ] && [ -f "$a" ]; then n=$(cat -- "$a"); else n=0; fi
-	[[ $n =~ ^[0-9]{1,6}$ ]] || { echo "compteur $f illisible : « ${n:0:20} »" >&2; return 1; }
-	n=$((10#$n + 1))
-	echo "$n" > "$f.tmp" && mv -f -- "$f.tmp" "$f" && echo "$n"
+	local commun=$1 a=${2:-} n=0 v f vu=
+	shift 2 || shift $#
+	(
+		if command -v flock >/dev/null; then flock -x 9 || exit 1; fi
+		for f in "$commun" "$@"; do
+			[ -f "$f" ] || continue
+			v=$(cat -- "$f")
+			[[ $v =~ ^[0-9]{1,6}$ ]] || { echo "compteur $f illisible : « ${v:0:20} »" >&2; exit 1; }
+			vu=1
+			[ $((10#$v)) -gt "$n" ] && n=$((10#$v))
+		done
+		if [ -z "$vu" ] && [ -n "$a" ] && [ -f "$a" ]; then
+			v=$(cat -- "$a")
+			[[ $v =~ ^[0-9]{1,6}$ ]] || { echo "compteur $a illisible : « ${v:0:20} »" >&2; exit 1; }
+			n=$((10#$v))
+		fi
+		n=$((n + 1))
+		echo "$n" > "$commun.tmp" && mv -f -- "$commun.tmp" "$commun" || exit 1
+		for f in "$@"; do
+			[ -f "$f" ] || [ "$f" = "${1:-}" ] || continue
+			echo "$n" > "$f.tmp" && mv -f -- "$f.tmp" "$f" || exit 1
+		done
+		echo "$n"
+	) 9>>"$commun.verrou"
 }
 # option_gpu PROFIL [ARG] (ztOS 0.4.1, décision de x13alx, 2026-11-26) : le
 # troisième argument, facultatif. Seul « zboot.gpu=off » est permis, et dans
@@ -623,12 +747,20 @@ choix_peric() {
 # phandle (gpio du hub), spi17-bus-pins et spi17-cs-func-pins sous PERIC1,
 # le nœud spi@10970000 ; FO, hsi2c24-bus-pins sous PERIC1. Leur contenu est
 # relu par controle_dtb_hub et controle_dtb_flash.
+# ztOS 0.5.2 (2026-12-12, integration-052, accord de x13alx) : BO=1 (BT=1), avec
+# PE=1 seulement, admet le consommateur du Bluetooth sous PERIC0 et lui seul :
+# l'état bt-wake-pins (gpg2-0) et un phandle sur le banc gpg2
+# (device-wakeup-gpios). Contenu relu par controle_dtb_bt.
+# ztOS 0.5.2 (2026-12-12, 052-max77705-m3, marche 3) : VO=1 (VIBREUR=1), avec
+# PE=1 seulement, admet les consommateurs du vibreur sous PERIC0 et eux
+# seuls : l'état vib-pwm-pins (gpp3-1) et un phandle sur le banc gpg1 (le
+# régulateur du moteur, gpg1-7). Contenu relu par controle_dtb_vibreur.
 controle_dtb_peric() {
-	local b=$1 pe=$2 ho=${3:-0} fo=${4:-0} n a c x bancs p s g ph e
+	local b=$1 pe=$2 ho=${3:-0} fo=${4:-0} bo=${5:-0} vo=${6:-0} n a c x bancs p s g ph e l
 	command -v fdtget >/dev/null || { echo "peric : fdtget introuvable (paquet device-tree-compiler)" >&2; return 1; }
 	case $pe in 0) s=disabled ;; 1) s=okay ;; *) echo "peric : PE=$pe (0 ou 1)" >&2; return 1 ;; esac
-	case $ho:$fo in 0:0) ;; [01]:[01]) [ "$pe" = 1 ] || { echo "peric : HO=$ho FO=$fo sans PE=1" >&2; return 1; } ;;
-	*) echo "peric : HO=$ho FO=$fo (0 ou 1)" >&2; return 1 ;; esac
+	case $ho:$fo:$bo:$vo in 0:0:0:0) ;; [01]:[01]:[01]:[01]) [ "$pe" = 1 ] || { echo "peric : HO=$ho FO=$fo BO=$bo VO=$vo sans PE=1" >&2; return 1; } ;;
+	*) echo "peric : HO=$ho FO=$fo BO=$bo VO=$vo (0 ou 1)" >&2; return 1 ;; esac
 	for n in '10430000 380 5 gpp0 gpp1 gpp2 gpp3 gpg0 gpg1 gpg2 gpg4' \
 		'10830000 407 6 gpp4 gpp5 gpp6 gpc0 gpc1 gpd0 gpg3 gph0 gph1'; do
 		read -r a x c bancs <<<"$n"
@@ -636,6 +768,9 @@ controle_dtb_peric() {
 		g= ph=
 		if [ "$a" = 10430000 ]; then
 			[ "$ho" = 0 ] || ph="gpg0 gpg4"
+			[ "$bo" = 0 ] || { ph="$ph gpg2"; g=bt-wake-pins; }
+			# VIBREUR=1 : gpg1-7 (régulateur du moteur), gpp3-1 (vib-pwm-pins)
+			[ "$vo" = 0 ] || { ph="$ph gpg1"; g="$g vib-pwm-pins"; }
 		else
 			[ "$ho" = 0 ] || g="spi17-bus-pins spi17-cs-func-pins"
 			[ "$fo" = 0 ] || g="$g hsi2c24-bus-pins"
@@ -648,8 +783,12 @@ controle_dtb_peric() {
 			{ echo "peric : $p n'est pas « $s » avec PERIC=$pe" >&2; return 1; }
 		[ "$(fdtget -p "$b" $p 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "compatible interrupts reg status" ] ||
 			{ echo "peric : $p porte autre chose que compatible, interrupts, reg, status (consommateur, horloge ou état pinctrl ?)" >&2; return 1; }
-		[ "$(fdtget -l "$b" $p 2>/dev/null | paste -sd' ')" = "$({ printf '%s-gpio-bank\n' $bancs; [ -z "$g" ] || printf '%s\n' $g; } | paste -sd' ')" ] ||
-			{ echo "peric : enfants de $p autres que les bancs $bancs${g:+ et$g}" >&2; return 1; }
+		# les bancs d'abord, dans l'ordre de la table ; puis les groupes admis,
+		# dans n'importe quel ordre (celui des inclusions des dtsi)
+		l=$(fdtget -l "$b" $p 2>/dev/null)
+		[ "$(head -n "$(wc -w <<<"$bancs")" <<<"$l" | paste -sd' ')" = "$(printf '%s-gpio-bank\n' $bancs | paste -sd' ')" ] &&
+			[ "$(tail -n "+$(( $(wc -w <<<"$bancs") + 1 ))" <<<"$l" | LC_ALL=C sort | paste -sd' ')" = "$(printf '%s\n' $g | LC_ALL=C sort | paste -sd' ' | sed 's/^ //')" ] ||
+			{ echo "peric : enfants de $p autres que les bancs $bancs${g:+ et $g}" >&2; return 1; }
 		for x in $bancs; do
 			e="#gpio-cells #interrupt-cells gpio-controller interrupt-controller"
 			case " $ph " in *" $x "*) e="$e phandle" ;; esac
@@ -995,14 +1134,15 @@ controle_dtb_cam() {
 # nœud, le bus I2C_CAM2 et son horloge, les quatre états de broches, le
 # phandle des bancs gpg2 et gpg4), pour que controle_dtb_peric relise le reste
 # tel quel. HO=1 (le hub, fusion dans lot-05) : le phandle de gpg4 reste, le
-# hub s'en sert (mcu-req, mcu-resp).
+# hub s'en sert (mcu-req, mcu-resp). BO=1 (BT=1, 0.5.2) : le phandle de gpg2
+# reste, le Bluetooth s'en sert (device-wakeup-gpios).
 dtb_sans_cam() {
 	command -v fdtput >/dev/null || { echo "cam : fdtput introuvable (paquet device-tree-compiler)" >&2; return 1; }
 	cp "$1" "$2" &&
 		fdtput -r "$2" /soc@0/camera@1a24300c /soc@0/i2c@10880000 /clock-i2c-cam2-ipclk \
 			/soc@0/pinctrl@10830000/cam-mclk-repos /soc@0/pinctrl@10830000/cam-mclk-fn \
-			/soc@0/pinctrl@10830000/cam-i2c-entree /soc@0/pinctrl@10830000/cam-i2c-fn &&
-		fdtput -d "$2" /soc@0/pinctrl@10430000/gpg2-gpio-bank phandle || return 1
+			/soc@0/pinctrl@10830000/cam-i2c-entree /soc@0/pinctrl@10830000/cam-i2c-fn || return 1
+	[ "${4:-0}" = 1 ] || fdtput -d "$2" /soc@0/pinctrl@10430000/gpg2-gpio-bank phandle || return 1
 	[ "${3:-0}" = 1 ] || fdtput -d "$2" /soc@0/pinctrl@10430000/gpg4-gpio-bank phandle
 }
 # <<< cam
@@ -1022,55 +1162,148 @@ choix_repos() {
 # <<< repos
 # Fonctions rejouées telles quelles par scripts/test-zbt-b1lte.sh.
 # >>> bt
-# choix_bt VALEUR PROFIL HZ : affiche 0 (vide ou 0 : pas de Bluetooth, le
-# BOOT de tous les jours ; HZ doit alors être vide) ou 1 (BOOT d'essai de la
-# marche B2, profil root seulement, HZ obligatoire : un entier de 1 MHz à
-# 400 MHz, sans signe ni zéro de tête, lu à la marche B1) ; code 1 sinon.
+# choix_bt VALEUR PROFIL HZ PE : affiche 0 (vide ou 0 : pas de Bluetooth ;
+# HZ doit alors être vide) ou 1 (ztOS 0.5.2 : le Bluetooth tenu par le noyau,
+# profil root ou sysdata, qui vaut root ici ; HZ obligatoire, un entier de
+# 1 MHz à 400 MHz, sans signe ni zéro de tête, lu à la marche B1 ; PE=1
+# obligatoire, BT_WAKE étant sur PERIC0) ; code 1 sinon.
 choix_bt() {
-	local p=${2-} hz=${3-}
+	local p=${2-} hz=${3-} pe=${4-}
 	case ${1:-0}:$p in
 	0:*) [ -z "$hz" ] || { echo "BT_UART_HZ sans BT=1" >&2; return 1; }; echo 0 ;;
 	1:root)
 		[[ $hz =~ ^[1-9][0-9]{6,8}$ ]] && [ "$hz" -le 400000000 ] ||
 			{ echo "BT=1 : BT_UART_HZ « ${hz:0:20} » absent ou hors de 1000000..400000000 (la valeur lue à la marche B1)" >&2; return 1; }
+		[ "$pe" = 1 ] || { echo "BT=1 : PERIC=1 obligatoire (BT_WAKE, gpg2-0, est sur PERIC0)" >&2; return 1; }
 		echo 1 ;;
-	1:*) echo "BT=1 : profil root seulement (BOOT d'essai de B2), pas « ${p:0:20} »" >&2; return 1 ;;
+	1:*) echo "BT=1 : profils root et sysdata seulement, pas « ${p:0:20} »" >&2; return 1 ;;
 	*) echo "BT=${1:0:20} refusé (0 ou 1)" >&2; return 1 ;;
 	esac
 }
-# controle_dtb_bt DTB BO HZ : relit le DTB construit (fdtget). BO=0 : aucun
-# nœud serial@10840000, aucun alias serial1. BO=1 : /soc@0/serial@10840000
-# exactement compatible samsung,exynos8895-uart, reg 0x10840000 0x100,
-# reg-io-width 4, samsung,uart-fifosize 256, SPI 408 niveau haut, deux
-# horloges, clock-names uart et clk_uart_baud0, status okay ; ni pinctrl, ni
-# enfant (pas de serdev) ; les deux horloges fixes à HZ ; alias serial1 ;
-# aucun nœud usi@10821000.
+# choix_bt_vitesse BO VITESSE : la vitesse de travail du lien (max-speed du
+# nœud bluetooth). BO=0 : VITESSE vide, rien d'affiché. BO=1 : 3000000 par
+# défaut (vide), ou 115200, le repli de docs/reference/29, 3.6 (pas de
+# changement de vitesse) ; rien d'autre. Code 1 sinon.
+choix_bt_vitesse() {
+	case ${1-}:${2-} in
+	0:) return 0 ;;
+	0:*) echo "BT_MAX_SPEED sans BT=1" >&2; return 1 ;;
+	1:|1:3000000) echo 3000000 ;;
+	1:115200) echo 115200 ;;
+	*) echo "BT_MAX_SPEED « ${2:0:20} » refusé (3000000 ou 115200)" >&2; return 1 ;;
+	esac
+}
+# controle_dtb_bt DTB BO HZ VITESSE : relit le DTB construit (fdtget, dtc).
+# Partout : aucun « samsung,pins » ne nomme gpm12 ni gpm13 (bus du MAX77705),
+# et rien ne référence leurs bancs (pas de phandle sur gpm12-gpio-bank ni
+# gpm13-gpio-bank) ; le contrôleur CMGP n'a ni état ni propriété au-delà de
+# compatible, reg, status. BO=0 : ni syscon@10821000, ni usi@108400c0, ni
+# serial@10840000, ni alias serial1 ; CMGP désactivé. BO=1 :
+#   syscon@10821000 (« samsung,exynos9820-peric1-sysreg », « syscon », un
+#   mot) ; usi@108400c0 (samsung,exynos850-usi, 0x40, mode UART, clkreq-on,
+#   sysreg vers ce syscon, décalage 0) ; son seul enfant serial@10840000
+#   (samsung,exynos8895-uart, 0xc0, FIFO 256, SPI 408, horloges uart et
+#   clk_uart_baud0, uart-has-rtscts, état bt-uart-pins) ; son seul enfant
+#   bluetooth (brcm,bcm4329-bt, shutdown gpm8-0, device-wakeup gpg2-0,
+#   host-wakeup gpa2-3 front montant, max-speed VITESSE, états bt-en,
+#   bt-wake, bt-host-wake) ; les quatre états, valeur par valeur ; CMGP,
+#   ALIVE et PERIC0 actifs ; les 32 bancs gpm0..gpm31 (SPI 85..116) ; les
+#   deux horloges fixes à HZ ; alias serial1 et pinctrl2 ; aucun nœud
+#   usi@10821000.
 controle_dtb_bt() {
-	local b=$1 bo=$2 hz=$3 p=/soc@0/serial@10840000 c
-	command -v fdtget >/dev/null || { echo "bt : fdtget introuvable (paquet device-tree-compiler)" >&2; return 1; }
+	local b=$1 bo=$2 hz=$3 v=${4-} c i s f u d k
+	local Y=/soc@0/syscon@10821000 U=/soc@0/usi@108400c0 S=/soc@0/usi@108400c0/serial@10840000
+	local N=/soc@0/usi@108400c0/serial@10840000/bluetooth M=/soc@0/pinctrl@15c30000
+	local A=/soc@0/pinctrl@15850000 P0=/soc@0/pinctrl@10430000
+	command -v fdtget >/dev/null && command -v dtc >/dev/null || { echo "bt : fdtget ou dtc introuvable (paquet device-tree-compiler)" >&2; return 1; }
+	bt_props() { fdtget -p "$b" "$1" 2>/dev/null | LC_ALL=C sort | paste -sd' '; }
+	bt_ph() { fdtget -t u "$b" "$1" phandle 2>/dev/null; }
+	# partout : le bus du chargeur jamais nommé ni référencé
+	dtc -q -I dtb -O dts "$b" 2>/dev/null | grep -E 'samsung,pins = .*"gpm1[23]-' >/dev/null &&
+		{ echo "bt : un état de broche nomme gpm12 ou gpm13 (bus du MAX77705)" >&2; return 1; }
+	for i in 12 13; do
+		bt_props $M/gpm$i-gpio-bank | grep -qw phandle && { echo "bt : le banc gpm$i est référencé" >&2; return 1; }
+	done
+	[ "$(bt_props $M)" = "compatible reg status" ] || { echo "bt : $M porte autre chose que compatible, reg, status ($(bt_props $M))" >&2; return 1; }
 	if [ "$bo" = 0 ]; then
-		fdtget -l "$b" /soc@0 2>/dev/null | grep -q '^serial@10840000$' && { echo "bt : $p présent sans BT=1" >&2; return 1; }
+		for c in syscon@10821000 usi@108400c0 serial@10840000; do
+			fdtget -l "$b" /soc@0 2>/dev/null | grep -qx "$c" && { echo "bt : $c présent sans BT=1" >&2; return 1; }
+		done
 		fdtget -t s "$b" /aliases serial1 >/dev/null 2>&1 && { echo "bt : alias serial1 sans BT=1" >&2; return 1; }
+		[ "$(fdtget -t s "$b" $M status 2>/dev/null)" = disabled ] || { echo "bt : CMGP actif sans BT=1" >&2; return 1; }
+		[ -z "$v" ] || { echo "bt : vitesse sans BT=1" >&2; return 1; }
 		return 0
 	fi
 	[ "$bo" = 1 ] || { echo "bt : BO=$bo (0 ou 1)" >&2; return 1; }
-	[ "$(fdtget -t s "$b" $p compatible 2>/dev/null)" = samsung,exynos8895-uart ] &&
-		[ "$(fdtget -t u "$b" $p reg 2>/dev/null)" = "$((0x10840000)) 256" ] &&
-		[ "$(fdtget -t u "$b" $p reg-io-width 2>/dev/null)" = 4 ] &&
-		[ "$(fdtget -t u "$b" $p samsung,uart-fifosize 2>/dev/null)" = 256 ] &&
-		[ "$(fdtget -t u "$b" $p interrupts 2>/dev/null)" = "0 408 4" ] &&
-		[ "$(fdtget -t s "$b" $p clock-names 2>/dev/null)" = "uart clk_uart_baud0" ] &&
-		[ "$(fdtget -t s "$b" $p status 2>/dev/null)" = okay ] ||
-		{ echo "bt : $p absent ou différent (compatible, reg, reg-io-width, fifo, SPI 408, horloges, status)" >&2; return 1; }
-	[ "$(fdtget -p "$b" $p 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "clock-names clocks compatible interrupts reg reg-io-width samsung,uart-fifosize status" ] ||
-		{ echo "bt : $p porte autre chose (pinctrl ? phandle ?)" >&2; return 1; }
-	[ -z "$(fdtget -l "$b" $p 2>/dev/null)" ] || { echo "bt : $p a un enfant (serdev)" >&2; return 1; }
+	[[ $v =~ ^(3000000|115200)$ ]] || { echo "bt : vitesse « $v » (3000000 ou 115200)" >&2; return 1; }
+	# le registre SW_CONF seul, en syscon
+	[ "$(fdtget -t s "$b" $Y compatible 2>/dev/null | tr '\n' ' ')" = "samsung,exynos9820-peric1-sysreg syscon " ] &&
+		[ "$(fdtget -t u "$b" $Y reg 2>/dev/null)" = "$((0x10821000)) 4" ] && [ "$(bt_props $Y)" = "compatible phandle reg" ] ||
+		{ echo "bt : $Y absent ou différent (compatible, un mot)" >&2; return 1; }
+	# l'USI
+	[ "$(fdtget -t s "$b" $U compatible 2>/dev/null)" = samsung,exynos850-usi ] &&
+		[ "$(fdtget -t u "$b" $U reg 2>/dev/null)" = "$((0x108400c0)) 64" ] &&
+		[ "$(fdtget -t u "$b" $U samsung,mode 2>/dev/null)" = 1 ] &&
+		[ "$(fdtget -t u "$b" $U samsung,sysreg 2>/dev/null)" = "$(bt_ph $Y) 0" ] &&
+		[ "$(fdtget -t s "$b" $U clock-names 2>/dev/null)" = "pclk ipclk" ] &&
+		[ "$(bt_props $U)" = "#address-cells #size-cells clock-names clocks compatible ranges reg samsung,clkreq-on samsung,mode samsung,sysreg" ] &&
+		[ "$(fdtget -l "$b" $U 2>/dev/null)" = serial@10840000 ] ||
+		{ echo "bt : $U absent ou différent (compatible, reg, mode UART, sysreg, clkreq-on, horloges, un seul enfant)" >&2; return 1; }
+	# le port
+	[ "$(fdtget -t s "$b" $S compatible 2>/dev/null)" = samsung,exynos8895-uart ] &&
+		[ "$(fdtget -t u "$b" $S reg 2>/dev/null)" = "$((0x10840000)) 192" ] &&
+		[ "$(fdtget -t u "$b" $S reg-io-width 2>/dev/null)" = 4 ] &&
+		[ "$(fdtget -t u "$b" $S samsung,uart-fifosize 2>/dev/null)" = 256 ] &&
+		[ "$(fdtget -t u "$b" $S interrupts 2>/dev/null)" = "0 408 4" ] &&
+		[ "$(fdtget -t s "$b" $S clock-names 2>/dev/null)" = "uart clk_uart_baud0" ] &&
+		[ "$(fdtget -t u "$b" $S pinctrl-0 2>/dev/null)" = "$(bt_ph $A/bt-uart-pins)" ] &&
+		[ "$(bt_props $S)" = "clock-names clocks compatible interrupts pinctrl-0 pinctrl-names reg reg-io-width samsung,uart-fifosize uart-has-rtscts" ] &&
+		[ "$(fdtget -l "$b" $S 2>/dev/null)" = bluetooth ] ||
+		{ echo "bt : $S absent ou différent (compatible, reg 0xc0, FIFO, SPI 408, horloges, broches, rtscts, un seul enfant)" >&2; return 1; }
+	# la puce
+	[ "$(fdtget -t s "$b" $N compatible 2>/dev/null)" = brcm,bcm4329-bt ] &&
+		[ "$(fdtget -t u "$b" $N shutdown-gpios 2>/dev/null)" = "$(bt_ph $M/gpm8-gpio-bank) 0 0" ] &&
+		[ "$(fdtget -t u "$b" $N device-wakeup-gpios 2>/dev/null)" = "$(bt_ph $P0/gpg2-gpio-bank) 0 0" ] &&
+		[ "$(fdtget -t u "$b" $N interrupt-parent 2>/dev/null)" = "$(bt_ph $A/gpa2-gpio-bank)" ] &&
+		[ "$(fdtget -t u "$b" $N interrupts 2>/dev/null)" = "3 1" ] &&
+		[ "$(fdtget -t s "$b" $N interrupt-names 2>/dev/null)" = host-wakeup ] &&
+		[ "$(fdtget -t u "$b" $N max-speed 2>/dev/null)" = "$v" ] &&
+		[ "$(fdtget -t u "$b" $N pinctrl-0 2>/dev/null)" = "$(bt_ph $M/bt-en-pins) $(bt_ph $P0/bt-wake-pins) $(bt_ph $A/bt-host-wake-pins)" ] &&
+		[ "$(bt_props $N)" = "compatible device-wakeup-gpios interrupt-names interrupt-parent interrupts max-speed pinctrl-0 pinctrl-names shutdown-gpios" ] &&
+		[ -z "$(fdtget -l "$b" $N 2>/dev/null)" ] ||
+		{ echo "bt : $N absent ou différent (compatible, gpm8-0, gpg2-0, gpa2-3, max-speed $v, états)" >&2; return 1; }
+	# les états, valeur par valeur (releves/06-live.dts, voir le dtsi)
+	for s in "$A/bt-uart-pins|gpq0-3 gpq0-2 gpq0-1 gpq0-0|2|3|0|" "$A/bt-host-wake-pins|gpa2-3|15|1||" \
+		"$P0/bt-wake-pins|gpg2-0|1|0||3 0" "$M/bt-en-pins|gpm8-0|1|0||"; do
+		IFS='|' read -r c i f u d k <<<"$s"
+		[ "$(fdtget -t s "$b" "$c" samsung,pins 2>/dev/null | tr '\n' ' ')" = "$i " ] &&
+			[ "$(fdtget -t u "$b" "$c" samsung,pin-function 2>/dev/null)" = "$f" ] &&
+			[ "$(fdtget -t u "$b" "$c" samsung,pin-pud 2>/dev/null)" = "$u" ] &&
+			[ "$(fdtget -t u "$b" "$c" samsung,pin-drv 2>/dev/null)" = "$d" ] &&
+			[ "$(fdtget -t u "$b" "$c" samsung,pin-con-pdn 2>/dev/null) $(fdtget -t u "$b" "$c" samsung,pin-pud-pdn 2>/dev/null)" = "${k:- }" ] ||
+			{ echo "bt : état $c absent ou différent ($i : fonction $f, pull $u)" >&2; return 1; }
+	done
+	# les contrôleurs, les 32 bancs du CMGP
+	for c in $M $A $P0; do
+		[ "$(fdtget -t s "$b" $c status 2>/dev/null)" = okay ] || { echo "bt : $c inactif" >&2; return 1; }
+	done
+	s="wakeup-interrupt-controller"
+	for i in $(seq 0 31); do
+		s="$s gpm$i-gpio-bank"
+		[ "$(fdtget -t u "$b" $M/gpm$i-gpio-bank interrupts 2>/dev/null)" = "0 $((85 + i)) 4" ] ||
+			{ echo "bt : banc gpm$i absent ou pas sur SPI $((85 + i))" >&2; return 1; }
+	done
+	[ "$(fdtget -l "$b" $M 2>/dev/null | paste -sd' ')" = "$s bt-en-pins" ] ||
+		{ echo "bt : $M : bancs ou états autres que gpm0..gpm31 et bt-en-pins" >&2; return 1; }
+	[ "$(fdtget -t s "$b" $M/wakeup-interrupt-controller compatible 2>/dev/null)" = samsung,exynos7-wakeup-eint ] ||
+		{ echo "bt : CMGP sans wakeup-interrupt-controller (exynos7)" >&2; return 1; }
 	for c in clock-uart-bt-pclk clock-uart-bt-ipclk; do
 		[ "$(fdtget -t s "$b" /$c compatible 2>/dev/null)" = fixed-clock ] &&
 			[ "$(fdtget -t u "$b" /$c clock-frequency 2>/dev/null)" = "$hz" ] ||
 			{ echo "bt : /$c absent ou pas à $hz Hz" >&2; return 1; }
 	done
-	[ "$(fdtget -t s "$b" /aliases serial1 2>/dev/null)" = $p ] || { echo "bt : alias serial1 autre que $p" >&2; return 1; }
+	[ "$(fdtget -t s "$b" /aliases serial1 2>/dev/null)" = $S ] || { echo "bt : alias serial1 autre que $S" >&2; return 1; }
+	[ "$(fdtget -t s "$b" /aliases pinctrl2 2>/dev/null)" = $M ] || { echo "bt : alias pinctrl2 autre que $M" >&2; return 1; }
 	fdtget -l "$b" / /soc@0 2>/dev/null | grep -q '^usi@10821000$' && { echo "bt : nœud usi@10821000 présent" >&2; return 1; }
 	return 0
 }
@@ -1135,6 +1368,180 @@ controle_dtb_rtc() {
 	return 0
 }
 # <<< rtc
+# Fonctions rejouées telles quelles par scripts/test-max77705-b1lte.sh.
+# >>> max77705
+# choix_max77705 VALEUR PROFIL : affiche 0 (vide ou 0 : aucun nœud de la
+# MAX77705, nos scripts parlent seuls à la puce ; c'est aussi la coupure,
+# principe 5) ou 1 (marche 2 de la ligne 4 de la 0.5.2,
+# docs/versions/052-max77705.md : le noyau tient le cœur 0x66 et la jauge
+# 0x36 ; profil root seulement, qui a KEYS=1, donc pinctrl@15850000 actif ;
+# sysdata, le BOOT du téléphone en forme B, est root à ce point) ; code 1
+# sinon. La recovery n'a jamais ces nœuds dans la 0.5.2 (réponse
+# provisoire à Q6).
+choix_max77705() {
+	local v=${1:-0} p=${2-}
+	case $v:$p in
+	0:*) echo 0 ;;
+	1:root) echo 1 ;;
+	1:*) echo "MAX77705=1 : profil root seulement, pas « ${p:0:20} »" >&2; return 1 ;;
+	*) echo "MAX77705=${v:0:20} refusé (0 ou 1)" >&2; return 1 ;;
+	esac
+}
+# controle_dtb_max77705 DTB MO : relit le DTB construit (fdtget, et dtc pour
+# MO=0). Le bus /soc@0/i2c@15d60000 (USI_CMGP3) doit être « okay » (muic).
+# MO=0 : aucun enfant sur le bus, aucun nœud « maxim,max77705* », pas de
+# max77705-irq-pins. MO=1 : sur le bus, exactement fuel-gauge@36 et
+# pmic@66 (jamais charger@69, typec@25, ni leds ou haptic sous le cœur) ;
+# jauge : maxim,max77705-battery, reg 0x36, rsns 5000 µΩ, sans interruption
+# (pas d'alerte, Q3), rien d'autre ; cœur : maxim,max77705, reg 0x66,
+# gpa1-6 niveau bas, état « default » = max77705-irq-pins, contrôleur
+# d'interruption à 1 cellule, aucun enfant, rien d'autre ;
+# max77705-irq-pins : gpa1-6, fonction 0xf, tirage 0, force 0
+# (06-live.dts l.216-222) ; pinctrl@15850000 « okay ».
+# VO (3e argument, 0 par défaut ; marche 3) : avec VO=1, le cœur a un seul
+# enfant, « haptic », que controle_dtb_vibreur relit ; jamais de voyants.
+controle_dtb_max77705() {
+	local b=$1 mo=$2 vo=${3:-0} i=/soc@0/i2c@15d60000 q=/soc@0/pinctrl@15850000 g c f
+	command -v fdtget >/dev/null || { echo "max77705 : fdtget introuvable (paquet device-tree-compiler)" >&2; return 1; }
+	[ "$(fdtget -t s "$b" $i status 2>/dev/null)" = okay ] || { echo "max77705 : $i n'est pas « okay » (muic ?)" >&2; return 1; }
+	g=$q/max77705-irq-pins
+	if [ "$mo" = 0 ]; then
+		[ -z "$(fdtget -l "$b" $i 2>/dev/null)" ] || { echo "max77705 : un nœud sur $i sans MAX77705=1" >&2; return 1; }
+		fdtget -l "$b" $q 2>/dev/null | grep -qx 'max77705-irq-pins' &&
+			{ echo "max77705 : max77705-irq-pins présent sans MAX77705=1" >&2; return 1; }
+		"${DTC:-dtc}" -q -I dtb -O dts "$b" > /dev/null 2>&1 || { echo "max77705 : ${DTC:-dtc} ne relit pas $b" >&2; return 1; }
+		"${DTC:-dtc}" -q -I dtb -O dts "$b" 2>/dev/null | grep -q '"maxim,max77705' &&
+			{ echo "max77705 : un nœud maxim,max77705* sans MAX77705=1" >&2; return 1; }
+		return 0
+	fi
+	[ "$mo" = 1 ] || { echo "max77705 : MO=$mo (0 ou 1)" >&2; return 1; }
+	[ "$(fdtget -t s "$b" $q status 2>/dev/null)" = okay ] || { echo "max77705 : $q n'est pas « okay » (KEYS ?)" >&2; return 1; }
+	[ "$(fdtget -l "$b" $i 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "fuel-gauge@36 pmic@66" ] ||
+		{ echo "max77705 : sur $i, autre chose que fuel-gauge@36 et pmic@66 (chargeur ? prise ?)" >&2; return 1; }
+	[ "$(fdtget -p "$b" $g 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "phandle samsung,pin-drv samsung,pin-function samsung,pin-pud samsung,pins" ] &&
+		[ "$(fdtget -t s "$b" $g samsung,pins 2>/dev/null)" = gpa1-6 ] &&
+		[ "$(fdtget -t u "$b" $g samsung,pin-function 2>/dev/null)" = 15 ] &&
+		[ "$(fdtget -t u "$b" $g samsung,pin-pud 2>/dev/null)" = 0 ] &&
+		[ "$(fdtget -t u "$b" $g samsung,pin-drv 2>/dev/null)" = 0 ] ||
+		{ echo "max77705 : $g absent ou autre que gpa1-6, fonction 0xf, tirage 0, force 0" >&2; return 1; }
+	f=$i/fuel-gauge@36
+	[ "$(fdtget -t s "$b" $f compatible 2>/dev/null)" = maxim,max77705-battery ] &&
+		[ "$(fdtget -t u "$b" $f reg 2>/dev/null)" = $((0x36)) ] &&
+		[ "$(fdtget -t u "$b" $f maxim,rsns-microohm 2>/dev/null)" = 5000 ] &&
+		[ "$(fdtget -p "$b" $f 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "compatible maxim,rsns-microohm reg" ] &&
+		[ -z "$(fdtget -l "$b" $f 2>/dev/null)" ] ||
+		{ echo "max77705 : $f absent ou différent (compatible, reg, rsns 5000, ou une propriété de plus : interruption ?)" >&2; return 1; }
+	c=$i/pmic@66
+	[ "$(fdtget -t s "$b" $c compatible 2>/dev/null)" = maxim,max77705 ] &&
+		[ "$(fdtget -t u "$b" $c reg 2>/dev/null)" = $((0x66)) ] &&
+		[ "$(fdtget -t u "$b" $c interrupt-parent 2>/dev/null)" = "$(fdtget -t u "$b" $q/gpa1-gpio-bank phandle 2>/dev/null)" ] &&
+		[ "$(fdtget -t u "$b" $c interrupts 2>/dev/null)" = "6 8" ] &&
+		[ "$(fdtget -t s "$b" $c pinctrl-names 2>/dev/null)" = default ] &&
+		[ "$(fdtget -t u "$b" $c pinctrl-0 2>/dev/null)" = "$(fdtget -t u "$b" $g phandle 2>/dev/null)" ] &&
+		[ "$(fdtget -t u "$b" $c '#interrupt-cells' 2>/dev/null)" = 1 ] &&
+		[ "$(fdtget -p "$b" $c 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "#interrupt-cells compatible interrupt-controller interrupt-parent interrupts pinctrl-0 pinctrl-names reg" ] ||
+		{ echo "max77705 : $c absent ou différent (compatible, reg, gpa1-6 niveau bas, état default, contrôleur, ou une propriété de plus)" >&2; return 1; }
+	case $vo in
+	0) [ -z "$(fdtget -l "$b" $c 2>/dev/null)" ] || { echo "max77705 : $c a un enfant (vibreur ? voyants ?)" >&2; return 1; } ;;
+	1) [ "$(fdtget -l "$b" $c 2>/dev/null | paste -sd' ')" = haptic ] || { echo "max77705 : $c n'a pas exactement l'enfant « haptic » (VIBREUR=1 ; voyants ?)" >&2; return 1; } ;;
+	*) echo "max77705 : VO=$vo (0 ou 1)" >&2; return 1 ;;
+	esac
+	return 0
+}
+# choix_vibreur VALEUR PROFIL MO PE : affiche 0 (vide ou 0 : rien du vibreur)
+# ou 1 (marche 3 de la ligne 4 de la 0.5.2, docs/versions/052-max77705.md
+# section 14 : le vibreur tenu par le noyau ; profil root seulement, MO=1
+# obligatoire (le vibreur est une cellule du cœur), PE=1 obligatoire (gpg1-7
+# et gpp3-1 sont sur PERIC0)) ; code 1 sinon.
+choix_vibreur() {
+	local v=${1:-0} p=${2-} mo=${3-} pe=${4-}
+	case $v:$p in
+	0:*) echo 0 ;;
+	1:root)
+		[ "$mo" = 1 ] || { echo "VIBREUR=1 : MAX77705=1 obligatoire (le vibreur est une cellule du cœur)" >&2; return 1; }
+		[ "$pe" = 1 ] || { echo "VIBREUR=1 : PERIC=1 obligatoire (gpg1-7 et gpp3-1 sont sur PERIC0)" >&2; return 1; }
+		echo 1 ;;
+	1:*) echo "VIBREUR=1 : profil root seulement, pas « ${p:0:20} »" >&2; return 1 ;;
+	*) echo "VIBREUR=${v:0:20} refusé (0 ou 1)" >&2; return 1 ;;
+	esac
+}
+# controle_dtb_vibreur DTB VO : relit le DTB construit (fdtget). VO=0 : pas
+# de pwm@10510000, pas de regulator-vibreur, pas de vib-pwm-pins, pas de
+# nœud « maxim,max77705-haptic ». VO=1 : exactement ce que pose
+# exynos9820-beyond1lte-vibreur.dtsi :
+#  - /soc@0/pwm@10510000 : samsung,exynos4210-pwm, reg 0x10510000 0x1000,
+#    sortie 1 SEULE, 3 cellules, horloge oscclk (26 MHz) nommée « timers »,
+#    pas de status (actif), pas de pinctrl ;
+#  - /regulator-vibreur : regulator-fixed « haptic », gpg1-7 actif haut,
+#    enable-active-high, boot-on et always-on, sans tension ;
+#  - pinctrl@10430000/vib-pwm-pins : gpp3-1, fonction 2, tirage 1, sans force ;
+#  - pmic@66/haptic : maxim,max77705-haptic, haptic-supply = le régulateur,
+#    pwms = <pwm 1 48828 0>, état « default » = vib-pwm-pins, rien d'autre.
+controle_dtb_vibreur() {
+	local b=$1 vo=$2 w=/soc@0/pwm@10510000 r=/regulator-vibreur
+	local g=/soc@0/pinctrl@10430000/vib-pwm-pins h=/soc@0/i2c@15d60000/pmic@66/haptic
+	local x pw pr pg osc g1
+	command -v fdtget >/dev/null || { echo "vibreur : fdtget introuvable (paquet device-tree-compiler)" >&2; return 1; }
+	if [ "$vo" = 0 ]; then
+		for x in $w $r $g $h; do
+			fdtget -p "$b" "$x" >/dev/null 2>&1 && { echo "vibreur : $x présent sans VIBREUR=1" >&2; return 1; }
+		done
+		return 0
+	fi
+	[ "$vo" = 1 ] || { echo "vibreur : VO=$vo (0 ou 1)" >&2; return 1; }
+	osc=$(fdtget -t u "$b" /clock-osc phandle 2>/dev/null)
+	[ "$(fdtget -t u "$b" /clock-osc clock-frequency 2>/dev/null)" = 26000000 ] && [ -n "$osc" ] ||
+		{ echo "vibreur : /clock-osc absent, sans phandle ou pas à 26 MHz" >&2; return 1; }
+	[ "$(fdtget -t s "$b" $w compatible 2>/dev/null)" = samsung,exynos4210-pwm ] &&
+		[ "$(fdtget -t u "$b" $w reg 2>/dev/null)" = "$((0x10510000)) 4096" ] &&
+		[ "$(fdtget -t u "$b" $w samsung,pwm-outputs 2>/dev/null)" = 1 ] &&
+		[ "$(fdtget -t u "$b" $w '#pwm-cells' 2>/dev/null)" = 3 ] &&
+		[ "$(fdtget -t u "$b" $w clocks 2>/dev/null)" = "$osc" ] &&
+		[ "$(fdtget -t s "$b" $w clock-names 2>/dev/null)" = timers ] &&
+		[ "$(fdtget -p "$b" $w 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "#pwm-cells clock-names clocks compatible phandle reg samsung,pwm-outputs" ] &&
+		[ -z "$(fdtget -l "$b" $w 2>/dev/null)" ] ||
+		{ echo "vibreur : $w absent ou différent (compatible, reg, sortie 1 seule, 3 cellules, oscclk « timers », ou une propriété de plus : status, pinctrl ?)" >&2; return 1; }
+	pw=$(fdtget -t u "$b" $w phandle)
+	g1=$(fdtget -t u "$b" /soc@0/pinctrl@10430000/gpg1-gpio-bank phandle 2>/dev/null)
+	[ "$(fdtget -t s "$b" $r compatible 2>/dev/null)" = regulator-fixed ] &&
+		[ "$(fdtget -t s "$b" $r regulator-name 2>/dev/null)" = haptic ] &&
+		[ -n "$g1" ] && [ "$(fdtget -t u "$b" $r gpio 2>/dev/null)" = "$g1 7 0" ] &&
+		[ "$(fdtget -p "$b" $r 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "compatible enable-active-high gpio phandle regulator-always-on regulator-boot-on regulator-name" ] ||
+		{ echo "vibreur : $r absent ou différent (regulator-fixed « haptic », gpg1-7 actif haut, boot-on, always-on, sans tension)" >&2; return 1; }
+	pr=$(fdtget -t u "$b" $r phandle)
+	[ "$(fdtget -t s "$b" $g samsung,pins 2>/dev/null)" = gpp3-1 ] &&
+		[ "$(fdtget -t u "$b" $g samsung,pin-function 2>/dev/null)" = 2 ] &&
+		[ "$(fdtget -t u "$b" $g samsung,pin-pud 2>/dev/null)" = 1 ] &&
+		[ "$(fdtget -p "$b" $g 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "phandle samsung,pin-function samsung,pin-pud samsung,pins" ] ||
+		{ echo "vibreur : $g absent ou autre que gpp3-1, fonction 2, tirage 1 (sans force)" >&2; return 1; }
+	pg=$(fdtget -t u "$b" $g phandle)
+	[ "$(fdtget -t s "$b" $h compatible 2>/dev/null)" = maxim,max77705-haptic ] &&
+		[ "$(fdtget -t u "$b" $h haptic-supply 2>/dev/null)" = "$pr" ] &&
+		[ "$(fdtget -t u "$b" $h pwms 2>/dev/null)" = "$pw 1 48828 0" ] &&
+		[ "$(fdtget -t s "$b" $h pinctrl-names 2>/dev/null)" = default ] &&
+		[ "$(fdtget -t u "$b" $h pinctrl-0 2>/dev/null)" = "$pg" ] &&
+		[ "$(fdtget -p "$b" $h 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "compatible haptic-supply pinctrl-0 pinctrl-names pwms" ] &&
+		[ -z "$(fdtget -l "$b" $h 2>/dev/null)" ] ||
+		{ echo "vibreur : $h absent ou différent (compatible, alimentation, pwms <pwm 1 48828 0>, état default = vib-pwm-pins, ou une propriété de plus)" >&2; return 1; }
+	return 0
+}
+# <<< max77705
+# Fonction rejouée telle quelle par scripts/test-zmodemd-lanceur-b1lte.sh.
+# >>> modem
+# choix_modem VALEUR PROFIL : affiche 0 (vide ou 0 : pas de module du modem)
+# ou 1 (0.5.2, décision de x13alx du 2026-12-12 : zrn-modem-b1lte.ko dans
+# OUT/NOM.modules, pour zmodemd de l'image ; profil root seulement, sysdata
+# l'étant à ce point) ; code 1 sinon.
+choix_modem() {
+	local v=${1:-0} p=${2-}
+	case $v:$p in
+	0:*) echo 0 ;;
+	1:root) echo 1 ;;
+	1:*) echo "MODEM=1 : profils root et sysdata seulement, pas « ${p:0:20} »" >&2; return 1 ;;
+	*) echo "MODEM=${v:0:20} refusé (0 ou 1)" >&2; return 1 ;;
+	esac
+}
+# <<< modem
 # Fonctions rejouées telles quelles par scripts/test-seance-b1lte.sh.
 # >>> essai051
 # choix_essai051 VALEUR PROFIL CHG NOM PE FO HO BO RO CA REPOS : affiche 0
@@ -1168,10 +1575,17 @@ controle_essai051() {
 # <<< essai051
 if profil_options "$PROFILE"; then :; else
 	case $? in
-	2) echo "profil inconnu : $PROFILE (rescue1, rescue2a, rescue2b, rescue2c, acpmread, acpmon, touchboot, ufsro, superro, root, verrouram, flashram, flash)" >&2; exit 2 ;;
+	2) echo "profil inconnu : $PROFILE (rescue1, rescue2a, rescue2b, rescue2c, acpmread, acpmon, touchboot, ufsro, superro, root, sysdata, verrouram, flashram, flash, recoveryram, recovery)" >&2; exit 2 ;;
 	*) echo "$PROFILE : ROOTP, WLAN, GPU ou SON incohérent" >&2; exit 1 ;;
 	esac
 fi
+# sysdata (2026-12-12) : c'est root, à la racine près. Dès ici PROFILE vaut
+# root, pour que toutes les règles et tous les contrôles de root s'appliquent
+# tels quels (options d'essai, charge, Wi-Fi, GPU, son, IIO, V4L2) ; seul
+# SYSDATA fait la différence (pre-root-sysdata.sh, overlay intégré).
+# PROFIL_NOM garde le nom demandé.
+PROFIL_NOM=$PROFILE
+[ -z "$SYSDATA" ] || PROFILE=root
 # arguments facultatifs, puis zboot.chg et zboot.gpu, choisis avant toute
 # construction
 options_supp "${@:3}" || exit 1
@@ -1191,12 +1605,22 @@ else echo "flash absent (FLASH=0)"; fi
 CA=$(choix_cam "${CAM:-0}" "$PROFILE" "$PE" "${CAM_I2C_HZ:-}") || exit 1
 if [ "$CA" = 1 ]; then echo "CAM=1 : BOOT d'essai de la caméra avant (K4), I2C_CAM2 à $CAM_I2C_HZ Hz, V4L2 et cam-avant-b1lte en modules, dry=1"
 else echo "caméra absente (CAM=0)"; fi
-BO=$(choix_bt "${BT:-0}" "$PROFILE" "${BT_UART_HZ:-}") || exit 1
-if [ "$BO" = 1 ]; then echo "BT=1 : BOOT d'essai du Bluetooth (B2), UART_BT à $BT_UART_HZ Hz"
+BO=$(choix_bt "${BT:-0}" "$PROFILE" "${BT_UART_HZ:-}" "$PE") || exit 1
+BV=$(choix_bt_vitesse "$BO" "${BT_MAX_SPEED:-}") || exit 1
+if [ "$BO" = 1 ]; then echo "BT=1 : Bluetooth tenu par le noyau (0.5.2), UART_BT à $BT_UART_HZ Hz, lien à $BV bit/s, contrôleur CMGP actif"
 else echo "Bluetooth absent (BT=0)"; fi
 RO=$(choix_rtc "${RTC:-0}" "$PROFILE") || exit 1
 if [ "$RO" = 1 ]; then echo "RTC=1 : BOOT d'essai de la RTC du PMIC (voie B), zrtc-b1lte en module d'essai, mode=dry par défaut"
 else echo "RTC du PMIC sans nœud (RTC=0)"; fi
+MO=$(choix_max77705 "${MAX77705:-0}" "$PROFILE") || exit 1
+if [ "$MO" = 1 ]; then echo "MAX77705=1 : marche 2, le noyau tient le cœur (0x66) et la jauge (0x36) ; chargeur et prise restent aux scripts"
+else echo "MAX77705 sans nœud (MAX77705=0) : nos scripts seuls"; fi
+VO=$(choix_vibreur "${VIBREUR:-0}" "$PROFILE" "$MO" "$PE") || exit 1
+if [ "$VO" = 1 ]; then echo "VIBREUR=1 : marche 3, PWM n°1, gpg1-7, gpp3-1 et nœud haptic ; pwm-samsung et max77693-haptic en modules, chargés par zvib-b1lte seulement"
+else echo "vibreur absent (VIBREUR=0)"; fi
+MD=$(choix_modem "${MODEM:-0}" "$PROFILE") || exit 1
+if [ "$MD" = 1 ]; then echo "MODEM=1 : zrn-modem-b1lte.ko (sim=1 par défaut) dans OUT/NOM.modules, pour zmodemd (arrêté par défaut)"
+else echo "modem : pas de module (MODEM=0)"; fi
 VE=$(choix_veille "${VEILLE:-}" "$PROFILE" "$NAME") || exit 1
 if [ "$VE" = essai ]; then echo "VEILLE=essai : BOOT d'essai de la veille (V2, V3), zboot.veille=essai : le crochet zveille-b1lte écrit vraiment"
 else echo "veille : simulation seulement (VEILLE vide, zboot.veille refusé)"; fi
@@ -1243,6 +1667,22 @@ python3 -I "$ROOT/scripts/patch-brcmfmac-ordering.py" "$SRC"
 # tous les profils ; sans nœud samsung,exynos9820-pinctrl activé (ils sont
 # « disabled » dans exynos9820.dtsi), rien ne la sonde
 python3 -I "$ROOT/scripts/patch-pinctrl-exynos9820.py" "$SRC"
+# console série (2026-12-12, défaut relevé par x13alx) : f_acm raccroche ttyGS0
+# quand le PC lâche DTR (terminal fermé) ; tous les profils, sans USB_F_ACM
+# rien n'est compilé
+python3 -I "$ROOT/scripts/patch-acm-dtr-hangup.py" "$SRC"
+# cœur de la MAX77705 : la révision 2 de notre puce acceptée, et elle seule
+# (marche 2 de la 0.5.2) ; tous les profils : sans nœud maxim,max77705
+# (MAX77705=0, recovery), rien ne le sonde
+python3 -I "$ROOT/scripts/patch-max77705-rev2.py" "$SRC"
+# vibreur de la MAX77705 : rapport cyclique plafonné à 75 %, celui de Samsung
+# (marche 3 de la 0.5.2) ; tous les profils : sans nœud
+# maxim,max77705-haptic (VIBREUR=0), le pilote n'est même pas compilé
+python3 -I "$ROOT/scripts/patch-max77693-haptic-plafond.py" "$SRC"
+# USI_OPTION écrit entier, 0x2, comme Samsung (décision de x13alx du 2026-12-12,
+# docs/versions/052-bluetooth.md 3.11) : tous les profils ; seul un nœud
+# « samsung,clkreq-on » le fait jouer, et seul le dtsi du Bluetooth (BT=1) en a
+python3 -I "$ROOT/scripts/patch-exynos-usi-option.py" "$SRC"
 # panfrost (ztOS 0.4) : tous les profils, une seule fois ; sans DRM_PANFROST,
 # rien n'est compilé
 corrige_panfrost "$SRC" "$PANFROST" "$WORK" || exit 1
@@ -1265,8 +1705,10 @@ printf '\n#include "exynos9820-beyond1lte-usb.dtsi"\n#include "exynos9820-beyond
 [ "$FO" = 0 ] || printf '#define FLASH_I2C_HZ %s\n#include "exynos9820-beyond1lte-flash.dtsi"\n' "$FLASH_I2C_HZ" >> "$E/$DTS"
 [ "$CA" = 0 ] || printf '#define CAM_I2C_HZ %s\n#include "exynos9820-beyond1lte-cam.dtsi"\n' "$CAM_I2C_HZ" >> "$E/$DTS"
 controle_dts_cam "$E" "$DTS" "$CA" || exit 1
-[ "$BO" = 0 ] || printf '#define BT_UART_HZ %s\n#include "exynos9820-beyond1lte-bt.dtsi"\n' "$BT_UART_HZ" >> "$E/$DTS"
+[ "$BO" = 0 ] || printf '#define BT_UART_HZ %s\n#define BT_MAX_SPEED %s\n#include "exynos9820-beyond1lte-bt.dtsi"\n' "$BT_UART_HZ" "$BV" >> "$E/$DTS"
 [ "$RO" = 0 ] || printf '#include "exynos9820-beyond1lte-rtc.dtsi"\n' >> "$E/$DTS"
+[ "$MO" = 0 ] || printf '#include "exynos9820-beyond1lte-max77705.dtsi"\n' >> "$E/$DTS"
+[ "$VO" = 0 ] || printf '#include "exynos9820-beyond1lte-vibreur.dtsi"\n' >> "$E/$DTS"
 grep -q 'exynos9820-beyond1lte.dtb' "$E/Makefile" ||
 	echo 'dtb-$(CONFIG_ARCH_EXYNOS) += exynos9820-beyond1lte.dtb' >> "$E/Makefile"
 
@@ -1317,7 +1759,11 @@ EOF
 # seulement (aucun script ne l'appelle)
 [ -z "$ZSUPER" ] || echo "file /bin/zsuper $B1LTE/zsuper-b1lte.sh 0755 0 0" >> "$LIST"
 # root : pre-root lance « zufs root » avant la recherche de ZR_ARCH
-[ -z "$ROOTP" ] || echo "file /etc/zboot/pre-root $B1LTE/pre-root.sh 0644 0 0" >> "$LIST"
+# sysdata (2026-12-12) : pre-root-sysdata.sh (ZR_SYS + ZR_DATA, forme B) à la
+# place de pre-root.sh (ZR_ARCH, 0.5.1), sous le même nom
+PREROOT_SRC=$B1LTE/pre-root.sh
+[ -z "$SYSDATA" ] || PREROOT_SRC=$B1LTE/pre-root-sysdata.sh
+[ -z "$ROOTP" ] || echo "file /etc/zboot/pre-root $PREROOT_SRC 0644 0 0" >> "$LIST"
 # root : zdecon, lancé par pre-root une fois la racine validée (2026-12-03) ;
 # il charge bx-decon, déjà dans l'initramfs avec --decon
 [ -z "$ROOTP" ] || echo "file /bin/zdecon $B1LTE/zdecon-b1lte.sh 0755 0 0" >> "$LIST"
@@ -1330,6 +1776,65 @@ fi
 # flashram, flash : zflash, lancé à la main seulement (aucun script ne
 # l'appelle), avec un mot explicite (ram ou ecrire-userdata)
 [ -z "$ZFLASH" ] || echo "file /bin/zflash $B1LTE/zflash-b1lte.sh 0755 0 0" >> "$LIST"
+# recoveryram (2026-12-12) : zrecovery, le programme de la recovery, compilé
+# ici pour le téléphone (statique, arm64, -Werror : aucun avertissement), et
+# /etc/zboot/rescue-ui qui le lance « à blanc » à la place du shell de tty0.
+# Contrôlés plus bas (profil, binaire, crochet).
+if [ -n "$ZREC" ]; then
+	ZRB=$WORK/zrecovery-build
+	rm -rf "${ZRB:?}"
+	make -s -C "$B1LTE/recovery" B="$ZRB" zrecovery CC="${CROSS_COMPILE}gcc" LD="${CROSS_COMPILE}ld" \
+		CFLAGS="-std=gnu11 -O2 -static -Wall -Wextra -Werror" > "$WORK/zrecovery-build.log" 2>&1 ||
+		{ cat "$WORK/zrecovery-build.log"; echo "recoveryram : zrecovery ne se compile pas" >&2; exit 1; }
+	"${CROSS_COMPILE}strip" "$ZRB/zrecovery"
+	echo "file /bin/zrecovery $ZRB/zrecovery 0755 0 0" >> "$LIST"
+	# recovery (avec l'UFS) : zrecovery-ui.sh (zufs, puis zrecovery) ;
+	# recoveryram : zrecovery-ram.sh (zrecovery --sans-stockage seul)
+	if [ -n "$ZDATA" ]; then
+		echo "file /etc/zboot/rescue-ui $B1LTE/zrecovery-ui.sh 0755 0 0" >> "$LIST"
+		# section 15, point 4 : la version du système installé (lecture seule)
+		echo "file /bin/zsysver $B1LTE/zsysver-b1lte.sh 0755 0 0" >> "$LIST"
+	else
+		echo "file /etc/zboot/rescue-ui $B1LTE/zrecovery-ram.sh 0755 0 0" >> "$LIST"
+	fi
+fi
+# recovery (2026-12-12) : zdata (données ZR_DATA), mke2fs statique arm64 (en
+# cache hors dépôt, fabriqué par scripts/build-mke2fs-arm64.sh s'il manque)
+# et les deux crochets de zrecovery. Contrôlés plus bas.
+MKE2FS_BIN=${MKE2FS_BIN:-$HOME/src/mke2fs-1.47.4-arm64/mke2fs}
+# recovery 1.2 : zsha256 (empreintes de zflash), construit seulement si ses
+# sources ont changé (cache indexé par leur empreinte)
+ZSHA256_BIN=${ZSHA256_BIN:-}
+if [ -n "$ZDATA" ]; then
+	[ -x "$MKE2FS_BIN" ] || bash "$ROOT/scripts/build-mke2fs-arm64.sh" "$MKE2FS_BIN" ||
+		{ echo "recovery : mke2fs ne se construit pas" >&2; exit 1; }
+	if [ -z "$ZSHA256_BIN" ]; then
+		ZSHA256_BIN=$(bash "$ROOT/scripts/build-zsha256-arm64.sh" | tail -n 1 | awk '{print $NF}') ||
+			{ echo "recovery : zsha256 ne se construit pas" >&2; exit 1; }
+	fi
+	[ -x "$ZSHA256_BIN" ] || { echo "recovery : zsha256 absent : $ZSHA256_BIN" >&2; exit 1; }
+	cat >> "$LIST" <<EOF
+file /bin/zdata $B1LTE/zdata-b1lte.sh 0755 0 0
+file /bin/mke2fs $MKE2FS_BIN 0755 0 0
+file /bin/zsha256 $ZSHA256_BIN 0755 0 0
+dir /etc/zrecovery 0755 0 0
+file /etc/zrecovery/reinstall $B1LTE/zrecovery-reinstall.sh 0755 0 0
+file /etc/zrecovery/reset $B1LTE/zrecovery-reset.sh 0755 0 0
+file /etc/zrecovery/console $B1LTE/zrecovery-console.sh 0755 0 0
+EOF
+fi
+# sysdata (2026-12-12) : e2fsck statique arm64 (en cache hors dépôt, fabriqué
+# par scripts/build-e2fsck-arm64.sh s'il manque) et son réglage, pour le
+# contrôle des données par pre-root-sysdata.sh. Contrôlés plus bas.
+E2FSCK_BIN=${E2FSCK_BIN:-$HOME/src/e2fsck-1.47.4-arm64/e2fsck}
+if [ -n "$SYSDATA" ]; then
+	[ -x "$E2FSCK_BIN" ] || bash "$ROOT/scripts/build-e2fsck-arm64.sh" "$E2FSCK_BIN" ||
+		{ echo "sysdata : e2fsck ne se construit pas" >&2; exit 1; }
+	cat >> "$LIST" <<EOF
+file /bin/e2fsck $E2FSCK_BIN 0755 0 0
+file /etc/zboot/e2fsck.conf $B1LTE/e2fsck-initramfs.conf 0644 0 0
+EOF
+fi
 USB_MODS="phy-exynos5-usbdrd.ko dwc3.ko dwc3-exynos.ko"
 ALL_MODS="$USB_MODS i2c-exynos5.ko"
 MOD_SRCS="drivers/phy/samsung/phy-exynos5-usbdrd.ko drivers/usb/dwc3/dwc3.ko drivers/usb/dwc3/dwc3-exynos.ko drivers/i2c/busses/i2c-exynos5.ko"
@@ -1445,6 +1950,16 @@ else
 	# décodeur MicroLZMA : sélectionné par EROFS_FS_ZIP_LZMA (ufsro) et resté
 	# dans le .config conservé (relevé le 2026-11-22 sur b1-touchboot)
 	cfg --disable XZ_DEC_MICROLZMA
+fi
+# sysdata (2026-12-12, forme B) : overlay intégré, pour /etc (couche
+# d'écriture limitée aux réglages, montée par l'initramfs avant tout module) ;
+# EROFS l'est déjà par UFS (le système, ZR_SYS). Les autres profils gardent
+# overlay en module, comme le defconfig l'a toujours donné (le .config est
+# conservé d'une construction à l'autre : remis explicitement).
+if [ -n "$SYSDATA" ]; then
+	cfg --enable OVERLAY_FS
+else
+	cfg --module OVERLAY_FS
 fi
 # root : le Wi-Fi comme beyondx (build-boot.sh --wlan) : PCI intégré
 # (PCI_EXYNOS=m seulement pour tirer le cœur DesignWare), l'hôte, cfg80211
@@ -1580,6 +2095,39 @@ if [ "$BO" = 1 ]; then
 	bad=$(diff "$WORK/config-sans-bt.y" <(grep '=y$' $KOUT/.config | sort) | grep '^[<>]' | grep -v '^> CONFIG_BT_' || true)
 	[ -z "$bad" ] || { echo "root : le Bluetooth change des options intégrées hors BT_ :" >&2; echo "$bad" >&2; exit 1; }
 fi
+# VIBREUR=1 (0.5.2, marche 3) : INPUT_MISC (retiré au début) remis, le seul
+# pilote max77693-haptic en module (ff-memless suit, déjà =m), et le PWM du
+# SoC passé de =y à =m : sans nœud pwm il ne sert à rien, avec le nœud il ne
+# doit être sondé que par zvib-b1lte (coupure au démarrage). Refus si une
+# option intégrée change hors INPUT_MISC et PWM_SAMSUNG, ou si un autre
+# module que ces deux-là apparaît. Sans VIBREUR=1 : PWM_SAMSUNG intégré,
+# comme la configuration de départ (le .config est gardé d'une construction
+# à l'autre : il faut le remettre).
+if [ "$VO" = 1 ]; then
+	grep '=y$' $KOUT/.config | sort > "$WORK/config-sans-vib.y"
+	grep '=m$' $KOUT/.config | sort > "$WORK/config-sans-vib.m"
+	cfg --enable INPUT_MISC
+	make -s O=$KOUT olddefconfig
+	for sym in $(sed -n '/^menuconfig INPUT_MISC$/,/^endif$/s/^config \(INPUT_[A-Z0-9_]*\)$/\1/p' "$SRC/drivers/input/misc/Kconfig"); do
+		cfg --disable "$sym"
+	done
+	cfg --module INPUT_MAX77693_HAPTIC --module PWM_SAMSUNG
+	make -s O=$KOUT olddefconfig
+	bad=$(diff "$WORK/config-sans-vib.y" <(grep '=y$' $KOUT/.config | sort) | grep '^[<>]' |
+		grep -vxE '> CONFIG_INPUT_MISC=y|< CONFIG_PWM_SAMSUNG=y' || true)
+	[ -z "$bad" ] || { echo "root : le vibreur change des options intégrées hors INPUT_MISC et PWM_SAMSUNG :" >&2; echo "$bad" >&2; exit 1; }
+	bad=$(diff "$WORK/config-sans-vib.m" <(grep '=m$' $KOUT/.config | sort) | grep '^[<>]' |
+		grep -vxE '> CONFIG_INPUT_MAX77693_HAPTIC=m|> CONFIG_PWM_SAMSUNG=m' || true)
+	[ -z "$bad" ] || { echo "root : le vibreur change des modules hors max77693-haptic et pwm-samsung :" >&2; echo "$bad" >&2; exit 1; }
+	# le minuteur samsung_pwm_timer prendrait le même bloc au démarrage, sans
+	# coupure possible (il ne reconnaît pas exynos4210-pwm, mais on ne
+	# s'appuie pas là-dessus)
+	! grep -q '^CONFIG_CLKSRC_SAMSUNG_PWM=y$' $KOUT/.config ||
+		{ echo "root : CLKSRC_SAMSUNG_PWM intégré, il tiendrait le PWM du vibreur au démarrage" >&2; exit 1; }
+else
+	cfg --enable PWM_SAMSUNG
+	make -s O=$KOUT olddefconfig
+fi
 # BINDER=1 (décision de x13alx, 2026-12-07, docs/etudes/etude-modem.md 16) : binder
 # d'Android dans le noyau, pour le servicemanager dont la RIL de Samsung a
 # besoin (voie V2). Trois options, intégrées (binder n'existe pas en module) :
@@ -1593,7 +2141,10 @@ fi
 # les modules déjà construits pour ce KREL restent chargeables.
 # Refus si une option intégrée (=y) hors ANDROID_BINDER change.
 case ${BINDER:-0} in
-0) ;;
+# 0 (2026-12-12) : binder remis hors du noyau explicitement. Le .config est
+# conservé d'une construction à l'autre : après un BOOT d'essai BINDER=1
+# (2026-12-11), un BOOT de tous les jours le gardait.
+0)	cfg --disable ANDROID_BINDER_IPC --disable ANDROID_BINDERFS ;;
 1)	[ "$PROFILE" = root ] || { echo "BINDER=1 : profil root seulement" >&2; exit 1; }
 	grep '=y$' $KOUT/.config | sort > "$WORK/config-sans-binder.y"
 	cfg --enable ANDROID_BINDER_IPC --enable ANDROID_BINDERFS --set-str ANDROID_BINDER_DEVICES "binder,hwbinder,vndbinder" \
@@ -1629,10 +2180,11 @@ controle_afc_cmdline "$CMDLINE" "$AF" || exit 1
 # VEILLE=essai (BOOT d'essai de V2 et V3, accord de x13alx du 2026-12-06)
 controle_veille_cmdline "$CMDLINE" "$VE" || exit 1
 # zboot.acpm=on : profils acpmon (accord de x13alx, 2026-11-21), touchboot et
-# root (2026-11-22) seulement
+# root (2026-11-22), recoveryram et recovery (2026-12-12, tactile de la
+# recovery) seulement
 case " $CMDLINE " in *" zboot.acpm=on "*)
-	case "$PROFILE" in acpmon|touchboot|root) ;;
-	*) echo "zboot.acpm=on interdit hors des profils acpmon, touchboot et root" >&2; exit 1 ;; esac ;;
+	case "$PROFILE" in acpmon|touchboot|root|recoveryram|recovery) ;;
+	*) echo "zboot.acpm=on interdit hors des profils acpmon, touchboot, root, recoveryram et recovery" >&2; exit 1 ;; esac ;;
 esac
 # zboot.rescue=1 : partout sauf dans root, le seul profil qui monte une racine
 case " $CMDLINE " in
@@ -1649,10 +2201,64 @@ if grep -q '/etc/zboot/pre-root ' "$LIST"; then
 else
 	[ -z "$ROOTP" ] || { echo "$PROFILE : /etc/zboot/pre-root absent" >&2; exit 1; }
 fi
+# sysdata (2026-12-12, forme B) : pre-root-sysdata.sh sous /etc/zboot/pre-root,
+# overlay et EROFS intégrés, la branche de init qui appelle zroot_assemble ;
+# la taille de system relevée ; aucun mkfs (les données ne sont jamais créées
+# au démarrage). root (ZR_ARCH, 0.5.1) : inchangé, pre-root.sh, overlay en
+# module.
+if [ -n "$SYSDATA" ]; then
+	[ "$PROFIL_NOM" = sysdata ] && [ "$PROFILE" = root ] && [ -n "$ROOTP" ] ||
+		{ echo "SYSDATA hors du profil sysdata" >&2; exit 1; }
+	grep -qx "file /etc/zboot/pre-root $B1LTE/pre-root-sysdata.sh 0644 0 0" "$LIST" &&
+		[ "$(grep -c '^file /etc/zboot/pre-root ' "$LIST")" = 1 ] ||
+		{ echo "sysdata : /etc/zboot/pre-root n'est pas pre-root-sysdata.sh" >&2; exit 1; }
+	# ce que root exige de pre-root.sh, exigé de pre-root-sysdata.sh
+	grep -q '^/bin/zufs root ' "$B1LTE/pre-root-sysdata.sh" && grep -q 'rescue "pre-root' "$B1LTE/pre-root-sysdata.sh" &&
+		tail -n 4 "$B1LTE/pre-root-sysdata.sh" | grep -qxF '	/bin/zdecon demarrage' ||
+		{ echo "sysdata : pre-root-sysdata.sh sans « zufs root », sans secours ou sans zdecon à la fin" >&2; exit 1; }
+	grep -v '^[[:space:]]*#' "$B1LTE/pre-root-sysdata.sh" | grep -q 'bl_dry' &&
+		{ echo "sysdata : pre-root-sysdata.sh règle bl_dry" >&2; exit 1; }
+	for s in OVERLAY_FS EROFS_FS EXT4_FS; do
+		grep -qx "CONFIG_$s=y" $KOUT/.config || { echo "sysdata : CONFIG_$s n'est pas intégré" >&2; exit 1; }
+	done
+	grep -qx 'ZBOOT_ROOT=sysdata' "$B1LTE/pre-root-sysdata.sh" &&
+		grep -qx 'PR_SYSTEM_SECTORS=11673600' "$B1LTE/pre-root-sysdata.sh" &&
+		[ $((11673600 * 512)) = 5976883200 ] ||
+		{ echo "sysdata : pre-root-sysdata.sh sans ZBOOT_ROOT=sysdata ou sans la taille de system" >&2; exit 1; }
+	grep -qxF 'if [ "${ZBOOT_ROOT:-}" = sysdata ]; then' "$B1LTE/initramfs/init" &&
+		grep -qxF '	zroot_assemble' "$B1LTE/initramfs/init" ||
+		{ echo "sysdata : init sans la branche zroot_assemble" >&2; exit 1; }
+	grep -v '^[[:space:]]*#' "$B1LTE/pre-root-sysdata.sh" | grep -qE 'mkfs|mke2fs|resize2fs|tune2fs' &&
+		{ echo "sysdata : pre-root-sysdata.sh crée ou modifie un système de fichiers" >&2; exit 1; }
+	# e2fsck (2026-12-12) : une fois chacun, AArch64 statique ; un seul appel,
+	# « e2fsck -p » sur userdata, avec son réglage ; codes 0 et 1 seuls acceptés
+	[ "$(grep -cxF "file /bin/e2fsck $E2FSCK_BIN 0755 0 0" "$LIST")" = 1 ] &&
+		[ "$(grep -c '^file /bin/e2fsck ' "$LIST")" = 1 ] &&
+		[ "$(grep -cxF "file /etc/zboot/e2fsck.conf $B1LTE/e2fsck-initramfs.conf 0644 0 0" "$LIST")" = 1 ] ||
+		{ echo "sysdata : /bin/e2fsck ou /etc/zboot/e2fsck.conf absent ou en double" >&2; exit 1; }
+	h=$("${CROSS_COMPILE}readelf" -lh "$E2FSCK_BIN")
+	grep -q 'Machine:.*AArch64' <<<"$h" && grep -q 'Type:.*EXEC' <<<"$h" && ! grep -qE 'INTERP|DYNAMIC' <<<"$h" ||
+		{ echo "sysdata : $E2FSCK_BIN n'est pas un exécutable AArch64 statique" >&2; exit 1; }
+	grep -qx '	broken_system_clock = 1' "$B1LTE/e2fsck-initramfs.conf" ||
+		{ echo "sysdata : e2fsck-initramfs.conf sans broken_system_clock" >&2; exit 1; }
+	pe=$(grep -v '^[[:space:]]*#' "$B1LTE/pre-root-sysdata.sh")
+	[ "$(grep -c '/bin/e2fsck -' <<<"$pe")" = 1 ] &&
+		grep -qF 'E2FSCK_CONFIG=/etc/zboot/e2fsck.conf /bin/e2fsck -p "$pr_ddir/$pr_part" ' <<<"$pe" &&
+		grep -qxF '0|1) ;;' <<<"$pe" ||
+		{ echo "sysdata : pre-root-sysdata.sh sans « e2fsck -p » sur userdata, ou codes acceptés autres que 0 et 1" >&2; exit 1; }
+else
+	grep -q "file /etc/zboot/pre-root $B1LTE/pre-root-sysdata.sh " "$LIST" &&
+		{ echo "$PROFILE : pre-root-sysdata.sh hors du profil sysdata" >&2; exit 1; }
+	grep -qE '^file (/bin/e2fsck|/etc/zboot/e2fsck.conf) ' "$LIST" &&
+		{ echo "$PROFILE : e2fsck hors du profil sysdata" >&2; exit 1; }
+	[ -z "$ROOTP" ] || grep -qx 'CONFIG_OVERLAY_FS=m' $KOUT/.config ||
+		{ echo "root : overlay n'est plus en module (le profil root reste celui de la 0.5.1)" >&2; exit 1; }
+fi
 # /bin/ztouch (lancé au démarrage) : profils touchboot et root, avec
-# zboot.acpm=on et zacpm-b1lte, seulement (accords de x13alx, 2026-11-22)
+# zboot.acpm=on et zacpm-b1lte, seulement (accords de x13alx, 2026-11-22) ;
+# recoveryram et recovery depuis le 2026-12-12 (demande de x13alx)
 if grep -q '/bin/ztouch ' "$LIST"; then
-	case "$PROFILE" in touchboot|root) ;; *) echo "/bin/ztouch hors des profils touchboot et root" >&2; exit 1 ;; esac
+	case "$PROFILE" in touchboot|root|recoveryram|recovery) ;; *) echo "/bin/ztouch hors des profils touchboot, root, recoveryram et recovery" >&2; exit 1 ;; esac
 	case " $CMDLINE " in *" zboot.acpm=on "*) ;; *) echo "/bin/ztouch sans zboot.acpm=on" >&2; exit 1 ;; esac
 	grep -q '/bin/zacpm-b1lte ' "$LIST" || { echo "/bin/ztouch sans zacpm-b1lte" >&2; exit 1; }
 fi
@@ -1854,19 +2460,24 @@ else
 fi
 grep -qE 'videodev|v4l2|cam-avant|zcam' "$B1LTE/initramfs/init" "$B1LTE"/pre-*.sh "$B1LTE/wdt-pet.sh" &&
 	{ echo "un script de l'initramfs parle de la caméra (videodev, v4l2, cam-avant, zcam)" >&2; exit 1; }
-# Bluetooth (ztOS 0.5) : BT=1, profil root seulement (choix_bt). Le cœur,
-# hci_uart et btbcm en modules, avec le protocole bcm ; dtsi inclus avec sa
-# fréquence. Sans BT=1 : aucune option BT, dtsi non inclus. Aucun script de
-# l'initramfs ne parle du Bluetooth ; zboot.bt jamais sur la ligne de commande
-# (le mode se choisit dans la racine, /etc/ztos/bt.on, à la main).
+# Bluetooth (ztOS 0.5 ; 0.5.2 : tenu par le noyau) : BT=1, profils root et
+# sysdata (choix_bt). Le cœur, hci_uart et btbcm en modules, avec le
+# protocole bcm ; dtsi inclus avec sa fréquence et sa vitesse. Intégrés, déjà
+# dans la configuration de départ : le bus serdev et son port tty (le nœud
+# bluetooth enfant du port), le pilote USI, syscon, pinctrl. Sans BT=1 :
+# aucune option BT, dtsi non inclus. Aucun script de l'initramfs ne parle du
+# Bluetooth ; zboot.bt jamais sur la ligne de commande (le mode se choisit
+# dans la racine, /etc/ztos/bt.on, à la main).
 if [ "$BO" = 1 ]; then
-	for s in BT=m BT_HCIUART=m BT_HCIUART_BCM=y BT_BCM=m SERIAL_SAMSUNG=y; do
+	for s in BT=m BT_HCIUART=m BT_HCIUART_BCM=y BT_BCM=m SERIAL_SAMSUNG=y SERIAL_DEV_BUS=y \
+		SERIAL_DEV_CTRL_TTYPORT=y EXYNOS_USI=y MFD_SYSCON=y PINCTRL_EXYNOS_ARM64=y; do
 		grep -qx "CONFIG_$s" $KOUT/.config || { echo "root : CONFIG_$s absent" >&2; exit 1; }
 	done
 	bad=$(grep -E '^CONFIG_BT_(HCIBTUSB|HCIBTSDIO|RFCOMM|BNEP|HIDP|HCIVHCI)=' $KOUT/.config || true)
 	[ -z "$bad" ] || { echo "root : Bluetooth : $bad" >&2; exit 1; }
-	grep -qx '#include "exynos9820-beyond1lte-bt.dtsi"' "$E/$DTS" && grep -qx "#define BT_UART_HZ $BT_UART_HZ" "$E/$DTS" ||
-		{ echo "root : exynos9820-beyond1lte-bt.dtsi non inclus, ou sans BT_UART_HZ" >&2; exit 1; }
+	grep -qx '#include "exynos9820-beyond1lte-bt.dtsi"' "$E/$DTS" && grep -qx "#define BT_UART_HZ $BT_UART_HZ" "$E/$DTS" &&
+		grep -qx "#define BT_MAX_SPEED $BV" "$E/$DTS" ||
+		{ echo "root : exynos9820-beyond1lte-bt.dtsi non inclus, ou sans BT_UART_HZ ou BT_MAX_SPEED" >&2; exit 1; }
 else
 	bad=$(grep -E '^CONFIG_BT=' $KOUT/.config || true)
 	[ -z "$bad" ] || { echo "$PROFILE : Bluetooth présent sans BT=1 : $bad" >&2; exit 1; }
@@ -1889,6 +2500,20 @@ else
 fi
 grep -qE 'zrtc' "$B1LTE/initramfs/init" "$B1LTE"/pre-*.sh "$B1LTE/wdt-pet.sh" &&
 	{ echo "un script de l'initramfs parle de zrtc" >&2; exit 1; }
+# MAX77705 (marche 2 de la 0.5.2) : MAX77705=1, profil root seulement
+# (choix_max77705). Pilotes du cœur et de la jauge intégrés, correctif de
+# révision dans les sources ; dans aucun autre profil (recovery : Q6).
+grep -q 'ztos beyond1lte: MD15 PASS2 only' "$SRC/drivers/mfd/max77705.c" ||
+	{ echo "max77705 : correctif de révision absent de $SRC" >&2; exit 1; }
+if [ "$MO" = 1 ]; then
+	for s in MFD_MAX77705=y MFD_SIMPLE_MFD_I2C=y BATTERY_MAX17042=y REGMAP_IRQ=y PINCTRL_EXYNOS=y I2C_EXYNOS5=m; do
+		grep -qx "CONFIG_$s" $KOUT/.config || { echo "root : CONFIG_$s absent" >&2; exit 1; }
+	done
+	grep -qx '#include "exynos9820-beyond1lte-max77705.dtsi"' "$E/$DTS" ||
+		{ echo "root : exynos9820-beyond1lte-max77705.dtsi non inclus" >&2; exit 1; }
+else
+	grep -q 'exynos9820-beyond1lte-max77705.dtsi' "$E/$DTS" && { echo "$PROFILE : dtsi de la MAX77705 inclus sans MAX77705=1" >&2; exit 1; }
+fi
 # contrôle : aucun pilote de stockage ne doit avoir survécu. Exception :
 # le profil ufsro, et seulement ces quatre symboles, intégrés (=y)
 bad=$(grep -E '^CONFIG_(SCSI|MMC|BLK_DEV_SD|SCSI_UFSHCD|SCSI_UFSHCD_[A-Z0-9_]+|SCSI_UFS_[A-Z0-9_]+|USB_STORAGE|USB_F_MASS_STORAGE|MTD|NVME_CORE|ATA|CHR_DEV_SG|BLK_DEV_BSG|BLK_DEV_SR|CHR_DEV_ST)=' $KOUT/.config || true)
@@ -1897,7 +2522,7 @@ CONFIG_SCSI=y
 CONFIG_SCSI_UFSHCD=y
 CONFIG_SCSI_UFSHCD_PLATFORM=y'
 if [ -n "$UFS" ]; then
-	case "$PROFILE" in ufsro|superro|root|flash) ;; *) echo "UFS hors des profils ufsro, superro, root et flash" >&2; exit 1 ;; esac
+	case "$PROFILE" in ufsro|superro|root|flash|recovery) ;; *) echo "UFS hors des profils ufsro, superro, root, flash et recovery" >&2; exit 1 ;; esac
 	[ "$(echo "$bad" | sort)" = "$UFS_OK" ] ||
 		{ echo "ufsro : pilotes de stockage inattendus (attendu : $UFS_OK) :" >&2; echo "$bad" >&2; exit 1; }
 	for s in EROFS_FS BLK_DEV_LOOP UEVENT_HELPER; do
@@ -1941,6 +2566,13 @@ if [ -n "$UFS" ]; then
 		for s in CRYPTO_HMAC CRYPTO_MD5 CRYPTO_SHA1 CRYPTO_CBC CRYPTO_AES CRYPTO_AUTHENC; do
 			grep -qE "^CONFIG_$s=(m|y)" $KOUT/.config || { echo "root : CONFIG_$s absent (IPsec de l'IMS, VoLTE)" >&2; exit 1; }
 		done
+	elif [ "$PROFILE" = recovery ]; then
+		# recovery : le tactile comme dans recoveryram (zacpm-b1lte, ztouch,
+		# zboot.acpm=on, exigés ensemble) ; init s'arrête dans rescue()
+		grep -q '/bin/zacpm-b1lte ' "$LIST" && grep -q '/bin/ztouch ' "$LIST" ||
+			{ echo "recovery : zacpm-b1lte ou ztouch absent (tactile)" >&2; exit 1; }
+		case " $CMDLINE " in *" zboot.acpm=on "*) ;; *) echo "recovery : zboot.acpm=on absent" >&2; exit 1 ;; esac
+		case " $CMDLINE " in *" zboot.rescue=1 "*) ;; *) echo "recovery : zboot.rescue=1 absent" >&2; exit 1 ;; esac
 	else
 		grep -q '/bin/zacpm-b1lte ' "$LIST" && { echo "ufsro : zacpm-b1lte interdit" >&2; exit 1; }
 		case " $CMDLINE " in *" zboot.acpm="*) echo "ufsro : zboot.acpm interdit" >&2; exit 1 ;; esac
@@ -1966,19 +2598,37 @@ if grep -q '/bin/zverrou ' "$LIST"; then
 else
 	[ "$PROFILE" != verrouram ] || { echo "verrouram : /bin/zverrou absent" >&2; exit 1; }
 fi
-# /bin/zflash : profils flashram (sans stockage) et flash (UFS) seulement.
-# zflash-b1lte.sh : jamais de mode réel par défaut (usage, code 2), cible
-# userdata de la taille relevée, zufs flashok avant chaque dd
+# /bin/zflash : profils flashram (sans stockage), flash et recovery (UFS)
+# seulement. zflash-b1lte.sh : jamais de mode réel par défaut (usage, code 2) ;
+# deux mots réels, chacun lié à SA partition, à SA taille relevée et à SON
+# contrôle par zufs avant chaque dd : ecrire-userdata (zufs flash / flashok,
+# 119 126 622 208 octets), ecrire-system (zufs system / systemok,
+# 5 976 883 200 octets, DISCARD refusé) ; les variables ne sont posées que
+# par ces trois lignes (2026-12-12, commit 7cd80ee)
 if grep -q '/bin/zflash ' "$LIST"; then
-	case "$PROFILE" in flashram|flash) ;; *) echo "/bin/zflash hors des profils flashram et flash" >&2; exit 1 ;; esac
-	grep -q '^ecrire-userdata:1) MODE=ufs ;;$' "$B1LTE/zflash-b1lte.sh" && grep -q '^ram:1) MODE=ram ;;$' "$B1LTE/zflash-b1lte.sh" &&
-		grep -q '^\*) echo "usage : zflash ecrire-userdata | zflash ram (essai en RAM)" >&2; exit 2 ;;$' "$B1LTE/zflash-b1lte.sh" ||
+	case "$PROFILE" in flashram|flash|recovery) ;; *) echo "/bin/zflash hors des profils flashram, flash et recovery" >&2; exit 1 ;; esac
+	zf=$B1LTE/zflash-b1lte.sh
+	grep -qxF 'ecrire-userdata:1) MODE=ufs CIBLE=userdata ZOPEN=flash ZOK=flashok ;;' "$zf" &&
+		grep -qxF 'ecrire-system:1) MODE=ufs CIBLE=system ZOPEN=system ZOK=systemok ;;' "$zf" &&
+		grep -qxF 'ram:1) MODE=ram CIBLE=ram ZOPEN= ZOK= ;;' "$zf" &&
+		grep -qxF '*) echo "usage : zflash ecrire-userdata | zflash ecrire-system | zflash ram (essai en RAM)" >&2; exit 2 ;;' "$zf" ||
 		{ echo "zflash-b1lte.sh : modes ou usage (code 2) non conformes" >&2; exit 1; }
-	[ "$(grep -c 'MODE=' "$B1LTE/zflash-b1lte.sh")" = 2 ] || { echo "zflash-b1lte.sh : MODE= pose ailleurs" >&2; exit 1; }
-	grep -q '^	PSIZE=119126622208	' "$B1LTE/zflash-b1lte.sh" && grep -q 'ZFLASH_ZUFS:-/bin/zufs}' "$B1LTE/zflash-b1lte.sh" &&
-		grep -q '\$ZUFS flashok' "$B1LTE/zflash-b1lte.sh" || { echo "zflash-b1lte.sh : taille de userdata ou zufs flashok absents" >&2; exit 1; }
-	grep -qE '/bin/zverrou |/etc/zboot/pre-root |/bin/zacpm-b1lte |/bin/zsuper |/bin/ztouch ' "$LIST" &&
-		{ echo "$PROFILE : zverrou, pre-root, zacpm, zsuper ou ztouch present" >&2; exit 1; }
+	[ "$(grep -c 'MODE=' "$zf")" = 3 ] && [ "$(grep -c 'CIBLE=' "$zf")" = 3 ] &&
+		[ "$(grep -c 'ZOPEN=' "$zf")" = 3 ] && [ "$(grep -c 'ZOK=' "$zf")" = 3 ] ||
+		{ echo "zflash-b1lte.sh : MODE, CIBLE, ZOPEN ou ZOK pose ailleurs" >&2; exit 1; }
+	grep -qxF '	PSIZE=119126622208	# PARTNAME=userdata, relevé du 2026-11-22 (règle 12)' "$zf" &&
+		grep -qxF '	[ "$CIBLE" != system ] || PSIZE=5976883200	# PARTNAME=system, relevé du 2026-12-12' "$zf" &&
+		[ "$(grep -c 'PSIZE=[0-9]' "$zf")" = 2 ] && grep -q 'ZFLASH_ZUFS:-/bin/zufs}' "$zf" &&
+		grep -qF 'o=$($ZUFS $ZOK 2>&1) || {' "$zf" &&
+		grep -qxF '	$ZUFS $ZOPEN > "$W/zufs.log" 2>&1 || { tail -n 3 "$W/zufs.log"; die "zufs $ZOPEN a echoue"; }' "$zf" ||
+		{ echo "zflash-b1lte.sh : tailles de userdata et system, ou contrôles par zufs absents" >&2; exit 1; }
+	grep -qxF '	[ "$CIBLE" != system ] || { R="ERR DISCARD refuse : pas pour la partition system"; return; }' "$zf" ||
+		{ echo "zflash-b1lte.sh : DISCARD non refusé pour system" >&2; exit 1; }
+	grep -qE '/bin/zverrou |/etc/zboot/pre-root |/bin/zsuper ' "$LIST" &&
+		{ echo "$PROFILE : zverrou, pre-root ou zsuper present" >&2; exit 1; }
+	# zacpm et ztouch : le tactile de la recovery seulement (contrôlé avec l'UFS)
+	[ "$PROFILE" = recovery ] || ! grep -qE '/bin/zacpm-b1lte |/bin/ztouch ' "$LIST" ||
+		{ echo "$PROFILE : zacpm ou ztouch present" >&2; exit 1; }
 	case " $CMDLINE " in *" zboot.rescue=1 "*) ;; *) echo "$PROFILE : zboot.rescue=1 absent" >&2; exit 1 ;; esac
 	if [ "$PROFILE" = flashram ]; then
 		# aucun pilote de stockage (contrôlé plus haut : $bad vide), ni zufs
@@ -1988,12 +2638,192 @@ if grep -q '/bin/zflash ' "$LIST"; then
 			grep -q "^CONFIG_$s=y" $KOUT/.config || { echo "flashram : CONFIG_$s absent" >&2; exit 1; }
 		done
 	else
-		[ -n "$UFS" ] && grep -q '/bin/zufs ' "$LIST" || { echo "flash : UFS ou zufs absent" >&2; exit 1; }
-		grep -q '^do_flashok()' "$B1LTE/zufs-b1lte.sh" && grep -q 'root|flash) do_root' "$B1LTE/zufs-b1lte.sh" ||
-			{ echo "flash : zufs-b1lte.sh sans modes flash et flashok" >&2; exit 1; }
+		[ -n "$UFS" ] && grep -q '/bin/zufs ' "$LIST" || { echo "$PROFILE : UFS ou zufs absent" >&2; exit 1; }
+		zu=$B1LTE/zufs-b1lte.sh
+		grep -q '^do_flashok()' "$zu" && [ "$(grep -cxF '	case "$1" in root|flash|system) do_root ;; esac' "$zu")" = 1 ] &&
+			[ "$(grep -cxF 'case "$1" in root|flash|system) do_root ;; esac' "$zu")" = 1 ] &&
+			grep -qxF 'flashok|systemok) do_flashok ;;' "$zu" &&
+			grep -qxF 'system|systemok) TNAME=system TSIZE=$SYSTEM_SIZE ;;' "$zu" &&
+			grep -qxF '*) TNAME=userdata TSIZE=$USERDATA_SIZE ;;' "$zu" &&
+			grep -q '^SYSTEM_SIZE=5976883200	' "$zu" && grep -q '^USERDATA_SIZE=119126622208	' "$zu" ||
+			{ echo "$PROFILE : zufs-b1lte.sh sans modes flash, flashok, system et systemok conformes" >&2; exit 1; }
 	fi
 else
-	case "$PROFILE" in flashram|flash) echo "$PROFILE : /bin/zflash absent" >&2; exit 1 ;; esac
+	case "$PROFILE" in flashram|flash|recovery) echo "$PROFILE : /bin/zflash absent" >&2; exit 1 ;; esac
+fi
+# /bin/zdata, /bin/mke2fs, /etc/zrecovery/reinstall et reset (2026-12-12) :
+# profil recovery seulement, tous ensemble. zdata : jamais de mode réel par
+# défaut (usage, code 2), userdata seule (zufs flash / flashok, taille
+# relevée), mke2fs pris dans /bin. mke2fs : AArch64 statique. blkdiscard :
+# l'applet de busybox (l'appel BLKDISCARD est dans le bloc du noyau, sans
+# option). Crochets : reinstall exige « garder-donnees » ou
+# « effacer-donnees » (sinon code 2, rien fait), n'écrit le système que par
+# « zflash ecrire-system » (code 3 de zflash : annulé, rien ne suit), puis
+# les données par « zdata creer-userdata » si elles sont absentes, ou
+# « zdata effacer-userdata » SEULEMENT si elles existent et que l'écran a
+# annoncé leur effacement (effacer-donnees, recovery 1.2), après le système ;
+# reset n'appelle que « zdata effacer-userdata ».
+if grep -qE '/bin/zdata |/bin/mke2fs |/bin/zsha256 |/etc/zrecovery' "$LIST"; then
+	[ "$PROFILE" = recovery ] && [ -n "$ZDATA" ] || { echo "zdata, mke2fs, zsha256 ou crochets hors du profil recovery" >&2; exit 1; }
+	# zsha256 (recovery 1.2) : AArch64 statique ; zflash le prend dans /bin
+	# et ne s'y fie qu'après l'avoir comparé à busybox (controle_outil)
+	h=$("${CROSS_COMPILE}readelf" -lh "$ZSHA256_BIN")
+	grep -q 'Machine:.*AArch64' <<<"$h" && grep -q 'Type:.*EXEC' <<<"$h" && ! grep -qE 'INTERP|DYNAMIC' <<<"$h" ||
+		{ echo "recovery : $ZSHA256_BIN n'est pas un exécutable AArch64 statique" >&2; exit 1; }
+	grep -qxF 'ZSHA256=${ZFLASH_ZSHA256:-/bin/zsha256}' "$B1LTE/zflash-b1lte.sh" &&
+		grep -qxF 'controle_outil || true' "$B1LTE/zflash-b1lte.sh" &&
+		[ "$(grep -c '^	: > "$W/sha.outil"$' "$B1LTE/zflash-b1lte.sh")" = 1 ] ||
+		{ echo "zflash-b1lte.sh : zsha256 sans le contrôle contre busybox" >&2; exit 1; }
+	for f in "/bin/zdata $B1LTE/zdata-b1lte.sh" "/bin/mke2fs $MKE2FS_BIN" "/bin/zsha256 $ZSHA256_BIN" \
+		"/etc/zrecovery/reinstall $B1LTE/zrecovery-reinstall.sh" "/etc/zrecovery/reset $B1LTE/zrecovery-reset.sh" \
+		"/etc/zrecovery/console $B1LTE/zrecovery-console.sh"; do
+		[ "$(grep -cxF "file $f 0755 0 0" "$LIST")" = 1 ] || { echo "recovery : « $f » absent ou en double" >&2; exit 1; }
+	done
+	zd=$B1LTE/zdata-b1lte.sh
+	grep -qxF 'etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|console-on:1|console-off:1) MODE=$1 ;;' "$zd" &&
+		grep -qxF '*) echo "usage : zdata etat | zdata creer-userdata | zdata effacer-userdata | zdata console-etat | zdata console-on | zdata console-off" >&2; exit 2 ;;' "$zd" &&
+		[ "$(grep -c 'MODE=' "$zd")" = 1 ] ||
+		{ echo "zdata-b1lte.sh : modes ou usage (code 2) non conformes" >&2; exit 1; }
+	grep -qxF 'PSIZE=119126622208	# PARTNAME=userdata, relevé du 2026-11-22 (règle 12)' "$zd" &&
+		[ "$(grep -c 'PSIZE=' "$zd")" = 1 ] && grep -qxF 'ZUFS=${ZDATA_ZUFS:-/bin/zufs}' "$zd" &&
+		grep -qxF 'MKE2FS=${ZDATA_MKE2FS:-/bin/mke2fs}' "$zd" &&
+		grep -qF 'o=$($ZUFS flashok 2>&1) || {' "$zd" &&
+		grep -qxF '$ZUFS flash > "$W/zufs.log" 2>&1 || { tail -n 3 "$W/zufs.log"; die "zufs flash a echoue"; }' "$zd" &&
+		! grep -qE 'ZUFS (system|root)' "$zd" ||
+		{ echo "zdata-b1lte.sh : taille de userdata, zufs flash / flashok ou mke2fs non conformes" >&2; exit 1; }
+	h=$("${CROSS_COMPILE}readelf" -lh "$MKE2FS_BIN")
+	grep -q 'Machine:.*AArch64' <<<"$h" && grep -q 'Type:.*EXEC' <<<"$h" && ! grep -qE 'INTERP|DYNAMIC' <<<"$h" ||
+		{ echo "recovery : $MKE2FS_BIN n'est pas un exécutable AArch64 statique" >&2; exit 1; }
+	# grep -c, pas -q : -q quitte au premier résultat, strings reçoit SIGPIPE
+	# et pipefail fait échouer le tube (code 141), au hasard de la vitesse
+	[ "$(strings -a "$BB" | grep -cx blkdiscard)" -ge 1 ] ||
+		{ echo "recovery : busybox sans l'applet blkdiscard" >&2; exit 1; }
+	ri=$(grep -v '^[[:space:]]*#' "$B1LTE/zrecovery-reinstall.sh")
+	# l'ordre : le choix, zflash, son code 3 (annulé : rien ne suit), l'état, puis seulement l'effacement
+	ri_n() { grep -nF -- "$1" <<<"$ri" | head -n 1 | cut -d: -f1; }
+	[ "$(ri_n 'DONNEES=$1')" -lt "$(ri_n '"$BIN/zflash" ecrire-system')" ] &&
+		[ "$(ri_n '"$BIN/zflash" ecrire-system')" -lt "$(ri_n 'exit 3 ;;')" ] &&
+		[ "$(ri_n 'exit 3 ;;')" -lt "$(ri_n '"$BIN/zdata" etat >> ')" ] &&
+		[ "$(ri_n '"$BIN/zdata" etat >> ')" -lt "$(ri_n '"$BIN/zdata" effacer-userdata >> ')" ] &&
+		grep -qxF '"$BIN/zflash" ecrire-system >> "$L" 2>&1' <<<"$ri" &&
+		grep -qxF 'garder-donnees:1|effacer-donnees:1) DONNEES=$1 ;;' <<<"$ri" &&
+		grep -qxF '*) echo "usage : reinstall garder-donnees | reinstall effacer-donnees" >&2; exit 2 ;;' <<<"$ri" &&
+		[ "$(grep -c 'zflash' <<<"$ri")" = 1 ] && [ "$(grep -c "zdata" <<<"$ri")" = 3 ] &&
+		[ "$(grep -c 'effacer-userdata' <<<"$ri")" = 1 ] && [ "$(grep -c 'DONNEES=' <<<"$ri")" = 1 ] &&
+		[ "$(grep -c 'exit 3' <<<"$ri")" = 1 ] &&
+		grep -A2 -xF '0:effacer-donnees)' <<<"$ri" | grep -qF '"$BIN/zdata" effacer-userdata >> ' &&
+		grep -q '^3:[*])	"$BIN/zdata" creer-userdata >> ' <<<"$ri" && grep -qxF '*)	echo "reinstall : etat des donnees illisible" >> "$L"; exit 1 ;;' <<<"$ri" &&
+		! grep -qE 'ecrire-userdata|mke2fs|blkdiscard|dd ' <<<"$ri" ||
+		{ echo "recovery : zrecovery-reinstall.sh fait autre chose que « zflash ecrire-system » puis zdata etat / creer-userdata / effacer-userdata (effacer-donnees seulement)" >&2; exit 1; }
+	rs=$(grep -v '^[[:space:]]*#' "$B1LTE/zrecovery-reset.sh")
+	[ "$(grep -c 'zdata' <<<"$rs")" = 1 ] &&
+		grep -qxF '"$BIN/zdata" effacer-userdata >> "$L" 2>&1 || { echo "reset : echec" >> "$L"; exit 1; }' <<<"$rs" &&
+		! grep -qE 'zflash|mke2fs|blkdiscard|dd ' <<<"$rs" ||
+		{ echo "recovery : zrecovery-reset.sh fait autre chose que « zdata effacer-userdata »" >&2; exit 1; }
+	# recovery 1.2 (2026-12-12) : console n'appelle que « zdata console-on » ou
+	# « console-off », selon un mot exigé ; zdata monte les données en écriture
+	# une seule fois (cible revérifiée juste avant), en lecture seule sans
+	# rejeu pour console-etat, et n'efface jamais $W tant qu'il y a un montage
+	co=$(grep -v '^[[:space:]]*#' "$B1LTE/zrecovery-console.sh")
+	[ "$(grep -c 'zdata' <<<"$co")" = 1 ] && grep -qxF '"$BIN/zdata" "$ZMODE" >> "$L" 2>&1' <<<"$co" &&
+		[ "$(grep -c 'ZMODE=' <<<"$co")" = 2 ] && grep -qxF 'on:1) ZMODE=console-on ;;' <<<"$co" &&
+		grep -qxF 'off:1) ZMODE=console-off ;;' <<<"$co" &&
+		grep -qxF '*) echo "usage : console on | console off" >&2; exit 2 ;;' <<<"$co" &&
+		! grep -qE 'zflash|mke2fs|blkdiscard|dd |userdata|mount|rm ' <<<"$co" ||
+		{ echo "recovery : zrecovery-console.sh fait autre chose que « zdata console-on » ou « console-off »" >&2; exit 1; }
+	zc=$(grep -v '^[[:space:]]*#' "$zd")
+	[ "$(grep -c 'mount -t ext4' <<<"$zc")" = 2 ] &&
+		grep -qxF '	mount -t ext4 -o rw,noatime,nosuid,nodev,noexec "$T" "$M" 2> "$W/mount.err" ||' <<<"$zc" &&
+		grep -B1 -xF '	mount -t ext4 -o rw,noatime,nosuid,nodev,noexec "$T" "$M" 2> "$W/mount.err" ||' <<<"$zc" | grep -qxF '	tgt || die "montage : cible non conforme"' &&
+		grep -qxF '	mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$DEV/$P" "$M" 2> "$W/mount.err" ||' <<<"$zc" &&
+		[ "$(grep -c 'rm -rf' <<<"$zc")" = 1 ] && grep -B1 -xF '		rm -rf "${W:?}"' <<<"$zc" | grep -qxF '	else' &&
+		grep -qxF '	if monte "$M"; then' <<<"$zc" &&
+		grep -qxF 'TEMOIN=$TEMOIN_DIR/console-serie.on' <<<"$zc" && grep -qxF 'TEMOIN_DIR=var/lib/ztos' <<<"$zc" ||
+		{ echo "zdata-b1lte.sh : montages de la console série, témoin ou effacement de \$W non conformes" >&2; exit 1; }
+else
+	[ "$PROFILE" != recovery ] || { echo "recovery : zdata, mke2fs et crochets absents" >&2; exit 1; }
+fi
+# /bin/zrecovery et /etc/zboot/rescue-ui (2026-12-12) : profil recoveryram
+# seulement, ensemble, sans stockage (aucun pilote : $bad vide, contrôlé plus
+# haut), ni zufs, ni aucun autre outil d'écriture ou de matériel ; rescue=1.
+# Seule exception, le tactile (2026-12-12, demande de x13alx) : zacpm-b1lte,
+# /bin/ztouch et zboot.acpm=on, exigés ensemble, comme dans touchboot et root
+# (pre-usb.sh lance ztouch en arrière-plan, avant usb_up et rescue()).
+# Le crochet lance zrecovery à blanc, et rien d'autre ; init le lance dans
+# rescue() et rend le shell de tty0 à son retour. Le binaire : statique
+# (aucun interpréteur, aucune section dynamique), AArch64.
+# recovery (2026-12-12, avec l'UFS) : mêmes exigences, sauf le stockage et le
+# crochet : l'UFS, zufs, zflash, zdata, mke2fs et les crochets de zrecovery
+# (contrôlés plus haut) ; toujours ni pre-root, ni zsuper, ni zverrou, ni
+# zdecon. rescue-ui est zrecovery-ui.sh, qui lance « zufs » sans argument
+# (tout en lecture seule, rien de monté) AVANT zrecovery, et zrecovery
+# --sans-stockage seulement si zufs échoue.
+if grep -qE '/bin/zrecovery |/etc/zboot/rescue-ui ' "$LIST"; then
+	case "$PROFILE" in recoveryram|recovery) ;; *) false ;; esac && [ -n "$ZREC" ] ||
+		{ echo "/bin/zrecovery ou rescue-ui hors des profils recoveryram et recovery" >&2; exit 1; }
+	grep -q '/bin/zrecovery ' "$LIST" && grep -q '/etc/zboot/rescue-ui ' "$LIST" ||
+		{ echo "$PROFILE : zrecovery sans rescue-ui, ou l'inverse" >&2; exit 1; }
+	grep -qE '/etc/zboot/pre-root |/bin/zsuper |/bin/zverrou |/bin/zdecon ' "$LIST" &&
+		{ echo "$PROFILE : pre-root, zsuper, zverrou ou zdecon present" >&2; exit 1; }
+	if [ "$PROFILE" = recoveryram ]; then
+		[ -z "$UFS$ZFLASH$ZDATA" ] || { echo "recoveryram : UFS, zflash ou zdata present" >&2; exit 1; }
+		grep -qE '/bin/zufs |/bin/zflash |/bin/zdata |/bin/mke2fs |/bin/zsha256 |/bin/zsysver |/etc/zrecovery' "$LIST" &&
+			{ echo "recoveryram : zufs, zflash, zdata, mke2fs ou crochets present" >&2; exit 1; }
+		grep -qxF "file /etc/zboot/rescue-ui $B1LTE/zrecovery-ram.sh 0755 0 0" "$LIST" ||
+			{ echo "recoveryram : rescue-ui n'est pas zrecovery-ram.sh" >&2; exit 1; }
+		[ "$(grep -v '^[[:space:]]*#' "$B1LTE/zrecovery-ram.sh" | grep -c .)" = 1 ] &&
+			grep -qxF 'exec /bin/zrecovery --sans-stockage >> /run/zrecovery.log 2>&1' "$B1LTE/zrecovery-ram.sh" ||
+			{ echo "recoveryram : zrecovery-ram.sh ne lance pas seulement « zrecovery --sans-stockage »" >&2; exit 1; }
+	else
+		[ -n "$UFS" ] && [ -n "$ZFLASH" ] && [ -n "$ZDATA" ] || { echo "recovery : UFS, zflash ou zdata absent" >&2; exit 1; }
+		grep -q '/bin/zufs ' "$LIST" && grep -q '/bin/zflash ' "$LIST" ||
+			{ echo "recovery : zufs ou zflash absent" >&2; exit 1; }
+		grep -qxF "file /etc/zboot/rescue-ui $B1LTE/zrecovery-ui.sh 0755 0 0" "$LIST" &&
+			[ "$(grep -c '^file /etc/zboot/rescue-ui ' "$LIST")" = 1 ] ||
+			{ echo "recovery : rescue-ui n'est pas zrecovery-ui.sh" >&2; exit 1; }
+		# le crochet en entier, hors commentaires : zufs d'abord, puis zsysver
+		# (section 15), puis zrecovery ; sans stockage si system reste monté
+		[ "$(grep -v '^[[:space:]]*#' "$B1LTE/zrecovery-ui.sh")" = 'if /bin/zufs > /run/zufs-recovery.log 2>&1; then
+	/bin/zsysver /run/zr-systeme > /run/zsysver.log 2>&1
+	case $? in
+	0) exec /bin/zrecovery --systeme /run/zr-systeme >> /run/zrecovery.log 2>&1 ;;
+	3) echo "zrecovery-ui : system reste monte, mode sans stockage" >> /run/zrecovery.log
+	   exec /bin/zrecovery --sans-stockage >> /run/zrecovery.log 2>&1 ;;
+	esac
+	exec /bin/zrecovery >> /run/zrecovery.log 2>&1
+fi
+echo "zrecovery-ui : zufs a echoue, mode sans stockage" >> /run/zrecovery.log
+exec /bin/zrecovery --sans-stockage >> /run/zrecovery.log 2>&1' ] ||
+			{ echo "recovery : zrecovery-ui.sh ne lance pas « zufs », zsysver puis zrecovery, et rien d'autre" >&2; exit 1; }
+		# zsysver (section 15, point 4) : présent une fois ; dans son code, la
+		# seule partition system (taille), la lecture seule vérifiée avant le
+		# montage, EROFS en ro seulement, le démontage vérifié ; ni zufs, ni
+		# écriture de bloc, ni userdata, ni efs
+		grep -qxF "file /bin/zsysver $B1LTE/zsysver-b1lte.sh 0755 0 0" "$LIST" &&
+			[ "$(grep -c '^file /bin/zsysver ' "$LIST")" = 1 ] ||
+			{ echo "recovery : /bin/zsysver absent ou en double" >&2; exit 1; }
+		c=$(grep -v '^[[:space:]]*#' "$B1LTE/zsysver-b1lte.sh")
+		grep -qxF "	[ -r \"\$u\" ] && grep -qx 'PARTNAME=system' \"\$u\" || continue" <<<"$c" &&
+			grep -qF 'PSIZE=5976883200' <<<"$c" &&
+			grep -qF '[ "$(cat "$SYS/class/block/$P/ro" 2>/dev/null)" = 1 ] && [ "$("$BLOCKDEV" --getro "$DEV/$P" 2>/dev/null)" = 1 ] ||' <<<"$c" &&
+			grep -qF 'if ! "$MOUNT" -t erofs -o ro,nosuid,nodev,noexec "$DEV/$P" "$M" 2>/dev/null; then' <<<"$c" &&
+			[ "$(grep -c '"$MOUNT" ' <<<"$c")" = 1 ] &&
+			grep -qF 'if grep -q " $M " "$MOUNTS" 2>/dev/null; then' <<<"$c" &&
+			! grep -qE 'zufs|zflash|zdata|userdata|efs|--setrw|rw,|remount|(^|[;&|[:space:]])(dd|mkfs[.a-z0-9]*|blkdiscard)[[:space:]]' <<<"$c" ||
+			{ echo "recovery : zsysver-b1lte.sh n'est pas la lecture seule attendue" >&2; exit 1; }
+	fi
+	grep -q '/bin/zacpm-b1lte ' "$LIST" && grep -q '/bin/ztouch ' "$LIST" ||
+		{ echo "$PROFILE : zacpm-b1lte ou ztouch absent (tactile)" >&2; exit 1; }
+	case " $CMDLINE " in *" zboot.acpm=on "*) ;; *) echo "$PROFILE : zboot.acpm=on absent" >&2; exit 1 ;; esac
+	case " $CMDLINE " in *" zboot.rescue=1 "*) ;; *) echo "$PROFILE : zboot.rescue=1 absent" >&2; exit 1 ;; esac
+	grep -qxF '	if [ -x /etc/zboot/rescue-ui ]; then' "$B1LTE/initramfs/init" &&
+		grep -qxF '		/etc/zboot/rescue-ui' "$B1LTE/initramfs/init" ||
+		{ echo "$PROFILE : init ne lance pas /etc/zboot/rescue-ui dans rescue()" >&2; exit 1; }
+	h=$("${CROSS_COMPILE}readelf" -lh "$ZRB/zrecovery")
+	grep -q 'Machine:.*AArch64' <<<"$h" && grep -q 'Type:.*EXEC' <<<"$h" && ! grep -qE 'INTERP|DYNAMIC' <<<"$h" ||
+		{ echo "$PROFILE : zrecovery n'est pas un exécutable AArch64 statique" >&2; exit 1; }
+else
+	case "$PROFILE" in recoveryram|recovery) echo "$PROFILE : /bin/zrecovery absent" >&2; exit 1 ;; esac
 fi
 grep -E '^CONFIG_(CMDLINE|CMDLINE_FORCE|USB_DWC3|PHY_EXYNOS5_USBDRD|I2C_EXYNOS5|DRM_SIMPLEDRM|PSTORE_RAM)=' $KOUT/.config
 
@@ -2001,9 +2831,13 @@ echo "=== noyau ==="
 # nom et numéro (ztOS 0.4) : utilisateur et hôte fixes, numéro du compteur
 # hors du dépôt
 case $(realpath -m "$WORK") in "$ROOT"|"$ROOT"/*) echo "WORK=$WORK est dans le dépôt" >&2; exit 1 ;; esac
+# compteur commun au BOOT et à la recovery (2026-12-12), hors du dépôt
+ZTOS_COMPTEUR=${ZTOS_COMPTEUR:-$HOME/src/ztos-numero-noyau}
+case $(realpath -m "$ZTOS_COMPTEUR") in "$ROOT"|"$ROOT"/*) echo "ZTOS_COMPTEUR=$ZTOS_COMPTEUR est dans le dépôt" >&2; exit 1 ;; esac
 KVER=$(make -s kernelversion)
 [[ $KVER =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version de Linux illisible : $KVER" >&2; exit 1; }
-KBUILD_BUILD_VERSION=$(numero_construction "$WORK/kbuild-version" "$KOUT/.version")
+KBUILD_BUILD_VERSION=$(numero_construction "$ZTOS_COMPTEUR" "$KOUT/.version" "$WORK/kbuild-version" \
+	"$HOME/src/b1-build/kbuild-version" "$HOME/src/b1-build-recovery/kbuild-version") || exit 1
 export KBUILD_BUILD_USER=x13alx KBUILD_BUILD_HOST=ztos KBUILD_BUILD_VERSION
 echo "noyau $KVER$ZTOS_KSUFFIX #$KBUILD_BUILD_VERSION ($KBUILD_BUILD_USER@$KBUILD_BUILD_HOST)"
 LOG=$WORK/kernel-build.log
@@ -2208,7 +3042,35 @@ if [ "$BO" = 1 ]; then
 		$KOUT/drivers/bluetooth/btbcm.ko $KOUT/drivers/bluetooth/hci_uart.ko "$WORK/root-modules/"
 	BT_MODS="bluetooth.ko btbcm.ko ecc.ko ecdh_generic.ko hci_uart.ko kpp.ko"
 fi
-ROOT_MODS="$WLAN_MODS $GPU_MODS $SON_MODS $BT_MODS $CAM_MODS $REPOS_MODS $RTC_MODS $FLASH_MODS"
+# Vibreur (0.5.2, marche 3, VIBREUR=1) : le PWM du SoC, ff-memless et
+# max77693-haptic, en modules ; seul zvib-b1lte les charge (liste noire
+# udev). build-b1lte-image.sh relit que chacun ne dépend que du lot.
+VIB_MODS=
+if [ "$VO" = 1 ]; then
+	make -j"$(nproc)" O=$KOUT drivers/pwm/pwm-samsung.ko drivers/input/ff-memless.ko \
+		drivers/input/misc/max77693-haptic.ko >> "$LOG" 2>&1 ||
+		{ grep -nE '\*\*\*|error:|Error [0-9]|undefined|warning:' "$LOG" | head -40; exit 1; }
+	grep -qF 'ztos beyond1lte: MAX77705 drive capped at 75 %' drivers/input/misc/max77693-haptic.c ||
+		{ echo "vibreur : plafond de 75 % absent de max77693-haptic.c" >&2; exit 1; }
+	cp $KOUT/drivers/pwm/pwm-samsung.ko $KOUT/drivers/input/ff-memless.ko \
+		$KOUT/drivers/input/misc/max77693-haptic.ko "$WORK/root-modules/"
+	VIB_MODS="pwm-samsung.ko ff-memless.ko max77693-haptic.ko"
+fi
+# modem (ztOS 0.5.2, MODEM=1, décision de x13alx du 2026-12-12) : zrn-modem-b1lte
+# construit par build-modem-b1lte.sh contre CET arbre (sources de BX b05e159,
+# nos correctifs, l'overlay du S10 compilé dans le module), dans $WORK, hors
+# du dépôt ; il refuse un vermagic autre que celui de ce noyau. Il n'utilise
+# que des symboles de vmlinux. zrn_drb (pour la RIL de Samsung) n'est pas pris.
+MODEM_MODS=
+if [ "$MD" = 1 ] && [ -n "$WLAN" ]; then
+	grep -qx 'CONFIG_OF_OVERLAY=y' "$KOUT/.config" || { echo "MODEM=1 : CONFIG_OF_OVERLAY absent" >&2; exit 1; }
+	KSRC=$SRC KOUT=$KOUT W=$WORK/modem-b1lte bash "$ROOT/scripts/build-modem-b1lte.sh" >> "$LOG" 2>&1 ||
+		{ tail -n 20 "$LOG" >&2; tail -n 40 "$WORK/modem-b1lte/build.log" >&2 || true
+			echo "MODEM=1 : build-modem-b1lte.sh en échec" >&2; exit 1; }
+	cp "$WORK/modem-b1lte/out/zrn-modem-b1lte.ko" "$WORK/root-modules/"
+	MODEM_MODS="zrn-modem-b1lte.ko"
+fi
+ROOT_MODS="$WLAN_MODS $GPU_MODS $SON_MODS $BT_MODS $VIB_MODS $CAM_MODS $REPOS_MODS $RTC_MODS $FLASH_MODS $MODEM_MODS"
 [ -z "$WLAN" ] || "${CROSS_COMPILE}strip" --strip-debug "$WORK"/root-modules/*.ko
 "${CROSS_COMPILE}strip" --strip-debug "$MODS"/*.ko
 cat >> "$LIST" <<EOF
@@ -2236,11 +3098,11 @@ ls -l "$IMAGE" "$DTB"
 # le DTB construit, relu : reboot-mode (INFORM3) et restart (SWRESET, selon SW)
 DTC=$SRC/$KOUT/scripts/dtc/dtc controle_dtb_redemarrage "$DTB" "$SW" || exit 1
 # PERIC0 et PERIC1 : désactivés, ou actifs (PERIC=1) sans autre consommateur
-# que ceux du hub (HUB=1) et du flash (FLASH=1) ; CAM=1 : relu sans ce que la
-# caméra ajoute (dtb_sans_cam ; le phandle de gpg4 reste avec HUB=1)
+# que ceux du hub (HUB=1), du flash (FLASH=1) et du Bluetooth (BT=1) ; CAM=1 : relu sans ce que la
+# caméra ajoute (dtb_sans_cam ; le phandle de gpg4 reste avec HUB=1, celui de gpg2 avec BT=1)
 DTBP=$DTB
-[ "$CA" = 0 ] || { dtb_sans_cam "$DTB" "$WORK/sans-cam.dtb" "$HO" || exit 1; DTBP=$WORK/sans-cam.dtb; }
-controle_dtb_peric "$DTBP" "$PE" "$HO" "$FO" || exit 1
+[ "$CA" = 0 ] || { dtb_sans_cam "$DTB" "$WORK/sans-cam.dtb" "$HO" "$BO" || exit 1; DTBP=$WORK/sans-cam.dtb; }
+controle_dtb_peric "$DTBP" "$PE" "$HO" "$FO" "$BO" "$VO" || exit 1
 # SPI17 et le hub, le bus du flash et le S2MPB02 : absents, ou tels que leurs
 # dtsi les posent
 controle_dtb_hub "$DTB" "$HO" "${HUB_SPI_HZ:-}" || exit 1
@@ -2248,9 +3110,13 @@ controle_dtb_flash "$DTB" "$FO" "${FLASH_I2C_HZ:-}" || exit 1
 # caméra avant : absente, ou (CAM=1) telle que exynos9820-beyond1lte-cam.dtsi la pose
 controle_dtb_cam "$DTB" "$CA" "${CAM_I2C_HZ:-}" || exit 1
 # UART_BT : absent, ou (BT=1) tel que exynos9820-beyond1lte-bt.dtsi le pose
-controle_dtb_bt "$DTB" "$BO" "${BT_UART_HZ:-}" || exit 1
+controle_dtb_bt "$DTB" "$BO" "${BT_UART_HZ:-}" "$BV" || exit 1
 # RTC du PMIC : absente, ou (RTC=1) telle que exynos9820-beyond1lte-rtc.dtsi la pose
 DTC=$SRC/$KOUT/scripts/dtc/dtc controle_dtb_rtc "$DTB" "$RO" || exit 1
+# MAX77705 : aucun nœud, ou (MAX77705=1) le cœur et la jauge seulement
+DTC=$SRC/$KOUT/scripts/dtc/dtc controle_dtb_max77705 "$DTB" "$MO" "$VO" || exit 1
+# vibreur : rien, ou (VIBREUR=1) tel que exynos9820-beyond1lte-vibreur.dtsi le pose
+controle_dtb_vibreur "$DTB" "$VO" || exit 1
 
 echo "=== uniLoader ==="
 [ "$(git -C "$UNILOADER" rev-parse HEAD)" = "$UNILOADER_COMMIT" ] ||
@@ -2319,6 +3185,11 @@ if [ -n "$WLAN" ]; then
 		modinfo -F parm "$WM/s2mpb02-flash-b1lte.ko" | grep -q '^dry:.*(default 1)' &&
 			[ -z "$(modinfo -F depends "$WM/s2mpb02-flash-b1lte.ko")" ] ||
 			{ echo "root : s2mpb02-flash-b1lte.ko (image) sans dry=1 par défaut, ou avec une dépendance" >&2; exit 1; }
+	fi
+	if [ -n "$MODEM_MODS" ]; then
+		modinfo -F parm "$WM/zrn-modem-b1lte.ko" | grep -q '^sim:1 (default): ' &&
+			modinfo -F parm "$WM/zrn-modem-b1lte.ko" | grep -q '^sys_rev:.*none: the CP is not started' ||
+			{ echo "root : zrn-modem-b1lte.ko (image) sans sim=1 par défaut, ou sans sys_rev (correctif 0002)" >&2; exit 1; }
 	fi
 	modinfo -F parm "$WM/pcie-exynos9820.ko" | grep -q '^dry:1 (default)' ||
 		{ echo "root : pcie-exynos9820.ko sans paramètre dry" >&2; exit 1; }
@@ -2420,6 +3291,12 @@ cp "$E/$DTS" "$OUT/$NAME.dts"
 cp "$DTB" "$OUT/$NAME.dtb"
 echo "$CMDLINE" > "$OUT/$NAME.cmdline"
 cp "$LIST" "$OUT/$NAME.initramfs.list"
+# recoveryram : l'uniLoader (noyau, DTB, initramfs), pour l'image de RECOVERY
+# (mkrecovery-b1lte.py faire --kernel OUT/NOM.uniloader, puis avbtool)
+if [ -n "$ZREC" ]; then
+	cp "$STAGE/uniLoader" "$OUT/$NAME.uniloader"
+	(cd "$OUT" && sha256sum "$NAME.uniloader" > "$NAME.uniloader.sha256" && cat "$NAME.uniloader.sha256")
+fi
 (cd "$OUT" && sha256sum "$NAME.img" > "$NAME.img.sha256" && cat "$NAME.img.sha256")
 echo "taille : $size octets sur $BOOT_PART_SIZE (partition BOOT), $(( size * 100 / BOOT_PART_SIZE )) %"
 echo "BUILD_OK $IMG"

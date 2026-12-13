@@ -1,0 +1,319 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0090 de ztMETRO, ztOS 0.5.2 (le Store
+sur un système en lecture seule).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0070.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (en-têtes SPDX gardés).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12,
+d'après la décision de x13alx (2026-12-12) : aucun paquet installé sur le système
+en fonctionnement ; le magasin est à refaire, avec des logiciels validés
+(docs/etudes/etude-magasin.md, section 6 ; docs/versions/052-magasin.md).
+Numéroté à partir de 0090 : un autre lot écrit les suivants de 0070.
+
+Constat (mesuré le 2026-12-12 sur la racine en forme B, montée en lecture
+seule) : le Store proposait « installer », « supprimer », la recherche dans
+les dépôts et l'AUR ; le mot de passe était demandé, puis pacman échouait
+(« could not lock database: Read-only file system », affiché en anglais),
+une ligne restait dans /var/log/pacman.log, et pour l'AUR la recette était
+clonée (voire construite) dans ~/.cache/ztstore avant l'échec.
+
+- store/ztstore.c : à chaque chargement, la base de pacman (DBPath lu dans
+  pacman.conf) est regardée par statvfs : système de fichiers en lecture
+  seule, ou base absente, et le Store passe en lecture seule (sys_ro) :
+  - page « populaires » : ni recherche, ni listes, ni catégories ; elle dit
+    pourquoi (« installer des applications n'est pas disponible ») ; l'onglet
+    suivant est « installées » ;
+  - page des détails : ni installer, ni mettre à jour, ni supprimer ; « ouvrir »
+    reste pour une appli du téléphone ; une note dit pourquoi ; pas d'encadré
+    AUR ni de requête à l'AUR ;
+  - « installées » : « les applications du système » ; aucune requête de
+    mises à jour à l'AUR ;
+  - aucun téléchargement (ni dump de l'AUR, ni pkgstats) et aucun dossier
+    créé sous HOME (ni ~/.cache/ztstore, ni ~/.config/ztstore) ;
+  - dernière garde : installer, mettre à jour ou supprimer ne lance rien
+    (aucun systemctl, donc aucune demande de mot de passe).
+  Hors lecture seule, rien ne change, sauf deux échecs qui étaient muets :
+  une installation qui n'a même pas pu être demandée (inst_start faux,
+  inst en échec) ouvre la page de progression qui dit pourquoi ; « ouvrir »
+  qui ne lance rien le dit (« Impossible de l'ouvrir. »).
+- core/ztlang-fr.h, core/ztlang-de.h : les six textes nouveaux, dont celui
+  de ztstore-helper (« the system is read-only: nothing can be installed or
+  removed »), en français et en allemand ; l'anglais des États-Unis et du
+  Royaume-Uni est la clé.
+
+Essais : scripts/test-ztstore-lecture-seule.sh (test-ztstore-lecture-seule.c)
+et les contrôles du texte de scripts/test-ztmetro-patches.sh.
+Recalé le 2026-12-12 à la fusion dans integration-052 : les ajouts aux
+tables (core/ztlang-*.h) suivent ceux des correctifs d'avant ; les lignes
+ajoutées sont les mêmes.
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index eb4804c..bc08eb6 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1753,3 +1753,10 @@
+ { "No record: zmesure-b1lte's timer is off (it is by default). The temperatures and the battery's use per hour come from it.",
+   "Keine Aufzeichnung: Der Timer von zmesure-b1lte ist aus (standardmäßig). Die Temperaturen und der Verbrauch pro Stunde stammen von ihm." },
+ { "Start-up time and wake-ups are not measured by zmesure-b1lte yet.", "Startdauer und Aufwachvorgänge werden von zmesure-b1lte noch nicht gemessen." },
++/* ---- ztOS (Galaxy S10), 2026-12-12 (0090): the App Store on a read-only system ---- */
++{ "installing apps is not available", "Apps installieren ist nicht verfügbar" },
++{ "In this version of ztOS the system is read-only: the App Store cannot install, update or remove apps. A new store, with checked apps, is being prepared.", "In dieser Version von ztOS ist das System schreibgeschützt: Der Store kann keine Apps installieren, aktualisieren oder entfernen. Ein neuer Store mit geprüften Apps ist in Vorbereitung." },
++{ "Read-only system: the App Store cannot install, update or remove anything.", "Schreibgeschütztes System: Der Store kann nichts installieren, aktualisieren oder entfernen." },
++{ "apps in the system", "Apps des Systems" },
++{ "Could not open it.", "Konnte nicht geöffnet werden." },
++{ "the system is read-only: nothing can be installed or removed", "das System ist schreibgeschützt: Es kann nichts installiert oder entfernt werden" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index bd88d30..adb3c1f 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1774,3 +1774,10 @@
+ { "No record: zmesure-b1lte's timer is off (it is by default). The temperatures and the battery's use per hour come from it.",
+   "Pas de relevé : le minuteur de zmesure-b1lte est arrêté (il l'est par défaut). Les températures et la consommation par heure viennent de lui." },
+ { "Start-up time and wake-ups are not measured by zmesure-b1lte yet.", "La durée du démarrage et les réveils ne sont pas encore mesurés par zmesure-b1lte." },
++/* ---- ztOS (Galaxy S10), 2026-12-12 (0090): the App Store on a read-only system ---- */
++{ "installing apps is not available", "installer des applications n'est pas disponible" },
++{ "In this version of ztOS the system is read-only: the App Store cannot install, update or remove apps. A new store, with checked apps, is being prepared.", "Dans cette version de ztOS, le système est en lecture seule : le Store ne peut ni installer, ni mettre à jour, ni supprimer d'application. Un nouveau magasin, avec des applications vérifiées, est en préparation." },
++{ "Read-only system: the App Store cannot install, update or remove anything.", "Système en lecture seule : le Store ne peut rien installer, mettre à jour ni supprimer." },
++{ "apps in the system", "les applications du système" },
++{ "Could not open it.", "Impossible de l'ouvrir." },
++{ "the system is read-only: nothing can be installed or removed", "le système est en lecture seule : rien ne peut être installé ni supprimé" },
+diff --git a/store/ztstore.c b/store/ztstore.c
+index c37007f..b04a9a2 100644
+--- a/store/ztstore.c
++++ b/store/ztstore.c
+@@ -25,6 +25,11 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0045): the keys told apart for French ("open (an
+  *   app)", "installed (one package)", "download (size)") for German too: for every language
+  *   but English.
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0090): a read-only system (pacman's database on a
++ *   read-only file system, as on ztOS's EROFS system): the App Store offers nothing it cannot do.
++ *   No install, update or remove button, no search, lists, categories or AUR; the top page says
++ *   why; nothing is written under HOME and nothing is fetched. An install that could not even be
++ *   asked for, and an app that could not be opened, are said on the page instead of nothing.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -34,6 +39,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/stat.h>
++#include <sys/statvfs.h>
+ #include <sys/timerfd.h>
+ #include <unistd.h>
+ 
+@@ -70,6 +76,14 @@ static struct vec sections, cats, groups, mine;
+ static int n_apps;			/* how many AppStream knows */
+ static bool loading = true, reload_wanted;
+ static char load_note[200];
++/* ztOS 0090: pacman's database is on a read-only file system: nothing can be
++ * installed, updated or removed (ztOS's system is an EROFS image). Read again
++ * at each load, from the file system itself. */
++static bool sys_ro;
++static bool ro_refused;		/* an install, update or remove was tapped all the same */
++static bool open_failed;	/* "open" did not start the app */
++#define RO_SAY		"In this version of ztOS the system is read-only: the App Store cannot install, update or remove apps. A new store, with checked apps, is being prepared."
++#define RO_DETAIL	"Read-only system: the App Store cannot install, update or remove anything."
+ 
+ static char query[128];
+ static bool typing;
+@@ -280,8 +294,19 @@ struct load {
+ 	struct vec sections, cats, groups, mine;
+ 	int apps;
+ 	char note[200];
++	bool read_only;		/* (0090) */
+ };
+ 
++/* ztOS 0090: true when pacman could not write its database: its folder on a
++ * read-only file system, or not there at all (then pacman cannot work either) */
++static bool db_read_only(const char *dbpath) {
++	struct statvfs sv;
++	if (!dbpath || statvfs(dbpath, &sv) != 0) {
++		return true;
++	}
++	return (sv.f_flag & ST_RDONLY) != 0;
++}
++
+ static int by_title(const void *a, const void *b) {
+ 	const struct pkg *x = *(struct pkg *const *)a, *y = *(struct pkg *const *)b;
+ 	return strcasecmp(pkg_title(x), pkg_title(y));
+@@ -307,6 +332,7 @@ static void load_local(struct load *l) {
+ 	if (!repo_load(l->ri, conf)) {
+ 		snprintf(l->note, sizeof(l->note), ZT_("No repos found in %s."), conf);
+ 	}
++	l->read_only = db_read_only(l->ri->dbpath);
+ 	l->apps = appstream_apply(l->ri, as_env[0] ? as_env : APPSTREAM_ROOTS);
+ 	facets_categories(l->ri, &l->cats, 12);
+ 	facets_groups(l->ri, &l->groups, 12);
+@@ -321,6 +347,11 @@ static void load_local(struct load *l) {
+ 		}
+ 	}
+ 	qsort(l->mine.v, l->mine.n, sizeof(void *), by_title);
++	if (l->read_only) {
++		/* 0090: no lists of what cannot be installed, and no folder made
++		 * under HOME for them (cache_path and config_path create theirs) */
++		return;
++	}
+ 	read_sections(l);
+ 	char dump[4096], stats[4096];
+ 	cache_path(dump, sizeof(dump), "aur-packages-meta-v1.json.gz");
+@@ -337,7 +368,11 @@ static void load_work(void *arg) {
+ 	*first = *l;
+ 	memset(l, 0, sizeof(*l));
+ 	struct repo_index *ri_here = first->ri;
++	bool read_only = first->read_only;
+ 	job_post(apply_load, first);
++	if (read_only) {
++		return;	/* 0090: nothing fetched, nothing kept */
++	}
+ 	/* then fresh copies from the network, at most once a day */
+ 	char dump[4096], stats[4096];
+ 	bool got_dump = aur_dump(dump, sizeof(dump));
+@@ -394,6 +429,7 @@ static void apply_load(void *arg) {
+ 	memset(&l->groups, 0, sizeof(l->groups));
+ 	memset(&l->mine, 0, sizeof(l->mine));
+ 	n_apps = l->apps;
++	sys_ro = l->read_only;
+ 	snprintf(load_note, sizeof(load_note), "%s", l->note);
+ 	free_load(l);
+ 	/* the details page shows the same package, now as it stands */
+@@ -510,7 +546,7 @@ static void search_done(void *arg) {
+ 
+ static void search_now(void) {
+ 	search_gen++;
+-	if (strlen(query) < 2 || !ri) {
++	if (strlen(query) < 2 || !ri || sys_ro) {	/* (0090: no search on a read-only system) */
+ 		rows_forget();
+ 		vec_free(&found_repo, pkg_free);
+ 		vec_free(&found_aur, pkg_free);
+@@ -615,7 +651,7 @@ static void aur_updates_done(void *arg) {
+ }
+ 
+ static void check_aur_updates(void) {
+-	if (!ri || aur_updates_loading || aur_updates_checked) {
++	if (!ri || sys_ro || aur_updates_loading || aur_updates_checked) {	/* (0090: sys_ro) */
+ 		return;
+ 	}
+ 	struct info *in = calloc(1, sizeof(*in));
+@@ -679,7 +715,21 @@ static struct pkg *spotlight(int *from) {
+ 	return NULL;
+ }
+ 
++/* ztOS 0090: the top page of a read-only system: why nothing can be installed,
++ * and no search box, lists or categories (the next tab is "installed") */
++static double draw_top_ro(cairo_t *cr) {
++	double y = zmc_pivot_next(cr, "top", "installed", ZMC_ACT_PIVOT, P_INSTALLED);
++	if (load_note[0]) {
++		y = note(cr, y, load_note);
++	}
++	y = heading(cr, y, "installing apps is not available", NULL);
++	return note(cr, y, RO_SAY) + 20;
++}
++
+ static double draw_top(cairo_t *cr) {
++	if (sys_ro) {
++		return draw_top_ro(cr);
++	}
+ 	double y = zmc_pivot_next(cr, "top", "categories", ZMC_ACT_PIVOT, P_CATS);
+ 	y = zmc_textbox(cr, y - 8, "search your repos and the AUR", "", false, ACT_SEARCHBOX, 0);
+ 	if (load_note[0]) {
+@@ -814,7 +864,8 @@ static double draw_installed(cairo_t *cr) {
+ 		}
+ 		y += 10;
+ 	}
+-	y = heading(cr, y, "on this phone", "apps you installed");
++	/* 0090: on a read-only system they all came with it */
++	y = heading(cr, y, "on this phone", sys_ro ? "apps in the system" : "apps you installed");
+ 	if (!mine.n) {
+ 		y = note(cr, y, loading ? "Reading…" : "Nothing yet.");
+ 	}
+@@ -926,7 +977,14 @@ static double draw_detail(cairo_t *cr) {
+ 	y += 116;
+ 	/* what can be done with it */
+ 	double bw = zmc.width - 2 * MARGIN, half = (bw - 12) / 2;
+-	if (inst.state == INST_RUNNING && !strcmp(inst.name, p->name)) {
++	if (sys_ro) {
++		/* 0090: open it, if it is an app on the phone; nothing else to offer */
++		if (p->installed && p->desktop) {
++			y = button(cr, MARGIN, y, bw, OPEN_LABEL, ACT_OPEN, 0);
++		}
++		y += 14;
++		y = note(cr, y, RO_DETAIL) - 18;
++	} else if (inst.state == INST_RUNNING && !strcmp(inst.name, p->name)) {
+ 		y = button(cr, MARGIN, y, bw, inst.removing ? "removing…" : "installing…", ACT_PROGRESS, 0);
+ 	} else if (p->installed) {
+ 		if (has_update(p) && pkg_is_aur(p)) {
+@@ -941,10 +999,14 @@ static double draw_detail(cairo_t *cr) {
+ 	} else {
+ 		y = button(cr, MARGIN, y, bw, "install", ACT_INSTALL, 0);
+ 	}
+-	if (pw_refused && pw_initial()) {	/* (ztOS 0011) */
++	if (!sys_ro && pw_refused && pw_initial()) {	/* (ztOS 0011; 0090: not on a read-only system) */
+ 		y += 14;
+ 		y = note(cr, y, "Change your password first (Settings > password).") - 18;
+ 	}
++	if (open_failed) {	/* (0090) */
++		y += 14;
++		y = note(cr, y, "Could not open it.") - 18;
++	}
+ 	y += 22;
+ 	white(cr);
+ 	if (p->summary && p->desc && strcmp(p->summary, p->desc)) {
+@@ -992,7 +1054,7 @@ static double draw_detail(cairo_t *cr) {
+ 	if (p->depends) {
+ 		y = zmc_field(cr, y, "needs", p->depends);
+ 	}
+-	if (pkg_is_aur(p)) {
++	if (pkg_is_aur(p) && !sys_ro) {	/* (0090: nothing is built on a read-only system) */
+ 		/* the honest part: it is a recipe anyone may publish */
+ 		double top = y + 6;
+ 		cairo_set_source_rgb(cr, 0.12, 0.12, 0.12);
+@@ -1082,7 +1144,8 @@ static void open_details(const struct pkg *p) {
+ 	pkg_free(shown);
+ 	shown = pkg_copy(p);
+ 	details_loading = false;
+-	if (pkg_is_aur(shown)) {
++	open_failed = false;	/* (0090) */
++	if (pkg_is_aur(shown) && !sys_ro) {	/* (0090: the AUR is not asked on a read-only system) */
+ 		struct info *in = calloc(1, sizeof(*in));
+ 		snprintf(in->name, sizeof(in->name), "%s", shown->name);
+ 		details_loading = true;
+@@ -1195,13 +1258,21 @@ static void activate(int action, int arg) {
+ 	}
+ 	case ACT_INSTALL:
+ 	case ACT_UPDATE:
+-		if (shown && !pw_must_change() && inst_start(shown->name, pkg_is_aur(shown), false)) {
+-			go(P_PROGRESS);
+-			zmc_every(500, tick);
+-		}
+-		break;
+ 	case ACT_REMOVE:
+-		if (shown && !pw_must_change() && inst_start(shown->name, false, true)) {
++		/* 0090: a read-only system: nothing is asked of the system (no
++		 * systemctl, no password); no button draws these there, this is
++		 * the last guard, and the page says why */
++		if (sys_ro) {
++			ro_refused = true;
++			zmc_redraw();
++			break;
++		}
++		/* 0090: an install that could not even be asked for (inst_start
++		 * false, inst failed) goes to the page that says why, as one that
++		 * started does; before, the page stayed as it was, saying nothing */
++		if (shown && !pw_must_change() &&
++				(inst_start(shown->name, action != ACT_REMOVE && pkg_is_aur(shown), action == ACT_REMOVE) ||
++				 inst.state == INST_FAILED)) {
+ 			go(P_PROGRESS);
+ 			zmc_every(500, tick);
+ 		}
+@@ -1209,7 +1280,9 @@ static void activate(int action, int arg) {
+ 	case ACT_OPEN:
+ 		if (shown) {
+ 			struct pkg *l = ri ? repo_find_local(ri, shown->name) : NULL;
+-			launch_desktop(l && l->desktop ? l->desktop : shown->desktop);
++			/* 0090: said on the page when it did not start */
++			open_failed = !launch_desktop(l && l->desktop ? l->desktop : shown->desktop);
++			zmc_redraw();
+ 		}
+ 		break;
+ 	case ACT_PROGRESS:

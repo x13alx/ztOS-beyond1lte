@@ -1,22 +1,24 @@
 # Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx, GPL-3.0), commit b05e159, rootfs/overlay-beyondx/etc/systemd/system/zvendor-firmware.service
-# Galaxy S10 (beyond1lte) : micrologiciel Wi-Fi et son copié de VENDOR
-# (partition logique EROFS dans `system`, lue en lecture seule par zsuper,
-# loop -r) vers /usr/lib/firmware, empreintes SHA-256 vérifiées. Ne fait rien
-# une fois copié. Aucun micrologiciel Samsung n'est dans l'image.
+# Galaxy S10 (beyond1lte) : micrologiciel Wi-Fi, Bluetooth et son copié de la
+# partition VENDOR de Samsung, empreintes SHA-256 vérifiées. Aucun
+# micrologiciel Samsung n'est dans l'image.
 # Adapté pour ztOS beyond1lte, 2026-11-22 : zvendor-firmware-b1lte et sa cible
 # en argument, après zufs-root ; plus de zwlan/zaudio/zmodem (absents).
+# 2026-12-12 (système en lecture seule) : VENDOR est la partition à part de la
+# ROM d'origine, montée en lecture seule après le verrou ; la cible est en
+# mémoire (/run/ztos/firmware), refaite à chaque démarrage, et le noyau y est
+# dirigé (firmware_class.path) : rien ne s'écrit plus dans /usr/lib/firmware.
 [Unit]
 Description=zboot (Galaxy S10) : micrologiciel depuis VENDOR (lecture seule)
 DefaultDependencies=no
 After=local-fs.target systemd-udevd.service zufs-root.service
 Requires=zufs-root.service
 Before=sysinit.target
-ConditionPathIsReadWrite=/usr/lib/firmware
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/sbin/zvendor-firmware /usr/lib/firmware
+ExecStart=/usr/local/sbin/zvendor-firmware /run/ztos/firmware
 TimeoutStartSec=60
 
 [Install]

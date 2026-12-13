@@ -1,0 +1,18 @@
+#!/bin/bash
+# ssh-off : arrête sshd (démarré par ssh-on) : plus aucune nouvelle connexion.
+# ztOS 0.5.2, décision de x13alx du 2026-12-11. L'unité d'Arch a KillMode=process :
+# les sessions déjà ouvertes restent jusqu'à ce qu'on les ferme (couper aussi
+# celle d'où l'on tape serait une mauvaise surprise) ; ssh-off les compte.
+# Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-11,
+# branche micro-052.
+#
+#   ssh-off     (dans le Terminal ; sudo demande le mot de passe de metro)
+set -u
+[ $# = 0 ] || { echo "usage : ssh-off" >&2; exit 2; }
+sudo systemctl stop sshd.service || { echo "ssh-off : l'arrêt de sshd a échoué" >&2; exit 1; }
+if [ "$(systemctl is-active sshd.service 2>/dev/null)" = active ]; then
+	echo "ssh-off : sshd tourne encore" >&2; exit 1
+fi
+echo "sshd arrêté : plus aucune nouvelle connexion."
+n=$(pgrep -c -x sshd-session 2>/dev/null) || n=0
+[ "$n" = 0 ] || echo "$n session(s) ssh encore ouverte(s) : elles restent jusqu'à leur fermeture (exit dans PuTTY)."

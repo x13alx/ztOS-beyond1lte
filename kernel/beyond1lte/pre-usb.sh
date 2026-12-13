@@ -96,7 +96,7 @@ pre_usb() {
 	# zboot.acpm=on seulement) : tactile allumé et lié dès que muic() a
 	# chargé i2c-exynos5 (bus du tactile hsi2c_10 compris, touch_i2c). En
 	# arrière-plan, pour ne pas retarder l'USB. /bin/ztouch n'existe que
-	# dans le profil touchboot, et ne fait rien sans zboot.acpm=on.
+	# dans les profils touchboot, root et recoveryram, et ne fait rien sans zboot.acpm=on.
 	if [ -x /bin/ztouch ]; then
 		log "touch: /bin/ztouch on (background, /run/ztouch.log)"
 		/bin/ztouch on > /run/ztouch.log 2>&1 &
@@ -114,12 +114,25 @@ pre_usb() {
 # COMP2SW = USB, include/linux/muic/max77705-muic.h). Only status registers
 # are read (0x02-0x05 clear on read and are left alone); the switch is
 # written only with zboot.muic=usb on the command line.
+# >>> ic
+# An address held by a kernel driver is not read: with MAX77705=1 (step 2 of
+# line 4 of 0.5.2, docs/versions/052-max77705.md) the MAX77705 core (0x66) is
+# bound when i2c-exynos5 is loaded, i2cget would get EBUSY, and the kernel
+# logs the chip's revision itself ("Rev.0x2 accepted").
 ic() {	# ic <addr> <reg>: one byte, logged
+	_d=/sys/bus/i2c/devices/$IBUS-00${1#0x}/driver
+	if [ -e "$_d" ]; then
+		_l=$(readlink "$_d")
+		log "muic: i2c $1 held by the kernel (${_l##*/}), not read"
+		pm "  $1 held by ${_l##*/}"
+		return 0
+	fi
 	pm "i2cget $1 $2"
 	v=$(i2cget -y "$IBUS" "$1" "$2" 2>&1)
 	log "muic: i2c $1 [$2] = $v"
 	pm "  = $v"
 }
+# <<< ic
 
 # bx7: CTRL1_W after an unanswered CTRL1_R did nothing (the switch read 0x3f
 # before and after). Samsung's driver runs one opcode at a time: it sends

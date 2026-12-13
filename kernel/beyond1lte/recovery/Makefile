@@ -14,13 +14,15 @@ TEXTES := textes.json
 $(B)/zrecovery-image: $(SRC) $(B)/zr-strings.c $(B)/police.o zr.h
 	$(CC) $(CFLAGS) -I. -o $@ $(SRC) $(B)/zr-strings.c $(B)/police.o -lm
 
-$(B)/zr-strings.c: $(TEXTES) mktextes.py zr-ui.c zr-image.c | $(B)
-	python3 -I mktextes.py $(TEXTES) $@ zr-ui.c zr-image.c
+$(B)/zr-strings.c: $(TEXTES) mktextes.py zr-ui.c zr-image.c zr-sys.c | $(B)
+	python3 -I mktextes.py $(TEXTES) $@ zr-ui.c zr-image.c zr-sys.c
 
 $(B)/police.o: zrecovery.zpol | $(B)
-	ld -r -b binary -z noexecstack -o $@ zrecovery.zpol
+	$(LD) -r -b binary -z noexecstack -o $@ zrecovery.zpol
 
-# le programme du téléphone (make zrecovery CC=aarch64-linux-gnu-gcc CFLAGS='-O2 -static ...')
+# le programme du téléphone (make zrecovery CC=aarch64-linux-gnu-gcc LD=aarch64-linux-gnu-ld
+#   CFLAGS='-std=gnu11 -O2 -static -Wall -Wextra -Werror') ; LD : la police est un objet
+#   de la machine cible, pas de celle qui construit
 zrecovery: $(B)/zrecovery
 $(B)/zrecovery: $(COMMUN) zr-main.c $(B)/zr-strings.c $(B)/police.o zr.h
 	$(CC) $(CFLAGS) -I. -o $@ $(COMMUN) zr-main.c $(B)/zr-strings.c $(B)/police.o -lm

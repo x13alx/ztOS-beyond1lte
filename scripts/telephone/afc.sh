@@ -31,13 +31,25 @@ A=$HOME/afc-essai
 ZSEANCE=/usr/local/sbin/zseance-b1lte
 ECARTS=0
 : > "$OUT"
-trap 'echo "ecarts : $ECARTS" >> "$OUT"; echo FIN >> "$OUT"' EXIT
+# « ecarts : 0 » ne vaut que si la dernière ligne utile est atteinte (FINI=1)
+# ou si un ARRET a été dit ; sinon (signal, sortie avant) : INTERROMPU (2026-12-11)
+FINI=0 ARRETE=0 SIGNAL=
+fin() {
+	rc=$?
+	if [ -n "$SIGNAL" ]; then echo "interrompu : signal $SIGNAL" >> "$OUT"; echo "== resultat : INTERROMPU" >> "$OUT"
+	elif [ "$FINI" != 1 ] && [ "$ARRETE" != 1 ]; then echo "interrompu : sortie avant la fin (code $rc)" >> "$OUT"; echo "== resultat : INTERROMPU" >> "$OUT"; fi
+	echo "ecarts : $ECARTS" >> "$OUT"; echo FIN >> "$OUT"
+}
+trap fin EXIT
+trap 'SIGNAL=INT; exit 130' INT
+trap 'SIGNAL=TERM; exit 143' TERM
+trap 'SIGNAL=HUP; exit 129' HUP
 w() { echo "$*" >> "$OUT"; }
 dit() { echo "$*"; w "$*"; }
 ok() { w "ok     $*"; }
 ko() { w "ECART  $*"; ECARTS=$((ECARTS + 1)); }
 chk() { case "$2" in $3) ok "$1 : $2" ;; *) ko "$1 : « $2 » (attendu $3)" ;; esac; }
-arret() { dit "ARRET avant toute ecriture : $*"; exit 1; }
+arret() { dit "ARRET avant toute ecriture : $*"; ARRETE=1; exit 1; }
 s() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 attendu() { sed -n "s/^\([0-9a-f]\{64\}\)  $1\$/\1/p" "$A/SHA256SUMS"; }
 oui() {	# oui <question> : 0 seulement si x13alx tape exactement « oui »
@@ -105,6 +117,7 @@ stop_zchg() {	# arrêt de sécurité : zchg remet 5 V puis la référence
 	sh $ZSEANCE rendre afc >> "$OUT" 2>&1
 	dit "ARRET ($1) : zchg arrete. DEBRANCHE le EP-TA200 maintenant."
 	journal | tail -n 8 >> "$OUT"
+	ARRETE=1
 	exit 1
 }
 releve() {	# releve <marche> : une ligne, et les critères d'arrêt
@@ -201,6 +214,7 @@ if ! attend_debranche; then
 	sh $ZSEANCE rendre afc >> "$OUT" 2>&1
 	dit "NOTE : EP-TA200 pas debranche en 10 min : zchg arrete par securite ; A3 (debranchement, rebranchement) pas essaye. DEBRANCHE le EP-TA200 maintenant."
 	journal | tail -n 8 >> "$OUT"
+	FINI=1	# jugée sur les contrôles déjà faits
 	exit 0
 fi
 sleep 10
@@ -221,3 +235,4 @@ fi
 w "journal de zchg (afc), entier :"; journal >> "$OUT"
 w "ztemp apres :"; sudo ztemp -a >> "$OUT" 2>&1
 dit "Fin de A2 et A3 : zchg tourne encore (charge en 9 V si branche). A4 : debrancher, sh ~/afc-essai/defaire-afc.sh, puis sudo reboot."
+FINI=1

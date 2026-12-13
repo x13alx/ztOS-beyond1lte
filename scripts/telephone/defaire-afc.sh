@@ -18,7 +18,19 @@ A=$HOME/afc-essai
 C=/usr/local/bin/zchg
 ECARTS=0
 : > "$OUT"
-trap 'echo "ecarts : $ECARTS" >> "$OUT"; echo FIN >> "$OUT"' EXIT
+# « ecarts : 0 » ne vaut que si la dernière ligne utile est atteinte (FINI=1)
+# ou si un ARRET a été dit ; sinon (signal, sortie avant) : INTERROMPU (2026-12-11)
+FINI=0 ARRETE=0 SIGNAL=
+fin() {
+	rc=$?
+	if [ -n "$SIGNAL" ]; then echo "interrompu : signal $SIGNAL" >> "$OUT"; echo "== resultat : INTERROMPU" >> "$OUT"
+	elif [ "$FINI" != 1 ] && [ "$ARRETE" != 1 ]; then echo "interrompu : sortie avant la fin (code $rc)" >> "$OUT"; echo "== resultat : INTERROMPU" >> "$OUT"; fi
+	echo "ecarts : $ECARTS" >> "$OUT"; echo FIN >> "$OUT"
+}
+trap fin EXIT
+trap 'SIGNAL=INT; exit 130' INT
+trap 'SIGNAL=TERM; exit 143' TERM
+trap 'SIGNAL=HUP; exit 129' HUP
 w() { echo "$*" >> "$OUT"; }
 ok() { w "ok     $*"; }
 ko() { w "ECART  $*"; ECARTS=$((ECARTS + 1)); }
@@ -26,7 +38,7 @@ chk() { case "$2" in $3) ok "$1 : $2" ;; *) ko "$1 : « $2 » (attendu $3)" ;; e
 s() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
 w "defaire-afc.sh $(date '+%F %T') sur $(uname -v | cut -d' ' -f1)"
-sudo -v || { w "ARRET : sudo refusé"; exit 1; }
+sudo -v || { w "ARRET : sudo refusé"; ARRETE=1; exit 1; }
 case "$(cat /run/ztos-seance/active 2>/dev/null)" in "afc "*)
 	sudo systemctl stop zchg-b1lte.service || ko "stop zchg-b1lte : code $?"
 	w "zchg-b1lte arrete (5 V si en 9 V, puis 0x23 / 0x52)"
@@ -41,3 +53,4 @@ else
 fi
 chk "seance active" "$([ -e /run/ztos-seance/active ] && echo oui || echo non)" non
 w "suite : sudo reboot"
+FINI=1

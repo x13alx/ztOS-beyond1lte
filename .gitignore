@@ -26,3 +26,7 @@ Thumbs.db
 # Relevés bruts du téléphone (identifiants)
 releves/
 *.dtb
+
+# Caches de Python (essais lancés dans WSL)
+__pycache__/
+*.pyc

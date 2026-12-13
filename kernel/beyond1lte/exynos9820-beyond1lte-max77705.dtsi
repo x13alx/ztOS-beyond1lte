@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Galaxy S10 (beyond1lte) : la MAX77705 tenue par le noyau, marche 2 de la
+ * ligne 4 de la 0.5.2 (docs/versions/052-max77705.md) : le cœur (0x66) et la
+ * jauge (0x36), RIEN d'autre. Écrit pour ztOS beyond1lte, 2026-12-12.
+ * Inclus par scripts/build-boot-b1lte.sh avec MAX77705=1 (profil root
+ * seulement) ; sans MAX77705=1, aucun nœud de la puce (coupure, principe 5).
+ *
+ * Volontairement absents, pour un seul propriétaire par adresse :
+ *  - charger@69 : la charge reste à nos scripts (zchg, wdt-pet) ;
+ *  - typec@25 : la prise reste à nos scripts (pre-usb, zchg) ;
+ *  - leds : le S10 n'a pas de voyant (aucun nœud dans releves/06-live.dts) ;
+ *  - haptic : marche 3. Sans nœud, la cellule « max77705-haptic » du cœur
+ *    n'a pas de pilote (INPUT_MISC retiré) ; même compilée, elle échouerait
+ *    sur le PWM sans rien écrire (simulation, scénario marche2-sans-noeud).
+ *  - l'interruption de la jauge (« interrupts = <2> ») : pas d'alerte dans
+ *    cette version (réponse provisoire à Q3) ; la jauge écrit alors
+ *    seulement SALRT_Th <- 0xff00 (max17042_battery.c l.1543 de 7.3.7).
+ *
+ * Écritures attendues à la sonde, et elles seules (scripts/test-max77705-b1lte.sh,
+ * contrôle C8, sur CE fichier) : 0x66:0x02 bit 0 (MAINCTRL1, max77705.c
+ * l.112), 0x66:0x23 bits 3:0 <- 0xf (INTSRC_MASK, regmap-irq), 0x36:0x03
+ * <- 0xff00 (SALRT_Th). Le cœur de 7.3.7 refuse notre puce (révision 2) :
+ * scripts/patch-max77705-rev2.py.
+ *
+ * Le bus (hsi2c_cmgp3, 15d60000) est activé par
+ * exynos9820-beyond1lte-muic.dtsi ; son pilote (i2c-exynos5) est un module
+ * chargé par pre-usb.sh (muic()) : le cœur et la jauge sont sondés à ce
+ * moment-là. pinctrl_alive doit être actif (KEYS ou TOUCH : profil root),
+ * contrôlé par controle_dtb_max77705.
+ */
+
+&pinctrl_alive {
+	/*
+	 * Broche d'interruption du cœur, telle que l'arbre d'origine la pose :
+	 * gpa1-6, fonction 0xf (EINT), sans tirage, force 0
+	 * (releves/06-live.dts l.216-222, « max77705-irq »).
+	 */
+	max77705_irq: max77705-irq-pins {
+		samsung,pins = "gpa1-6";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+&hsi2c_cmgp3 {
+	/*
+	 * Jauge : adresse 0x36 (max77705-private.h de Samsung l.348, « 0x6C »
+	 * sur 8 bits ; c'est l'adresse que lisent zbatt et zr-sys.c).
+	 * Résistance de mesure 5 mΩ : fuelgauge,fg_resistor = <0x02>
+	 * (releves/06-live.dts l.15951), que Samsung convertit par
+	 * « 1.5625uV/0.005Ohm(Rsense) = 312.5uA » (a412cfaf8,
+	 * drivers/battery_v2/max77705_fuelgauge.c l.603-611). Valeur en
+	 * service chez OM (20f4947, exynos9820-common.dtsi l.206) et BT
+	 * (d8135b2, dts/s10-production-20261026.dts l.2145, même téléphone).
+	 * Sans elle, le pilote écrirait CGAIN, MiscCFG et LearnCFG
+	 * (max17042_battery.c l.1489-1493).
+	 */
+	fuel-gauge@36 {
+		compatible = "maxim,max77705-battery";
+		reg = <0x36>;
+		maxim,rsns-microohm = <5000>;
+	};
+
+	/*
+	 * Cœur : adresse 0x66 (releves/06-live.dts l.10794, « max77705@66 »,
+	 * reg l.10799). Interruption : gpa1-6, active au niveau bas
+	 * (max77705,irq-gpio = <&gpa1 6 1> l.10800, 1 = GPIO_ACTIVE_LOW ;
+	 * gpa1 = phandle 0x135, l.32-40), comme OM (exynos9820-common.dtsi
+	 * l.215) et BT (l.2153). interrupt-controller : les sources du cœur
+	 * (0 chargeur, 1 système, 2 jauge, 3 prise), référencées par aucun
+	 * nœud dans cette version.
+	 */
+	pmic@66 {
+		compatible = "maxim,max77705";
+		reg = <0x66>;
+		interrupt-parent = <&gpa1>;
+		interrupts = <6 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&max77705_irq>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+	};
+};

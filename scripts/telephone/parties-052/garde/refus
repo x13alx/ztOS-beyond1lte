@@ -1,0 +1,7 @@
+#!/bin/sh
+# garde (parties micro et modem de la 0.5.2) : ce programme n'a pas sa place
+# dans ces parties ; il est refusé sans rien faire. Les actions voulues
+# (insmod du module du modem, blockdev --setro) passent par le vrai
+# programme, appelé par son chemin, dans une fonction qui vérifie tout.
+echo "garde : REFUS de $(basename "$0") $*" >&2
+exit 1

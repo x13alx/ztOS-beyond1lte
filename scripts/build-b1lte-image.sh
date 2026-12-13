@@ -18,7 +18,10 @@
 # la copie de ztmetro avant sa construction ; scripts/test-ztmetro-patches.sh
 # les essaie sans root.
 #
-#   sudo scripts/build-b1lte-image.sh --modules DOSSIER --media DOSSIER [--out FICHIER] [--size 8G]
+#   sudo scripts/build-b1lte-image.sh --partitions une|deux --modules DOSSIER --media DOSSIER [--out FICHIER] [--size 8G]
+#
+# --partitions (OBLIGATOIRE depuis le 2026-12-12, décision de x13alx) : « deux »
+# pour la forme B (0.5.2), « une » pour la forme A ; aucun défaut.
 #
 # --media (OBLIGATOIRE depuis la version corrective de la 0.5, décision de
 # x13alx, 2026-12-06) : le cache des fonds et sonneries de ztOS (Paramètres >
@@ -55,6 +58,9 @@
 # ztstore-admin@, ztstore-helper, libexec/ztstore, 50-ztstore.rules), gardées
 # et vérifiées par SHA-256 ; ztos-update* reste retiré (controle_store de
 # layer.sh, relu sur l'image finie).
+# Depuis la 0.5.2 (052-sans-aur, décision de x13alx du 2026-12-12) : en forme B
+# (--partitions deux, système en lecture seule), forme_b de layer.sh retire
+# ces cinq pièces ; controle_forme_b exige leur absence (controle_sans_store).
 # Depuis la 0.4 (utilisateur, décisions de x13alx, 2026-11-24) : l'utilisateur
 # alarm de l'archive est RENOMMÉ metro (UID 1000, /home/metro, wheel, input,
 # video), mot de passe initial « beyond1lte » (chpasswd, entrée standard),
@@ -105,13 +111,17 @@ SIZE=8G
 OUT=$WORK/ztos-beyond1lte-root.img
 MODS=
 MEDIA=
-PARTS=une	# une : ext4 ZR_ARCH (0.5.1) ; deux : EROFS ZR_SYS pour system (2026-12-11)
+# une : ext4 ZR_ARCH (0.5.1) ; deux : EROFS ZR_SYS pour system (2026-12-11).
+# OBLIGATOIRE, sans défaut (décision de x13alx du 2026-12-12, avant la
+# construction de la 0.5.2) : sans --partitions, rien n'est construit, et
+# surtout pas la forme A par erreur.
+PARTS=
 
 while [ $# -gt 0 ]; do
 	case $1 in
 	--size) SIZE=$2; shift 2 ;;
 	--out) OUT=$2; shift 2 ;;
-	--partitions) PARTS=$2; shift 2 ;;
+	--partitions) PARTS=${2:-}; shift $(($# > 1 ? 2 : 1)) ;;
 	--modules) MODS=$(realpath -e "$2"); shift 2 ;;
 	--media) MEDIA=$(realpath -e "$2"); shift 2 ;;
 	--wlan-modules) echo "build-b1lte-image: --wlan-modules est remplacé par --modules (ztOS 0.4)" >&2; exit 2 ;;
@@ -119,7 +129,11 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-case $PARTS in une|deux) ;; *) echo "build-b1lte-image: --partitions une|deux" >&2; exit 2 ;; esac
+[ -n "$PARTS" ] || {
+	echo "build-b1lte-image: --partitions est obligatoire : « --partitions deux » (forme B, 0.5.2 : EROFS ZR_SYS) ou « --partitions une » (forme A, ext4 ZR_ARCH) ; rien n'est construit" >&2
+	exit 2
+}
+case $PARTS in une|deux) ;; *) echo "build-b1lte-image: --partitions une|deux (reçu : « $PARTS ») ; rien n'est construit" >&2; exit 2 ;; esac
 
 step() { echo "=== $*"; }
 say() { step "$@"; }
@@ -139,6 +153,11 @@ MODS_KO="brcmfmac-wcc.ko brcmfmac.ko brcmutil.ko cfg80211.ko gpu-sched.ko i2c-al
 # dans le dossier ; MODS_SANS_BT garde la liste de base.
 MODS_BT="bluetooth.ko btbcm.ko ecc.ko ecdh_generic.ko hci_uart.ko kpp.ko"
 MODS_SANS_BT=$MODS_KO
+# ztOS 0.5.2 (052-max77705-m3) : le vibreur, seulement si le BOOT a été
+# construit avec VIBREUR=1 (tout le lot ou rien) : le PWM du SoC,
+# ff-memless et max77693-haptic ; controle_modules l'ajoute quand
+# max77693-haptic.ko est dans le dossier.
+MODS_VIB="ff-memless.ko max77693-haptic.ko pwm-samsung.ko"
 # ztOS 0.4.1 : les index du noyau construit, pour depmod
 MODS_IDX="modules.builtin modules.builtin.modinfo modules.order"
 # controle_modules DOSSIER SUFFIXE : le dossier NOM.modules de build-boot-b1lte.sh
@@ -157,7 +176,10 @@ controle_modules() {
 	# ztOS 0.5.1 : le repos et la RTC, chacun s'il est dans le dossier
 	# (zrepos-b1lte : tout BOOT root de la 0.5.1 ; zrtc-b1lte : avec RTC=1 ;
 	# s2mpb02-flash-b1lte, la lampe : avec FLASH=1)
-	for m in zrepos-b1lte.ko zrtc-b1lte.ko s2mpb02-flash-b1lte.ko; do
+	[ ! -e "$d/max77693-haptic.ko" ] || MODS_KO=$(tr ' ' '\n' <<<"$MODS_KO $MODS_VIB" | LC_ALL=C sort | paste -sd' ')
+	# (0.5.2 : zrn-modem-b1lte, le modem, avec MODEM=1 ; controle_modem de
+	# layer.sh l'exige ensuite dans l'image)
+	for m in zrepos-b1lte.ko zrtc-b1lte.ko s2mpb02-flash-b1lte.ko zrn-modem-b1lte.ko; do
 		[ ! -e "$d/$m" ] || MODS_KO=$(tr ' ' '\n' <<<"$MODS_KO $m" | LC_ALL=C sort | paste -sd' ')
 	done
 	attendu="SHA256SUMS boot.sha256 $MODS_KO $MODS_IDX kernel.build kernel.release"
@@ -212,6 +234,14 @@ controle_modules() {
 		done
 		[ "$("$mi" -F depends "$d/hci_uart.ko" | tr ',' '\n' | LC_ALL=C sort | paste -sd' ')" = "bluetooth btbcm" ] ||
 			{ non "hci_uart.ko ne dépend pas de bluetooth et btbcm (BT_HCIUART_BCM ?)"; return 1; }
+	fi
+	# vibreur (0.5.2) : chaque module du lot ne dépend que du lot ;
+	# max77693-haptic de ff-memless seul, les deux autres de rien
+	if [ -e "$d/max77693-haptic.ko" ]; then
+		[ "$("$mi" -F depends "$d/max77693-haptic.ko")" = ff-memless ] &&
+			[ -z "$("$mi" -F depends "$d/ff-memless.ko")" ] &&
+			[ -z "$("$mi" -F depends "$d/pwm-samsung.ko")" ] ||
+			{ non "lot du vibreur : max77693-haptic hors de ff-memless seul, ou ff-memless ou pwm-samsung avec une dépendance"; return 1; }
 	fi
 	# repos et RTC (0.5.1) : la simulation par défaut, aucune dépendance ; le
 	# réel ne vient que de leurs services (repos.on, rtc.on)
@@ -914,6 +944,13 @@ for u in zmodem zwlan zwlan-guard zaudio zgpu omonullos-update-check; do
 done
 [ -x "$R/usr/bin/zufs" ] && [ -x "$R/usr/bin/busybox" ] && [ -x "$R/usr/bin/zacpm-b1lte" ] ||
 	die "zufs, busybox ou zacpm-b1lte absent de /usr/bin"
+# modem (ztOS 0.5.2, décision de x13alx du 2026-12-12) : zmodemd dans l'image,
+# démarré EN RÉEL par défaut depuis 053-defauts (modem.off l'emporte), et le
+# module du BOOT (MODEM=1) ; relu ici, une fois les
+# modules posés (controle_modem de layer.sh ; K : kernel/beyond1lte, posé par
+# la couche)
+controle_modem "$R" "$DEVROOT/kernel/beyond1lte" ||
+	die "modem : zmodemd-b1lte@.service absent ou modifié, sans [Install] WantedBy=multi-user.target, zmodemd-b1lte@reel non lié (ou un autre lien zmodemd*), lanceur sans modem.off lu avant tout, sans sa coupure (zboot.modem=off), sa lecture seule ou ses deux modes, zmodemd différent du dépôt, zrn-modem-b1lte.ko absent (BOOT sans MODEM=1), ou un modem.* dans /etc/ztos ou /var/lib/ztos de l'image"
 # Wi-Fi (ztOS 0.3) : chargé par zwlan-b1lte seulement, NetworkManager activé
 # (depuis la 0.4, les modules sont toujours là : --modules est obligatoire)
 controle_wlan "$R" ||
@@ -966,6 +1003,15 @@ controle_compte "$R" ||
 	die "compte : metro absent ou pas en UID 1000 dans wheel/input/video, alarm restant, root non verrouillé, compte expiré, marqueur absent, ou règle sudo en trop (99-ztos-alarm, zrn-pushd, NOPASSWD)"
 controle_acces "$R" ||
 	die "accès : ssh, sshd ou telnet activé ou installé, ou console série ttyGS0 absente, surchargée ou à connexion automatique"
+# 0.5.2 (2026-12-12) : le délai d'inactivité de la console série
+# (controle_console de layer.sh)
+controle_console "$R" ||
+	die "console série : délai d'inactivité de ttyGS0 absent ou modifié, ou /etc/bash.bashrc ne le lit pas en dernière ligne"
+# 0.5.2 (décision de x13alx du 2026-12-12, correctif ztMETRO 0114) : la console
+# série éteinte par défaut, allumée par le témoin des données
+# (controle_console_serie de layer.sh)
+controle_console_serie "$R" ||
+	die "console série : témoin dans l'image, surcharge de serial-getty@ttyGS0 absente, modifiée ou doublée, getty de ttyGS0 non lié, port série retiré du gadget, ztos-console-serie absent, non exécutable ou trop large (sudo, gadget, autre unité, autre écriture), son unité liée ou avec un [Install], ou règle polkit autre que « start » de ztos-console-serie@on|off par la session active"
 
 # --- rangement ---
 say "rangement"
@@ -990,6 +1036,12 @@ if [ "$PARTS" = deux ]; then
 	printf '%s\n' "# ztOS sur le Galaxy S10 (beyond1lte), deux partitions : la racine est" \
 		"# réunie par l'initramfs (ZR_SYS en lecture seule + ZR_DATA), rien à monter ici." \
 		"# Aucune partition du téléphone n'est montée par fstab (règles 1 et 12)." > "$R/etc/fstab"
+	# forme B (2026-12-12) : ni zboot-grow, base de pacman avec le système ;
+	# 0.5.2 (052-sans-aur) : ni ztstore-helper, ni ztstore-aur, ni leurs unités et règle
+	# (forme_b et controle_forme_b de layer.sh)
+	forme_b "$R" || die "forme B : racine inattendue (base de pacman, DBPath déjà réglé, pièces du Store absentes ou en lien, /usr/local/libexec/ztstore avec autre chose que ztstore-aur, ou /usr/lib/ztos/pacman déjà là)"
+	controle_forme_b "$R" ||
+		die "forme B : zboot-grow, zsuper ou ZR_ARCH restant, fstab avec /, base de pacman mal placée, pièce d'installation du Store restante (ztstore-helper, ztstore-aur, ztstore-install@, ztstore-admin@, 50-ztstore.rules), machine-id non vide, clé d'hôte SSH, ou micrologiciels hors de /run/ztos/firmware"
 fi
 cleanup
 trap - EXIT

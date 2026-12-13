@@ -3,12 +3,14 @@
  * zrecovery on the phone: the panel and the inputs of the kernel, nothing
  * between. Written for ztOS beyond1lte, 2026-12-11.
  *
- *   zrecovery [--racine DIR] [--systeme DIR] [--etat DIR] [--a-blanc]
+ *   zrecovery [--racine DIR] [--systeme DIR] [--etat DIR] [--a-blanc] [--sans-stockage]
  *
  * --racine   in front of /proc and /sys (tests); "" on the phone
  * --systeme  where the root of ztOS is mounted read-only, if it is
  * --etat     where the recovery keeps its note (the CACHE partition, mounted)
- * --a-blanc  actions are written to <racine>/actions instead of done
+ * --a-blanc  actions are written to <racine>/actions instead of done (tests on the PC)
+ * --sans-stockage  image without any storage driver: restart, power off, download
+ *            mode and the USB hooks are real; reset and reinstallation fail, visibly
  *
  * Screen. First a DRM device (/dev/dri/card*): a dumb buffer of our own,
  * XRGB8888, set on the connected output, and DRM_IOCTL_MODE_DIRTYFB after
@@ -373,12 +375,14 @@ int main(int argc, char **argv)
 	struct zr_canvas c;
 	struct panel p = { 0 };
 	FILE *trace = NULL;
-	long clock = 0, last_scan = -10000;
-	int dry = 0, redraw = 1, eof = 0;
+	long clock = 0, last_scan = -10000, last_shown = 0;
+	int dry = 0, no_storage = 0, redraw = 1, eof = 0;
 
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--a-blanc"))
 			dry = 1;
+		else if (!strcmp(argv[i], "--sans-stockage"))
+			no_storage = 1;
 		else if (i + 1 < argc && !strcmp(argv[i], "--racine"))
 			root = argv[++i];
 		else if (i + 1 < argc && !strcmp(argv[i], "--systeme"))
@@ -386,7 +390,7 @@ int main(int argc, char **argv)
 		else if (i + 1 < argc && !strcmp(argv[i], "--etat"))
 			state = argv[++i];
 		else {
-			fprintf(stderr, "usage: zrecovery [--racine DIR] [--systeme DIR] [--etat DIR] [--a-blanc]\n");
+			fprintf(stderr, "usage: zrecovery [--racine DIR] [--systeme DIR] [--etat DIR] [--a-blanc] [--sans-stockage]\n");
 			return 2;
 		}
 	}
@@ -400,6 +404,7 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_signal);
 	zr_sys_init(&sys, root, system, state);
 	sys.dry = dry;
+	sys.no_storage = no_storage;
 	zr_sys_ops(&sys, &ops);
 	zr_sys_remember(&sys);
 	zr_ui_init(&ui, &ops);
@@ -431,8 +436,15 @@ int main(int argc, char **argv)
 			zr_ui_draw(&ui, &c, now);
 			panel_show(&p, &c);
 			redraw = 0;
+			last_shown = now;
 		}
-		busy = zr_ui_busy(&ui, now);
+		if (zr_ui_rest(&ui, now)) {	/* nobody for a minute: a black screen, and nothing drawn until a key or a finger */
+			zr_ui_draw(&ui, &c, now);
+			panel_show(&p, &c);
+		}
+		if (!essai && !ui.asleep && now - last_shown >= 30000)
+			redraw = 1;		/* the battery level moves on its own */
+		busy = !ui.asleep && zr_ui_busy(&ui, now);
 		if (essai && busy) {		/* tests: let the movement end, then show */
 			clock += 1000;
 			redraw = 1;
@@ -464,17 +476,19 @@ int main(int argc, char **argv)
 				continue;
 			}
 			for (size_t k = 0; k < (size_t)n / sizeof(ev[0]); k++) {
+				if (essai && ev[k].type == EV_MSC && ev[k].code == MSC_RAW)
+					clock += ev[k].value;	/* tests: time passes with nobody at the screen */
 				redraw |= input_event(&ins[i], &ev[k], &ui, zr_height(&c));
 				if (trace && ev[k].type == EV_SYN) {
-					fprintf(trace, "ecran=%d langue=%d shell_usb=%d mot=%s\n", ui.screen, ui.lang,
-						ui.usb_shell, ui.word);
+					fprintf(trace, "ecran=%d langue=%d shell_usb=%d mot=%s%s\n", ui.screen, ui.lang,
+						ui.usb_shell, ui.word, ui.asleep ? " repos" : "");
 					clock += 1000;
 					redraw = 1;
 				}
 			}
 		}
-		/* the long action moves on without any input */
-		if (!essai && ui.screen == ZR_S_WORK)
+		/* the long action moves on without any input, and its journal grows */
+		if (!essai && (ui.screen == ZR_S_WORK || ui.screen == ZR_S_WORKLOG) && !ui.asleep)
 			redraw = 1;
 	}
 	if (trace)

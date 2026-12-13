@@ -1,0 +1,51 @@
+#!/bin/sh
+# garde devmem (séance 052 groupée) : LECTURE seule, exactement « ADRESSE 32 »,
+# et seulement dans les blocs que lisent les relevés :
+#   zmesure-b1lte :  1002 CMU_PERIS, 1009 / 100a TMU, 1586 PMU, 1a24 PLL_G3D ;
+#   Bluetooth (zbt-b1lte lire) : 1080 CMU_PERIC1 (MUX, DIV, portes, QCH),
+#                    1082 SYSREG_PERIC1 (SW_CONF), 1084 USI et port de UART_BT
+#                    (jamais 0x10840010 à 0x10840024 : y lire vide la file ou
+#                    efface), 1043 PERIC0 (gpg2), 15c3 CMGP (gpm8, gpm12,
+#                    gpm13 et EINT) ;
+#   ALIVE :          1585 (gpa1, gpa2, gpq0, EINT de gpa2) ;
+#   socle S0 (06-socle.md 9.2) : SRAM de l'APM 0x0203c000-0x02068ffc, CMU_APM
+#                    0x15800000-0x15802ffc, boîte aux lettres 0x15900010-18 et
+#                    0x15900024-2c seulement (jamais INTGR ni INTCR).
+#   caméra (partie cam, seance-052g-partie-cam.md) : onze adresses exactes de
+#                    CMU_ISPPRE 0x1700… et SysMMU 0x1721…, seulement si le PMU
+#                    dit pd_isppre allumé (0x15862504, bit 0, relu ici).
+#   vibreur (052-max77705.md 14.4) : porte 0x10402020 et canal Q 0x10403014 de
+#                    l'horloge du PWM ; PWM 0x10510000-0x10510020, seulement si
+#                    la porte est ouverte (MANUAL 1 et CG_VAL 1, ou MANUAL 0 et
+#                    HWACG 1 : règle de zvib-b1lte lire à 9d15b28), relue ici.
+# Tout le reste est refusé, et rien n'est jamais écrit (pas de 3e argument).
+refus() { echo "garde devmem : REFUS ($*)" >&2; exit 1; }
+[ $# -eq 2 ] && [ "$2" = 32 ] || refus "$@"
+case $1 in ''|*[!0-9a-fA-FxX]*) refus "$@" ;; esac
+a=$(( $1 )) 2>/dev/null || refus "$@"
+[ $((a & 3)) = 0 ] || refus "$@"
+h=$(printf '%08x' "$a")
+case $h in
+10840010|10840014|10840018|1084001c|10840020|10840024) refus "$@" ;;
+1002????|1009????|100a????|1586????|1a24????) ;;
+1080????|1082????|1084????|1043????|15c3????|1585????) ;;
+0203[c-f]???|0204????|0205????|0206[0-8]???) ;;	# socle S0 : SRAM de l'APM (06-socle.md 9.2)
+1580[0-2]???) ;;					# socle S0 : CMU_APM
+15900010|15900014|15900018|15900024|15900028|1590002c) ;;	# socle S0 : masques et états de la boîte aux lettres
+1700????|1721????)	# partie cam : CMU_ISPPRE et SysMMU, domaine ISPPRE allumé seulement
+	case $h in 17000100|17001804|17002060|17003050|1700305c|17003088|17210000|17210004|17210008|1721000c|17210034) ;; *) refus "$@" ;; esac
+	[ -n "${VRAI_DEVMEM:-}" ] || refus "devmem introuvable"
+	p=$("$VRAI_DEVMEM" 0x15862504 32 2>/dev/null) || refus "$@ (état de pd_isppre illisible)"
+	case $p in 0x*|0X*) ;; *) refus "$@ (état de pd_isppre illisible)" ;; esac
+	[ $(( p & 1 )) = 1 ] || refus "$@ (pd_isppre éteint)" ;;
+10402020|10403014) ;;	# vibreur : porte et canal Q de l'horloge du PWM (CMU_PERIC0)
+1051????)	# vibreur : PWM 0x10510000-0x10510020, porte de son horloge ouverte seulement
+	case $h in 10510000|10510004|10510008|1051000c|10510010|10510014|10510018|1051001c|10510020) ;; *) refus "$@" ;; esac
+	[ -n "${VRAI_DEVMEM:-}" ] || refus "devmem introuvable"
+	p=$("$VRAI_DEVMEM" 0x10402020 32 2>/dev/null) || refus "$@ (porte du PWM illisible)"
+	case $p in 0x*|0X*) ;; *) refus "$@ (porte du PWM illisible)" ;; esac
+	{ [ $(( (p >> 20) & 3 )) = 3 ] || { [ $(( (p >> 20) & 1 )) = 0 ] && [ $(( (p >> 28) & 1 )) = 1 ]; }; } || refus "$@ (horloge du PWM coupée)" ;;
+*) refus "$@" ;;
+esac
+[ -n "${VRAI_DEVMEM:-}" ] || refus "devmem introuvable"
+exec "$VRAI_DEVMEM" "0x$h" 32

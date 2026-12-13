@@ -46,20 +46,26 @@ say() {
 	echo "zboot| lowbatt: $*" > "$ZL_KMSG" 2>/dev/null || true
 }
 
-# lit NOM dans /run/zbatt : un entier, seulement si le fichier est récent
+# lit NOM dans /run/zbatt : LV = un entier, seulement si le fichier est
+# récent ; LV vide sinon. Sans sous-shell, et la première ligne lue par read
+# (intégré au shell) au lieu de head (2026-12-12, docs/etudes/etude-reveils.md :
+# mêmes lectures, même rythme) ; stat et date restent.
 lire() {
+	LV=
 	f=$ZBATT_DIR/$1
 	[ -f "$f" ] || return 1
 	m=$(stat -c %Y "$f" 2>/dev/null) || return 1
 	[ $(( $(date +%s) - m )) -le "$ZL_VIEUX" ] || return 1
-	v=$(head -n 1 "$f" 2>/dev/null) || return 1
+	v=
+	{ IFS= read -r v < "$f" || [ -n "$v" ]; } 2>/dev/null || return 1
 	case $v in '' | *[!0-9]*) return 1 ;; esac
-	echo "$v"
+	LV=$v
 }
 
 # 0 : bas et sans chargeur ; 1 : non ; 2 : on ne sait pas (rien ne se fait)
 etat() {
-	cap=$(lire capacity) && on=$(lire online) || return 2
+	lire capacity; r=$?; cap=$LV; [ "$r" -eq 0 ] || return 2
+	lire online; r=$?; on=$LV; [ "$r" -eq 0 ] || return 2
 	[ "$cap" -le 100 ] || return 2
 	case $on in 0) ;; 1) return 1 ;; *) return 2 ;; esac
 	[ "$cap" -lt "$ZL_SEUIL" ] && return 0

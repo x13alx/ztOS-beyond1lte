@@ -6,7 +6,7 @@ l'essai de zrecovery (ZR_ESSAI, voir zr-main.c). Écrit pour ztOS beyond1lte, 20
   mkevenements.py SORTIE HAUTEUR_EN_UNITES mot...
 """
 import struct, sys
-# ev.py SORTIE mot... : vu vd p = touches ; t:X:Y = toucher puis lever (unités, écran 390 x H) ; g:X:Y0:Y1 = glisser
+# ev.py SORTIE mot... : vu vd p = touches ; t:X:Y = toucher puis lever (unités, écran 390 x H) ; g:X:Y0:Y1 = glisser ; a:MS = attente
 out, H = sys.argv[1], float(sys.argv[2])
 E = lambda t, c, v: struct.pack("<qqHHi", 0, 0, t, c, v)
 SYN = E(0, 0, 0)
@@ -26,4 +26,6 @@ for w in sys.argv[3:]:
         for i in range(1, 6):
             b += E(3, 0x36, raw(float(y0) + (float(y1) - float(y0)) * i / 5, H)) + SYN
         b += E(3, 0x39, -1) + SYN
+    elif w[0] == "a":   # a:MS = MS millisecondes sans personne (EV_MSC, MSC_RAW)
+        b += E(4, 3, int(w.split(":")[1])) + SYN
 open(out, "wb").write(b)

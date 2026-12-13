@@ -123,9 +123,13 @@ fin_propre() {	# un échec net (pas un blocage) : la garde n'a pas lieu d'être
 	dit "$*"
 	exit 0
 }
-lit() {	# lit ADRESSE : un mot de 32 bits, en LECTURE (deux arguments, jamais trois)
-	$ZG_DEVMEM "$1" 32
+lit() {	# lit ADRESSE : MOT = un mot de 32 bits, en LECTURE (deux arguments,
+	# jamais trois) ; code de devmem. Pose une variable au lieu d'afficher :
+	# un sous-shell de moins par lecture (2026-12-12, etude-reveils.md ; mêmes
+	# lectures, même ordre). mot l'affiche, pour les lectures hors de la veille.
+	MOT=$($ZG_DEVMEM "$1" 32)
 }
+mot() { lit "$1" || return; echo "$MOT"; }
 
 # mode : arret, reel, lecture ou simulation
 mode() {
@@ -307,18 +311,19 @@ interface_atteinte() {
 SUB_OK=
 calib() {	# porte du bloc SUB égale à celle du TOP, puis calibration
 	local t s
-	[ "$(lit $((PERIS + 0x2048)))" = "$(lit $((PERIS + 0x204c)))" ] || return 1
-	two=$((($(lit $SUB) >> 23) & 1))
+	[ "$(mot $((PERIS + 0x2048)))" = "$(mot $((PERIS + 0x204c)))" ] || return 1
+	two=$((($(mot $SUB) >> 23) & 1))
 	for s in $G3D_CAPTEURS; do
-		t=$(lit $((SUB + 4 * s)))
+		t=$(mot $((SUB + 4 * s)))
 		eval "a_$s=$((t & 0x1ff)) b_$s=$(((t >> 9) & 0x1ff))"
 	done
 	SUB_OK=1
 }
-g3d() {	# degrés entiers, le plus chaud des capteurs du G3D
+g3d() {	# G3D_T = degrés entiers, le plus chaud des capteurs du G3D (variable,
+	# sans sous-shell, 2026-12-12) ; g3d_affiche l'affiche
 	local max=-100 s w code a b v
 	for s in $G3D_CAPTEURS; do
-		w=$(lit $((SUB + 0x84 + 4 * (s / 2))))
+		lit $((SUB + 0x84 + 4 * (s / 2))); w=$MOT
 		code=$(((w >> (16 * (s % 2))) & 0x1ff))
 		eval "a=\$a_$s b=\$b_$s"
 		if [ "$two" -eq 1 ] && [ "$b" -gt "$a" ]; then
@@ -328,8 +333,9 @@ g3d() {	# degrés entiers, le plus chaud des capteurs du G3D
 		fi
 		[ $v -gt $max ] && max=$v
 	done
-	echo $max
+	G3D_T=$max
 }
+g3d_affiche() { g3d; echo "$G3D_T"; }
 
 # demande_g3d MHZ RAISON : AUCUNE requête à l'APM ici. La fréquence voulue est
 # publiée dans $ZG_RUN/zgpu-b1lte.g3d ; seul zgov-b1lte (docs/etudes/etude-dvfs.md,
@@ -350,10 +356,10 @@ veille() {
 	[[ $niveau =~ ^[0-9]+$ && $chaud =~ ^[0-9]+$ && $retour =~ ^[0-9]+$ ]] && [ "$retour" -lt "$chaud" ] ||
 		{ dit "veille : seuils illisibles ($niveau $chaud $retour)"; exit 2; }
 	calib || { dit "porte du bloc TMU SUB différente du TOP : G3D non surveillé"; exit 0; }
-	dit "veille ($m) : g3d $niveau MHz ; $IDLE MHz à $chaud C, retour sous $retour C ; maintenant $(g3d) C"
+	dit "veille ($m) : g3d $niveau MHz ; $IDLE MHz à $chaud C, retour sous $retour C ; maintenant $(g3d_affiche) C"
 	publie_g3d "$niveau"
 	while :; do
-		T=$(g3d)
+		g3d; T=$G3D_T
 		if [ "$T" -ge 80 ] && [ -z "$alerte" ]; then
 			dit "G3D $T C >= 80 : seuil d'arrêt des essais (docs/etudes/gpu-etude.md 5.3)"; alerte=1
 		elif [ "$T" -lt 75 ]; then
@@ -372,9 +378,9 @@ veille() {
 
 etat() {	# marche G2 : lectures seules (L1, L2, L3 si L1 = 1, L4)
 	local p pll m pd s
-	p=$(lit $PMU_G3D) || exit 1
+	p=$(mot $PMU_G3D) || exit 1
 	echo "L1 PMU G3D ($PMU_G3D) = $p : domaine $([ $((p & 1)) = 1 ] && echo allumé || echo ÉTEINT)"
-	pll=$(lit $PLL_G3D) || exit 1
+	pll=$(mot $PLL_G3D) || exit 1
 	m=$(((pll >> 16) & 0x3ff)) pd=$(((pll >> 8) & 0x3f)) s=$((pll & 0x7))
 	if [ "$pd" -gt 0 ]; then
 		echo "L2 PLL_G3D ($PLL_G3D) = $pll : M=$m P=$pd S=$s, $((26 * m / (pd << s))) MHz"
@@ -382,11 +388,11 @@ etat() {	# marche G2 : lectures seules (L1, L2, L3 si L1 = 1, L4)
 		echo "L2 PLL_G3D ($PLL_G3D) = $pll : P=0, illisible"
 	fi
 	if [ $((p & 1)) = 1 ]; then
-		echo "L3 GPU_ID = $(lit $GPU) ; SHADER_PRESENT_LO = $(lit $((GPU + 0x100)))"
+		echo "L3 GPU_ID = $(mot $GPU) ; SHADER_PRESENT_LO = $(mot $((GPU + 0x100)))"
 	else
 		echo "L3 sautée : domaine G3D éteint (tout accès au GPU figerait le SoC)"
 	fi
-	if calib; then echo "L4 G3D (bloc $SUB) : $(g3d) C"; else echo "L4 sautée : porte du bloc TMU SUB différente du TOP"; fi
+	if calib; then echo "L4 G3D (bloc $SUB) : $(g3d_affiche) C"; else echo "L4 sautée : porte du bloc TMU SUB différente du TOP"; fi
 }
 
 case ${1:-} in

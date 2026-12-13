@@ -1,0 +1,225 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0114 de ztMETRO (Paramètres →
+À propos → options pour les développeurs : l'interrupteur « Console série »).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0042,
+0044 à 0047, 0049 à 0060, 0062 à 0066, 0068 à 0079, 0090, 0091 et 0110 à
+0113 (0020, 0043, 0048, 0061 et 0067 : aucun correctif de ce numéro ici).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12
+(branche integration-052), d'après la décision de x13alx du 2026-12-12 : la
+console série est éteinte par défaut, allumée par un interrupteur dans les
+options développeur (docs/versions/052-formeb.md, section 3, proposition 1).
+- Paramètres, page « options pour les développeurs » (draw_devopts, 0076) :
+  sous les quatre lignes, « Console série », un interrupteur et une ligne
+  d'état (« activée : connexion par le câble USB (ttyGS0) », « désactivé »,
+  « lecture... », « modification... », « pas modifiée (journal :
+  ztos-console-serie) »), puis une phrase : à quoi elle sert, désactivée
+  par défaut, gardée au redémarrage.
+- L'état montré est celui de systemd : « systemctl is-active
+  serial-getty@ttyGS0.service », lu à l'arrivée sur la page, toutes les
+  5 s tant qu'elle est ouverte, et après chaque changement ; jamais ce qui a
+  été demandé. Tant qu'il n'est pas lu, l'interrupteur n'est pas dessiné et
+  un appui ne fait rien.
+- Un appui : « systemctl start ztos-console-serie@on.service » (éteinte) ou
+  « @off.service » (allumée), sans attendre (sa sortie est surveillée par la
+  boucle, comme les autres scripts de la page des applications) ; polkit le
+  permet à la session active, pour ces deux unités et ce verbe seulement
+  (50-ztos-console-serie.rules, dans la couche). Aucun sudo, aucune écriture
+  par ztMETRO : l'unité pose ou retire le témoin des données
+  (/var/lib/ztos/console-serie.on) et démarre ou arrête la connexion. Un
+  seul systemctl à la fois ; un échec (code non nul) est dit, puis l'état
+  est relu.
+- Tables : cinq textes en français et en allemand (« off » et
+  « changing... » existaient).
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index cb636d1..497439b 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1760,3 +1760,9 @@
+ { "apps in the system", "Apps des Systems" },
+ { "Could not open it.", "Konnte nicht geöffnet werden." },
+ { "the system is read-only: nothing can be installed or removed", "das System ist schreibgeschützt: Es kann nichts installiert oder entfernt werden" },
++/* ---- ztOS (Galaxy S10), 2026-12-12 (0114): the serial console's switch, in the developer options ---- */
++{ "Serial console", "Serielle Konsole" },
++{ "reading...", "wird gelesen..." },
++{ "on: login over the USB cable (ttyGS0)", "an: Anmeldung über das USB-Kabel (ttyGS0)" },
++{ "not changed (journal: ztos-console-serie)", "nicht geändert (Journal: ztos-console-serie)" },
++{ "A login over the USB cable, for measurement sessions. Off by default; it stays as set when the phone restarts.", "Eine Anmeldung über das USB-Kabel, für Messsitzungen. Standardmäßig aus; die Einstellung bleibt nach einem Neustart erhalten." },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 030f152..fbd5720 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1781,3 +1781,9 @@
+ { "apps in the system", "les applications du système" },
+ { "Could not open it.", "Impossible de l'ouvrir." },
+ { "the system is read-only: nothing can be installed or removed", "le système est en lecture seule : rien ne peut être installé ni supprimé" },
++/* ---- ztOS (Galaxy S10), 2026-12-12 (0114): the serial console's switch, in the developer options ---- */
++{ "Serial console", "Console série" },
++{ "reading...", "lecture..." },
++{ "on: login over the USB cable (ttyGS0)", "activée : connexion par le câble USB (ttyGS0)" },
++{ "not changed (journal: ztos-console-serie)", "pas modifiée (journal : ztos-console-serie)" },
++{ "A login over the USB cable, for measurement sessions. Off by default; it stays as set when the phone restarts.", "Une connexion par le câble USB, pour les séances de relevés. Désactivée par défaut ; elle reste comme réglée au redémarrage du téléphone." },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 91092c2..f6d7fc2 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -333,6 +333,7 @@ enum action {
+ 	ACT_CELL_SELECT,	/* arg: 0 automatic, 1 manual */
+ 	ACT_CELL_SCAN,
+ 	ACT_CELL_NET,		/* arg: which network of the list */
++	ACT_SERIAL_CONSOLE,	/* ztOS 0114: the serial console, on or off */
+ };
+ 
+ /* The kinds of touch that can be felt, each with a switch of its own; the
+@@ -6706,6 +6707,102 @@ static double draw_measures(cairo_t *cr) {
+ 	return y + 20;
+ }
+ 
++/* ---- ztOS 0114: the serial console, off by default ---------------------
++ * The login on ttyGS0 (the USB gadget's ACM port) starts only when its token
++ * exists in the user's data (/var/lib/ztos/console-serie.on; a drop-in of
++ * serial-getty@ttyGS0 says so). The switch never writes the token itself and
++ * never uses sudo: it starts ztos-console-serie@on.service or @off.service,
++ * which polkit lets the active session start (50-ztos-console-serie.rules,
++ * that start only); the unit sets or removes the token and starts or stops
++ * the login. What the switch shows is what systemd says of the login's unit,
++ * read when the page opens, every SERIAL_TICK_MS while it is open, and after
++ * each change: never what was asked. */
++#define SERIAL_UNIT	"serial-getty@ttyGS0.service"
++#define SERIAL_TICK_MS	5000
++enum { SERIAL_IDLE, SERIAL_READING, SERIAL_CHANGING };
++static struct {
++	int state;		/* -1 not known yet, 0 off, 1 on */
++	bool failed;		/* the last change was refused or did not finish */
++	int job;		/* SERIAL_IDLE, or what systemctl is doing */
++	int fd;			/* systemctl's output while it runs; -1 */
++	pid_t pid;
++	char buf[64];
++	size_t len;
++} serial = { .state = -1, .fd = -1 };
++
++/* "systemctl is-active" said `text`: 1 the login runs (or is starting), 0 not */
++static int serial_parse_active(const char *text) {
++	size_t n = strcspn(text, "\n");
++	if ((n == 6 && !strncmp(text, "active", 6)) || (n == 10 && !strncmp(text, "activating", 10)) ||
++		(n == 9 && !strncmp(text, "reloading", 9))) return 1;
++	return 0;
++}
++
++static void serial_read(void);
++
++static void serial_ready(int fd, void *data) {
++	(void)data;
++	ssize_t r = read(fd, serial.buf + serial.len, sizeof(serial.buf) - 1 - serial.len);
++	if (r > 0) {
++		serial.len += (size_t)r;
++		if (serial.len < sizeof(serial.buf) - 1) return;	/* more to come */
++	}
++	zmc_watch_fd(fd, NULL, NULL);
++	while (serial.len < sizeof(serial.buf) - 1 &&
++		(r = read(fd, serial.buf + serial.len, sizeof(serial.buf) - 1 - serial.len)) > 0) serial.len += (size_t)r;
++	close(fd);
++	int status = 0;
++	pid_t got = waitpid(serial.pid, &status, 0);
++	serial.buf[serial.len] = 0;
++	serial.fd = -1;
++	int job = serial.job;
++	serial.job = SERIAL_IDLE;
++	if (job == SERIAL_READING) {
++		serial.state = serial_parse_active(serial.buf);
++	} else {
++		serial.failed = got != serial.pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0;
++		zmc_busy(false);
++		serial_read();	/* what is shown is what systemd says now */
++	}
++	zmc_redraw();
++}
++
++static void serial_read(void) {
++	if (serial.fd >= 0) return;	/* one systemctl at a time */
++	char *argv[] = { "systemctl", "is-active", SERIAL_UNIT, NULL };
++	serial.len = 0;
++	serial.fd = app_script(argv, &serial.pid);
++	if (serial.fd < 0) return;
++	serial.job = SERIAL_READING;
++	zmc_watch_fd(serial.fd, serial_ready, NULL);
++}
++
++static void serial_toggle(void) {
++	if (serial.fd >= 0 || serial.state < 0) return;	/* busy, or not known yet */
++	char *argv[] = { "systemctl", "start",
++		serial.state == 1 ? "ztos-console-serie@off.service" : "ztos-console-serie@on.service", NULL };
++	serial.len = 0;
++	serial.failed = false;
++	serial.fd = app_script(argv, &serial.pid);
++	if (serial.fd < 0) {
++		serial.failed = true;
++		zmc_redraw();
++		return;
++	}
++	serial.job = SERIAL_CHANGING;
++	zmc_watch_fd(serial.fd, serial_ready, NULL);
++	zmc_busy(true);
++	zmc_redraw();
++}
++
++static void serial_tick(void) {
++	if (zmc.page != PAGE_DEVOPTS) {	/* went deeper: the page's timer is not needed */
++		zmc_every(0, NULL);
++		return;
++	}
++	serial_read();
++}
++
+ static double draw_devopts(cairo_t *cr) {
+ 	double y = zmc_header(cr, "developer options");
+ 	y = zmc_entry(cr, y, "measurements", "battery, processor, memory, graphics, temperatures, live",
+@@ -6714,6 +6811,22 @@ static double draw_devopts(cairo_t *cr) {
+ 	y = zmc_entry(cr, y, "developer tests", "slow motion, animation speed, touches", ACT_OPEN_PAGE, PAGE_DEV);
+ 	y = zmc_entry(cr, y, "resource monitor", "processor, memory, network and storage, live",
+ 		ACT_OPEN_PAGE, PAGE_MONITOR);
++
++	/* ztOS 0114: the serial console */
++	y += 10;
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	zmc_text(cr, "Serial console", FONT_SEMILIGHT, 21, MARGIN, y, 0);
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	const char *line = serial.job == SERIAL_CHANGING ? "changing..." :
++		serial.failed ? "not changed (journal: ztos-console-serie)" :
++		serial.state < 0 ? "reading..." :
++		serial.state == 1 ? "on: login over the USB cable (ttyGS0)" : "off";
++	zmc_text(cr, line, FONT_REGULAR, 13, MARGIN, y + 26, zmc.width - 2 * MARGIN - 64);
++	if (serial.state >= 0) zmc_toggle(cr, zmc.width - MARGIN - 54, y + 4, serial.state == 1);
++	zmc_add_hit(0, y - 4, zmc.width, 52, ACT_SERIAL_CONSOLE, 0);
++	y += 60;
++	y += zmc_text(cr, "A login over the USB cable, for measurement sessions. Off by default; it stays as set "
++		"when the phone restarts.", FONT_REGULAR, 13, MARGIN, y, zmc.width - 2 * MARGIN);
+ 	return y + 20;
+ }
+ 
+@@ -7432,6 +7545,9 @@ static void activate(int action, int arg) {
+ 	case ACT_DEV_OPEN_TEST:
+ 		if (system("zrndevtest >/dev/null 2>&1 &") != 0) {}
+ 		break;
++	case ACT_SERIAL_CONSOLE:	/* ztOS 0114 */
++		serial_toggle();
++		break;
+ 	case ACT_BRIGHTNESS_STEP:
+ 		app.brightness = (app.brightness >= 100) ? 25 : app.brightness + 25;
+ 		config_save();
+@@ -8011,6 +8127,12 @@ static void arrived(int page) {
+ 		meas.read_at = zmc_now_ms();
+ 		zmc_every(1000, meas_tick);
+ 	}
++	if (page == PAGE_DEVOPTS) {
++		/* ztOS 0114: the serial console's switch, as systemd has it: read
++		 * now, then every SERIAL_TICK_MS while the page is open */
++		serial_read();
++		zmc_every(SERIAL_TICK_MS, serial_tick);
++	}
+ 	/* ztOS 0021: the hub's line and the page from the daemon; a wait counts down */
+ 	if (page == PAGE_MAIN || page == PAGE_PASSCODE) pc_refresh();
+ 	if (page == PAGE_PASSCODE || page == PAGE_PASSCODE_ENTRY) zmc_every(1000, pc_tick);

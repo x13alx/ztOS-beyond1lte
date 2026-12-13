@@ -245,6 +245,30 @@
 # faux os-release (aussi en --no-render). Le contrôle « built on ztOS » de la
 # table allemande (0045) est remplacé. Rendus : splash-en, splash-de,
 # splash-gb, ztos-splash. L'arbre sans0009 saute 0067 (006x, déjà).
+# Complété le 2026-12-12 (branche integration-052, 0.5.2, lignes 2 et 7) :
+# 0071 (« task killer » retiré : les contrôles de 0060 vérifient son
+# absence), 0072 (glissement vers le bas de l'écran verrouillé retiré : ceux
+# de 0059 aussi), 0073 (« pas de mise en veille »), 0074 (sonneries à 40
+# points : le contrôle de 0065 suit RINGTONE_ROW_H), 0075 (« ö » : 17 lettres
+# dans le contrôle de 0063 ; le reste dans test-accents-clavier.sh), 0076
+# (options pour les développeurs), 0077 (numéro de série), 0078 (page
+# « mesures » ; leurs lectures dans test-options-developpeur.sh). L'arbre
+# sans0009 saute 0071 à 0079 (tables et pages que 006x pose). Le contrôle du
+# contrat de 0068 cherche de nouveau le chemin entier,
+# « docs/materiel/contrat-reseau.md » : le commentaire de 0069 (et celui du
+# modem 0009) suit le rangement de la doc (86caeb4) depuis le 2026-12-12
+# (branche 052-garde-fous, décision de x13alx).
+# Même jour, 0113 (E17, branche integration-052) : les deux contrôles de
+# l'état de 0004 suivent hw_status_or_zbatt ; l'essai à l'exécution est
+# scripts/test-etat-charge-zbatt.sh (dans tests-rapides.sh).
+# Complété le 2026-12-12 (branche 052-magasin, correctif 0090, ztOS 0.5.2) : le
+# Store sur un système en lecture seule ; contrôles du texte ; les deux
+# contrôles de 0011 sur les appels à inst_start suivent leur forme réunie
+# (un seul appel, gardé par sys_ro puis pw_must_change). L'essai à
+# l'exécution est scripts/test-ztstore-lecture-seule.sh (à part, une
+# compilation). L'arbre sans0009 saute 009x. Même jour, correctif 0091 (pas
+# de « désinstaller » pour un paquet du système en lecture seule) : contrôles
+# du texte ; son essai est dans test-ztstore-lecture-seule.sh.
 #
 # Variables : BX (arbre omonullos-beyondx, défaut ~/src/omonullos-beyondx),
 # ROOTFS (racine arm64, défaut ~/src/b1-image/root), OUT (défaut
@@ -422,10 +446,17 @@ check "0003 : Devices dit Mali-G76" grep -qF '"Graphics (Mali-G76)"' "$Z/devices
 # les trois moyennes de /proc/loadavg
 absent "0004 : plus de « discharging » écrit en dur sur la page principale" \
 	'"battery saver on" : "discharging"' "$ZS"
-check "0004 : Settings lit /run/zbatt/status" grep -qF 'ZT_HW_ROOT "/run/zbatt/status"' "$ZS"
+# (0113, 2026-12-12 : l'état de zbatt est lu par hw_status_or_zbatt de
+# core/ztos-hw.h, aussi quand la jauge dit « Unknown » ; les deux contrôles de
+# l'état suivent ; essai à l'exécution : scripts/test-etat-charge-zbatt.sh)
+check "0004, 0113 : Settings lit /run/zbatt/status (hw_status_or_zbatt)" bash -c \
+	'grep -qF "#define HW_ZBATT_STATUS	ZT_HW_ROOT \"/run/zbatt/status\"" "$1" && grep -qF "hw_status_or_zbatt(out, size);" "$2"' _ \
+	"$Z/core/ztos-hw.h" "$ZS"
 check "0004 : Settings lit /run/zbatt/voltage_now" grep -qF 'ZT_HW_ROOT "/run/zbatt/voltage_now"' "$ZS"
-check "0004 : power_supply lu en premier (état)" \
-	grep -qF 'if (!out[0]) read_sys_file(ZT_HW_ROOT "/run/zbatt/status"' "$ZS"
+check "0004, 0113 : power_supply lu en premier (état), zbatt ensuite" bash -c \
+	'f=$(sed -n "/^static void battery_status(/,/^}/p" "$1") &&
+	 [ "$(grep -n "read_sys_file(hw_file(hw_battery(), \"status\"), out, size);" <<<"$f" | cut -d: -f1)" -lt \
+	   "$(grep -n "hw_status_or_zbatt(out, size);" <<<"$f" | cut -d: -f1)" ]' _ "$ZS"
 check "0004 : power_supply lu en premier (tension)" \
 	grep -qF 'if (!volt[0]) read_sys_file(ZT_HW_ROOT "/run/zbatt/voltage_now"' "$ZS"
 check "0004 : les trois moyennes de loadavg seulement" \
@@ -600,8 +631,8 @@ check "0009 : taille de téléchargement : « téléchargement »" grep -qF '{ "
 check "0009 : « download » de Paramètres inchangé (« télécharger »)" grep -qF '{ "download", "télécharger" },' "$ZF"
 check "0009 : la page des détails prend sa clé" \
 	grep -qF 'zmc_field(cr, y, !zt_lang_english() ? "download (size)" : "download", v);' "$ZT"	# 0045 : toute langue sauf l'anglais
-check "0009 : les deux boutons « open » du Store prennent leur clé" \
-	test "$(grep -cF 'OPEN_LABEL, ACT_OPEN, 0)' "$ZT")" = 2
+check "0009 : les boutons « open » du Store prennent leur clé (deux ; trois depuis 0090, lecture seule)" \
+	test "$(grep -cF 'OPEN_LABEL, ACT_OPEN, 0)' "$ZT")" = 3
 absent "0009 : plus de bouton « open » avec la clé du Wi-Fi" '"open", ACT_OPEN' "$ZT"
 check "0009 : fin d'une installation : « installé » (une appli), pas l'onglet" \
 	grep -qF '!zt_lang_english() ? "installed (one package)" : "installed") : "stopped");' "$ZI"	# 0045
@@ -630,13 +661,14 @@ check "0010 : « Enter your password again. » traduit" grep -qF '{ "Enter your 
 # 0011 (ztOS 0.4, 2026-11-24) : le mot de passe de l'installation ; les essais
 # à l'exécution sont plus bas (test-ztstore-mdp.c, test-ztsettings-mdp.c)
 ZS=$Z/settings/ztsettings.c
-check "0011 : le Store vérifie le marqueur avant installer et mettre à jour" \
-	grep -qF 'if (shown && !pw_must_change() && inst_start(shown->name, pkg_is_aur(shown), false)) {' "$ZT"
-check "0011 : le Store vérifie le marqueur avant supprimer" \
-	grep -qF 'if (shown && !pw_must_change() && inst_start(shown->name, false, true)) {' "$ZT"
+# (0090 : installer, mettre à jour et supprimer réunis en un appel)
+check "0011 : le Store vérifie le marqueur avant installer, mettre à jour et supprimer" \
+	grep -qF 'if (shown && !pw_must_change() &&' "$ZT"
+check "0011 : installer et mettre à jour : AUR selon le paquet ; supprimer : jamais AUR" \
+	grep -qF '(inst_start(shown->name, action != ACT_REMOVE && pkg_is_aur(shown), action == ACT_REMOVE) ||' "$ZT"
 check "0011 : le Store ouvre Paramètres sur la page mot de passe" \
 	grep -qF '#define PW_SETTINGS	"launch /usr/local/bin/ztsettings password"' "$ZT"
-check "0011 : un seul appel à inst_start par action (tous gardés)" test "$(grep -c 'inst_start(' "$ZT")" = 2
+check "0011 : un seul appel à inst_start (gardé ; 2 jusqu'à 0090)" test "$(grep -c 'inst_start(' "$ZT")" = 1
 check "0011 : Paramètres efface le marqueur après ztos-passwd réussi" grep -qF 'if (unlink(mark) != 0 && errno != ENOENT) {' "$ZS"
 check "0011 : même marqueur dans Paramètres, le Store et ztmetro-session" bash -c \
 	'grep -qF "%s/.config/ztos/mot-de-passe-a-changer" "$1" && grep -qF "%s/.config/ztos/mot-de-passe-a-changer" "$2" &&
@@ -1075,7 +1107,7 @@ done
 check "0027 : shell, le verrouillage suit l'accueil par défaut et sur « same »" bash -c \
 	'grep -qxF "	server->lock_wall_same = true;" "$1" &&
 	 grep -qF "server->lock_wall_same = strcmp(value, \"same\") == 0;" "$1" &&
-	 grep -qF "const char *lock_path = server->lock_wall_same ? server->start_wall_path : server->lock_wall_path;" "$1"' _ "$ZM"
+	 grep -qF "server->lock_wall_same ? server->start_wall_path : server->lock_wall_path);" "$1"' _ "$ZM"	# (0110 : dans walls_job_fill)
 check "0027 : Paramètres, « same » par défaut, lu et écrit" bash -c \
 	'grep -qxF "	.lock_same = true," "$1" &&
 	 grep -qF "app.lock_same = strcmp(val, \"same\") == 0;" "$1" &&
@@ -1085,17 +1117,18 @@ check "0027 : thème, deux lignes, chacune ouvre son sélecteur" bash -c \
 	 grep -qF "zmc_entry(cr, y, \"lock screen background\", detail, ACT_WALL_TARGET, 2)" "$1"' _ "$ZS"
 absent "0027 : plus de choix « start + lock » dessiné" '"start + lock" *}\|targets\[\] = { "start + lock"' "$ZS"
 check "0027 : choisir pour le verrouillage quitte « comme l'accueil », pour l'accueil ne touche pas au verrouillage" bash -c \
-	'sed -n "/^	case ACT_WALL: {/,/^	}/p" "$1" | grep -qF "app.lock_same = false;" &&
-	 sed -n "/^	case ACT_WALL: {/,/^	}/p" "$1" | grep -A2 -F "} else {" | grep -qF "snprintf(app.start_wall"' _ "$ZS"
+	'sed -n "/^static void wall_choose(const char \*path) {/,/^}/p" "$1" | grep -qF "app.lock_same = false;" &&
+	 sed -n "/^static void wall_choose(const char \*path) {/,/^}/p" "$1" | grep -A1 -F "} else {" | grep -qF "snprintf(app.start_wall"' _ "$ZS"	# (0111 : ACT_WALL -> wall_choose)
 check "0027 : rideau, la photo du verrouillage assombrie, sinon la couleur d'accent" bash -c \
 	'sed -n "/^static void draw_pm_curtain(/,/^}/p" "$1" > "$2" &&
 	 grep -qF "set_rgb(cr, server->accent);" "$2" && grep -qF "if (server->lock_wall) {" "$2" &&
 	 grep -qF "cairo_set_source_surface(cr, server->lock_wall, 0, 0);" "$2" &&
 	 grep -qF "PM_WALL_SHADE_TEXT);" "$2"' _ "$ZM" "$T/0027-rideau.c"
 check "0027 : photos lues avec SIGCHLD par défaut (glycin attend son chargeur), puis ignoré de nouveau" bash -c \
-	'sed -n "/^static cairo_surface_t \*image_cover(/,/^}/p" "$1" > "$2" &&
-	 grep -qF "void (*chld)(int) = signal(SIGCHLD, SIG_DFL);" "$2" &&
-	 grep -A1 -F "GdkPixbuf *src = gdk_pixbuf_new_from_file(path, &error);" "$2" | grep -qF "signal(SIGCHLD, chld);" &&
+	'sed -n "/^static void chld_hold(void) {/,/^static GdkPixbuf \*image_read(/p" "$1" > "$2" &&	# (0110 : compté, deux fils)
+	 grep -qF "chld_saved = signal(SIGCHLD, SIG_DFL);" "$2" && grep -qF "signal(SIGCHLD, chld_saved);" "$2" &&
+	 grep -B1 -A1 -F "GdkPixbuf *src = gdk_pixbuf_new_from_file(path, &error);" "$1" | tr -d "	" | tr "
+" " " | grep -qF "chld_hold(); GdkPixbuf *src = gdk_pixbuf_new_from_file(path, &error); chld_release();" &&
 	 grep -qF "while (waitpid(-1, NULL, WNOHANG) > 0) {" "$2" &&
 	 [ "$(grep -c gdk_pixbuf_new_from_file "$1")" = 1 ]' _ "$ZM" "$T/0027-image.c"
 for k in "start background" "lock screen background" "same as start" "lock"; do
@@ -1510,12 +1543,13 @@ check "0051 : reload : photos, tuiles et dessin refaits seulement si leur groupe
 	'f=$(sed -n "/^static int reload(int signal_number, void \*data) {/,/^}/p" "$1") &&
 	 grep -qF "bool walls = sum_before[CFG_WALLS] != server->cfg_sum[CFG_WALLS];" <<<"$f" &&
 	 grep -qF "bool tiles = sum_before[CFG_TILES] != server->cfg_sum[CFG_TILES] || language || accent != server->accent;" <<<"$f" &&
-	 grep -qF "bool drawn = walls || tiles || sum_before[CFG_DRAWN] != server->cfg_sum[CFG_DRAWN];" <<<"$f" &&
+	 grep -qF "bool drawn = tiles || sum_before[CFG_DRAWN] != server->cfg_sum[CFG_DRAWN];" <<<"$f" &&
 	 grep -qF "	if (tiles) {	/* (a new language is one too) */" <<<"$f" &&
-	 grep -B1 -F "			walls_load(server);" <<<"$f" | grep -qF "		if (walls) {" &&
-	 grep -A1 -F "		if (walls || tiles) {" <<<"$f" | grep -qF "			place_tiles(server);" &&
+	 grep -A1 -F "		if (walls) {" <<<"$f" | grep -qF "			walls_request(server);" &&
+	 grep -A1 -F "		if (tiles) {" <<<"$f" | grep -qF "			place_tiles(server);" &&
 	 grep -A1 -F "		if (drawn) {" <<<"$f" | grep -qF "			draw_status(server);" &&
-	 [ "$(grep -c "walls_load(server);" <<<"$f")" = 1 ] && [ "$(grep -c "load_tiles(server);" <<<"$f")" = 1 ]' _ "$ZM"
+	 [ "$(grep -c "walls_request(server);" <<<"$f")" = 1 ] && [ "$(grep -c "load_tiles(server);" <<<"$f")" = 1 ]' _ "$ZM"
+	# (0110 : les photos demandées au fil, leur dessin refait à leur arrivée, walls_arrived)
 check "0051 : Paramètres : SIGHUP seulement si une ligne lue par le shell a changé (ni notify_sound, ni cable_sound)" bash -c \
 	'f=$(sed -n "/^static void config_save(void) {/,/^}/p" "$1") &&
 	 grep -qF "	uint64_t before = shell_sum(path);	/* ztOS 0051 */" <<<"$f" &&
@@ -1565,22 +1599,22 @@ check "0058 : interrupteur : « Activé », sa zone et la ligne suivante sous la
 	 grep -qF "	zmc_add_hit(0, y - 4, zmc.width, 52 + more, action, 0);" <<<"$f" &&
 	 grep -qF "	return y + 66 + more;" <<<"$f" &&
 	 grep -qF "2026-12-06 (0058)" "$1"' _ "$Z/core/zrnmetrocore.c"
-check "0059 : écran verrouillé : glissé vers le bas depuis le quart haut, le menu marche/arrêt (sans rien éteindre)" bash -c \
+# 0059 et 0060 sont défaits par 0072 et 0071 (liste de x13alx pour la 0.5.2,
+# points 2 et 1) : leurs contrôles vérifient l'état d'après
+check "0059 → 0072 : écran verrouillé : plus de menu marche/arrêt au glissement vers le bas ; Power tenu seul" bash -c \
 	'f=$(sed -n "/^static void touch_end(/,/^}/p" "$1") &&
-	 grep -A6 -F "		if (!retro_on(server) && !cancelled && p->y0 < server->height / 4.0 &&" <<<"$f" |
-		grep -qF "			pm_show(server);" &&
-	 grep -qF "				p->y - p->y0 > server->height / 5.0) {" <<<"$f" &&
-	 [ "$(grep -c "pm_show(server);" <<<"$f")" = 1 ] &&
-	 ! grep -A8 -F "		if (!retro_on(server) && !cancelled && p->y0 < server->height / 4.0 &&" <<<"$f" |
-		grep -qE "pm_power_off|pm_restart|reboot_to" &&
-	 [ "$(grep -n "power menu: asked from the lock screen" <<<"$f" | cut -d: -f1)" -lt "$(grep -n "if (pc_needed(server) && !retro_on(server)) {" <<<"$f" | cut -d: -f1)" ] &&
-	 grep -qF "2026-12-06 (0059)" "$1"' _ "$ZM"
-check "0060 : « task killer » en gris clair sous « tout fermer », en anglais dans toutes les tables" bash -c \
-	'grep -qF "#define TASK_KILLER_H	24" "$1/ztmetro.c" &&
-	 grep -qF "		draw_text(cr, \"task killer\", FONT_REGULAR, 13, 0, CLOSE_ALL_H + 4, CLOSE_ALL_W," "$1/ztmetro.c" &&
-	 grep -qF "zt_buffer_show(server, &server->close_all, buffer, cr, CLOSE_ALL_W, CLOSE_ALL_H + TASK_KILLER_H);" "$1/ztmetro.c" &&
-	 grep -qF "{ \"task killer\", \"task killer\" }," "$1/core/ztlang-fr.h" &&
-	 grep -qF "{ \"task killer\", \"task killer\" }," "$1/core/ztlang-de.h"' _ "$Z"
+	 ! grep -qF "p->y0 < server->height / 4.0" <<<"$f" &&
+	 ! grep -qF "pm_show(server);" <<<"$f" &&
+	 ! grep -qF "power menu: asked from the lock screen" "$1" &&
+	 grep -qF "		/* (ztOS 0072: a swipe down no longer brings the power menu; only" <<<"$f" &&
+	 grep -qF "2026-12-06 (0059)" "$1" && grep -qF "2026-12-12 (0072)" "$1"' _ "$ZM"
+check "0060 → 0071 : plus de « task killer » sous « close all » ; le calque à la taille du bouton" bash -c \
+	'! grep -q "TASK_KILLER_H" "$1/ztmetro.c" &&
+	 ! grep -qF "draw_text(cr, \"task killer\"" "$1/ztmetro.c" &&
+	 grep -qF "		struct zt_buffer *buffer = zt_buffer_create(server, CLOSE_ALL_W, CLOSE_ALL_H, &cr);" "$1/ztmetro.c" &&
+	 grep -qF "		zt_buffer_show(server, &server->close_all, buffer, cr, CLOSE_ALL_W, CLOSE_ALL_H);" "$1/ztmetro.c" &&
+	 ! grep -qF "task killer" "$1/core/ztlang-fr.h" && ! grep -qF "task killer" "$1/core/ztlang-de.h" &&
+	 grep -qF "2026-12-12 (0071)" "$1/ztmetro.c"' _ "$Z"
 # 0061 (branche ecran-eteint-051, 2026-12-06, ztOS 0.5.1) : le tactile au repos écran éteint (T1)
 check "0061 : touch_rest lance ztactile-b1lte@off|@on par systemctl start, en arrière-plan (run_detached), défini une fois" bash -c \
 	'[ "$(grep -c "^static void touch_rest(bool rest) {" "$1")" = 1 ] &&
@@ -1605,9 +1639,11 @@ check "0062 : une page lente (34 ms et plus) : la liste s'ouvre et se ferme d'un
 		grep -qF "p = open ? 1 : 0;	/* drawn into a file: no motion, the end state */" &&
 	 sed -n "/^static void cache_ensure(int scale) {/,/^}/p" "$1" | grep -qF "page_took_ms = took;	/* ztOS 0062: for the list pickers */" &&
 	 grep -qF "2026-12-06 (0062)" "$1"' _ "$Z/core/zrnmetrocore.c"
-check "0063 : lettres accentuées : la table (16, é d'abord), les codes après les émojis, la bande au lieu de la bulle" bash -c \
+check "0063, 0075 : lettres accentuées : la table (17 avec « ö », é d'abord), les codes après les émojis, la bande au lieu de la bulle" bash -c \
 	'f=$(sed -n "/^static const struct osk_accent { char base; uint32_t lower, upper; } OSK_ACCENTS\[\] = {/,/^};/p" "$1") &&
-	 [ "$(grep -o "0x[0-9a-f]*, 0x[0-9a-f]* }" <<<"$f" | wc -l)" = 16 ] &&
+	 [ "$(grep -o "0x[0-9a-f]*, 0x[0-9a-f]* }" <<<"$f" | wc -l)" = 17 ] &&
+	 grep -qF "{ '"'"'o'"'"', 0xf4, 0xd4 }, { '"'"'o'"'"', 0x153, 0x152 }, { '"'"'o'"'"', 0xf6, 0xd6 },	/* ö: ztOS 0075 */" <<<"$f" &&
+	 grep -qF "2026-12-12 (0075)" "$1" &&
 	 sed -n 2p <<<"$f" | grep -q "^	{ .e., 0xe9, 0xc9 }, { .e., 0xe8, 0xc8 }"' _ "$ZM"
 check "0063 : codes des lettres accentuées après les 24 émojis, capitale au niveau 2 de la table du shell" bash -c \
 	'grep -qF "#define OSK_ACCENT_CODE0	(KEY_F13 + 24)	/* after the 24 emoji */" "$1" &&
@@ -1642,7 +1678,7 @@ done
 check "0065 : la sonnerie sur sa page (une ligne, puis PAGE_RINGTONES), plus de liste sur place" bash -c \
 	'grep -qF "		y = zmc_choice(cr, y, \"Ringtone\", label, ACT_OPEN_RINGTONES);" "$1" &&
 	 ! grep -qF "picker(cr, y, \"Ringtone\"" "$1" &&
-	 sed -n "/^static double draw_ringtones(/,/^}/p" "$1" | grep -qF "zmc_add_hit(0, y, zmc.width, 52, ACT_RINGTONE, i);" &&
+	 sed -n "/^static double draw_ringtones(/,/^}/p" "$1" | grep -qF "zmc_add_hit(0, y, zmc.width, RINGTONE_ROW_H, ACT_RINGTONE, i);" &&
 	 grep -A3 -F "	if (zmc.page == PAGE_RINGTONES) {" "$1" | grep -qF "ringtone_stop();	/* ztOS 0065: the one playing ends with the page */" &&
 	 grep -qF "2026-12-06 (0065)" "$1"' _ "$ZS"
 check "0066 : une fenêtre plus large que l'écran, au journal, avec son échelle (rien d'autre ne change)" bash -c \
@@ -1655,7 +1691,7 @@ check "0068, 0069 : le contrat (docs/materiel/contrat-reseau.md) en un bloc (ét
 	'grep -qF "#define CELL_NETS \"/run/ztoscorenetworking/networks\"" "$1" &&
 	 grep -qF "#define CELL_CMD_SCAN \"plmn scan\\n\"" "$1" && grep -qF "#define CELL_CMD_AUTO \"plmn auto\\n\"" "$1" &&
 	 grep -qF "#define CELL_CMD_MANUAL \"plmn manual %s\\n\"" "$1" &&
-	 [ "$(grep -c "\"plmn " "$1")" = 3 ] && grep -qF "docs/materiel/contrat-reseau.md" "$1"' _ "$ZS"
+	 [ "$(grep -c "\"plmn " "$1")" = 3 ] && grep -qF "docs/materiel/contrat-reseau.md" "$1" && ! grep -qF " docs/contrat-reseau.md" "$1"' _ "$ZS"
 check "0068 : les commandes ne partent que par cell_tell ; le PLMN renvoyé : 5 ou 6 chiffres" bash -c \
 	'[ "$(grep -c "^#define CELL_CMD_" "$1")" = 3 ] && [ "$(grep -c "cell_tell(CELL_CMD_\|, CELL_CMD_MANUAL, cell_asked);" "$1")" = 3 ] && [ "$(grep -c "cell_tell(" "$1")" = 4 ] &&
 	 grep -qF "if (k < 4 || digits < 5 || digits > 6 || field[0][digits]) continue;" "$1"' _ "$ZS"
@@ -1667,8 +1703,11 @@ check "0068, 0069 : attente visible (secondes, barre, « quelques minutes », ab
 	'grep -qF "ZT_(\"Searching for networks… %d s\")" "$1" && grep -qF "\"This can take a few minutes.\"" "$1" &&
 	 ! grep -qF "up to a minute." "$1" && grep -q "^#define CELL_SCAN_PATIENCE 240000	" "$1" &&
 	 grep -qF "int ms = zmc.page == PAGE_MOBILE && (cell_scan == CELL_SCAN_RUNNING || cell_data_wish >= 0) ? 250 : 3000;" "$1"' _ "$ZS"
+# (0114, 2026-12-12 : ACT_SERIAL_CONSOLE vient après elles, en dernier ; leurs
+# numéros ne bougent pas, d'où une ligne de plus lue)
 check "0068 : les actions à la fin de l'énumération (les autres numéros ne bougent pas)" bash -c \
-	'grep -A5 -F "ACT_QUICK_LAST = ACT_QUICK_SLOT + 7," "$1" | tr -d "\n" | grep -q "ACT_CELL_SELECT,.*ACT_CELL_SCAN,.*ACT_CELL_NET,.*};"' _ "$ZS"
+	'grep -A6 -F "ACT_QUICK_LAST = ACT_QUICK_SLOT + 7," "$1" | tr -d "\n" |
+	 grep -q "ACT_CELL_SELECT,.*ACT_CELL_SCAN,.*ACT_CELL_NET,.*ACT_SERIAL_CONSOLE,.*};"' _ "$ZS"
 check "0068 : les quatorze textes dans les tables française et allemande" bash -c \
 	'for t in "$1/core/ztlang-fr.h" "$1/core/ztlang-de.h"; do
 		[ "$(sed -n "/2026-12-07 (0068)/,/2026-12-07 (0069)/p" "$t" | grep -c "^{ \"")" = 14 ] || exit 1; done;
@@ -1707,6 +1746,210 @@ check "0070 : la tuile des données reste comme touchée jusqu'à ce que l'état
 	 m=$(sed -n "/^static void modem_read(/,/^}/p" "$1") &&
 	 grep -qF "if (server->cell_data_on == asked || now_ms() - server->cell_data_asked_ms > 15000) {" <<<"$m" &&
 	 grep -qF "getenv(\"ZT_CELL_STATUS\")" <<<"$m"' _ "$ZM"
+# 0071 à 0078 (branche integration-052, 2026-12-12, 0.5.2 lignes 2 et 7) ;
+# 0071 et 0072 : avec les contrôles de 0060 et 0059 ; 0075 : avec ceux de 0063
+check "0073 : « Never » : la ligne d'affichage dit « no timeout », les autres durées comme 0054" bash -c \
+	'f=$(sed -n "/^static double draw_main(/,/^}/p" "$1") &&
+	 grep -A3 -F "	if (app.timeout_idx % 5 == 4) {" <<<"$f" | grep -qF "ZT_(\"%d%% brightness, no timeout\")" &&
+	 grep -qF "ZT_(\"%d%% brightness, %s timeout\")" <<<"$f" &&
+	 [ "$(grep -c "^static const char \*const TIMEOUT_NAMES\[\] = { \"30 seconds\", \"1 minute\", \"3 minutes\", \"5 minutes\", \"Never\" };" "$1")" = 1 ] &&
+	 grep -qF "2026-12-12 (0073)" "$1"' _ "$ZS"
+check "0073 : « pas de mise en veille » (fr), « keine Bildschirmsperre » (de)" bash -c \
+	'grep -qF "{ \"%d%% brightness, no timeout\", \"luminosité %d%%, pas de mise en veille\" }," "$1" &&
+	 grep -qF "{ \"%d%% brightness, no timeout\", \"%d%% Helligkeit, keine Bildschirmsperre\" }," "$2"' _ \
+	"$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
+check "0074 : sonneries : lignes de 40 points (RINGTONE_ROW_H), texte à 24, zone de toucher = ligne" bash -c \
+	'f=$(sed -n "/^static double draw_ringtones(/,/^}/p" "$1") &&
+	 grep -qF "#define RINGTONE_ROW_H	40	/* ztOS 0074: closer rows (52 before), x13alx'"'"'s list point 7 */" "$1" &&
+	 grep -qF "		zmc_text_line(cr, label, FONT_SEMILIGHT, 24, MARGIN, y + 3, zmc.width - 2 * MARGIN);" <<<"$f" &&
+	 grep -qF "		y += RINGTONE_ROW_H;" <<<"$f" && ! grep -qw "52" <<<"$f" &&
+	 grep -qF "2026-12-12 (0074)" "$1"' _ "$ZS"
+check "0076 : « about » → « developer options » → page PAGE_DEVOPTS (mesures, ZrnDevTest, tests, moniteur)" bash -c \
+	'a=$(sed -n "/^static double draw_about(/,/^}/p" "$1") && d=$(sed -n "/^static double draw_devopts(/,/^}/p" "$1") &&
+	 grep -A1 -F "	y = zmc_entry(cr, y, \"developer options\", \"measurements, ZrnDevTest, developer tests, resource monitor\"," <<<"$a" |
+		grep -qF "ACT_OPEN_PAGE, PAGE_DEVOPTS);" &&
+	 [ "$(grep -n "draw_updates(cr, y);" <<<"$a" | cut -d: -f1)" -lt "$(grep -n "\"developer options\"" <<<"$a" | cut -d: -f1)" ] &&
+	 grep -qF "ACT_OPEN_PAGE, PAGE_MEASURES);" <<<"$d" &&
+	 grep -qF "	y = zmc_entry(cr, y, \"ZrnDevTest\", \"logs, sensors, hardware, animations\", ACT_DEV_OPEN_TEST, 0);" <<<"$d" &&
+	 grep -qF "ACT_OPEN_PAGE, PAGE_DEV);" <<<"$d" && grep -qF "ACT_OPEN_PAGE, PAGE_MONITOR);" <<<"$d" &&
+	 grep -qF "	case PAGE_DEVOPTS: return draw_devopts(cr);	/* ztOS 0076 */" "$1" &&
+	 grep -qF "{ \"devopts\", PAGE_DEVOPTS } /* ztOS 0076 */" "$1" &&
+	 grep -qF "2026-12-12 (0076)" "$1"' _ "$ZS"
+check "0076 : retour : options → about ; tests, moniteur → options s'ils en viennent ; posé et levé à l'arrivée" bash -c \
+	'b=$(sed -n "/^static bool back(void) {/,/^}/p" "$1") && r=$(sed -n "/^static void arrived(int page) {/,/^}/p" "$1") &&
+	 grep -A1 -F "	if (zmc.page == PAGE_DEVOPTS) {" <<<"$b" | grep -qF "zmc_go(PAGE_ABOUT, -1);" &&
+	 grep -A1 -F "	if (zmc.page == PAGE_MEASURES || (devopts_in && (zmc.page == PAGE_DEV || zmc.page == PAGE_MONITOR))) {" <<<"$b" |
+		grep -qF "zmc_go(PAGE_DEVOPTS, -1);" &&
+	 grep -qF "	if (page == PAGE_DEVOPTS) devopts_in = true;" <<<"$r" &&
+	 grep -qF "	else if (page == PAGE_MAIN || page == PAGE_APPS || page == PAGE_ABOUT) devopts_in = false;" <<<"$r"' _ "$ZS"
+check "0076 : ZrnDevTest hors de l'onglet « applications » et des tuiles par défaut de l'accueil" bash -c \
+	'f=$(sed -n "/^static double draw_apps(/,/^}/p" "$1") &&
+	 ! grep -qF "ACT_DEV_OPEN_TEST" <<<"$f" && ! grep -qF "PAGE_DEV)" <<<"$f" &&
+	 [ "$(grep -c "ACT_DEV_OPEN_TEST, 0);" "$1")" = 2 ] &&
+	 ! sed -n "/^static void load_builtin_tiles(/,/^}/p" "$2" | grep -qi "zrndevtest" &&
+	 [ "$(grep -c "\"zrndevtest\"" "$2")" = 0 ] && grep -qF "2026-12-12 (0076)" "$2"' _ "$ZS" "$ZM"
+check "0077 : « Serial number » sous « Phone », lu par about_serial (arbre matériel, puis ligne de commande), jamais journalisé" bash -c \
+	'a=$(sed -n "/^static double draw_about(/,/^}/p" "$1") && s=$(sed -n "/^static void about_serial(/,/^}/p" "$1") &&
+	 [ "$(grep -n "zmc_text(cr, \"Phone\"" <<<"$a" | cut -d: -f1)" -lt "$(grep -n "zmc_text(cr, \"Serial number\"" <<<"$a" | cut -d: -f1)" ] &&
+	 grep -qF "	about_serial(value, sizeof(value));" <<<"$a" &&
+	 grep -qF "value[0] ? value : \"not available\"" <<<"$a" &&
+	 grep -qF "ZT_HW_ROOT \"/proc/device-tree/serial-number\"" <<<"$s" &&
+	 grep -qF "\"androidboot.serialno=\", 21" <<<"$s" &&
+	 ! grep -qE "fprintf|printf\(|wlr_log|syslog|fopen" <<<"$s" &&
+	 [ "$(grep -c "about_serial(" "$1")" = 2 ] &&
+	 grep -qF "2026-12-12 (0077)" "$1"' _ "$ZS"
+check "0078 : page « measurements » (PAGE_MEASURES), en lecture seule, chaque seconde, le relevé toutes les 30 s" bash -c \
+	'm=$(sed -n "/^static double draw_measures(/,/^}/p" "$1") && c=$(sed -n "/^static void meas_csv_read(/,/^}/p" "$1") &&
+	 r=$(sed -n "/^static void arrived(int page) {/,/^}/p" "$1") &&
+	 grep -qF "#define MEAS_CSV	ZT_HW_ROOT \"/var/log/ztos/mesures/mesures.csv\"" "$1" &&
+	 grep -qF "#define MEAS_GPU	ZT_HW_ROOT \"/sys/class/devfreq/18500000.gpu\"" "$1" &&
+	 grep -qF "	FILE *f = fopen(MEAS_CSV, \"r\");" <<<"$c" && [ "$(grep -c "fopen(" <<<"$c")" = 1 ] &&
+	 ! grep -qE "system\(|popen|fork|exec|fopen" <<<"$m" &&
+	 for k in "\"battery\"" "\"processor\"" "\"memory\"" "\"graphics\"" "\"background record\"" "Start-up time and wake-ups are not measured"; do
+		grep -qF "$k" <<<"$m" || exit 1; done &&
+	 grep -qF "		zmc_every(1000, meas_tick);" <<<"$r" &&
+	 grep -qF "#define MEAS_CSV_MS	30000" "$1" &&
+	 grep -qF "	case PAGE_MEASURES: return draw_measures(cr);	/* ztOS 0078 */" "$1" &&
+	 grep -qF "{ \"measures\", PAGE_MEASURES } /* ztOS 0078 */" "$1" &&
+	 grep -qF "2026-12-12 (0078)" "$1"' _ "$ZS"
+# 0076 à 0078 : chaque texte nouveau dans les deux tables
+for k in "developer options" "measurements, ZrnDevTest, developer tests, resource monitor" "logs, sensors, hardware, animations" \
+		"slow motion, animation speed, touches" "Serial number" "not available" "measurements" \
+		"battery, processor, memory, graphics, temperatures, live" "Current" "Voltage" "Battery power" \
+		"Little cores (Cortex-A55)" "Middle cores (Cortex-A75)" "Big cores (Exynos M4)" "%ld of %ld MiB" "RAM used" \
+		"Swap used" "background record" "Last line" "Temperature, %s" "Little cores" "Middle cores" "Big cores" \
+		"%.1f %% an hour" "not enough lines" "Battery use, last hour" "zmesure-b1lte's record exists but cannot be read here." \
+		"zmesure-b1lte's record has no line yet." "Start-up time and wake-ups are not measured by zmesure-b1lte yet."; do
+	check "0076-0078 : « $k » dans les tables française et allemande, une fois" bash -c \
+		'[ "$(grep -cF "{ \"$1\", " "$2")" = 1 ] && [ "$(grep -cF "{ \"$1\", " "$3")" = 1 ] && grep -qF "\"$1\"" "$4"' _ "$k" \
+		"$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h" "$ZS"
+done
+check "0078 : la phrase « pas de relevé » dans les deux tables (sur deux lignes)" bash -c \
+	'grep -qF "{ \"No record: zmesure-b1lte'"'"'s timer is off (it is by default). The temperatures and the battery'"'"'s use per hour come from it.\"," "$1" &&
+	 grep -qF "{ \"No record: zmesure-b1lte'"'"'s timer is off (it is by default). The temperatures and the battery'"'"'s use per hour come from it.\"," "$2"' _ \
+	"$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
+absent "0078 : plus de clé « ZrnDevTest, developer tests, resource monitor » (remplacée)" '"ZrnDevTest, developer tests, resource monitor"' \
+	"$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
+# 0079 (branche 052-formeb, 2026-12-12, numéroté 0071 là-bas) : en forme B, les
+# téléchargements dans /var/local/share ; l'image d'abord, les données ensuite
+check "0079 : fonds : deux racines (image, données), la marque dans l'une ou l'autre" bash -c \
+	'grep -qF "#define WALL_SYS_ROOT	\"/usr/local/share/backgrounds/ztos\"" "$1" &&
+	 grep -qF "#define WALL_DL_ROOT	\"/var/local/share/backgrounds/ztos\"" "$1" &&
+	 grep -qF "#define WALL_ROOT	WALL_SYS_ROOT" "$1" &&
+	 grep -qF "return access(WALL_SYS_ROOT \"/.ztos-media\", F_OK) == 0 || access(WALL_DL_ROOT \"/.ztos-media\", F_OK) == 0;" "$1" &&
+	 grep -qF "return access(WALL_SYS_ROOT \"/.commons\", F_OK) == 0 || access(WALL_DL_ROOT \"/.commons\", F_OK) == 0;" "$1"' _ "$ZS"
+check "0079 : walls_scan réunit les séries des deux racines ; la photo de l'image l'emporte, un lien est écarté" bash -c \
+	'f=$(sed -n "/^static void walls_scan(void) {/,/^}/p" "$1") &&
+	 grep -qF "	int nd = walls_folders(WALL_ROOT, folders, 0);" <<<"$f" &&
+	 grep -qF "	nd = walls_folders(WALL_DL_ROOT, folders, nd);" <<<"$f" &&
+	 grep -qF "if (access(sys, F_OK) == 0 || lstat(own, &st) != 0 || !S_ISREG(st.st_mode)) continue;" <<<"$f" &&
+	 grep -qF "walls_add(cat, merged[j].dl ? dldir : dir, merged[j].name, merged[j].dl ? dlthumbs : thumbs);" <<<"$f"' _ "$ZS"
+check "0079 : sonneries : le dossier des données après ceux de l'image (zt_ringtone_file, ringtones_scan, ztphone)" bash -c \
+	'grep -qF "#define ZT_RING_PHONE_DL_DIR	\"/var/local/share/sounds/ztos/phone\"" "$1/core/zrnvibe.h" &&
+	 grep -qF "	const char *dirs[] = { ZT_RING_PHONE_DIR, ZT_RING_OWN_DIR, ZT_RING_PHONE_DL_DIR };" "$1/core/zrnvibe.h" &&
+	 grep -qF "	const char *phone_dirs[] = { ZT_RING_PHONE_DIR, ZT_RING_PHONE_DL_DIR };" "$1/settings/ztsettings.c" &&
+	 grep -qF "if (access(path, R_OK)) snprintf(path, sizeof(path), \"%s%s\", PHONE_SOUNDS_DL, file);" "$1/phone/ztphone.c"' _ "$Z"
+absent "0079 : plus aucun chemin des fonds de l'image en dur hors de WALL_SYS_ROOT" '"/usr/local/share/backgrounds/ztos/\.' "$ZS"
+# 0090 (branche 052-magasin, 2026-12-12) : le Store sur un système en lecture seule
+check "0090 : lecture seule lue par statvfs sur DBPath (absente : lecture seule aussi)" bash -c \
+	'f=$(sed -n "/^static bool db_read_only(/,/^}/p" "$1") &&
+	 grep -qF "if (!dbpath || statvfs(dbpath, &sv) != 0) {" <<<"$f" &&
+	 grep -qF "return (sv.f_flag & ST_RDONLY) != 0;" <<<"$f" &&
+	 grep -qF "l->read_only = db_read_only(l->ri->dbpath);" "$1" &&
+	 grep -qF "sys_ro = l->read_only;" "$1"' _ "$ZT"
+check "0090 : en lecture seule, ni listes (aucun dossier sous HOME) ni téléchargement" bash -c \
+	'f=$(sed -n "/^static void load_local(/,/^}/p" "$1") &&
+	 [ "$(grep -n "if (l->read_only) {" <<<"$f" | cut -d: -f1)" -lt "$(grep -n "read_sections(l);" <<<"$f" | cut -d: -f1)" ] &&
+	 w=$(sed -n "/^static void load_work(/,/^}/p" "$1") &&
+	 [ "$(grep -n "return;	/\* 0090: nothing fetched" <<<"$w" | cut -d: -f1)" -lt "$(grep -n "aur_dump(dump" <<<"$w" | cut -d: -f1)" ]' _ "$ZT"
+check "0090 : installer, mettre à jour, supprimer : refusés en lecture seule avant tout" bash -c \
+	'f=$(sed -n "/^static void activate(/,/^}/p" "$1") &&
+	 [ "$(grep -n "if (sys_ro) {" <<<"$f" | head -n1 | cut -d: -f1)" -lt "$(grep -n "inst_start(" <<<"$f" | cut -d: -f1)" ]' _ "$ZT"
+check "0090 : pas de recherche, ni de mises à jour ni de détails de l'AUR en lecture seule" bash -c \
+	'grep -qF "if (strlen(query) < 2 || !ri || sys_ro) {" "$1" &&
+	 grep -qF "if (!ri || sys_ro || aur_updates_loading || aur_updates_checked) {" "$1" &&
+	 grep -qF "if (pkg_is_aur(shown) && !sys_ro) {" "$1" &&
+	 grep -qF "if (pkg_is_aur(p) && !sys_ro) {" "$1"' _ "$ZT"
+check "0090 : page « populaires » en lecture seule : l'onglet suivant est « installées »" \
+	grep -qF 'double y = zmc_pivot_next(cr, "top", "installed", ZMC_ACT_PIVOT, P_INSTALLED);' "$ZT"
+check "0090 : une demande impossible ouvre la page de progression ; « ouvrir » raté le dit" bash -c \
+	'grep -qF " inst.state == INST_FAILED)) {" "$1" &&
+	 grep -qF "open_failed = !launch_desktop(" "$1" &&
+	 grep -qF "y = note(cr, y, \"Could not open it.\") - 18;" "$1"' _ "$ZT"
+for k in "installing apps is not available" "Read-only system: the App Store cannot install, update or remove anything." \
+		"apps in the system" "Could not open it." "the system is read-only: nothing can be installed or removed" \
+		"In this version of ztOS the system is read-only: the App Store cannot install, update or remove apps. A new store, with checked apps, is being prepared."; do
+	check "0090 : « ${k:0:40}… » en français et en allemand" bash -c \
+		'grep -qF "{ \"$1\"," "$2" && grep -qF "{ \"$1\"," "$3"' _ "$k" "$ZF" "$Z/core/ztlang-de.h"
+done
+check "0090 : le texte du refus est celui de notre ztstore-helper" \
+	grep -qF 'fail "the system is read-only: nothing can be installed or removed"' \
+	"$SRC/devices/samsung-beyond1lte/overlay/usr/local/sbin/ztstore-helper"
+# 0091 (branche 052-magasin, 2026-12-12) : pas de « désinstaller » pour un paquet du système en lecture seule
+check "0091 : item_uninstall_target : SDK et Android d'abord, puis la garde statvfs, puis pacman -Qo" bash -c \
+	'f=$(sed -n "/^static enum app_uninstall_kind item_uninstall_target(/,/^}/p" "$1") &&
+	 g=$(grep -nF "if (!item->desktop_path[0] || statvfs(item->desktop_path, &sv) != 0 || (sv.f_flag & ST_RDONLY)) {" <<<"$f" | cut -d: -f1) &&
+	 a=$(grep -nF "return APP_REMOVE_ANDROID;" <<<"$f" | cut -d: -f1) &&
+	 q=$(grep -nF "return package_for_item(item, target) ? APP_REMOVE_PACKAGE : APP_REMOVE_NONE;" <<<"$f" | cut -d: -f1) &&
+	 [ -n "$g" ] && [ "$a" -lt "$g" ] && [ "$g" -lt "$q" ] &&
+	 grep -qF "#include <sys/statvfs.h>	/* ztOS 0091 */" "$1"' _ "$ZM"
+check "0091 : ligne « 2026-12-12 (0091) » (ztmetro.c)" grep -qF 'Modified for ztOS (Galaxy S10), 2026-12-12 (0091)' "$ZM"
+# 0114 (2026-12-12, décision de x13alx : console série éteinte par défaut) :
+# l'interrupteur des options développeur ; son essai à l'exécution est
+# scripts/test-console-serie-b1lte.sh (dans tests-rapides.sh)
+check "0114 : « Serial console » et son interrupteur dans draw_devopts" bash -c \
+	'f=$(sed -n "/^static double draw_devopts(/,/^}/p" "$1") &&
+	 grep -qF "zmc_text(cr, \"Serial console\", FONT_SEMILIGHT, 21, MARGIN, y, 0);" <<<"$f" &&
+	 grep -qF "if (serial.state >= 0) zmc_toggle(cr, zmc.width - MARGIN - 54, y + 4, serial.state == 1);" <<<"$f" &&
+	 grep -qF "zmc_add_hit(0, y - 4, zmc.width, 52, ACT_SERIAL_CONSOLE, 0);" <<<"$f"' _ "$ZS"
+check "0114 : un appui démarre ztos-console-serie@on ou @off, par systemctl (polkit), sans sudo" bash -c \
+	'f=$(sed -n "/^static void serial_toggle(/,/^}/p" "$1") &&
+	 grep -qF "char *argv[] = { \"systemctl\", \"start\"," <<<"$f" &&
+	 grep -qF "serial.state == 1 ? \"ztos-console-serie@off.service\" : \"ztos-console-serie@on.service\", NULL };" <<<"$f" &&
+	 b=$(sed -n "/^#define SERIAL_UNIT/,/^static double draw_devopts(/p" "$1" | grep -v "^ \*\|^/\*") &&
+	 ! grep -qw "sudo" <<<"$b"' _ "$ZS"
+check "0114 : l'état montré est celui de systemd (is-active, relu après chaque changement)" bash -c \
+	'grep -qF "char *argv[] = { \"systemctl\", \"is-active\", SERIAL_UNIT, NULL };" "$1" &&
+	 grep -qxF "#define SERIAL_UNIT	\"serial-getty@ttyGS0.service\"" "$1" &&
+	 grep -qF "serial_read();	/* what is shown is what systemd says now */" "$1"' _ "$ZS"
+check "0114 : lu à l'arrivée sur la page et toutes les 5 s tant qu'elle est ouverte (code de 0076 inchangé)" bash -c \
+	'r=$(sed -n "/^static void arrived(int page) {/,/^}/p" "$1") &&
+	 grep -A4 -xF "	if (page == PAGE_DEVOPTS) {" <<<"$r" | grep -qxF "		serial_read();" &&
+	 grep -A4 -xF "	if (page == PAGE_DEVOPTS) {" <<<"$r" | grep -qxF "		zmc_every(SERIAL_TICK_MS, serial_tick);" &&
+	 grep -qxF "#define SERIAL_TICK_MS	5000" "$1"' _ "$ZS"
+for k in "Serial console" "reading..." "on: login over the USB cable (ttyGS0)" "not changed (journal: ztos-console-serie)"; do
+	check "0114 : « $k » en français et en allemand" bash -c \
+		'grep -qF "{ \"$1\", " "$2" && grep -qF "{ \"$1\", " "$3"' _ "$k" "$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
+done
+# 0115 (2026-12-12, décision de x13alx) : les deux noms de séries où il y a de
+# l'anglais, traduits au dessin ; le nom de la tuile coupé après traduction
+check "0115 : « Lumia Cyan lock screens » et « Nokia 3, 5 and 6 » en français et en allemand" bash -c \
+	'grep -qxF "{ \"Lumia Cyan lock screens\", \"Lumia Cyan, écrans de verrouillage\" }," "$1" &&
+	 grep -qxF "{ \"Nokia 3, 5 and 6\", \"Nokia 3, 5 et 6\" }," "$1" &&
+	 grep -qxF "{ \"Lumia Cyan lock screens\", \"Lumia Cyan, Sperrbildschirme\" }," "$2" &&
+	 grep -qxF "{ \"Nokia 3, 5 and 6\", \"Nokia 3, 5 und 6\" }," "$2"' _ "$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
+check "0115 : la tuile de la série dessine cat_name[c] entier par zmc_text_line, sans coupe à la main" bash -c \
+	's=$(sed -n "/^static double draw_wall_categories(/,/^}/p" "$1") && [ -n "$s" ] &&
+	 grep -qxF "		zmc_text_line(cr, cat_name[c], FONT_SEMILIGHT, 15, x + 8, ty + th - 40, tw - 16);" <<<"$s" &&
+	 ! grep -qF "char label[sizeof(cat_name[0]) + 4];" <<<"$s" && ! grep -qF "zmc_text_width(label" <<<"$s"' _ "$ZS"
+# 0100 (2026-12-12, décision de x13alx, branche 052-max77705-m3) : le vibreur
+# cherché sous le nom de l'entrée du noyau, « max77693-haptic », et lui seul
+check "0100 : vibe_open cherche « max77693-haptic », plus « zrn-haptic »" bash -c \
+	's=$(sed -n "/^static int vibe_open(void) {$/,/^}$/p" "$1") && [ -n "$s" ] &&
+	 grep -qxF "		if (!strcmp(name, \"max77693-haptic\")) {" <<<"$s" &&
+	 [ "$(grep -c "strcmp(name, " <<<"$s")" = 1 ] && ! grep -qF "zrn-haptic" "$1"' _ "$Z/core/zrnvibe.h"
+check "0100 : effet inchangé (FF_RUMBLE, strong_magnitude, replay.length), même ouverture O_RDWR" bash -c \
+	'grep -qF ".type = FF_RUMBLE, .id = (short)*id, .replay = { .length = (unsigned short)ms } };" "$1" &&
+	 grep -qF "e.u.rumble.strong_magnitude = e.u.rumble.weak_magnitude" "$1" &&
+	 [ "$(grep -c "O_RDWR" "$1")" = "$(grep -c "O_RDWR" "$2")" ]' _ "$Z/core/zrnvibe.h" "$T/orig/core/zrnvibe.h"
+K7=${LINUX:-$HOME/src/linux-7.3.7}/drivers/input/misc/max77693-haptic.c
+if [ -f "$K7" ]; then
+	check "0100 : le nom cherché est celui que donne le pilote du noyau (linux-7.3.7)" bash -c \
+		'grep -qxF "	haptic->input_dev->name = \"max77693-haptic\";" "$1" &&
+		 grep -qxF "	input_set_capability(haptic->input_dev, EV_FF, FF_RUMBLE);" "$1"' _ "$K7"
+else
+	echo "SAUTÉ 0100 : $K7 absent (nom du noyau non recoupé)"
+fi
 # aucune écriture nouvelle : les écritures possibles comptées avant et après
 for f in settings/ztsettings.c devtest/zrndevtest.c devices/ztdevices.c power/ztpower.c ztmetro.c core/zrnmetrocore.c \
 		camera/ztcamera.c phone/ztphone.c; do
@@ -1722,6 +1965,9 @@ for f in settings/ztsettings.c devtest/zrndevtest.c devices/ztdevices.c power/zt
 	# des enfants de la page d'une appli : leur entrée et leurs sorties ; le
 	# seul effacement, « vider le cache », est contrôlé plus haut)
 	if [ "$f" = settings/ztsettings.c ]; then n=$((n + 2)); fi
+	# (0110 : ztmetro.c en a une de plus, le write() du fil des fonds dans son
+	# propre tube, vers la boucle du shell ; contrôlée plus haut)
+	if [ "$f" = ztmetro.c ]; then n=$((n + 1)); fi
 	check "$f : aucune écriture nouvelle ($n avant, $m après)" test "$m" -le "$n"
 done
 # chaque fichier modifié garde son en-tête et dit ce qu'on y a changé
@@ -1755,6 +2001,74 @@ check "0042 : le côté gauche de toujours gardé (dessin)" grep -qF '			t[12] =
 check "0042 : tuile pâle sans la rotation" grep -qF '(q == Q_ROTATION && !server->rot_on)' "$Z/ztmetro.c"
 check "0042 : la tuile sans la rotation ne fait rien" grep -qF '		if (!server->rot_on) {' "$Z/ztmetro.c"
 check "0042 : le Makefile suit core/ztrotate.h" grep -qF 'ztmetro: ztmetro.c core/ztrotate.h ' "$Z/Makefile"
+# 0110 (branche 052-interface, 2026-12-12, point 3) : les fonds lus sur un fil à part
+check "0110 : reload ne décode plus les photos lui-même, il les demande au fil" bash -c \
+	'f=$(sed -n "/^static int reload(/,/^}/p" "$1") && grep -qF "walls_request(server);	/* ztOS 0110: on the photos" <<<"$f" &&
+	 ! grep -qF "walls_load(server)" <<<"$f" && ! grep -qE "bool drawn = (walls|.*\|\| walls)" <<<"$f"' _ "$Z/ztmetro.c"
+check "0110 : fil créé signaux bloqués (signalfd de la boucle), rendu au fil principal par un tube" bash -c \
+	'f=$(sed -n "/^static void walls_request(/,/^}/p" "$1") && grep -qF "pipe2(walls_bg.fd, O_CLOEXEC | O_NONBLOCK)" <<<"$f" &&
+	 grep -qF "pthread_sigmask(SIG_BLOCK, &all, &old);" <<<"$f" && grep -qF "pthread_create(&thread, NULL, walls_thread, NULL)" <<<"$f" &&
+	 grep -qF "wl_event_loop_add_fd(server->loop, walls_bg.fd[0], WL_EVENT_READABLE," <<<"$f"' _ "$Z/ztmetro.c"
+check "0110 : une photo arrivée trop tard (autre demande, autre taille) n'est pas posée" bash -c \
+	'grep -qF "if (j->gen == walls_bg.gen) {" "$1" &&
+	 a=$(sed -n "/^static void walls_arrived(/,/^}/p" "$1") && grep -qF "if (server->width == 0 || now.pw != j->pw || now.ph != j->ph" <<<"$a" &&
+	 grep -qF "if (walls_install(server, j)) {" <<<"$a" && grep -qF "draw_lock(server);" <<<"$a"' _ "$Z/ztmetro.c"
+check "0110 : SIGCHLD par défaut tenu par un compte (deux décodages à la fois)" bash -c \
+	'grep -q "^static void chld_hold(void) {" "$1" && grep -q "^static void chld_release(void) {" "$1" &&
+	 grep -q "^static GdkPixbuf \*image_read(const char \*path) {" "$1" && grep -q "^static cairo_surface_t \*pixbuf_cover(GdkPixbuf \*upright, int pw, int ph) {" "$1"' _ "$Z/ztmetro.c"
+# 0111 (branche 052-interface, 2026-12-12, point 4) : aperçu plein écran d'un fond
+check "0111 : une photo ouvre l'aperçu, « aucun » reste choisi aussitôt" bash -c \
+	'grep -qF "zmc_add_hit(x, ty, tw, th, ACT_WALL_PREVIEW, k + 1);	/* ztOS 0111: seen first */" "$1" &&
+	 grep -A1 -F "case ACT_WALL:	/* \"none\", at once" "$1" | grep -qF "wall_choose(" &&
+	 grep -A2 -F "case ACT_WALL_APPLY:" "$1" | grep -qF "if (wall_preview_path[0]) wall_choose(wall_preview_path);" &&
+	 grep -A1 -F "case ACT_WALL_CANCEL:" "$1" | grep -qF "wall_preview_close();"' _ "$Z/settings/ztsettings.c"
+check "0111 : la forme de l'aperçu à une ligne (WALL_PREVIEW_FORM), tuiles par défaut" bash -c \
+	'grep -qxF "#define WALL_PREVIEW_FORM	WALL_PREVIEW_TILES" "$1" && grep -qF "getenv(\"ZT_RENDER_PREVIEW_FORM\")" "$1"' _ "$Z/settings/ztsettings.c"
+check "0111 : photo faite sur un fil, la plus ancienne jetée ; retour : la minuterie reprise" bash -c \
+	'grep -qF "g_thread_new(\"wallpaper-preview\", wall_preview_worker, j)" "$1" && grep -qF "if (j->gen == wall_preview_gen && j->img) {" "$1" &&
+	 c=$(sed -n "/^static void wall_preview_close(void) {/,/^}/p" "$1") && grep -qF "wall_preview_gen++;" <<<"$c" &&
+	 grep -qF "wall_ticking = false;" <<<"$c" && grep -qF "zmc_go(PAGE_WALLS, -1);" <<<"$c"' _ "$Z/settings/ztsettings.c"
+check "0111 : « apply » traduit (appliquer, übernehmen)" bash -c \
+	'grep -qF "{ \"apply\", \"appliquer\" }" "$1" && grep -qF "{ \"apply\", \"übernehmen\" }" "$2"' _ "$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
+# 0111 avec 0079 (fusion dans integration-052, 2026-12-12) : l'aperçu montre les
+# photos de l'image (/usr/local/share) et celles téléchargées (/var/local/share)
+check "0111+0079 : la grille tient les deux racines, chaque photo par son chemin entier" bash -c \
+	'a=$(sed -n "/^static void walls_add(/,/^}/p" "$1") &&
+	 grep -qF "snprintf(walls[k], sizeof(walls[k]), \"%s/%s\", dir, file);" <<<"$a" &&
+	 s=$(sed -n "/^static void walls_scan(void) {/,/^}/p" "$1") &&
+	 grep -qF "if (snprintf(dldir, sizeof(dldir), \"%s/%s\", WALL_DL_ROOT, folders[c]) >= (int)sizeof(dldir)) continue;" <<<"$s" &&
+	 grep -qF "walls_add(cat, merged[j].dl ? dldir : dir," <<<"$s"' _ "$ZS"
+# 0079, 2026-12-12 (lot ztsettings, décision de x13alx) : un chemin coupé fait
+# sauter l'entrée ; noms bornés ; plus aucun snprintf de walls_scan dont la
+# valeur est perdue alors qu'il peut couper (-Wformat-truncation)
+check "0079 : walls_scan refuse un chemin coupé, et borne les noms copiés" bash -c \
+	's=$(sed -n "/^static void walls_scan(void) {/,/^}/p" "$1") &&
+	 [ "$(grep -cE "if \(snprintf\((dir|thumbs|dldir|dlthumbs|sys|own), sizeof\((dir|thumbs|dldir|dlthumbs|sys|own)\), .*\) >= \(int\)sizeof\((dir|thumbs|dldir|dlthumbs|sys|own)\)\) continue;" <<<"$s")" = 6 ] &&
+	 [ "$(grep -cF "snprintf(merged[n].name, sizeof(merged[n].name), \"%.255s\", photos[j]);" <<<"$s")" = 2 ] &&
+	 grep -qF "snprintf(cat_name[cat], sizeof(cat_name[cat]), \"%.63s\", folders[c]);" <<<"$s"' _ "$ZS"
+check "0111+0079 : aperçu, vignette et choix prennent walls[k] tel quel, sans racine en dur" bash -c \
+	'o=$(sed -n "/^static void wall_preview_open(int k) {/,/^}/p" "$1") &&
+	 grep -qF "snprintf(wall_preview_path, sizeof(wall_preview_path), \"%s\", walls[k]);" <<<"$o" &&
+	 grep -qF "if (wall_preview_path[0]) wall_choose(wall_preview_path);" "$1" &&
+	 p=$(sed -n "/^\/\* ztOS 0111: a photo seen full screen before it is chosen/,/^static void wall_preview_close(void) {/p" "$1") &&
+	 ! grep -vE "^ ?/?\*" <<<"$p" | grep -qE "/(usr|var)/local/share|WALL_(SYS_|DL_)?ROOT" &&
+	 q=$(sed -n "/^\/\* ---- ztOS 0111: the preview page/,/^static void wall_preview_close(void) {/p" "$1") &&
+	 ! grep -vE "^ ?/?\*" <<<"$q" | grep -qE "/(usr|var)/local/share|WALL_(SYS_|DL_)?ROOT" &&
+	 grep -qF "with 0079 (form B), the ones" "$1"' _ "$ZS"
+check "0111+0079 : le shell lit le chemin choisi quel qu'il soit (aucune racine imposée hors du défaut)" bash -c \
+	'[ "$(grep -c "backgrounds/ztos" "$1")" = 1 ] && grep -qF "\"%s\", \"/usr/local/share/backgrounds/ztos/Togʻlar/02.jpg\");" "$1"' _ "$ZM"
+# 0112 (branche 052-interface, 2026-12-12, point 5) : curseur de luminosité dans le centre de contrôle
+check "0112 : vibration à la place de luminosité par défaut ; « brightness » sauté dans quick" bash -c \
+	'grep -qF "Q_WIFI, Q_DATA, Q_BLUETOOTH, Q_AIRPLANE, Q_ROTATION, Q_FLASHLIGHT, Q_VIBRATE, Q_SETTINGS,	/* (0112) */" "$1" &&
+	 grep -qF "if (strcmp(word, QUICK[q].id) == 0 && q != Q_BRIGHTNESS) {" "$1" &&
+	 grep -qF "static const int QUICK_DEFAULT[8] = { 0, 1, 2, 3, 4, 5, 8, 7 };" "$2" && grep -qxF "#define N_QUICK 10" "$2"' _ "$Z/ztmetro.c" "$Z/settings/ztsettings.c"
+check "0112 : la rangée suit le doigt, le niveau gardé au lever (config de l'utilisateur)" bash -c \
+	'grep -qF "if (p->index == SHADE_HIT_BRIGHT) {	/* ztOS 0112: the slider, at the finger */" "$1" &&
+	 grep -qF "config_keep(\"brightness\", server->shade_brightness);	/* ztOS 0112: remembered */" "$1" &&
+	 f=$(sed -n "/^static void shade_bright_at(/,/^}/p" "$1") && grep -qF "ramp_goal(permille / 10.0, 0.0, false);" <<<"$f" &&
+	 grep -qF "backlight_set(server->shade_brightness);" <<<"$f"' _ "$Z/ztmetro.c"
+absent "0112 : plus de tuile à quatre crans" 'case 100 + Q_BRIGHTNESS:' "$Z/ztmetro.c"
+absent "0112 : « BRIGHTNESS %d%% » retiré des tables" 'BRIGHTNESS %d%%' "$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
 fi	# (fin des contrôles du texte, sautés en --zbatt-seul)
 
 if [ "$RENDER" = 0 ]; then
@@ -1828,7 +2142,7 @@ for p in "${P[@]}"; do
 	# (0033 : son en-tête de ztmetro.c suit celui de 0032, ses lignes de ztlang-fr.h celles de 0026 ; 0050 : les siennes suivent celles de 0033)
 	# (0034 et suivants, branche interface-05 : leurs en-têtes suivent celui de 0032)
 	# (0042 : son Makefile et ses minuteries de ztmetro.c suivent 0011 et 0021)
-	case ${p##*/} in 0009-*|0010-*|0011-*|0013-*|0014-*|0015-*|0021-*|0022-*|0023-*|0024-*|0025-*|0026-*|0027-*|0030-*|0031-*|0032-*|00[34][0-9]-*|005[0-9]-*|006[0-9]-*) continue ;; esac
+	case ${p##*/} in 009[0-9]-*|0009-*|0010-*|0011-*|0013-*|0014-*|0015-*|0021-*|0022-*|0023-*|0024-*|0025-*|0026-*|0027-*|0030-*|0031-*|0032-*|00[34][0-9]-*|005[0-9]-*|006[0-9]-*|007[1-9]-*|01[0-9][0-9]-*) continue ;; esac
 	patch -d "$T/sans0009" -p1 --forward --fuzz=0 --no-backup-if-mismatch --reject-file=- -s < "$p"
 done
 for d in "$Z" "$T/sans0009"; do
@@ -2108,7 +2422,17 @@ ZTMETRO_WALL=/usr/local/share/backgrounds/ztos/Koinot/01.jpg ./ztmetro --render 
 	> /tmp/zt/png/ztmetro-render-0027.log 2>&1 || true
 cp /tmp/zt/shell/power-curtain.png /tmp/zt/png/power-curtain-0027-fr.png || true
 cp /tmp/zt/shell/power-curtain-armed.png /tmp/zt/png/power-curtain-armed-0033-fr.png || true	# 0033 : armé, sur la photo
+cp /tmp/zt/shell/shade.png /tmp/zt/png/shade-0112-fr.png || true	# 0112 : le curseur sous les actions rapides
 cp "$C.0027" "$C"
+# 0111 : aperçu d'un fond, les deux formes de l'accueil et le verrouillage
+# (la hauteur d'une page de Paramètres à l'échelle 4 : 2928 pixels)
+for f in tiles photo; do
+	ZT_RENDER_PREVIEW=/usr/local/share/backgrounds/ztos/Koinot/01.jpg ZT_RENDER_PREVIEW_FORM=$f ZT_RENDER_HEIGHT=732 \
+		./settings/ztsettings --render wallpaper-preview "/tmp/zt/png/wallpaper-preview-$f-0111-fr.png" > /dev/null 2>&1 || true
+done
+ZT_RENDER_PREVIEW=/usr/local/share/backgrounds/ztos/Koinot/01.jpg ZT_RENDER_HEIGHT=732 \
+	./settings/ztsettings --render lock-wallpaper-preview /tmp/zt/png/lock-wallpaper-preview-0111-fr.png > /dev/null 2>&1 || true
+r quick quick-0112-fr 1300	# 0112 : « Luminosité » plus proposée
 # 0013 : ztCamera sans caméra en français ; les tests de développement de
 # Paramètres sans « Vignettes de démo » ni DemoLoop
 ./camera/ztcamera --render /tmp/zt/png/ztcamera-sans-camera-fr.png > /dev/null 2>&1

@@ -13,15 +13,17 @@
 #    cette partition system.
 # 4. Exactement UN système de fichiers ZR_DATA (ext4), et il est sur userdata.
 # 5. Aucun ZR_ARCH : l'ancienne partition unique ne cohabite pas.
-# Ensuite seulement, init appelle zroot_assemble : le système en lecture
-# seule, les données en écriture, réunis en une racine (overlay). Les deux
-# montages restent visibles sous /run/ztos/ une fois dans la racine.
+# 6. (2026-12-12) e2fsck -p sur les données passe (code 0 ou 1).
+# Ensuite seulement, init appelle zroot_assemble (forme B, voir plus bas) :
+# le système est la racine, en lecture seule ; les réglages, /var, /home et
+# /root sont sur les données.
 # Le système de fichiers des données n'est JAMAIS créé ici : c'est la
 # recovery ou l'installation qui le pose.
 #
 # Lectures seulement, en plus de zufs : uevent et size de chaque sd*, et un
 # bloc de 1024 octets à 1024 de chaque sd* (dd vers /run, puis od). Aucun
-# blkid (absent du busybox de l'initramfs), aucun findfs.
+# blkid (absent du busybox de l'initramfs), aucun findfs. Seule écriture avant
+# le montage : ce que « e2fsck -p » répare sans risque sur userdata (point 6).
 # Superbloc ext : magic 0xEF53 à 1024+56, étiquette (16 octets) à 1024+120.
 # Superbloc EROFS : magic 0xE0F5E1E2 à 1024+0, étiquette (16 octets) à 1024+64.
 # ZUFS_SYS / ZUFS_DEV : pour le test à vide (scripts/test-pre-root-sysdata-b1lte.sh).
@@ -105,17 +107,58 @@ log "pre-root: ZR_SYS :${pr_hsys:- aucun} ; ZR_DATA :${pr_hdata:- aucun} ; ZR_AR
 [ "$pr_hdata" = " $pr_part" ] || pr_fail "ZR_DATA est sur$pr_hdata, pas sur $pr_part (userdata)"
 [ "$pr_tdata" = ext4 ] || pr_fail "ZR_DATA est en $pr_tdata, attendu ext4"
 [ "$pr_narch" = 0 ] || pr_fail "un ancien ZR_ARCH est present :$pr_harch"
+
+# 6. Le système de fichiers des données, contrôlé AVANT tout montage
+# (2026-12-12, après le premier démarrage en forme B) : « e2fsck -p », le mode
+# d'e2fsprogs qui ne répare que ce qui se répare sans risque et sans question
+# (rejeu du journal, compteurs de blocs et d'inodes, …) ; devant tout autre
+# défaut, il s'arrête sans rien toucher, avec un code >= 4.
+# Codes 0 (propre) et 1 (corrigé sans risque) : on continue. Tout autre code
+# (2 : corrigé, redémarrage demandé, ce qui ne vaut que pour un système déjà
+# monté ; 4 : défauts laissés ; 8 : erreur de fonctionnement ; 16, 32, 128) :
+# secours, AUCUN montage, tout l'UFS remis en lecture seule, rien d'effacé
+# (e2fsck -p n'efface rien de lui-même, et rien ici ne crée de système de
+# fichiers). La suite se fait depuis la recovery.
+# L'horloge n'est remise à l'heure qu'une fois dans le système (zacpm, vers
+# 21 s) : e2fsck.conf la déclare non fiable (broken_system_clock), sans quoi
+# des dates « dans le futur » seraient prises pour des défauts.
+# Les lignes de l'initramfs arrivent dans le journal datées en bloc (écart E3
+# du relevé de la forme B) : la durée du contrôle est écrite dans la ligne.
+[ -x /bin/e2fsck ] || pr_fail "pas de /bin/e2fsck dans l'initramfs"
+read -r pr_t0 _ < /proc/uptime
+E2FSCK_CONFIG=/etc/zboot/e2fsck.conf /bin/e2fsck -p "$pr_ddir/$pr_part" > /run/pre-root-e2fsck.log 2>&1
+pr_rc=$?
+read -r pr_t1 _ < /proc/uptime
+log "pre-root: e2fsck -p $pr_part : code $pr_rc, de $pr_t0 a $pr_t1 s ; $(tail -n 1 /run/pre-root-e2fsck.log)"
+case "$pr_rc" in
+0|1) ;;
+*) pr_fail "e2fsck -p $pr_part : code $pr_rc (voir /run/pre-root-e2fsck.log), donnees non montees" ;;
+esac
 log "pre-root: systeme = /dev/$pr_syspart ($pr_tsys, lecture seule) ; donnees = /dev/$pr_part (ecrivable avec $pr_disk) ; le reste en lecture seule"
 
 # Appelée par init à la place de la recherche de ZR_ARCH. Monte la racine
 # sur /newroot ; au moindre échec, défait tout et part au secours.
+#
+# Forme B (décision de x13alx, 2026-12-12 ; docs/etudes/etude-magasin.md, 4.3) :
+# - la racine EST le système, strictement en lecture seule : rien ne s'écrit
+#   dans /usr, aucun paquet ne s'installe sur le système en service ;
+# - /etc : les réglages. Le système porte les valeurs par défaut ; seuls les
+#   fichiers modifiés sont gardés dans les données (overlay limité à /etc,
+#   comme SteamOS, système figé lui aussi bâti sur Arch). Un réglage jamais
+#   touché suit donc le système à chaque nouvelle version ;
+# - /var, /home, /root : dans les données. Au tout premier démarrage sur des
+#   données neuves, ils sont copiés une fois depuis le système ; le témoin
+#   .ztos-initialise est écrit en dernier, une copie interrompue est refaite.
+# Les données restent visibles sous /run/ztos/donnees une fois dans la racine.
 ZBOOT_ROOT=sysdata
-PR_RO=/run/ztos/systeme
 PR_RW=/run/ztos/donnees
 zroot_undo() {
-	umount /newroot 2>/dev/null
+	umount /newroot/root 2>/dev/null
+	umount /newroot/home 2>/dev/null
+	umount /newroot/var 2>/dev/null
+	umount /newroot/etc 2>/dev/null
 	umount "$PR_RW" 2>/dev/null
-	umount "$PR_RO" 2>/dev/null
+	umount /newroot 2>/dev/null
 }
 zroot_fail() {
 	zroot_undo
@@ -123,19 +166,37 @@ zroot_fail() {
 	rescue "racine : $* ; tout est demonte et remis en lecture seule"
 }
 zroot_assemble() {
-	mkdir -p "$PR_RO" "$PR_RW" || zroot_fail "mkdir sous /run/ztos"
 	case "$pr_tsys" in
-	erofs) mount -t erofs -o ro "$pr_ddir/$pr_syspart" "$PR_RO" ;;
+	erofs) mount -t erofs -o ro "$pr_ddir/$pr_syspart" /newroot ;;
 	# noload : le périphérique est en lecture seule, aucun rejeu de journal
-	*) mount -t ext4 -o ro,noload "$pr_ddir/$pr_syspart" "$PR_RO" ;;
+	*) mount -t ext4 -o ro,noload "$pr_ddir/$pr_syspart" /newroot ;;
 	esac || zroot_fail "montage du systeme ($pr_syspart, $pr_tsys) refuse"
-	[ -x "$PR_RO/sbin/init" ] || [ -L "$PR_RO/sbin/init" ] || zroot_fail "pas de /sbin/init dans ZR_SYS"
+	[ -x /newroot/sbin/init ] || [ -L /newroot/sbin/init ] || zroot_fail "pas de /sbin/init dans ZR_SYS"
+	for pr_d in etc var home root; do
+		[ -d "/newroot/$pr_d" ] || zroot_fail "pas de /$pr_d dans ZR_SYS"
+	done
+	mkdir -p "$PR_RW" || zroot_fail "mkdir $PR_RW"
 	mount -t ext4 -o rw,noatime "$pr_ddir/$pr_part" "$PR_RW" ||
 		zroot_fail "montage des donnees ($pr_part) refuse"
-	mkdir -p "$PR_RW/racine" "$PR_RW/travail" || zroot_fail "dossiers de la couche d'ecriture"
-	mount -t overlay -o "lowerdir=$PR_RO,upperdir=$PR_RW/racine,workdir=$PR_RW/travail" \
-		ztos-racine /newroot || zroot_fail "reunion du systeme et des donnees refusee (overlay)"
-	log "pre-root: racine = ZR_SYS ($pr_syspart) + ZR_DATA ($pr_part)"
+	mkdir -p "$PR_RW/etc/modifie" "$PR_RW/etc/travail" || zroot_fail "dossiers des reglages"
+	if [ ! -e "$PR_RW/.ztos-initialise" ]; then
+		log "pre-root: donnees neuves : copie de /var, /home et /root depuis le systeme"
+		for pr_d in var home root; do
+			rm -rf "${PR_RW:?}/$pr_d"
+			cp -a "/newroot/$pr_d" "$PR_RW/$pr_d" || zroot_fail "copie initiale de /$pr_d"
+		done
+		sync
+		: > "$PR_RW/.ztos-initialise" || zroot_fail "temoin d'initialisation"
+	fi
+	for pr_d in var home root; do
+		[ -d "$PR_RW/$pr_d" ] || zroot_fail "pas de $pr_d dans les donnees"
+	done
+	mount -t overlay -o "lowerdir=/newroot/etc,upperdir=$PR_RW/etc/modifie,workdir=$PR_RW/etc/travail" \
+		ztos-etc /newroot/etc || zroot_fail "reglages (/etc) refuses"
+	for pr_d in var home root; do
+		mount -o bind "$PR_RW/$pr_d" "/newroot/$pr_d" || zroot_fail "montage de /$pr_d refuse"
+	done
+	log "pre-root: racine = ZR_SYS ($pr_syspart) en lecture seule ; /etc, /var, /home, /root sur ZR_DATA ($pr_part)"
 }
 
 # L'écran passe de simpledrm à bx-decon une fois les contrôles passés (comme

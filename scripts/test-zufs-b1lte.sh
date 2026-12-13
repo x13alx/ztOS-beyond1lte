@@ -19,6 +19,11 @@
 #          p protection hotplug à remettre
 #   flash : r normal + flashok ; s partition de l'UFS montée ; t flashok sans
 #          flash ; u flashok, un sd* redevenu rw ; v flashok, deux userdata
+#   kmsg (recovery 1.2, 2026-12-12) : flashok et systemok conformes
+#          n'écrivent rien au journal du noyau ; leurs alertes, si ;
+#          flash, system, root et lock y écrivent toujours
+#   lock, d'où vient / : forme à une partition (userdata), forme B (system
+#          + userdata montée), ni l'un ni l'autre (remarque)
 #   q : mode inconnu -> code 2, rien de fait
 set -u
 SH=${1:-dash}
@@ -56,7 +61,7 @@ chmod 755 "$B"/*
 
 # mk ETAT : faux téléphone ; ETAT = « rw » liste les noms écrivables au départ
 mk() {
-	rm -rf "${T:?}/sys" "${T:?}/dev" "${T:?}/st" "${T:?}/run"
+	rm -rf "${T:?}/sys" "${T:?}/dev" "${T:?}/st" "${T:?}/run" "${T:?}/kmsg"
 	mkdir -p "$T/sys/bus/platform/devices/13d60000.ufs/driver" "$T/dev" "$T/st" "$T/run"
 	echo /bin/zufs > "$T/hotplug"
 	: > "$T/log"
@@ -79,7 +84,7 @@ mk() {
 run() {	# run MODE : lance zufs-b1lte, garde code et sortie
 	OUT=$(PATH=$B:$PATH FAKE_SYS=$T/sys FAKE_ST=$T/st FAKE_LOG=$T/log \
 		ZUFS_SYS=$T/sys ZUFS_DEV=$T/dev ZUFS_RUN=$T/run ZUFS_HOTPLUG=$T/hotplug \
-		ZUFS_MOUNTS=$T/mounts ZUFS_BB=$B/busybox $SH "$Z" "$@" 2>&1); CODE=$?
+		ZUFS_MOUNTS=$T/mounts ZUFS_BB=$B/busybox ZUFS_KMSG=$T/kmsg $SH "$Z" "$@" 2>&1); CODE=$?
 }
 ro() { FAKE_SYS=$T/sys FAKE_ST=$T/st "$B/blockdev" --getro "$T/dev/$1"; }
 state() { for x in sda sda1 sda25 sda31 sdb sdb1; do printf '%s=%s ' $x "$(ro $x)"; done; }
@@ -149,6 +154,53 @@ FAKE_SYS=$T/sys FAKE_ST=$T/st FAKE_LOG=/dev/null "$B/blockdev" --getro "$T/dev/s
 [ $CODE = 1 ] && ! echo "$OUT" | grep -q ZUFS_TARGET && ok "u flashok avec sdb et sdb1 devenus rw : code 1" || ko "u code $CODE : $OUT"
 mk; run flash; dup; run flashok
 [ $CODE = 1 ] && ! echo "$OUT" | grep -q ZUFS_TARGET && ok "v flashok avec deux userdata : code 1" || ko "v code $CODE : $OUT"
+
+echo "mode system et systemok (recovery, zflash ecrire-system, 2026-12-12)"
+SYSRW="sda=0 sda1=1 sda25=0 sda31=1 sdb=1 sdb1=1 "
+mk; run system; expect "w system normal : system et son disque, userdata reste en lecture seule" 0 "$SYSRW" "sda sda25"
+echo "$OUT" | grep -q "sda25 (system, 5976883200 octets) et son disque sda ecrivables" && ok "w message" || ko "w message [$OUT]"
+run systemok; [ $CODE = 0 ] && [ "$(echo "$OUT" | tail -n 1)" = "ZUFS_TARGET=$T/dev/sda25" ] &&
+	ok "w systemok : ZUFS_TARGET=.../sda25" || ko "w systemok code $CODE : $OUT"
+run flashok; [ $CODE = 1 ] && ! echo "$OUT" | grep -q ZUFS_TARGET && ok "x flashok apres zufs system : code 1 (pas la meme partition)" || ko "x code $CODE : $OUT"
+mk; run flash; run systemok; [ $CODE = 1 ] && ! echo "$OUT" | grep -q ZUFS_TARGET && ok "x systemok apres zufs flash : code 1" || ko "x code $CODE : $OUT"
+mk; echo 11673608 > "$T/sys/class/block/sda25/size"; run system; expect "y system de mauvaise taille" 1 "$ALLRO" -
+mk; printf 'DEVNAME=sdb1\nPARTNAME=system\n' > "$T/sys/class/block/sdb1/uevent"; run system; expect "y deux system" 1 "$ALLRO" -
+mk; printf 'DEVNAME=sda25\nPARTNAME=vendor\n' > "$T/sys/class/block/sda25/uevent"; run system; expect "y system absente" 1 "$ALLRO" -
+mk; echo "$T/dev/sda31 /mnt ext4 rw 0 0" >> "$T/mounts"; run system; expect "y system refuse si une partition de l'UFS est montee" 1 "$ALLRO" -
+mk; run system; run ro; expect "z zufs ro apres system : tout en lecture seule" 0 "$ALLRO" -
+
+echo "journal du noyau (recovery 1.2) : flashok et systemok muets quand tout est conforme"
+kl() { wc -l < "$T/kmsg" 2>/dev/null || echo 0; }
+mk; run flash; n=$(kl)
+[ "$n" -ge 1 ] && ok "k1 zufs flash ecrit au journal du noyau ($n lignes)" || ko "k1 flash : rien au journal du noyau"
+i=0; while [ $i -lt 40 ]; do run flashok; [ $CODE = 0 ] || break; i=$((i + 1)); done
+[ $i = 40 ] && [ "$(kl)" = "$n" ] && ok "k2 40 flashok conformes : aucune ligne de plus au journal du noyau" || ko "k2 $i flashok, journal $n -> $(kl) : $(tail -n 2 "$T/kmsg")"
+[ "$OUT" = "ZUFS_TARGET=$T/dev/sda31" ] && ok "k3 flashok conforme : seulement ZUFS_TARGET sur sa sortie" || ko "k3 sortie : $OUT"
+echo 0 > "$T/st/sdb.own"; echo 0 > "$T/st/sdb1.own"; FAKE_SYS=$T/sys FAKE_ST=$T/st FAKE_LOG=/dev/null "$B/blockdev" --getro "$T/dev/sdb" >/dev/null
+run flashok; [ $CODE = 1 ] && [ "$(kl)" -gt "$n" ] && grep -q "sdb" "$T/kmsg" && ok "k4 flashok en alerte (sdb rw) : l'alerte va au journal du noyau" || ko "k4 code $CODE, journal $n -> $(kl)"
+mk; run system; n=$(kl)
+i=0; while [ $i -lt 40 ]; do run systemok; [ $CODE = 0 ] || break; i=$((i + 1)); done
+[ $i = 40 ] && [ "$n" -ge 1 ] && [ "$(kl)" = "$n" ] && ok "k5 40 systemok conformes : aucune ligne de plus ($n lignes de zufs system)" || ko "k5 $i systemok, journal $n -> $(kl)"
+run flashok; [ $CODE = 1 ] && [ "$(kl)" -gt "$n" ] && ok "k6 flashok apres zufs system (refus) : au journal du noyau" || ko "k6 code $CODE, journal $n -> $(kl)"
+grep -q "zboot| zufs:" "$T/kmsg" && ok "k7 lignes du journal du noyau marquees « zboot| zufs: »" || ko "k7 $(head -n 1 "$T/kmsg")"
+
+echo "lock : d'où vient / (forme à une partition, forme B)"
+mk; echo "$T/dev/sda31 / ext4 rw,relatime 0 0" > "$T/mounts"; run root; run lock
+[ $CODE = 0 ] && echo "$OUT" | grep -q "/ est monte depuis $T/dev/sda31 (userdata" && ! echo "$OUT" | grep -q remarque &&
+	ok "f1 / sur userdata : forme à une partition" || ko "f1 code $CODE : $OUT"
+mk; printf '%s
+' "rootfs / rootfs rw 0 0" "$T/dev/sda25 / erofs ro,relatime 0 0" "$T/dev/sda31 /run/ztos/donnees ext4 rw,relatime 0 0" > "$T/mounts"
+run root; run lock
+[ $CODE = 0 ] && echo "$OUT" | grep -q "/ est monte depuis $T/dev/sda25 (system, lecture seule) ; donnees sur $T/dev/sda31 (userdata)" &&
+	! echo "$OUT" | grep -q "n'est pas monte" && ! echo "$OUT" | grep -q remarque &&
+	ok "f2 forme B : / sur system, données sur userdata, pas de « remarque »" || ko "f2 code $CODE : $OUT"
+mk; printf '%s
+' "$T/dev/sda25 / erofs ro 0 0" > "$T/mounts"; run root; run lock
+[ $CODE = 0 ] && echo "$OUT" | grep -q "remarque : / est monte depuis $T/dev/sda25, ni userdata" && ok "f3 / sur system sans userdata montée : remarque" || ko "f3 code $CODE : $OUT"
+mk; printf '%s
+' "/dev/root / ext4 rw 0 0" > "$T/mounts"; run root; run lock
+[ $CODE = 0 ] && echo "$OUT" | grep -q "remarque : / est monte depuis /dev/root" && ok "f4 / ailleurs : remarque, verrou en place quand même" || ko "f4 code $CODE : $OUT"
+expect "f4 tout en lecture seule" 0 "$ALLRO" -
 
 echo "divers"
 mk; run rootrw; [ $CODE = 2 ] && [ ! -s "$T/log" ] && ok "q mode inconnu : code 2, rien fait" || ko "q code $CODE"

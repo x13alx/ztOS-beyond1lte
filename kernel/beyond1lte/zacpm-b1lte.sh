@@ -108,20 +108,38 @@
 #   sans ses bits 7:4 : arrêt (code 3) avant RUDR et avant toute écriture.
 #   rtc       : CTRL à CAPSEL, RUDR (2 ms), MSEC à YEAR, UPDATE relu
 #               (rtc19.c:161-191) ; « ZRTC_EPOCH=… » et « ZRTC_RUDR=… »
-#               en fin de sortie (lus par zclock-b1lte).
+#               en fin de sortie (lus par zclock-b1lte). L'heure lue est
+#               celle de l'INSTANT DU RUDR, pas celle de la fin de la
+#               lecture (2026-12-12, 052-horloge : 9 commandes de 130 à
+#               330 ms chacune suivent le RUDR) : l'heure du système est
+#               prise juste avant et juste après la commande RUDR, et
+#               « ZRTC_SYS=… » (seconde du milieu) est donné à zclock-b1lte
+#               pour comparer au même instant, avec « ZRTC_SYS_MS=… » (le
+#               milieu en ms) : zclock-b1lte demarrage y ajoute le temps
+#               écoulé jusqu'au réglage de l'horloge (décision de x13alx du
+#               2026-12-12 ; calcul seulement, aucun accès de plus).
 #   rtc fige  : la même lecture SANS RUDR : la dernière heure figée ;
 #               aucune écriture dans le PMIC, dans aucun mode (et:9 T1).
 #   rtc set   : l'heure du système (date -u +%s, refusée hors de 2026-2099),
 #               les 7 registres SEC à YEAR puis WUDR (rtc19.c:193-222,
-#               acpm.py:327-336), puis relue avec RUDR (écart de 2 s au plus).
-#               AU CHANGEMENT DE SECONDE (2026-12-04, décision de x13alx, T4 :
-#               RTC 1 à 2 s en retard) : les octets de la seconde suivante
-#               sont calculés et affichés d'abord ; puis attente de cette
-#               seconde (date +%s.%N ; sans %N, toutes les 10 ms) ; puis les
-#               8 écritures aussitôt, rien d'autre entre. Réveil de plus de
-#               50 ms en retard : nouvel essai (3 au plus, puis écrit tel
-#               quel). Heure qui n'avance pas en 1,5 s : rien n'est écrit.
-#               Mêmes registres, mêmes valeurs, même ordre qu'avant.
+#               acpm.py:327-336), puis relue avec RUDR (écart de 2 s au plus,
+#               compté à l'instant du RUDR, comme rtc19.c:257).
+#               WUDR AU CHANGEMENT DE SECONDE (2026-12-04, décision de x13alx ;
+#               refait le 2026-12-12, 052-horloge) : c'est WUDR qui charge le
+#               compteur (rtc19.c:218), et chaque commande ACPM prend 130 à
+#               330 ms sur la racine ztOS : écrire les 8 après le changement
+#               de seconde chargeait la RTC 2,2 à 2,5 s trop tard (relevé
+#               forme-b-052, « WUDR a +2468 ms »). Donc : durée d'une
+#               commande mesurée sur les 4 lectures de rtc_etat ; seconde
+#               visée = la première qui commence après 7 écritures + une de
+#               marge ; SEC à YEAR de cette seconde écrits AVANT elle ;
+#               attente de cette seconde ; puis WUDR seul. Écritures finies
+#               trop tard, ou réveil de plus de 50 ms en retard : nouvel
+#               essai, octets recalculés (3 au plus ; ensuite WUDR n'est PAS
+#               envoyé : compteur inchangé, code 1). Il faut date +%s.%N
+#               (coreutils, racine ztOS) : sans lui, rien n'est écrit.
+#               Mêmes registres, même masque, même ordre (SEC..YEAR puis
+#               WUDR) ; seuls le moment de WUDR et la seconde visée changent.
 #   rtc mode  : affiche le mode, sans rien lire.
 #   MODE de la RTC, À PART de zboot.acpm (celui du tactile, déjà « on » sur
 #   l'image root) : « off » si zboot.clock=off ou /etc/ztos/clock.off (rien
@@ -893,11 +911,16 @@ rtc_etat() {
 	fi
 }
 
-# rtc_heure <1 avec RUDR | 0 sans> : D_EPOCH, D_UTC, RUDR_FAIT
+# rtc_heure <1 avec RUDR | 0 sans> : D_EPOCH, D_UTC, RUDR_FAIT ; avec RUDR
+# et date +%s.%N : L0, L1 = l'heure du système (ms) juste avant et juste
+# après la commande RUDR (la RTC est figée entre les deux), LMS = leur
+# milieu (ms), LSYS = sa seconde ; vides sinon (2026-12-12, 052-horloge)
 rtc_heure() {
-	RUDR_FAIT=non
+	RUDR_FAIT=non L0= L1= LMS= LSYS=
 	if [ "$1" = 1 ]; then
+		heure_ms && L0=$HMS
 		rtc_maj $RTC_UPDATE $RUDR $RUDR || return 1
+		if [ -n "$L0" ] && heure_ms; then L1=$HMS LMS=$(((L0 + L1) / 2)) LSYS=$((LMS / 1000)); else L0=; fi
 		if [ -n "$REEL" ]; then RUDR_FAIT=oui; elif [ "$MODE" = dry ]; then RUDR_FAIT=simule; fi
 		[ "$RUDR_FAIT" = non ] || pause 2 "RUDR : rtc19.c:156 attend 1 ms, zacpm.py 2 ms"
 	fi
@@ -922,6 +945,7 @@ rtc_heure() {
 	*) q="FIGEE (sans RUDR : derniere heure figee)" ;;
 	esac
 	say "RTC : $D_UTC UTC, msec $(hex $H_4), epoch $D_EPOCH, $q"
+	[ -z "$LSYS" ] || say "RTC : figee par RUDR entre $(hms $L0) et $(hms $L1) (systeme), duree $((L1 - L0)) ms"
 }
 
 rtc_lire() {	# rtc_lire <1|0>
@@ -929,6 +953,8 @@ rtc_lire() {	# rtc_lire <1|0>
 	rtc_heure "$1" || return
 	echo "ZRTC_EPOCH=$D_EPOCH"
 	echo "ZRTC_RUDR=$RUDR_FAIT"
+	[ -z "$LSYS" ] || echo "ZRTC_SYS=$LSYS"
+	[ -z "$LMS" ] || echo "ZRTC_SYS_MS=$LMS"
 }
 
 # heure_ns : HS = secondes de l'heure du système, HN = nanosecondes (vide si
@@ -943,18 +969,32 @@ heure_ns() {
 	*) HN= ;;
 	esac
 }
+# heure_ms : HMS = l'heure du système en ms (et HS, HN) ; 1 sans %N
+heure_ms() {
+	heure_ns && [ -n "$HN" ] || return 1
+	HMS=$((HS * 1000 + HN / 1000000))
+}
+# hms <ms> : hh:mm:ss.mmm (UTC), pour les messages
+hms() {
+	printf '%02d:%02d:%02d.%03d' $(($1 / 3600000 % 24)) $(($1 / 60000 % 60)) $(($1 / 1000 % 60)) $(($1 % 1000))
+}
 # attend_seconde <epoch> : attend que l'heure du système atteigne <epoch> ;
-# HS, HN = l'heure au réveil. Avec %N : dort jusqu'au changement (+200 us) ;
-# sinon regarde toutes les 10 ms. 1 si illisible ou si les attentes
-# dépasseraient 1,5 s en tout (heure qui n'avance pas : rien n'est écrit).
+# HS, HN = l'heure au réveil. Avec %N : dort jusqu'au changement (+200 us),
+# plafond : l'attente nécessaire + 0,5 s ; sans %N : regarde toutes les
+# 10 ms, plafond 1,5 s. 1 si illisible ou au plafond (heure qui n'avance
+# pas : rien n'est envoyé).
 attend_seconde() {
-	as_t=0
+	as_t=0 as_lim=
 	while :; do
 		heure_ns || return 1
 		[ "$HS" -ge "$1" ] && return 0
-		if [ -n "$HN" ] && [ "$HS" -eq $(($1 - 1)) ]; then as_w=$(((1000000000 - HN) / 1000 + 200))
-		else as_w=10000; fi
-		as_t=$((as_t + as_w)); [ $as_t -gt 1500000 ] && return 1
+		if [ -n "$HN" ]; then
+			as_w=$(((($1 - HS) * 1000000000 - HN) / 1000 + 200))
+			[ -n "$as_lim" ] || as_lim=$((as_w + 500000))
+		else
+			as_w=10000 as_lim=${as_lim:-1500000}
+		fi
+		as_t=$((as_t + as_w)); [ $as_t -gt "$as_lim" ] && return 1
 		attend_us $as_w
 	done
 }
@@ -965,6 +1005,8 @@ rtc_annonce() {
 	say "RTC : ecriture de $(printf '%04d-%02d-%02d %02d:%02d:%02d' $CY $CM $CD $(($1 % 86400 / 3600)) $E_6 $E_5) UTC (epoch $1) $2 : SEC..YEAR = $(hex $E_5) $(hex $E_6) $(hex $E_7) $(hex $E_8) $(hex $E_9) $(hex $E_10) $(hex $E_11), puis WUDR"
 }
 
+# rtc_ecrire (2026-12-12, 052-horloge ; voir l'en-tête, « rtc set ») :
+# SEC..YEAR de la seconde visée écrits AVANT elle, WUDR seul à son début.
 rtc_ecrire() {
 	now=$(date -u +%s)
 	case $now in '' | *[!0-9]*) say "RTC : heure du systeme illisible : rien n'est ecrit"; return 2 ;; esac
@@ -973,52 +1015,70 @@ rtc_ecrire() {
 		say "RTC : heure du systeme en $CY (hors de 2026-2099) : non sure, RIEN N'EST ECRIT"
 		return 2
 	fi
+	if ! heure_ms; then
+		say "RTC : date -u +%s.%N illisible ou sans nanosecondes : l'instant de WUDR ne peut pas etre vise, RIEN N'EST ECRIT"
+		return 2
+	fi
+	t0=$HMS
 	rtc_etat || return
-	# Au changement de seconde : octets et message AVANT l'attente ; après
-	# le réveil, seulement les 8 écritures.
+	# durée d'une commande ACPM : les 4 lectures de rtc_etat
+	heure_ms || { say "RTC : heure du systeme illisible (date -u +%s.%N) : rien n'est ecrit"; return 2; }
+	APPEL=$(((HMS - t0 + 3) / 4)); [ $APPEL -ge 1 ] || APPEL=1
 	essai=1
 	while :; do
-		heure_ns || { say "RTC : heure du systeme illisible (date -u +%s.%N) : rien n'est ecrit"; return 2; }
-		cible=$((HS + 1))
-		rtc_annonce $cible "au changement de seconde (essai $essai)"
-		if ! attend_seconde $cible; then
-			say "RTC : l'heure du systeme n'atteint pas l'epoch $cible : RIEN N'EST ECRIT"
+		heure_ms || { say "RTC : heure du systeme illisible (date -u +%s.%N) : rien n'est ecrit"; return 2; }
+		td=$HMS
+		# 7 écritures et une de marge, puis le premier changement de seconde
+		cible=$(((td + 8 * APPEL) / 1000 + 1))
+		rtc_annonce $cible "(essai $essai ; $APPEL ms par commande : SEC..YEAR avant cette seconde, WUDR a son debut)"
+		wr_=5
+		while [ $wr_ -le 11 ]; do
+			eval "ev=\$E_$wr_"
+			if ! rtc_maj $wr_ "$ev" 255; then
+				say "RTC : arret avant WUDR : le compteur de la RTC n'a pas change"
+				return 1
+			fi
+			wr_=$((wr_ + 1))
+		done
+		heure_ms || { say "RTC : heure du systeme illisible apres SEC..YEAR : WUDR NON ENVOYE, le compteur de la RTC n'a pas change"; return 1; }
+		a7=$(((HMS - td + 6) / 7)); [ $a7 -gt $APPEL ] && APPEL=$a7
+		if [ $HMS -ge $((cible * 1000)) ]; then
+			raison="SEC..YEAR finis a $(hms $HMS), apres le debut de la seconde visee"
+		elif ! attend_seconde $cible; then
+			say "RTC : l'heure du systeme n'atteint pas l'epoch $cible : WUDR NON ENVOYE, le compteur de la RTC n'a pas change"
+			return 1
+		elif [ "$HS" -eq $cible ] && [ "$HN" -le $RETARD_MAX_NS ]; then
+			break
+		else
+			raison="reveil en retard (epoch $HS, +$((HN / 1000000)) ms)"
+		fi
+		if [ $essai -ge 3 ]; then
+			say "RTC : $raison, 3e essai : WUDR NON ENVOYE, le compteur de la RTC n'a pas change"
 			return 1
 		fi
-		[ "$HS" -eq $cible ] && { [ -z "$HN" ] || [ "$HN" -le $RETARD_MAX_NS ]; } && break
-		if [ $essai -ge 3 ]; then
-			[ "$HS" -eq $cible ] || rtc_annonce "$HS" "(3e reveil en retard : ecrite telle quelle)"
-			break
-		fi
-		say "RTC : reveil en retard (epoch $HS, +$((${HN:-0} / 1000000)) ms) : nouvel essai"
+		say "RTC : $raison : nouvel essai"
 		essai=$((essai + 1))
 	done
-	SP=$HS
-	wr_=5
-	while [ $wr_ -le 11 ]; do
-		eval "ev=\$E_$wr_"
-		if ! rtc_maj $wr_ "$ev" 255; then
-			say "RTC : arret avant WUDR : le compteur de la RTC n'a pas change"
-			return 1
-		fi
-		wr_=$((wr_ + 1))
-	done
+	wd0=$((HN / 1000000))	# pas w0 : xfer s'en sert
 	rtc_maj $RTC_UPDATE $WUDR $WUDR || return 1
-	if heure_ns && [ -n "$HN" ]; then
-		say "RTC : WUDR a +$(((HS - SP) * 1000 + HN / 1000000)) ms du changement de seconde"
+	if heure_ms; then
+		say "RTC : WUDR envoye entre +$wd0 et +$((HMS - cible * 1000)) ms du changement de seconde (SEC..YEAR ecrits avant)"
 	fi
 	case $MODE in
 	on | dry)
 		pause 2 "WUDR : rtc19.c:156 attend 1 ms, zacpm.py 2 ms"
 		rtc_heure 1 || return 1
-		now=$(date -u +%s)
-		d=$((D_EPOCH - now)); [ $d -lt 0 ] && d=$((-d))
+		# écart à l'instant du RUDR (rtc19.c:243-257 : le système est lu
+		# aussitôt après la RTC), pas à la fin de la lecture
+		if [ -n "$LSYS" ]; then ref=$LSYS q="au RUDR"
+		else ref=$(date -u +%s) q="apres la lecture"; fi
+		d=$((D_EPOCH - ref)); [ $d -lt 0 ] && d=$((-d))
 		if [ $d -gt 2 ]; then
-			say "RTC : relue $D_UTC, ecart $d s avec le systeme : ECRITURE NON CONFIRMEE"
+			say "RTC : relue $D_UTC, ecart $d s avec le systeme ($q) : ECRITURE NON CONFIRMEE"
 			return 1
 		fi
-		if [ "$MODE" = dry ]; then say "RTC : simulation : ecriture relue (ecart $d s), rien d'ecrit sur le PMIC"
-		else say "RTC : ecrite et relue (ecart $d s)"; fi ;;
+		if [ "$MODE" = dry ]; then say "RTC : simulation : ecriture relue (ecart $d s $q), rien d'ecrit sur le PMIC"
+		else say "RTC : ecrite et relue (ecart $d s $q)"; fi ;;
 	*) say "RTC : mode $MODE : RIEN N'A ETE ECRIT (l'ecriture demande zboot.clock=on ou /etc/ztos/clock.on)" ;;
 	esac
 }
@@ -1062,22 +1122,29 @@ rtc_ecrire() {
 #          (marche M1, ACCORD DE MAX) ;
 #   dry  : (défaut) AUCUN accès matériel : registres de ZACPM_SIM_56 et
 #          ZACPM_SIM_57 (défaut 0xec et 0x28), écritures affichées.
-#   La ligne de commande passe avant les fichiers.
+#   La ligne de commande passe avant les fichiers. 0.5.2 : les fichiers sont
+#   cherchés dans $CODEC_DONNEES (/var/lib/ztos) puis dans $CODEC_CONF.
 # Codes : 0 fait ; 1 APM, SRAM, verrou, VSEL inattendu (rien d'écrit) ou
 # relecture différente (retour arrière fait) ; 2 refusé (usage, LDO17M
 # éteint) ; 4 coupé.
 # ======================================================================
 CODEC_CONF=/etc/ztos
+# 0.5.2 (forme B, /etc en lecture seule ; décision de x13alx du 2026-12-12) :
+# chaque codec.* aussi dans les données, lu AVANT /etc/ztos ; codec.off, où
+# qu'il soit, l'emporte toujours
+CODEC_DONNEES=/var/lib/ztos
 
 codec_mode() {
-	if [ -e "$CODEC_CONF/codec.off" ]; then echo off; return; fi
+	if [ -e "$CODEC_DONNEES/codec.off" ] || [ -e "$CODEC_CONF/codec.off" ]; then echo off; return; fi
 	case " $CMDLINE " in
 	*" zboot.codec=off "*) echo off ;;
 	*" zboot.codec=on "*) echo on ;;
 	*" zboot.codec=read "*) echo read ;;
 	*" zboot.codec=dry "*) echo dry ;;
 	*)
-		if [ -e "$CODEC_CONF/codec.on" ]; then echo on
+		if [ -e "$CODEC_DONNEES/codec.on" ]; then echo on
+		elif [ -e "$CODEC_DONNEES/codec.read" ]; then echo read
+		elif [ -e "$CODEC_CONF/codec.on" ]; then echo on
 		elif [ -e "$CODEC_CONF/codec.read" ]; then echo read
 		else echo dry
 		fi ;;

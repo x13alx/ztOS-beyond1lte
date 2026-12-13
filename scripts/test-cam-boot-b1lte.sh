@@ -217,7 +217,7 @@ vrai "D1 dtsi inclus seulement avec CAM=1, puis controle_dts_cam" \
 	eval "g '[ \"\$CA\" = 0 ] || printf '\''#define CAM_I2C_HZ %s\\n#include \"exynos9820-beyond1lte-cam.dtsi\"\\n'\'' \"\$CAM_I2C_HZ\" >> \"\$E/\$DTS\"' && g 'controle_dts_cam \"\$E\" \"\$DTS\" \"\$CA\" || exit 1'"
 vrai "D2 choix de CAM après PERIC, avec PE et CAM_I2C_HZ" g 'CA=$(choix_cam "${CAM:-0}" "$PROFILE" "$PE" "${CAM_I2C_HZ:-}") || exit 1'
 vrai "D3 DTB relu : caméra et I2C_CAM2 à CAM_I2C_HZ, et PERIC sans la caméra" \
-	eval "g 'controle_dtb_cam \"\$DTB\" \"\$CA\" \"\${CAM_I2C_HZ:-}\" || exit 1' &&g '[ \"\$CA\" = 0 ] || { dtb_sans_cam \"\$DTB\" \"\$WORK/sans-cam.dtb\" \"\$HO\" || exit 1; DTBP=\$WORK/sans-cam.dtb; }' && g 'controle_dtb_peric \"\$DTBP\" \"\$PE\" \"\$HO\" \"\$FO\" || exit 1' && g 'DTBP=\$DTB'"
+	eval "g 'controle_dtb_cam \"\$DTB\" \"\$CA\" \"\${CAM_I2C_HZ:-}\" || exit 1' &&g '[ \"\$CA\" = 0 ] || { dtb_sans_cam \"\$DTB\" \"\$WORK/sans-cam.dtb\" \"\$HO\" \"\$BO\" || exit 1; DTBP=\$WORK/sans-cam.dtb; }' && g 'controle_dtb_peric \"\$DTBP\" \"\$PE\" \"\$HO\" \"\$FO\" \"\$BO\" \"\$VO\" || exit 1' && g 'DTBP=\$DTB'"
 vrai "D4 refus d'un changement d'option intégrée hors MEDIA_, VIDEO_, V4L2_" \
 	eval "grep -qF \"grep -vE '^> CONFIG_(MEDIA|VIDEO|V4L2)_'\" \"\$BB\" && grep -qF 'root : V4L2 change des options intégrées hors MEDIA_, VIDEO_, V4L2_' \"\$BB\""
 # ztOS 0.5 (intégration, décision de x13alx) : V4L2 et IIO en modules dans root

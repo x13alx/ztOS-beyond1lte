@@ -16,10 +16,22 @@
 # Modified for ztOS (Galaxy S10), 2026-11-24 (ztOS 0.3): the notifications are
 # English keys, translated by the shell (ztlang: French on the S10), no more
 # Uzbek; the reason stays in the status file for Settings > theme.
+# Modified for ztOS (Galaxy S10), 2026-12-12 (0.5.2, form B: the system is
+# read-only, docs/versions/052-formeb.md): nothing is written in /usr any
+# more. commons-fetch.py (beyondx's, unchanged) writes into the data,
+# /var/local/share (the FHS place for /usr/local's variable data), in the
+# same folders as /usr/local/share. It keeps "files already there": for each
+# photo the image ships in a series of the list, a link to it is left in the
+# data, so it is not downloaded twice; the credits start from the image's.
+# A link whose photo the system no longer has is removed first (fetched
+# again). ztMETRO (correctif 0079) lists both places and never the links.
 set -u
 LIB=/usr/local/lib/omonullos/wallpapers
 STATUS=/run/zcommons-walls.status
-MARK=/usr/local/share/backgrounds/ztos/.commons
+SYS=/usr/local/share/backgrounds/ztos
+DL_SHARE=/var/local/share
+DL=$DL_SHARE/backgrounds/ztos
+MARK=$DL/.commons
 
 say() { echo "$1" > "$STATUS"; chmod 644 "$STATUS"; echo "$1"; }
 # a notification on the phone (ztMETRO's control pipe; never blocks on it)
@@ -37,15 +49,37 @@ say busy
 
 [ -f "$LIB/commons-fetch.py" ] && [ -f "$LIB/commons-picked.json" ] || fail "the download tool is not installed"
 python3 -c 'import PIL' 2>/dev/null || fail "python-pillow is missing"
+mkdir -p "$DL" || fail "no folder for the downloads"
 # ~180 MB once cropped, the downloads pass through memory
-free=$(df -Pk /usr/local/share | awk 'NR==2 {print $4}')
+free=$(df -Pk "$DL_SHARE" | awk 'NR==2 {print $4}')
 [ "${free:-0}" -gt 300000 ] || fail "not enough free space (300 MB needed)"
+
+# what the image ships, as links in the data (see above)
+find "$DL" -type l ! -exec test -e {} \; -exec rm -f {} + 2>/dev/null
+python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1], encoding="utf-8"))))' \
+	"$LIB/commons-picked.json" > /run/zcommons-walls.series || fail "the list of series is unreadable"
+while IFS= read -r s; do
+	[ -n "$s" ] && [ -d "$SYS/$s" ] || continue
+	for p in "$SYS/$s"/*; do
+		[ -f "$p" ] || continue
+		n=${p##*/}
+		[ -e "$DL/$s/$n" ] || [ -L "$DL/$s/$n" ] && continue
+		mkdir -p "$DL/$s" && ln -s "$p" "$DL/$s/$n" || fail "could not prepare $s"
+	done
+done < /run/zcommons-walls.series
+rm -f /run/zcommons-walls.series
+[ -e "$DL/.credits.tsv" ] || [ ! -f "$SYS/.credits.tsv" ] || cp "$SYS/.credits.tsv" "$DL/.credits.tsv" ||
+	fail "could not copy the credits"
+
 ( while :; do sleep 5; touch -c "$STATUS"; done ) &
 MON=$!
-ZCOMMONS_STATUS="$STATUS" python3 -I "$LIB/commons-fetch.py" "$LIB/commons-picked.json" /usr/local/share 16 ||
+ZCOMMONS_STATUS="$STATUS" python3 -I "$LIB/commons-fetch.py" "$LIB/commons-picked.json" "$DL_SHARE" 16 ||
 	fail "nothing could be downloaded"
 stop_mon
-chmod -R a+rX /usr/local/share/backgrounds/ztos
+chmod -R a+rX "$DL"
 date -u +%F > "$MARK"
+chmod 644 "$MARK"
 say ok
 tell "Wallpapers downloaded" "The new wallpapers are in the list now."
+# the download is done: a notification nobody could receive is not a failure
+exit 0

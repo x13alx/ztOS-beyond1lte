@@ -15,12 +15,17 @@
 # zseance saute son étape.
 #
 # Variables : DEST (~/essai-http/seance-auto), CLE (~/.local/share/zseance),
-# MODEM (~/essai-http/modem), CORRECTIF_HUB, NOM_E.
+# MODEM (~/essai-http/modem), M6 (~/essai-http/m6 : le module de la séance 5,
+# build-micro-m6-b1lte.sh), CORRECTIF_HUB, NOM_E, SEANCE (1 à 7 ; séance 4,
+# ztOS 0.5.1 : SEANCE=4, ajout du 2026-12-10, branche micro-052), RECU (où
+# recoit.py range les comptes rendus ; ~/releves/seance-recue).
 set -euo pipefail
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DEST=${DEST:-$HOME/essai-http/seance-auto}
+RECU=${RECU:-$HOME/releves/seance-recue}
 CLE=${CLE:-$HOME/.local/share/zseance}
 MODEM=${MODEM:-$HOME/essai-http/modem}
+M6=${M6:-$HOME/essai-http/m6}
 CORRECTIF_HUB=${CORRECTIF_HUB:-$HOME/src/capteurs-05/firmware/brcm/bcm4775-shub.patch}
 NOM_E=${NOM_E:-b1lte-root-051-essai}
 BT_MODS="bluetooth.ko btbcm.ko ecc.ko ecdh_generic.ko hci_uart.ko kpp.ko"
@@ -61,10 +66,26 @@ prepare_l() {
 	install -m644 "$SRC/scripts/ecran.sh" "$X/ecran/"
 	install -m644 "$SRC/scripts/seance/camera.sh" "$X/camera-avant/"
 	capteurs "$X/capteurs"; sommes "$X/capteurs"
-	for f in micro.sh bt.sh swconf.sh micro-capture.py; do cat "$SRC/scripts/seance-materiel-05/$f" > "$X/seance-materiel/$f"; done
+	for f in micro.sh micro-releve.sh bt.sh swconf.sh micro-capture.py son-releve.sh; do cat "$SRC/scripts/seance-materiel-05/$f" > "$X/seance-materiel/$f"; done
 	# le zbt-b1lte corrigé (USI_OPTION), posé par bt.sh essai avec « oui », remis par bt.sh retour
 	cat "$SRC/devices/samsung-beyond1lte/overlay/usr/local/sbin/zbt-b1lte" > "$X/seance-materiel/zbt-b1lte"
 	bash "$SRC/scripts/prepare-dvfs-b1lte.sh" "$X/dvfs-essai" >/dev/null
+	# révision de la carte (modem-052, etude-modem.md 18.5) : sans module, ne
+	# dépend pas du vermagic
+	mkdir -p "$X/revision"; cat "$SRC/kernel/beyond1lte/modem/revision.sh" > "$X/revision/revision.sh"; p="$p revision"
+	# séance 5 (M6, etude-micro.md section 9) : le module du son avec la
+	# capture, construit pour CE noyau ; la source PipeWire, le bloc « args »
+	# de 53-zrn-micros.conf tel quel (pw-cli create-node)
+	if (cd "$M6" 2>/dev/null && sha256sum -c --quiet SHA256SUMS) && au_noyau "$M6" snd-zrn-abox-b1lte.ko &&
+		modinfo -F parm "$M6/snd-zrn-abox-b1lte.ko" | grep -q '^mic_mode:'; then
+		mkdir -p "$X/m6"
+		cp "$M6/snd-zrn-abox-b1lte.ko" "$X/m6/"; echo "$KREL" > "$X/m6/kernel.release"
+		cat "$SRC/scripts/seance-materiel-05/micro-m6.sh" > "$X/m6/micro-m6.sh"
+		sed -n '/^    args = {$/,/^    }$/p' "$SRC/devices/samsung-beyond1lte/overlay-son/etc/pipewire/pipewire.conf.d/53-zrn-micros.conf" |
+			sed '1d;$d; s/^ *//' > "$X/m6/micros.props"
+		grep -qx 'api.alsa.path = "hw:ZrnAboxB1lte,1"' "$X/m6/micros.props" || die "53-zrn-micros.conf : bloc args illisible"
+		sommes "$X/m6"; p="$p m6"
+	else note "m6 : $M6 absent ou pas pour $KREL (build-micro-m6-b1lte.sh) : séance 5 sautée"; fi
 	if (cd "$MODEM" 2>/dev/null && sha256sum -c --quiet SUMS) && au_noyau "$MODEM" zrn-modem-b1lte.ko zrn_drb.ko; then
 		cp -r "$MODEM" "$X/modem-essai"; chmod 755 "$X"/modem-essai/{zprops,rild-lite}; p="$p modem"
 	else note "modem : $MODEM absent ou pas pour $KREL (build-modem-b1lte.sh puis build-seance-modem-b1lte.sh) : étapes sautées"; fi
@@ -72,6 +93,12 @@ prepare_l() {
 	[ -s "$CLE/cle.pem" ] || (umask 077; openssl genpkey -algorithm ed25519 -out "$CLE/cle.pem")
 	openssl pkey -in "$CLE/cle.pem" -pubout -out "$X/cle.pub"
 	printf 'KREL=%s\nNOYAU_L=%s\nPARTIES_L=%s\n' "$KREL" "$NOYAU" "$p" > "$X/seance.conf"
+	# SEANCE=N : la séance d'un téléphone sans état (réinstallé) ; zseance garde
+	# son propre numéro s'il en a un
+	if [ -n "${SEANCE:-}" ]; then
+		[[ $SEANCE =~ ^[1-7]$ ]] || die "SEANCE : « $SEANCE »"
+		echo "SEANCE=$SEANCE" >> "$X/seance.conf"
+	fi
 	# REPRISES="étape étape…" : marques d'état que zseance effacera en prenant
 	# cette copie (mise à jour automatique), pour que ces étapes soient refaites
 	if [ -n "${REPRISES:-}" ]; then
@@ -94,10 +121,10 @@ prepare_l() {
 	f=$(sha256sum < "$DEST/seance.tar" | cut -d' ' -f1)
 	cat "$X/seance.conf"
 	cat <<EOF
-Serveur (WSL) : python3 -I $SRC/scripts/seance-auto/recoit.py $DEST /mnt/a/Projets/ztos-device-samsung-beyond1lte/releves/seance-recue
+Serveur (WSL) : python3 -I $SRC/scripts/seance-auto/recoit.py $DEST $RECU
 Ligne du téléphone (remplacer IP_PC ; dans PuTTY, connecté en metro), puis, dans le
-Terminal du téléphone : bash ~/seance-auto/zseance demarrer
-I=IP_PC; [ "\$(id -u)" != 0 ] && cd ~ && curl -fsS --max-time 120 -o seance.tar http://\$I:8765/seance.tar && echo "$f  seance.tar" | sha256sum -c - && mkdir -p seance-auto && { flock -n seance-auto/verrou true || { echo "zseance tourne : ferme son Terminal"; false; }; } && tar -xf seance.tar -C seance-auto && (cd seance-auto && sha256sum -c --quiet SHA256SUMS) && echo "$f  seance.tar" > seance-auto/seance.sum && echo \$I > seance-auto/ip && echo COPIE-OK
+Terminal du téléphone : bash ~/z   (la même chose que bash ~/seance-auto/zseance demarrer)
+I=IP_PC; [ "\$(id -u)" != 0 ] && cd ~ && curl -fsS --max-time 120 -o seance.tar http://\$I:8765/seance.tar && echo "$f  seance.tar" | sha256sum -c - && mkdir -p seance-auto && { flock -n seance-auto/verrou true || { echo "zseance tourne : ferme son Terminal"; false; }; } && tar -xf seance.tar -C seance-auto && (cd seance-auto && sha256sum -c --quiet SHA256SUMS) && echo "$f  seance.tar" > seance-auto/seance.sum && echo \$I > seance-auto/ip && printf '#!/bin/bash\nexec bash ~/seance-auto/zseance "\${@:-demarrer}"\n' > z && echo COPIE-OK
 Ensuite, plus de ligne à coller : zseance prend seul les copies suivantes (signées), aux moments calmes.
 EOF
 }

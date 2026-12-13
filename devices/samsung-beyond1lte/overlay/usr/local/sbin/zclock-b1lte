@@ -30,6 +30,14 @@
 #     /etc/ztos-build) et du fichier clock de timesyncd (heure du dernier
 #     arrêt ou de la dernière synchronisation : jamais en arrière) ;
 #   - ni plus de 10 ans après lui (futur lointain).
+# L'heure posée est celle du RUDR PLUS LE TEMPS ÉCOULÉ depuis lui (décision
+# de x13alx du 2026-12-12, 0.5.2) : ZRTC_SYS_MS de zacpm-b1lte (l'heure du
+# système, en ms, à l'instant du RUDR) est soustrait de l'heure du système
+# (date +%s.%N) prise juste avant date -u -s ; les 9 commandes qui suivent
+# le RUDR et le reste de la lecture font 1,3 à 3 s. Calcul seulement : pas
+# de nouvelle lecture de la RTC. Sans ZRTC_SYS_MS ou sans %N, ou si l'écart
+# est négatif ou de plus de ECOULE_MAX_MS (l'heure du système a sauté entre
+# les deux), l'heure du RUDR est posée telle quelle, comme avant.
 # L'heure de la RTC est en UTC (etude-rtc.md 3). Le résultat est publié dans
 # /run/zclock-b1lte (clé=valeur ; etat=regle : heure prise de la RTC et
 # jugée plausible).
@@ -39,10 +47,15 @@
 # (avec lui actif, timedated refuse de régler l'heure à la main), l'heure ne
 # recule pas sous ce fichier ni sous le plancher. La RTC est relue (avec
 # RUDR), puis réécrite (zacpm-b1lte rtc set) seulement si l'écart dépasse
-# 2 s (comme Samsung, rtc19.c:257). Jamais si la RTC est perdue. Le mode
-# décide si l'écriture part vraiment (on) ou est seulement affichée.
-# zacpm-b1lte rtc set écrit au changement de seconde (2026-12-04) : rien à
-# faire ici, l'attente (moins de 1 s) est dans zacpm-b1lte.
+# 2 s (comme Samsung, rtc19.c:257). L'écart est compté à l'INSTANT DU RUDR
+# (ZRTC_SYS de zacpm-b1lte), pas après la lecture : les 9 commandes qui
+# suivent le RUDR prennent 1 à 3 s sur la racine ztOS, ce qui faisait
+# écrire la RTC à chaque démarrage et à chaque arrêt (2026-12-12,
+# 052-horloge) ; sans ZRTC_SYS, l'heure après la lecture, comme avant.
+# Jamais si la RTC est perdue. Le mode décide si l'écriture part vraiment
+# (on) ou est seulement affichée. zacpm-b1lte rtc set vise lui-même le
+# changement de seconde (SEC..YEAR avant, WUDR à son début) : rien à faire
+# ici ; il dure environ 4 à 15 s, sous le TimeoutSec=30 du service.
 #
 # Code de sortie : 0 (le démarrage ne dépend pas de l'horloge), 2 (usage).
 
@@ -54,6 +67,7 @@ SYNC=/run/systemd/timesync/synchronized
 PLANCHER_DEPOT=1796256000	# 2026-12-03 00:00:00 UTC
 DIX_ANS=$((3653 * 86400))
 ECART_MAX=2
+ECOULE_MAX_MS=30000	# temps écoulé depuis le RUDR retenu au démarrage (TimeoutSec=30)
 MODE=?
 
 dit() { echo "zclock[$MODE]: $*"; }
@@ -89,12 +103,16 @@ plancher() {
 	fi
 }
 
-# lire_rtc : RC, RTC_E, RTC_RUDR (la sortie de zacpm-b1lte va au journal)
+# lire_rtc : RC, RTC_E, RTC_RUDR, RTC_SYS et RTC_SYSMS (heure du système à
+# l'instant du RUDR, en s et en ms, vides si zacpm-b1lte ne les donne pas) ;
+# la sortie va au journal
 lire_rtc() {
 	out=$("$ZACPM" rtc 2>&1); RC=$?
 	printf '%s\n' "$out" | grep -v '^ZRTC_'
 	RTC_E=$(printf '%s\n' "$out" | sed -n 's/^ZRTC_EPOCH=\([0-9][0-9]*\)$/\1/p' | tail -n 1)
 	RTC_RUDR=$(printf '%s\n' "$out" | sed -n 's/^ZRTC_RUDR=\([a-z]*\)$/\1/p' | tail -n 1)
+	RTC_SYS=$(printf '%s\n' "$out" | sed -n 's/^ZRTC_SYS=\([0-9][0-9]*\)$/\1/p' | tail -n 1)
+	RTC_SYSMS=$(printf '%s\n' "$out" | sed -n 's/^ZRTC_SYS_MS=\([0-9][0-9]*\)$/\1/p' | tail -n 1)
 	[ "$RC" -eq 0 ] && ! nombre "$RTC_E" && RC=1
 	return 0
 }
@@ -111,6 +129,36 @@ plausible() {
 	if [ "$1" -gt $((P + DIX_ANS)) ]; then
 		RAISON="plus de 10 ans apres le plancher ($PSRC, $(utc "$P") UTC)"; return 1
 	fi
+}
+
+# maintenant_ms : NMS = l'heure du système en ms ; 1 sans %N (busybox)
+maintenant_ms() {
+	mn=$(date -u +%s.%N)
+	ms=${mn%%.*} mf=${mn#*.}
+	nombre "$ms" || return 1
+	case $mf in
+	[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+	*) return 1 ;;
+	esac
+	mf=${mf%??????}; mf=${mf#"${mf%%[!0]*}"}	# ms, sans zéros de tête (octal)
+	NMS=$((ms * 1000 + ${mf:-0}))
+}
+
+# pose_rtc : POSE (argument de date -s), POSE_E (seconde posée), ECOULE (ms
+# depuis le RUDR, vide si non compté) et QPOSE (pour les messages) : l'heure
+# du RUDR plus le temps écoulé depuis lui (décision de x13alx du 2026-12-12)
+pose_rtc() {
+	POSE=@$RTC_E POSE_E=$RTC_E ECOULE= QPOSE="heure du RUDR, sans le temps ecoule"
+	if ! nombre "$RTC_SYSMS"; then QPOSE="$QPOSE (pas de ZRTC_SYS_MS)"; return; fi
+	if ! maintenant_ms; then QPOSE="$QPOSE (date sans %N)"; return; fi
+	e=$((NMS - RTC_SYSMS))
+	if [ $e -lt 0 ] || [ $e -gt $ECOULE_MAX_MS ]; then
+		QPOSE="$QPOSE (ecart de $e ms hors de 0 a $ECOULE_MAX_MS : l'heure du systeme a saute)"; return
+	fi
+	p=$((RTC_E * 1000 + e))
+	POSE_E=$((p / 1000)) ECOULE=$e
+	POSE=@$POSE_E.$(printf '%03d' $((p % 1000)))
+	QPOSE="heure du RUDR + $e ms ecoules depuis lui"
 }
 
 demarrage() {
@@ -140,12 +188,15 @@ demarrage() {
 	read:* | *:non)
 		dit "RTC $(utc "$RTC_E") UTC lue SANS RUDR (heure figee) : horloge non reglee"
 		publie etat=fige "$@"; return ;;
-	dry:*)
-		dit "simulation : reglerait l'horloge a $(utc "$RTC_E") UTC (ecart $ecart s)"
-		publie etat=simulation "$@"; return ;;
 	esac
-	if date -u -s "@$RTC_E" > /dev/null; then
-		dit "horloge reglee depuis la RTC : $(utc "$RTC_E") UTC (ecart $ecart s, plancher $PSRC)"
+	pose_rtc
+	set -- "$@" "pose=$POSE" "ecoule_ms=$ECOULE"
+	if [ "$MODE" = dry ]; then
+		dit "simulation : reglerait l'horloge a $(utc "$POSE_E") UTC ($POSE, $QPOSE ; ecart $ecart s)"
+		publie etat=simulation "$@"; return
+	fi
+	if date -u -s "$POSE" > /dev/null; then
+		dit "horloge reglee depuis la RTC : $(utc "$POSE_E") UTC ($POSE, $QPOSE ; ecart $ecart s, plancher $PSRC)"
 		publie etat=regle "$@"
 	else
 		dit "date -u -s a echoue : horloge non reglee"
@@ -188,13 +239,14 @@ ecrire() {	# ecrire sync|arret
 		dit "RTC lue sans RUDR (mode $MODE, heure figee) : pas de comparaison, rien n'est ecrit"
 		publie_ecriture etat=fige "moment=$quand"; return
 	fi
-	now=$(date -u +%s)
-	d=$((now - RTC_E)); a=$d; [ $a -lt 0 ] && a=$((-a))
+	if [ -n "$RTC_SYS" ]; then ref=$RTC_SYS q="au RUDR"
+	else ref=$(date -u +%s) q="apres la lecture"; fi
+	d=$((ref - RTC_E)); a=$d; [ $a -lt 0 ] && a=$((-a))
 	if [ $a -le $ECART_MAX ]; then
-		dit "RTC $(utc "$RTC_E") UTC, ecart $d s ($quand) : rien a ecrire"
+		dit "RTC $(utc "$RTC_E") UTC, ecart $d s $q ($quand) : rien a ecrire"
 		publie_ecriture etat=inutile "moment=$quand" "ecart_s=$d"; return
 	fi
-	dit "RTC $(utc "$RTC_E") UTC, ecart $d s ($quand) : zacpm-b1lte rtc set"
+	dit "RTC $(utc "$RTC_E") UTC, ecart $d s $q ($quand) : zacpm-b1lte rtc set"
 	out=$("$ZACPM" rtc set 2>&1); rc=$?
 	printf '%s\n' "$out"
 	if [ $rc -ne 0 ]; then

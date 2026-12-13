@@ -34,8 +34,27 @@
 # n'est pas allé au bout (téléphone figé, Ctrl+C).
 # Aucun identifiant n'est lu ni écrit (règle 3).
 
-P=/sys/module/snd_zrn_abox_b1lte/parameters
-Z=/etc/ztos
+# MICRO_R : racine d'ESSAI (scripts/test-micro-codec-b1lte.sh) ; vide sur le téléphone
+R=${MICRO_R:-}
+P=$R/sys/module/snd_zrn_abox_b1lte/parameters
+Z=$R/etc/ztos
+# >>> codec-image
+# codec.on de l'image (ztOS 0.5.2, layer.sh ; 2026-12-11) : gardé, jamais posé
+# ni retiré ici, et il donne le mode « on » de zacpm-b1lte (codec etat lit
+# quand même, sans rien écrire). Seulement un vrai fichier, sur une image
+# 0.5.2 ou plus (VERSION_ID d'os-release) ; sur la 0.5.1, un codec.on trouvé
+# au départ reste un reste de séance : ARRET, comme avant.
+version_image() { sed -n 's/^VERSION_ID="\{0,1\}\([0-9][0-9.]*\)"\{0,1\}$/\1/p' "$R/usr/lib/os-release" "$R/etc/os-release" 2>/dev/null | head -n 1; }
+codec_image() {
+	local v; v=$(version_image)
+	[ -n "$v" ] && [ -f "$Z/codec.on" ] && [ ! -L "$Z/codec.on" ] && [ "$(printf '%s\n' 0.5.2 "$v" | sort -V | head -n 1)" = 0.5.2 ]
+}
+CODEC_IMAGE=0; codec_image && CODEC_IMAGE=1
+pose_codec() { [ "$CODEC_IMAGE" = 1 ] || sudo touch "$Z/codec.on"; }
+retire_codec() { [ "$CODEC_IMAGE" = 1 ] || sudo rm -f "$Z/codec.on"; }
+# les fichiers de mode posés, sans le codec.on de l'image
+modes_poses() { ls "$Z"/micro.* "$Z"/codec.* 2>/dev/null | grep -vx "$([ "$CODEC_IMAGE" = 1 ] && echo "$Z/codec.on")"; }
+# <<< codec-image
 ETAPE=${1:-}
 case $ETAPE in lire|probe|on|capture-sim|capture|parole) ;; *) echo "usage : bash micro.sh lire | probe | on | capture-sim | capture | parole" >&2; exit 2 ;; esac
 # >>> micro-parole
@@ -64,14 +83,28 @@ REF=$HOME/micro-lire.txt
 ARRETS=0
 
 sudo -v || { echo "sudo refusé : rien n'est fait" >&2; exit 2; }
-exec > >(tee "$SORTIE") 2>&1
+# le tee dans sa propre session (setsid) : ni Ctrl+C ni la fermeture du
+# Terminal ne l'atteignent, le résultat arrive toujours au fichier (un trap ''
+# dans la substitution ne tient pas à l'exec : vérifié le 2026-12-11)
+exec > >(exec setsid tee "$SORTIE") 2>&1
 
+# CONFORME seulement si la dernière ligne utile est atteinte (FINI=1) ; un
+# signal ou une sortie avant : INTERROMPU (2026-12-11)
+FINI=0 SIGNAL=''
 fin() {
-	echo "== resultat : $([ "$ARRETS" = 0 ] && echo CONFORME || echo ARRET)"
+	local rc=$? r
+	if [ -n "$SIGNAL" ]; then echo "interrompu : signal $SIGNAL"; r=INTERROMPU
+	elif [ "$ARRETS" != 0 ]; then r=ARRET
+	elif [ "$FINI" = 1 ]; then r=CONFORME
+	else echo "interrompu : sortie avant la fin (code $rc)"; r=INTERROMPU; fi
+	echo "== resultat : $r"
 	echo FIN
 	sync
 }
 trap fin EXIT
+trap 'SIGNAL=INT; exit 130' INT
+trap 'SIGNAL=TERM; exit 143' TERM
+trap 'SIGNAL=HUP; exit 129' HUP
 section() { echo; echo "== $*"; sync; }
 stop() { echo "ARRET $*"; ARRETS=1; exit 1; }
 accord() {
@@ -100,14 +133,21 @@ journal_son() { journalctl -k -b --no-pager -o short-monotonic | grep 'snd-zrn-a
 # lecture de LDO18M (M1) : pose ETAT18 (ALLUME, ETEINT) ; codec.read le temps de la lecture
 m1() {
 	section "M1 : LDO17M et LDO18M lus par l'ACPM (aucune ecriture PMIC)"
-	[ -e $Z/codec.on ] || [ -e $Z/codec.off ] && stop "codec.on ou codec.off deja pose : $(ls $Z/codec.* 2>&1 | tr '\n' ' ')"
-	sudo touch $Z/codec.read || stop "codec.read non pose"
-	local m; m=$(zacpm-b1lte codec mode); echo "codec mode : $m"
-	[ "$m" = read ] || { sudo rm -f $Z/codec.read; stop "codec mode $m, attendu read"; }
+	local m a=read
+	if [ "$CODEC_IMAGE" = 1 ]; then
+		# l'image a codec.on : mode « on », codec.read inutile (on passe avant read)
+		[ ! -e "$Z/codec.off" ] || stop "codec.off pose : rien n'est lu"
+		a=on; echo "codec.on de l'image (0.5.2) : garde ; lecture en mode on"
+	else
+		[ -e "$Z/codec.on" ] || [ -e "$Z/codec.off" ] && stop "codec.on ou codec.off deja pose : $(ls "$Z"/codec.* 2>&1 | tr '\n' ' ')"
+		sudo touch "$Z/codec.read" || stop "codec.read non pose"
+	fi
+	m=$(zacpm-b1lte codec mode); echo "codec mode : $m"
+	[ "$m" = "$a" ] || { [ "$CODEC_IMAGE" = 1 ] || sudo rm -f "$Z/codec.read"; stop "codec mode $m, attendu $a"; }
 	zacpm etat
-	sudo rm -f $Z/codec.read
+	[ "$CODEC_IMAGE" = 1 ] || sudo rm -f "$Z/codec.read"
 	echo "codec mode apres : $(zacpm-b1lte codec mode)"
-	grep -q 'CODEC LECTURE' <<<"$ZACPM" || stop "pas de « CODEC LECTURE »"
+	grep -qE "CODEC $([ "$CODEC_IMAGE" = 1 ] && echo '(LECTURE|ECRITURE)' || echo LECTURE)" <<<"$ZACPM" || stop "pas de « CODEC LECTURE »"
 	grep -q 'LDO17M (0x56.* : lu 0xec ' <<<"$ZACPM" || stop "LDO17M autre que 0xec"
 	grep 'LDO18M (0x57' <<<"$ZACPM" | grep -q 'vsel 40,' || stop "VSEL de LDO18M autre que 40"
 	if grep -q 'LDO18M ALLUME' <<<"$ZACPM"; then ETAT18=ALLUME
@@ -119,11 +159,11 @@ m1() {
 m2a() {
 	section "M2a : LDO18M allume (ECRITURE PMIC)"
 	accord "PMIC S2MPS19, registre 0x57 (LDO18M), bits 7:6 seulement : 0x28 -> 0xe8, puis 5 ms ; RESTE apres un redemarrage (retour : zacpm-b1lte codec off)"
-	sudo touch $Z/codec.on || stop "codec.on non pose"
+	pose_codec || stop "codec.on non pose"
 	zacpm on
-	grep -q 'LDO18M allume' <<<"$ZACPM" || { sudo rm -f $Z/codec.on; stop "pas de « LDO18M allume »"; }
+	grep -q 'LDO18M allume' <<<"$ZACPM" || { retire_codec; stop "pas de « LDO18M allume »"; }
 	zacpm etat
-	sudo rm -f $Z/codec.on
+	retire_codec
 	grep -q 'LDO18M ALLUME' <<<"$ZACPM" || stop "relu : LDO18M pas ALLUME"
 	echo "codec mode apres : $(zacpm-b1lte codec mode)"
 }
@@ -138,8 +178,9 @@ MM=$(param mic_mode); echo "mic_mode : $MM"
 case $ETAPE in
 lire)
 	[ "$MM" = 1 ] || stop "mic_mode $MM, attendu 1 (dry)"
-	ls $Z/micro.* $Z/codec.* >/dev/null 2>&1 && stop "un fichier micro.* ou codec.* est deja pose"
-	C=$(zacpm-b1lte codec mode); echo "codec mode : $C"; [ "$C" = dry ] || stop "codec mode $C, attendu dry"
+	[ -z "$(modes_poses)" ] || stop "un fichier micro.* ou codec.* est deja pose"
+	a=dry; [ "$CODEC_IMAGE" = 0 ] || a=on
+	C=$(zacpm-b1lte codec mode); echo "codec mode : $C"; [ "$C" = "$a" ] || stop "codec mode $C, attendu $a"
 
 	section "M2 : codec_state (reference pour M4 et M5, lecture seule)"
 	S=$(param codec_state); echo "codec_state : $S"
@@ -148,8 +189,8 @@ lire)
 	m1
 
 	section "M3 bis : simulation sur le telephone (aucun acces materiel)"
-	zacpm etat
-	grep -q 'CODEC SIMULATION' <<<"$ZACPM" || stop "pas de « CODEC SIMULATION »"
+	if [ "$CODEC_IMAGE" = 1 ]; then echo "codec.on de l'image : pas de simulation de zacpm-b1lte (mode on)"
+	else zacpm etat; grep -q 'CODEC SIMULATION' <<<"$ZACPM" || stop "pas de « CODEC SIMULATION »"; fi
 	N0=$(journalctl -k -b --no-pager | grep -c 'snd-zrn-abox-b1lte: sim:')
 	echo 1 | sudo tee $P/mic_probe >/dev/null || stop "mic_probe=1 (simulation) refuse"
 	R=$(param mic_probe); echo "mic_probe : $R"
@@ -275,4 +316,5 @@ probe|on|capture|parole)
 	[ "$ETAPE" = probe ] && echo "Suite (M5), avec l'accord de x13alx : sudo touch /etc/ztos/micro.on ; sudo reboot ; puis bash micro.sh on"
 	;;
 esac
+FINI=1
 exit 0

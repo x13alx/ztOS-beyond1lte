@@ -16,12 +16,24 @@ A=$HOME/afc-essai
 C=/usr/local/bin/zchg
 ECARTS=0
 : > "$OUT"
-trap 'echo "ecarts : $ECARTS" >> "$OUT"; echo FIN >> "$OUT"' EXIT
+# « ecarts : 0 » ne vaut que si la dernière ligne utile est atteinte (FINI=1)
+# ou si un ARRET a été dit ; sinon (signal, sortie avant) : INTERROMPU (2026-12-11)
+FINI=0 ARRETE=0 SIGNAL=
+fin() {
+	rc=$?
+	if [ -n "$SIGNAL" ]; then echo "interrompu : signal $SIGNAL" >> "$OUT"; echo "== resultat : INTERROMPU" >> "$OUT"
+	elif [ "$FINI" != 1 ] && [ "$ARRETE" != 1 ]; then echo "interrompu : sortie avant la fin (code $rc)" >> "$OUT"; echo "== resultat : INTERROMPU" >> "$OUT"; fi
+	echo "ecarts : $ECARTS" >> "$OUT"; echo FIN >> "$OUT"
+}
+trap fin EXIT
+trap 'SIGNAL=INT; exit 130' INT
+trap 'SIGNAL=TERM; exit 143' TERM
+trap 'SIGNAL=HUP; exit 129' HUP
 w() { echo "$*" >> "$OUT"; }
 ok() { w "ok     $*"; }
 ko() { w "ECART  $*"; ECARTS=$((ECARTS + 1)); }
 chk() { case "$2" in $3) ok "$1 : $2" ;; *) ko "$1 : « $2 » (attendu $3)" ;; esac; }
-arret() { w "ARRET : $* (rien n'a été écrit)"; exit 1; }
+arret() { w "ARRET : $* (rien n'a été écrit)"; ARRETE=1; exit 1; }
 s() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 e=$(sed -n 's/^\([0-9a-f]\{64\}\)  zchg$/\1/p' "$A/SHA256SUMS")
 
@@ -42,3 +54,4 @@ chk "pose $C" "$(s "$C")" "$e"
 chk "droits" "$(stat -c '%a %U' "$C")" '755 root'
 chk "zchg-b1lte (reel, inchange)" "$(systemctl is-active zchg-b1lte.service)" active
 w "suite : EP-TA200 DEBRANCHE : sh ~/afc-essai/afc.sh"
+FINI=1

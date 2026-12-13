@@ -26,8 +26,9 @@ pipewire-pulse
 wireplumber
 rtkit
 libpulse
-# Bluetooth (ztOS 0.5, branche bluetooth-05) : bluetoothd, btattach, btmgmt ;
-# zbt-b1lte n'allume le BCM4375 qu'en mode réel (/etc/ztos/bt.on)
+# Bluetooth (ztOS 0.5, branche bluetooth-05) : bluetoothd, btmgmt (btattach
+# n'est plus utilisé depuis la 0.5.2 : le noyau tient la puce, hci_bcm) ;
+# zbt-b1lte ne charge ses modules qu'en mode réel (bt.on dans /var/lib/ztos ou /etc/ztos)
 bluez
 bluez-utils
 # la session (ztMETRO se construit avec ces paquets) ; mesa porte llvmpipe

@@ -1,0 +1,388 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0112 de ztMETRO (curseur de
+luminosité dans le centre de contrôle).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0070,
+0110 et 0111 ; ne dépend d'aucun correctif de 0071 à 0109.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12
+(branche 052-interface, ztOS 0.5.2), point 5 des retours d'interface de la
+0.5.1 (docs/versions/retours-interface-051.md, « Demandes de x13alx ») :
+remplacer la tuile de luminosité à quatre pourcentages par un curseur, comme
+dans Paramètres > Système > Écran.
+
+- Shell (ztmetro.c) : une rangée « luminosité » sous la grille des actions
+  rapides (SHADE_BRIGHT_H, 44 points) : un soleil, la piste et son bouton
+  dessinés comme ceux de Paramètres (zmc_slider : piste grise de 4 points,
+  remplie de la couleur d'accent, bouton blanc de 10 sur 18), le niveau en
+  chiffres. Sa propre texture, comme chaque tuile (shade_bright_update, par
+  signature) : sous le doigt, seule elle est refaite, pas le panneau.
+- Toucher : un doigt posé sur la rangée met le niveau à sa place ; il suit
+  le doigt, le panneau ne bouge pas ; au lever, le niveau est gardé dans la
+  configuration de l'utilisateur (config_keep, ~/.config). Le niveau est
+  appliqué comme celui du curseur de Paramètres (brightness-fine : au moins
+  2 %, ramp_goal sur le S9, backlight_set ailleurs) ; le capteur de lumière
+  s'efface (backlight_manual), comme avant avec la tuile.
+- La tuile à quatre crans (25, 50, 75, 100 %) est retirée. « brightness »
+  dans `quick` est sauté ; les places libres prennent, dans l'ordre, les
+  actions par défaut absentes. Par défaut, « vibration » prend la place de
+  « luminosité ».
+- Paramètres (settings/ztsettings.c) : « Luminosité » n'est plus proposée
+  parmi les actions rapides ; une liste enregistrée qui l'a est complétée
+  comme le fait le shell.
+- Tables française et allemande : « BRIGHTNESS %d%% » retirée (plus
+  dessinée).
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index ee97feb..c5a1177 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -612,7 +612,6 @@
+  * le relevé statique avait manqué ; trouvé par scripts/test-ztlang-fr.sh ---- */
+ /* shell : Start, le centre de notifications, l'écran d'arrêt, la sélection */
+ { "%B %-d", "%-d. %B" },
+-{ "BRIGHTNESS %d%%", "HELLIGKEIT %d%%" },
+ { "CLEAR ALL", "ALLE LÖSCHEN" },
+ { "No notifications", "Keine Benachrichtigungen" },
+ { "slide to power off", "zum Ausschalten wischen" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 94285fe..e0728c8 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -635,7 +635,6 @@
+  * le relevé statique avait manqué ; trouvé par scripts/test-ztlang-fr.sh ---- */
+ /* shell : Start, le centre de notifications, l'écran d'arrêt, la sélection */
+ { "%B %-d", "%-d %B" },
+-{ "BRIGHTNESS %d%%", "LUMINOSITÉ %d%%" },
+ { "CLEAR ALL", "TOUT EFFACER" },
+ { "No notifications", "Aucune notification" },
+ { "slide to power off", "faites glisser pour éteindre" },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 7c6c238..6807b27 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -87,6 +87,9 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-12 (0111): a photo of the picker is seen full screen
+  *   before it is chosen ("cancel", "apply"): Start's as tiles over black that the photo shows
+  *   through (WALL_PREVIEW_FORM: or the photo whole), the lock screen's with the time and date.
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0112): "Brightness" is no longer a quick action
++ *   (a slider under them in the action centre now); a saved list that has it is filled up as
++ *   the shell fills it.
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0054): the main page's display summary says
+  *   the screen's timeout from the display page's own list (TIMEOUT_NAMES), not "1 min"
+  *   whatever it was.
+@@ -327,12 +330,16 @@ static const struct { const char *key, *title, *about; } HAPTIC_GROUPS[] = {
+ };
+ #define N_HAPTIC_GROUPS 6
+ 
+-/* The quick actions there are, as the shell names them in `quick`. */
++/* The quick actions there are, as the shell names them in `quick`. ztOS
++ * 0112: no "brightness" any more, a slider under them in the action centre
++ * now; a list that has it reads as if it had not (config_load). */
+ static const char *const QUICK_IDS[] = { "wifi", "data", "bluetooth", "airplane", "rotation",
+-	"flashlight", "location", "brightness", "settings", "vibrate", "none" };
++	"flashlight", "location", "settings", "vibrate", "none" };
+ static const char *const QUICK_NAMES[] = { "Wi-Fi", "Mobile data", "Bluetooth", "Airplane mode",
+-	"Rotation lock", "Flashlight", "Location", "Brightness", "All settings", "Vibration", "(empty)" };
+-#define N_QUICK 11
++	"Rotation lock", "Flashlight", "Location", "All settings", "Vibration", "(empty)" };
++#define N_QUICK 10
++/* the shell's QUICK_DEFAULT (ztOS 0112: vibration where brightness was) */
++static const int QUICK_DEFAULT[8] = { 0, 1, 2, 3, 4, 5, 8, 7 };
+ 
+ struct network {
+ 	char ssid[64];
+@@ -435,7 +442,7 @@ static struct {
+ 	.wall_target = 1,
+ 	.haptic_strength = 80,
+ 	.haptic_group = { 100, 100, 100, 100, 100, 100 },
+-	.quick = { 0, 1, 2, 3, 4, 5, 7, 8 },
++	.quick = { 0, 1, 2, 3, 4, 5, 8, 7 },	/* (QUICK_DEFAULT) */
+ 	.accent = 5,
+ 	.columns = 3,
+ 	.haptics = true,
+@@ -1250,6 +1257,13 @@ static void config_load(void) {
+ 					}
+ 				}
+ 			}
++			/* ztOS 0112: the places left (brightness passed over): the
++			 * defaults not already there, as the shell fills them */
++			for (int d = 0; d < 8 && n < 8; d++) {
++				bool there = false;
++				for (int i = 0; i < n; i++) there = there || app.quick[i] == QUICK_DEFAULT[d];
++				if (!there) app.quick[n++] = QUICK_DEFAULT[d];
++			}
+ 		} else if (strcmp(key, "scale") == 0) {
+ 			snprintf(app.scale_text, sizeof(app.scale_text), "%s", val);
+ 		} else if (strcmp(key, "display_size") == 0) {
+diff --git a/ztmetro.c b/ztmetro.c
+index aa8f4ed..827e4d8 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -142,6 +142,10 @@
+  *   on a thread of their own (walls_request), Start's once when the lock screen takes it; the
+  *   shell kept drawing meanwhile, so Settings' frame round the chosen photo shows at once
+  *   (it came about 2 s after the finger). SIGCHLD's default while a photo is read is counted.
++ * Modified for ztOS (Galaxy S10), 2026-12-12 (0112): the action centre's brightness is a slider
++ *   under the quick actions, as Settings' (its own texture, the level live under the finger,
++ *   kept when it lifts), in place of the tile that stepped through 25, 50, 75 and 100 %;
++ *   "brightness" in `quick` is passed over, its place taken by the first default not there.
+  * Modified for ztOS (Galaxy S10), 2026-12-06 (0055): the cable by an event: /run/zbatt is
+  *   watched (inotify), and zbatt-pub's "online", written as it reads CHGIN_DTLS each
+  *   second, has the cable read again at once, screen off too (its sound, its waking).
+@@ -3290,7 +3294,7 @@ static const struct { const char *id, *icon, *label; } QUICK[Q_COUNT] = {
+ 	{ "settings", "gear", "ALL SETTINGS" }, { "vibrate", "", "VIBRATION" }, { "none", "", "" },
+ };
+ static const int QUICK_DEFAULT[8] = {
+-	Q_WIFI, Q_DATA, Q_BLUETOOTH, Q_AIRPLANE, Q_ROTATION, Q_FLASHLIGHT, Q_BRIGHTNESS, Q_SETTINGS,
++	Q_WIFI, Q_DATA, Q_BLUETOOTH, Q_AIRPLANE, Q_ROTATION, Q_FLASHLIGHT, Q_VIBRATE, Q_SETTINGS,	/* (0112) */
+ };
+ 
+ /* "wifi,data,airplane,...": up to eight, the rest as they come by default. */
+@@ -3300,12 +3304,24 @@ static void quick_parse(struct zt_server *server, const char *value) {
+ 	int n = 0;
+ 	for (char *word = strtok_r(copy, ", ", &save); word && n < 8; word = strtok_r(NULL, ", ", &save)) {
+ 		for (int q = 0; q < Q_COUNT; q++) {
+-			if (strcmp(word, QUICK[q].id) == 0) {
++			/* ztOS 0112: brightness is the slider under the actions, no longer one of them */
++			if (strcmp(word, QUICK[q].id) == 0 && q != Q_BRIGHTNESS) {
+ 				server->quick[n++] = q;
+ 				break;
+ 			}
+ 		}
+ 	}
++	/* ztOS 0112: the places left (a list that had brightness): the defaults
++	 * not already there, in their order */
++	for (int d = 0; d < 8 && n < 8; d++) {
++		bool there = false;
++		for (int i = 0; i < n; i++) {
++			there = there || server->quick[i] == QUICK_DEFAULT[d];
++		}
++		if (!there) {
++			server->quick[n++] = QUICK_DEFAULT[d];
++		}
++	}
+ }
+ 
+ /* ~/.config/ztmetro/config: "key = value" lines (accent, haptics, scale,
+@@ -7991,10 +8007,19 @@ static void shade_tile_rect(struct zt_server *server, int index, double *x, doub
+ 	*y = SHADE_TOP + (index / 4) * (*h + SHADE_GAP);
+ }
+ 
+-static double shade_links_y(struct zt_server *server) {
++/* ztOS 0112: the brightness slider, a row of its own under the quick actions
++ * (it took the place of a tile that stepped through four levels, x13alx's
++ * request of 2026-12-10), as Settings > display has it */
++#define SHADE_BRIGHT_H	44
++#define SHADE_HIT_BRIGHT	14	/* shade_hit: the slider */
++static double shade_bright_y(struct zt_server *server) {
+ 	double x, y, w, h;
+ 	shade_tile_rect(server, 4, &x, &y, &w, &h);
+-	return y + h + 12;
++	return y + h + SHADE_GAP;
++}
++
++static double shade_links_y(struct zt_server *server) {
++	return shade_bright_y(server) + SHADE_BRIGHT_H + 12;
+ }
+ 
+ /* ztOS 0046: what is playing, a card under CLEAR ALL and ALL SETTINGS, above
+@@ -8010,7 +8035,7 @@ static double shade_media_bx(struct zt_server *server) {
+ 
+ /* What is at (x, y) of the panel: 0..7 a quick action, 8 CLEAR ALL,
+  * 9 ALL SETTINGS, 10 the bar along the bottom, 11..13 the player's buttons
+- * (ztOS 0046), 20.. a notification, -1 nothing. */
++ * (ztOS 0046), 14 the brightness slider (0112), 20.. a notification, -1 nothing. */
+ static int shade_hit(struct zt_server *server, double x, double y) {
+ 	for (int i = 0; i < 8; i++) {
+ 		double tx, ty, tw, th;
+@@ -8019,6 +8044,9 @@ static int shade_hit(struct zt_server *server, double x, double y) {
+ 			return i;
+ 		}
+ 	}
++	if (y >= shade_bright_y(server) && y < shade_bright_y(server) + SHADE_BRIGHT_H) {
++		return SHADE_HIT_BRIGHT;	/* ztOS 0112: the whole row, as Settings' slider */
++	}
+ 	double links = shade_links_y(server);
+ 	if (y >= links - 8 && y < links + 26) {
+ 		return x < server->width / 2.0 ? 8 : 9;
+@@ -8107,11 +8135,7 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
+ 		draw_icon(cr, QUICK[q].icon, 8 + 9, 8 + 9, 18);
+ 	}
+ 	char label[32];
+-	if (q == Q_BRIGHTNESS) {
+-		snprintf(label, sizeof(label), ZT_("BRIGHTNESS %d%%"), server->shade_brightness);
+-	} else {
+-		snprintf(label, sizeof(label), "%s", QUICK[q].label);
+-	}
++	snprintf(label, sizeof(label), "%s", QUICK[q].label);	/* (ztOS 0112: brightness is the slider) */
+ 	draw_text(cr, label, FONT_SEMIBOLD, 7.6, 7, h - 15, w - 10, 0, false);
+ }
+ 
+@@ -8336,6 +8360,74 @@ static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double
+ 	return s | 1;
+ }
+ 
++/* ztOS 0112: the brightness slider's row, a texture of its own as each quick
++ * action is (moved under a finger, the panel is not drawn again): a sun, the
++ * track in the accent colour to the level, its knob, the level in figures.
++ * The track and knob are Settings' (zmc_slider); the level is the one the
++ * shell sets (shade_brightness), so the light sensor's moves show too. */
++static struct zt_layer shade_bright_layer;
++static uint64_t shade_bright_sig;
++#define SHADE_BRIGHT_X0	40		/* the track, from the row's left */
++#define SHADE_BRIGHT_X1	54		/* and up to this much from its right */
++
++static void shade_bright_draw(struct zt_server *server, cairo_t *cr, double w, double h) {
++	cairo_set_source_rgb(cr, 0.122, 0.122, 0.122);	/* (a quick action's, off) */
++	cairo_rectangle(cr, 0, 0, w, h);
++	cairo_fill(cr);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	draw_icon(cr, "brightness", 8 + 9, h / 2, 18);
++	double x0 = SHADE_BRIGHT_X0, x1 = w - SHADE_BRIGHT_X1, ty = h / 2 - 2;
++	double fill = (x1 - x0) * server->shade_brightness / 100.0;
++	cairo_set_source_rgb(cr, 0.22, 0.22, 0.22);
++	cairo_rectangle(cr, x0, ty, x1 - x0, 4);
++	cairo_fill(cr);
++	set_rgb(cr, server->accent);
++	cairo_rectangle(cr, x0, ty, fill, 4);
++	cairo_fill(cr);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	cairo_rectangle(cr, x0 + fill - 5, ty - 7, 10, 18);
++	cairo_fill(cr);
++	char pct[16];
++	snprintf(pct, sizeof(pct), "%d%%", server->shade_brightness);
++	draw_text(cr, pct, FONT_SEMIBOLD, 13, x1 + 6, 0, SHADE_BRIGHT_X1 - 10, h, true);
++}
++
++static void shade_bright_update(struct zt_server *server) {
++	if (g_dump_dir) {
++		return;	/* (a render to files draws it in place: draw_shade) */
++	}
++	double w = server->width - 2 * SHADE_SIDE, h = SHADE_BRIGHT_H;
++	uint64_t s = (uint64_t)server->shade_brightness;
++	s = s * 31 + (uint64_t)server->accent;
++	s = s * 31 + (uint64_t)(w * 64);
++	s = s * 31 + (uint64_t)(server->scale * 1000);
++	s |= 1;
++	if (shade_bright_layer.tex && shade_bright_sig == s) {
++		return;
++	}
++	shade_bright_sig = s;
++	cairo_t *cr;
++	struct zt_buffer *buffer = zt_buffer_create(server, w, h, &cr);
++	shade_bright_draw(server, cr, w, h);
++	zt_buffer_show(server, &shade_bright_layer, buffer, cr, w, h);
++}
++
++/* a finger at x on the row: the level there, at once, as Settings' slider
++ * sends it (brightness-fine: tenths of a percent, at least 2 %) */
++static void shade_bright_at(struct zt_server *server, double x) {
++	double w = server->width - 2 * SHADE_SIDE;
++	double t = (x - SHADE_SIDE - SHADE_BRIGHT_X0) / (w - SHADE_BRIGHT_X1 - SHADE_BRIGHT_X0);
++	int permille = (int)lround((t < 0 ? 0 : t > 1 ? 1 : t) * 1000);
++	server->shade_brightness = permille < 20 ? 2 : (permille + 5) / 10;
++	if (bl.mode == BL_TABLE) {
++		ramp_goal(permille / 10.0, 0.0, false);
++	} else {
++		backlight_set(server->shade_brightness);
++	}
++	shade_bright_update(server);
++	damage(server);
++}
++
+ static void draw_shade_tiles(struct zt_server *server) {
+ 	for (int i = 0; i < 8 && !g_dump_dir; i++) {
+ 		double x, y, w, h;
+@@ -8352,6 +8444,7 @@ static void draw_shade_tiles(struct zt_server *server) {
+ 		shade_tile_draw(server, tile_cr, i, w, h);
+ 		zt_buffer_show(server, &server->shade_tile_layer[i], tile, tile_cr, w, h);
+ 	}
++	shade_bright_update(server);	/* ztOS 0112 */
+ }
+ 
+ /* What the shade's panel is drawn from, outside its own tiles and the
+@@ -8470,6 +8563,12 @@ static void draw_shade(struct zt_server *server) {
+ 		shade_tile_draw(server, cr, i, w, h);
+ 		cairo_restore(cr);
+ 	}
++	if (g_dump_dir) {	/* ztOS 0112 */
++		cairo_save(cr);
++		cairo_translate(cr, SHADE_SIDE, shade_bright_y(server));
++		shade_bright_draw(server, cr, server->width - 2 * SHADE_SIDE, SHADE_BRIGHT_H);
++		cairo_restore(cr);
++	}
+ 
+ 	double links = shade_links_y(server);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+@@ -10595,23 +10694,6 @@ static void shade_activate(struct zt_server *server, int index) {
+ 		draw_shade(server);
+ 		damage(server);
+ 		break;
+-	case 100 + Q_BRIGHTNESS:
+-		hap(server, HAP_TICK, HG_SYSTEM);
+-		if (server->shade_brightness <= 25) {
+-			server->shade_brightness = 50;
+-		} else if (server->shade_brightness <= 50) {
+-			server->shade_brightness = 75;
+-		} else if (server->shade_brightness <= 75) {
+-			server->shade_brightness = 100;
+-		} else {
+-			server->shade_brightness = 25;
+-		}
+-		config_keep("brightness", server->shade_brightness);	/* remembered */
+-		backlight_manual();	/* a hand on it: the light sensor steps back */
+-		backlight_set(server->shade_brightness);
+-		draw_shade(server);
+-		damage(server);
+-		break;
+ 	case 100 + Q_SETTINGS:
+ 		hap(server, HAP_TAP, HG_SYSTEM);
+ 		shade_set_open(server, false);
+@@ -15583,6 +15665,11 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+ 		if (p->index >= 0 && p->index < 8) {
+ 			shade_tile_press(server, p->index, x, panel_y);
+ 		}
++		if (p->index == SHADE_HIT_BRIGHT) {	/* ztOS 0112: the slider, at the finger */
++			hap(server, HAP_TICK, HG_SYSTEM);
++			backlight_manual();	/* a hand on it: the light sensor steps back */
++			shade_bright_at(server, x);
++		}
+ 		p->scroll0 = server->shade_h;
+ 		/* a drag that starts over the notifications scrolls them (see
+ 		 * touch_update); one that starts anywhere else, or on the bar,
+@@ -16011,6 +16098,10 @@ static void touch_update(struct zt_server *server, int32_t id, double x, double
+ 		}
+ 		break;
+ 	case ROLE_SHADE:
++		if (p->index == SHADE_HIT_BRIGHT) {
++			shade_bright_at(server, x);	/* ztOS 0112: the slider follows, the panel stays */
++			break;
++		}
+ 		if (p->on_list) {
+ 			/* how fast the finger is going, evened out, for when it lets go */
+ 			float dt = (float)(int32_t)(time - p->t_last);
+@@ -16461,6 +16552,12 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool
+ 		break;
+ 	case ROLE_SHADE:
+ 		wl_event_source_timer_update(server->long_press_timer, 0);
++		if (p->index == SHADE_HIT_BRIGHT) {
++			config_keep("brightness", server->shade_brightness);	/* ztOS 0112: remembered */
++			server->shade_pressed = -1;
++			damage(server);
++			break;
++		}
+ 		if (p->long_pressed && !p->moved) {
+ 			/* the held status bar stays a moment after the finger lifts */
+ 			wl_event_source_timer_update(server->peek_timer, PEEK_STAY_MS);
+@@ -19525,6 +19622,9 @@ static void render_frame(struct zt_server *server) {
+ 				layer->tw ? (float)layer->pw / layer->tw : 1.0f,
+ 				layer->th ? (float)layer->ph / layer->th : 1.0f);
+ 		}
++		if (shade_bright_layer.tex) {	/* ztOS 0112: the brightness slider */
++			layer_draw(server, &shade_bright_layer, SHADE_SIDE, (float)shade_bright_y(server), 1.0f);
++		}
+ 		/* the bar: the bottom strip of the panel, riding on the edge */
+ 		glScissor(0, px_cover, px_w, px_bar);
+ 		layer_draw(server, &server->shade_layer, 0, reveal - (float)SHADE_MAX_H, 1.0f);

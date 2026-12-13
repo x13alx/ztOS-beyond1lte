@@ -125,10 +125,10 @@ python3 -I -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), s
 # l'ancien binaire (0001 à 0006), celui des essais de 12:00 et 12:07, pour comparer
 [ "$(sha256sum "$W/out/rild-lite-0006" 2>/dev/null | cut -c1-16)" = 263fc44275abf8f1 ] ||
 	die "rild-lite-0006 absent ou autre que 263fc44275abf8f1 (JUSQUA=6 bash scripts/build-rild-lite-b1lte.sh)"
-FICHIERS="modem.sh zmodem-b1lte boot-b1lte.prop zrn-modem-b1lte.ko zrn_drb.ko rild-lite rild-lite-0006 libzselinux.so zprops zcell.py zsend.py zsms.py zreseau.py"
+FICHIERS="modem.sh carte.sh zmodem-b1lte boot-b1lte.prop zrn-modem-b1lte.ko zrn_drb.ko rild-lite rild-lite-0006 libzselinux.so zprops zcell.py zsend.py zsms.py zreseau.py"
 for f in $FICHIERS; do
 	case $f in
-	modem.sh|boot-b1lte.prop|zreseau.py) s=$SRC/kernel/beyond1lte/modem/$f ;;
+	modem.sh|carte.sh|boot-b1lte.prop|zreseau.py) s=$SRC/kernel/beyond1lte/modem/$f ;;
 	zmodem-b1lte) s=$SRC/kernel/beyond1lte/zmodem-b1lte.sh ;;
 	zprops) s=$Z ;;
 	libzselinux.so) s=$ZSO ;;

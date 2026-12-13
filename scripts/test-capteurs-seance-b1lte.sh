@@ -54,8 +54,11 @@ egal "A13 PATCH sous brcm/ (SHUB_FW_NAME du pilote)" 'brcm/bcm4775-shub.patch' \
 	"$(grep -o '"brcm/bcm4775-shub.patch"' "$SRC/kernel/beyond1lte/hub/bcm4775-shub.c" | tr -d '"')"
 vrai "A14 le pilote du flash nomme la LED white:torch" grep -qF 'f->torch.name = "white:torch";' "$SRC/kernel/beyond1lte/flash/s2mpb02-flash-b1lte.c"
 B1DT=$SRC/kernel/beyond1lte/exynos9820-beyond1lte-bt.dtsi
-egal "A16 BT=1 : aucun gpio-controller ni état de broches dans le dtsi du Bluetooth (gpiochip indépendant)" "0 0" \
-	"$(grep -v '^[[:space:]]*\*\|^[[:space:]]*//' "$B1DT" | grep -c 'gpio-controller') $(grep -v '^[[:space:]]*\*\|^[[:space:]]*//' "$B1DT" | grep -c 'pinctrl-[0-9]')"
+# Depuis la 0.5.2 (052-bluetooth, 644b845), le dtsi du Bluetooth porte des
+# états de broches par conception (bt-uart, host-wake, bt-wake, bt-en ; relus
+# par controle_dtb_bt) ; il ne déclare toujours aucun gpio-controller.
+egal "A16 BT=1 : aucun gpio-controller dans le dtsi du Bluetooth" "0" \
+	"$(grep -v '^[[:space:]]*\*\|^[[:space:]]*//' "$B1DT" | grep -c 'gpio-controller')"
 vrai "A15 messages attendus du hub présents dans 0001 (left as is, patch asic, stopping before E1)" bash -c \
 	'grep -q "left as is" "$1" && grep -q "dry: patch asic %#x" "$1" && grep -q "dry: stopping before E1, nothing written" "$1"' _ "$SRC/kernel/beyond1lte/hub/0001-ztos-beyond1lte.patch"
 

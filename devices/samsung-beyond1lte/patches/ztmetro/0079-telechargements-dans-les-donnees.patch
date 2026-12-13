@@ -1,0 +1,252 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0079 de ztMETRO (forme B : ce qui
+est téléchargé va dans les données, ce que l'image livre reste dans le
+système, Paramètres et le Téléphone voient les deux).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0078
+(numéroté 0071 dans la branche 052-formeb, renuméroté 0079 à la fusion dans
+integration-052, où 0071 est pris).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12
+(branche 052-formeb), après le premier démarrage en forme B (écart E6 de
+docs/materiel/releve-052-forme-b.md) : le système est en lecture seule, et
+ztos-media-fetch et zcommons-fetch écrivaient dans /usr/local/share.
+- Les téléchargements vont désormais dans /var/local/share (les données ;
+  /var/local est le dossier que la norme FHS donne aux données variables de
+  /usr/local), dans les mêmes dossiers que /usr/local/share :
+  backgrounds/ztos/<série>, backgrounds/ztos/.thumbs/<série>,
+  sounds/ztos/phone. Les deux scripts sont réécrits dans la surcouche.
+- Paramètres > thème : media_installed et commons_installed voient la marque
+  dans l'un ou l'autre emplacement ; walls_scan réunit les séries des deux
+  (une série présente des deux côtés reste une seule catégorie, photos
+  triées par nom) ; une photo téléchargée qui porte le nom d'une photo de
+  l'image est écartée (celle de l'image l'emporte), de même qu'un lien
+  (zcommons-fetch en laisse un pour chaque photo livrée, pour ne pas la
+  télécharger deux fois). Vignettes prises à côté de chaque photo.
+- Sonneries : zt_ringtone_file (core/zrnvibe.h) cherche aussi dans
+  /var/local/share/sounds/ztos/phone, après l'image ; ringtones_scan liste
+  celles des données que l'image n'a pas.
+- Téléphone : sound_play prend le son des données si l'image ne l'a pas.
+- walls_scan, 2026-12-12 (integration-052, décision de x13alx) : un chemin
+  coupé par snprintf (dossier, vignettes, photo des données) fait sauter
+  l'entrée, puisqu'il nommerait un autre fichier ; noms copiés bornés
+  (%.255s, et %.63s pour l'étiquette de la série, coupée exprès). Plus
+  aucun avertissement -Wformat-truncation nouveau dans ztsettings.c.
+- Inchangé, et dit dans docs/versions/052-formeb.md : ztos-sounds
+  (sons du système, toujours dans l'image), modem/ril/zcell.py (S10 5G).
+
+diff --git a/core/zrnvibe.h b/core/zrnvibe.h
+index 32b1d73..f84d6e5 100644
+--- a/core/zrnvibe.h
++++ b/core/zrnvibe.h
+@@ -41,13 +41,17 @@
+ #define ZT_RING_PHONE_DIR	"/usr/local/share/sounds/ztos/phone"
+ #define ZT_RING_OWN_DIR		"/usr/local/share/sounds/ztos/ring"
+ #define ZT_RING_DEFAULT		"omonullos-ring.wav"
++/* ztOS (Galaxy S10), 2026-12-12 (0079): the system is read-only (form B);
++ * what ztos-media downloads goes to the data, under /var/local/share, the
++ * same folders as /usr/local/share. The image's own tunes come first. */
++#define ZT_RING_PHONE_DL_DIR	"/var/local/share/sounds/ztos/phone"
+ 
+-/* the file NAME stands for, or "" if neither folder has it */
++/* the file NAME stands for, or "" if no folder has it */
+ static inline void zt_ringtone_file(const char *name, char *out, size_t size) {
+-	const char *dirs[] = { ZT_RING_PHONE_DIR, ZT_RING_OWN_DIR };
++	const char *dirs[] = { ZT_RING_PHONE_DIR, ZT_RING_OWN_DIR, ZT_RING_PHONE_DL_DIR };
+ 	out[0] = 0;
+ 	if (!name || !name[0] || strchr(name, '/')) return;
+-	for (int i = 0; i < 2; i++) {
++	for (int i = 0; i < 3; i++) {
+ 		snprintf(out, size, "%s/%s", dirs[i], name);
+ 		if (access(out, R_OK) == 0) return;
+ 	}
+diff --git a/phone/ztphone.c b/phone/ztphone.c
+index 7279f2a..382af10 100644
+--- a/phone/ztphone.c
++++ b/phone/ztphone.c
+@@ -130,6 +130,7 @@ static long clock_shown = -1;
+ static pid_t loop_pid;
+ static char loop_sound[64];
+ #define PHONE_SOUNDS "/usr/local/share/sounds/ztos/phone/"
++#define PHONE_SOUNDS_DL "/var/local/share/sounds/ztos/phone/"
+ 
+ static pid_t vibe_pid;
+ static char vibe_playing[80];	/* "pattern ringtone" being played */
+@@ -186,6 +187,9 @@ static void sound_play(const char *file, bool loop) {
+ 	char path[512], volume[24];
+ 	snprintf(volume, sizeof(volume), "%.2f", ring_volume() / 100.0);
+ 	snprintf(path, sizeof(path), "%s%s", PHONE_SOUNDS, file);
++	/* ztOS (Galaxy S10), 2026-12-12 (0079): or downloaded into the data
++	 * (read-only system, form B), the same folder under /var/local/share */
++	if (access(path, R_OK)) snprintf(path, sizeof(path), "%s%s", PHONE_SOUNDS_DL, file);
+ 	if (access(path, R_OK)) return;
+ 	pid_t pid = fork();
+ 	if (pid == 0) {
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 4e6aa9a..a17de9f 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -672,8 +672,14 @@ static struct font_job symfont_job = {
+  * are Microsoft's and Nokia's, so omonullOS does not ship them; ztos-media
+  * has ztos-media.service fetch them from ztOS's public repository (pinned
+  * commit, sha256 checked, 184 MB). It leaves a mark when done. */
++/* ztOS (Galaxy S10), 2026-12-12 (0079): the system is read-only (form B).
++ * What the image ships stays in /usr/local/share; what is downloaded goes
++ * to the data, /var/local/share, in the same folders. The mark of a set is
++ * in either; the lists show both. */
++#define WALL_SYS_ROOT	"/usr/local/share/backgrounds/ztos"
++#define WALL_DL_ROOT	"/var/local/share/backgrounds/ztos"
+ static bool media_installed(void) {
+-	return access("/usr/local/share/backgrounds/ztos/.ztos-media", F_OK) == 0;
++	return access(WALL_SYS_ROOT "/.ztos-media", F_OK) == 0 || access(WALL_DL_ROOT "/.ztos-media", F_OK) == 0;
+ }
+ 
+ static char media_note[200];
+@@ -693,7 +699,7 @@ static bool commons_available(void) {
+ }
+ 
+ static bool commons_installed(void) {
+-	return access("/usr/local/share/backgrounds/ztos/.commons", F_OK) == 0;
++	return access(WALL_SYS_ROOT "/.commons", F_OK) == 0 || access(WALL_DL_ROOT "/.commons", F_OK) == 0;
+ }
+ 
+ static char commons_note[200];
+@@ -2857,8 +2863,9 @@ static double draw_apps(cairo_t *cr) {
+  * series (Lumia 1020, Lumia 1520, ..., "Your photos" is ~/Pictures). Each
+  * shipped photo has a small cover-cropped copy in .thumbs/<folder>/ made
+  * when the set is installed, so the picker never decodes a full photo to
+- * draw a tile. */
+-#define WALL_ROOT	"/usr/local/share/backgrounds/ztos"
++ * draw a tile. ztOS 0079: the downloaded ones are in WALL_DL_ROOT, laid out
++ * the same way (see media_installed). */
++#define WALL_ROOT	WALL_SYS_ROOT
+ /* OmonullOS, November 2026: room for ztOS's media set (ztos-media) on top of ours:
+  * 21 folders and ~310 photos then, so 16/400 dropped whole series */
+ #define MAX_WALLS	1000
+@@ -2939,34 +2946,76 @@ static void walls_add(int cat, const char *dir, const char *file, const char *th
+ 	cat_count[cat]++;
+ }
+ 
+-static void walls_scan(void) {
+-	static char folders[MAX_CATS][256], photos[MAX_WALLS][256];
+-	const char *home = getenv("HOME");
+-	n_walls = n_cats = 0;
+-	/* the shipped series: one category per folder, in name order */
+-	DIR *top = opendir(WALL_ROOT);
++/* ztOS (Galaxy S10), 2026-12-12 (0079): a series' folders in ROOT, added to
++ * folders[] (nd so far) once each; how many then */
++static int walls_folders(const char *root, char folders[][256], int nd) {
++	DIR *top = opendir(root);
+ 	struct dirent *e;
+-	int nd = 0;
+ 	while (top && (e = readdir(top)) && nd < MAX_CATS) {
+ 		if (e->d_name[0] == '.') continue;
+-		char path[300];
+-		snprintf(path, sizeof(path), "%s/%s", WALL_ROOT, e->d_name);
++		char path[600];
++		snprintf(path, sizeof(path), "%s/%s", root, e->d_name);
+ 		struct stat st;
+-		if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) snprintf(folders[nd++], 256, "%s", e->d_name);
++		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
++		bool seen = false;
++		for (int i = 0; i < nd && !seen; i++) seen = !strcmp(folders[i], e->d_name);
++		if (!seen) snprintf(folders[nd++], 256, "%s", e->d_name);
+ 	}
+ 	if (top) closedir(top);
++	return nd;
++}
++
++/* a photo of a series, from the image (dl false) or from the data */
++struct wall_photo { char name[256]; bool dl; };
++
++static int cmp_photo(const void *a, const void *b) {
++	return strcasecmp(((const struct wall_photo *)a)->name, ((const struct wall_photo *)b)->name);
++}
++
++static void walls_scan(void) {
++	static char folders[MAX_CATS][256], photos[MAX_WALLS][256];
++	static struct wall_photo merged[MAX_WALLS];
++	const char *home = getenv("HOME");
++	n_walls = n_cats = 0;
++	/* the shipped series: one category per folder, in name order.
++	 * ztOS 0079: the image's (WALL_ROOT) and the downloaded ones
++	 * (WALL_DL_ROOT), a series in both being one category */
++	int nd = walls_folders(WALL_ROOT, folders, 0);
++	nd = walls_folders(WALL_DL_ROOT, folders, nd);
+ 	qsort(folders, nd, 256, cmp_name);
+ 	for (int c = 0; c < nd; c++) {
+-		char dir[300], thumbs[300];
++		char dir[300], thumbs[300], dldir[300], dlthumbs[300];
+-		snprintf(dir, sizeof(dir), "%s/%s", WALL_ROOT, folders[c]);
+-		snprintf(thumbs, sizeof(thumbs), "%s/.thumbs/%s", WALL_ROOT, folders[c]);
++		if (snprintf(dir, sizeof(dir), "%s/%s", WALL_ROOT, folders[c]) >= (int)sizeof(dir)) continue;	/* a cut path names another file */
++		if (snprintf(thumbs, sizeof(thumbs), "%s/.thumbs/%s", WALL_ROOT, folders[c]) >= (int)sizeof(thumbs)) continue;
++		if (snprintf(dldir, sizeof(dldir), "%s/%s", WALL_DL_ROOT, folders[c]) >= (int)sizeof(dldir)) continue;
++		if (snprintf(dlthumbs, sizeof(dlthumbs), "%s/.thumbs/%s", WALL_DL_ROOT, folders[c]) >= (int)sizeof(dlthumbs)) continue;
++		int n = 0;
+ 		int np = list_photos(dir, photos, MAX_WALLS);
+-		if (np == 0) continue;
++		for (int j = 0; j < np; j++) {
++			snprintf(merged[n].name, sizeof(merged[n].name), "%.255s", photos[j]);
++			merged[n++].dl = false;
++		}
++		/* a downloaded photo with the name of one of the image is left out
++		 * (the image's wins), and so is a link: zcommons-fetch leaves one for
++		 * each photo the image ships, only to say it is there already */
++		int nl = list_photos(dldir, photos, MAX_WALLS - n);
++		for (int j = 0; j < nl; j++) {
++			char sys[600], own[600];
++			struct stat st;
++			if (snprintf(sys, sizeof(sys), "%s/%s", dir, photos[j]) >= (int)sizeof(sys)) continue;
++			if (snprintf(own, sizeof(own), "%s/%s", dldir, photos[j]) >= (int)sizeof(own)) continue;
++			if (access(sys, F_OK) == 0 || lstat(own, &st) != 0 || !S_ISREG(st.st_mode)) continue;
++			snprintf(merged[n].name, sizeof(merged[n].name), "%.255s", photos[j]);
++			merged[n++].dl = true;
++		}
++		if (n == 0) continue;
++		qsort(merged, n, sizeof(merged[0]), cmp_photo);
+ 		int cat = n_cats++;
+-		snprintf(cat_name[cat], sizeof(cat_name[cat]), "%s", folders[c]);
++		snprintf(cat_name[cat], sizeof(cat_name[cat]), "%.63s", folders[c]);	/* a label: cut on purpose */
+ 		cat_first[cat] = n_walls;
+ 		cat_count[cat] = 0;
+-		for (int j = 0; j < np; j++) walls_add(cat, dir, photos[j], thumbs);
++		for (int j = 0; j < n; j++)
++			walls_add(cat, merged[j].dl ? dldir : dir, merged[j].name, merged[j].dl ? dlthumbs : thumbs);
+ 	}
+ 	/* the user's own photos, last */
+ 	if (n_cats < MAX_CATS) {
+@@ -4937,16 +4986,23 @@ static void ringtones_scan(void) {
+ 		free(files[i]);
+ 	}
+ 	free(files);
+-	files = NULL;
+-	int count = scandir(ZT_RING_PHONE_DIR, &files, NULL, alphasort);
+-	for (int i = 0; i < count; i++) {
+-		const char *name = files[i]->d_name;
+-		if (n_ringtones < 64 && (!strncmp(name, "Ring", 4) || !strcmp(name, "Nokia-Tune.wav")) &&
+-			strlen(name) < 80 && strstr(name, ".wav"))
+-			snprintf(ringtone_files[n_ringtones++], 80, "%s", name);
+-		free(files[i]);
++	/* ztOS (Galaxy S10), 2026-12-12 (0079): ztOS's tunes from the image,
++	 * then those downloaded into the data that the image does not have */
++	const char *phone_dirs[] = { ZT_RING_PHONE_DIR, ZT_RING_PHONE_DL_DIR };
++	for (int d = 0; d < 2; d++) {
++		files = NULL;
++		int count = scandir(phone_dirs[d], &files, NULL, alphasort);
++		for (int i = 0; i < count; i++) {
++			const char *name = files[i]->d_name;
++			bool listed = false;
++			for (int k = 0; k < n_ringtones && !listed; k++) listed = !strcmp(ringtone_files[k], name);
++			if (n_ringtones < 64 && !listed && (!strncmp(name, "Ring", 4) || !strcmp(name, "Nokia-Tune.wav")) &&
++				strlen(name) < 80 && strstr(name, ".wav"))
++				snprintf(ringtone_files[n_ringtones++], 80, "%s", name);
++			free(files[i]);
++		}
++		free(files);
+ 	}
+-	free(files);
+ }
+ 
+ /* a section of the page: its name in the accent colour, small, above its rows */

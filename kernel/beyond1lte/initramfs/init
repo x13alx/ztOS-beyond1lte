@@ -167,6 +167,15 @@ rescue() {
 	touch /run/zboot.hold 2>/dev/null
 	usb_up
 	cp "$LOG" /run/zboot.rescue 2>/dev/null
+	# ztOS beyond1lte, 2026-12-12: a device's own rescue screen,
+	# /etc/zboot/rescue-ui (the recovery, profile recoveryram), takes tty0
+	# instead of the shell; telnet on USB stays as it is. Once it returns, the
+	# shell comes back on tty0.
+	if [ -x /etc/zboot/rescue-ui ]; then
+		log "rescue: /etc/zboot/rescue-ui"
+		/etc/zboot/rescue-ui
+		log "rescue: /etc/zboot/rescue-ui returned $?, shell on tty0"
+	fi
 	while :; do
 		setsid sh -c 'exec sh -i </dev/tty0 >/dev/tty0 2>&1'
 		sleep 1

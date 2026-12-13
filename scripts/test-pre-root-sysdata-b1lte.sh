@@ -10,6 +10,7 @@
 # image fabriqués ici (mkfs.ext4 -L, mkfs.erofs -L). Copie du script où seuls
 # /bin/zufs, /bin/zdecon, /run et /newroot sont redirigés. log, rescue, mount,
 # umount sont des bouchons : mount note ses appels et échoue sur demande.
+# 2026-12-12 : /bin/e2fsck aussi (bouchon : arguments, code rendu au choix).
 #
 #   bash scripts/test-pre-root-sysdata-b1lte.sh
 set -u
@@ -30,7 +31,7 @@ KO=0
 ok() { echo "OK  $*"; }
 ko() { echo "KO  $*"; KO=$((KO + 1)); }
 
-sed -e "s|/bin/zufs|$T/zufs-bouchon|g" -e "s|/bin/zdecon|$T/absent|g" \
+sed -e "s|/bin/zufs|$T/zufs-bouchon|g" -e "s|/bin/zdecon|$T/absent|g" -e "s|/bin/e2fsck|$T/e2fsck-bouchon|g" \
 	-e "s|/run/|$T/run/|g" -e "s|/newroot|$T/newroot|g" "$SRC" > "$T/pre-root.sh"
 grep -v '^[[:space:]]*#' "$SRC" | grep -qw 'blkid\|findfs' && ko "le script appelle blkid ou findfs" || ok "ni blkid ni findfs"
 grep -v '^[[:space:]]*#' "$SRC" | grep -q '/dev/sd\|/dev/block/sd' && ko "un chemin sdXN en dur" || ok "aucun chemin sdXN en dur (règle 12)"
@@ -42,8 +43,30 @@ echo "\$1" >> $T/zufs.appels
 exit 0
 EOF2
 chmod 755 "$T/zufs-bouchon"
+# e2fsck (2026-12-12) : le bouchon note ses arguments, son E2FSCK_CONFIG et le
+# nombre de montages déjà tentés ; il rend le code de $T/e2fsck.code (0 s'il
+# est absent). E2FSCK_ABSENT=1 (dans lance) : pas de /bin/e2fsck.
+grep -v '^[[:space:]]*#' "$SRC" | grep -E '/bin/e2fsck -' | grep -qE ' -[a-zA-Z]*[yfncD]' &&
+	ko "e2fsck appelé avec -y, -f, -n, -c ou -D" || ok "e2fsck sans -y, -f, -n, -c ni -D"
+[ "$(grep -v '^[[:space:]]*#' "$SRC" | grep -cF 'E2FSCK_CONFIG=/etc/zboot/e2fsck.conf /bin/e2fsck -p "$pr_ddir/$pr_part" ')" = 1 ] &&
+	[ "$(grep -v '^[[:space:]]*#' "$SRC" | grep -c '/bin/e2fsck -')" = 1 ] &&
+	ok "un seul appel : e2fsck -p sur la partition userdata, avec e2fsck.conf" || ko "appel d'e2fsck non conforme"
+grep -qx '	broken_system_clock = 1' "$D/kernel/beyond1lte/e2fsck-initramfs.conf" &&
+	grep -qx '\[options\]' "$D/kernel/beyond1lte/e2fsck-initramfs.conf" &&
+	ok "e2fsck.conf : horloge déclarée non fiable" || ko "e2fsck.conf sans broken_system_clock"
+cat > "$T/e2fsck-bouchon.vrai" <<EOF2
+#!/bin/sh
+echo "\$* config=\$E2FSCK_CONFIG montages_avant=\$(grep -c . $T/montages)" >> $T/e2fsck.appels
+c=\$(cat $T/e2fsck.code 2>/dev/null || echo 0)
+echo "ZR_DATA: bouchon, code \$c"
+exit "\$c"
+EOF2
+chmod 755 "$T/e2fsck-bouchon.vrai"
 
-mkdir -p "$T/vide" "$T/arbre/sbin"; : > "$T/arbre/sbin/init"; chmod 755 "$T/arbre/sbin/init"
+mkdir -p "$T/vide" "$T/arbre/sbin" "$T/arbre/etc" "$T/arbre/var/lib" "$T/arbre/home/metro" "$T/arbre/root"
+: > "$T/arbre/sbin/init"; chmod 755 "$T/arbre/sbin/init"
+echo defaut > "$T/arbre/var/lib/temoin"; echo perso > "$T/arbre/home/metro/.profil"; chmod 600 "$T/arbre/home/metro/.profil"
+mkdir -p "$T/sansvar/sbin" "$T/sansvar/etc" "$T/sansvar/home" "$T/sansvar/root"; : > "$T/sansvar/sbin/init"; chmod 755 "$T/sansvar/sbin/init"
 img_ext4() { mkfs.ext4 -q -F -L "$2" "$1" 2M >/dev/null 2>&1 || { echo "mkfs.ext4 a échoué"; exit 2; }; }
 img_erofs() { rm -f "$1"; mkfs.erofs -L "$2" "$1" "$T/vide" >/dev/null 2>&1 || { echo "mkfs.erofs a échoué"; exit 2; }; }
 img_zero() { head -c 1048576 /dev/zero > "$1"; }
@@ -68,7 +91,12 @@ dev() {	# dev NOM TYPE [PARTNAME [secteurs]] ; TYPE : zero, ext4:ETIQ, erofs:ETI
 lance() {
 	local arbre=$T/arbre
 	[ -z "${SANSINIT:-}" ] || arbre=$T/vide
-	rm -rf "${T:?}/run/ztos"
+	[ -z "${SANSVAR:-}" ] || arbre=$T/sansvar
+	[ -n "${GARDE:-}" ] || rm -rf "${T:?}/run/ztos"
+	rm -rf "${T:?}/newroot"; mkdir -p "$T/newroot"
+	# e2fsck : présent (sauf E2FSCK_ABSENT=1), code E2FSCK_CODE (0 par défaut)
+	rm -f "$T/e2fsck-bouchon"; : > "$T/e2fsck.appels"; echo "${E2FSCK_CODE:-0}" > "$T/e2fsck.code"
+	[ -n "${E2FSCK_ABSENT:-}" ] || cp "$T/e2fsck-bouchon.vrai" "$T/e2fsck-bouchon"
 	cat > "$T/harnais.sh" <<EOF2
 log() { echo "log: \$*" >> $T/log; }
 rescue() { echo "SECOURS: \$*"; exit 3; }
@@ -102,16 +130,35 @@ remis_ro() { grep -qx ro "$T/zufs.appels" && ok "$1 : zufs ro appelé" || ko "$1
 echo "--- cas acceptés"
 nouveau a1; dev sda25 erofs:ZR_SYS system 11673600; dev sda31 ext4:ZR_DATA userdata 232669184
 lance; attend 0 ACCEPTE "ZR_SYS en EROFS sur system, ZR_DATA sur userdata"
-grep -q "^mount -t erofs -o ro $C/dev/sda25 " "$T/montages" && ok "système monté en EROFS, lecture seule" || ko "montages : $(cat "$T/montages")"
-grep -q "^mount -t ext4 -o rw,noatime $C/dev/sda31 " "$T/montages" && ok "données montées en écriture" || ko "montages : $(cat "$T/montages")"
-grep -q "^mount -t overlay -o lowerdir=$T/run/ztos/systeme,upperdir=$T/run/ztos/donnees/racine,workdir=$T/run/ztos/donnees/travail ztos-racine $T/newroot" "$T/montages" && ok "racine réunie sur /newroot" || ko "montages : $(cat "$T/montages")"
-[ "$(grep -c '^mount' "$T/montages")" = 3 ] && ok "trois montages, pas un de plus" || ko "montages : $(cat "$T/montages")"
-[ -d "$T/run/ztos/donnees/racine" ] && [ -d "$T/run/ztos/donnees/travail" ] && ok "dossiers de la couche d'écriture créés" || ko "dossiers absents"
+M=$T/montages; N=$T/newroot; RW=$T/run/ztos/donnees
+grep -q "^mount -t erofs -o ro $C/dev/sda25 $N\$" "$M" && ok "le système est la racine, en EROFS, lecture seule" || ko "montages : $(cat "$M")"
+grep -q "^mount -t ext4 -o rw,noatime $C/dev/sda31 $RW\$" "$M" && ok "données montées en écriture" || ko "montages : $(cat "$M")"
+grep -q "^mount -t overlay -o lowerdir=$N/etc,upperdir=$RW/etc/modifie,workdir=$RW/etc/travail ztos-etc $N/etc\$" "$M" && ok "/etc : valeurs du système, modifications dans les données" || ko "montages : $(cat "$M")"
+for d in var home root; do
+	grep -q "^mount -o bind $RW/$d $N/$d\$" "$M" && ok "/$d sur les données" || ko "/$d : $(cat "$M")"
+done
+[ "$(grep -c '^mount' "$M")" = 6 ] && ok "six montages, pas un de plus" || ko "montages : $(cat "$M")"
+grep -q "overlay.*lowerdir=$N[ ,]" "$M" && ko "une couche d'écriture couvre toute la racine (forme A)" || ok "aucune couche d'écriture sur la racine entière"
+[ "$(cat "$RW/var/lib/temoin" 2>/dev/null)" = defaut ] && ok "données neuves : /var copié depuis le système" || ko "/var non copié"
+[ "$(stat -c %a "$RW/home/metro/.profil" 2>/dev/null)" = 600 ] && ok "données neuves : /home copié, droits gardés" || ko "/home non copié ou droits perdus"
+[ -e "$RW/.ztos-initialise" ] && ok "témoin d'initialisation écrit" || ko "témoin absent"
 grep -qx ro "$T/zufs.appels" && ko "zufs ro appelé sur un cas accepté" || ok "zufs ro non appelé"
+[ "$(cat "$T/e2fsck.appels")" = "-p $C/dev/sda31 config=/etc/zboot/e2fsck.conf montages_avant=0" ] &&
+	ok "e2fsck -p une fois, sur userdata seule, avant tout montage, avec e2fsck.conf" || ko "e2fsck : $(cat "$T/e2fsck.appels")"
+grep -q "^log: pre-root: e2fsck -p sda31 : code 0, de [0-9.]* a [0-9.]* s ; ZR_DATA: bouchon, code 0\$" "$T/log" &&
+	ok "journal : code, durée et dernière ligne d'e2fsck" || ko "journal : $(grep e2fsck "$T/log")"
+# second démarrage : rien n'est recopié, ce que la personne a changé reste
+echo change > "$RW/var/lib/temoin"; rm "$RW/home/metro/.profil"
+GARDE=1 lance; attend 0 ACCEPTE "second démarrage sur les mêmes données"
+[ "$(cat "$RW/var/lib/temoin")" = change ] && [ ! -e "$RW/home/metro/.profil" ] && ok "données déjà initialisées : rien n'est recopié" || ko "les données ont été recopiées"
+# copie interrompue (pas de témoin) : refaite en entier
+rm "$RW/.ztos-initialise"; rm -rf "$RW/home"
+GARDE=1 lance; attend 0 ACCEPTE "copie initiale interrompue"
+[ "$(cat "$RW/var/lib/temoin")" = defaut ] && [ -e "$RW/home/metro/.profil" ] && ok "sans témoin : la copie initiale est refaite en entier" || ko "copie non refaite"
 
 nouveau a2; dev sda25 ext4:ZR_SYS system 11673600; dev sda31 ext4:ZR_DATA userdata 232669184
 lance; attend 0 ACCEPTE "ZR_SYS en ext4"
-grep -q "^mount -t ext4 -o ro,noload $C/dev/sda25 " "$T/montages" && ok "système ext4 monté en lecture seule, sans rejeu de journal" || ko "montages : $(cat "$T/montages")"
+grep -q "^mount -t ext4 -o ro,noload $C/dev/sda25 $T/newroot\$" "$T/montages" && ok "système ext4 monté en lecture seule, sans rejeu de journal" || ko "montages : $(cat "$T/montages")"
 
 nouveau a3; dev sda25 erofs:ZR_SYS system 11673600; dev sda31 ext4:ZR_DATA userdata 232669184
 dev sda20 ext4:ZR_SYS2; dev sda21 ext4:ZR_DAT; dev sda22 erofs:zr_sys; mkdir -p "$C/sys/class/block/sda9x-y" "$C/sys/class/block/mmcblk0"
@@ -141,15 +188,29 @@ nouveau r10; dev sda25 erofs:ZR_SYS system 11673600; dev sda26 zero system 11673
 lance; refus "2 partitions PARTNAME=system" "deux partitions system"
 nouveau r11; dev sda25 erofs:ZR_SYS system 11673600; dev sda31 erofs:ZR_DATA userdata 232669184
 lance; refus "ZR_DATA est en erofs, attendu ext4" "ZR_DATA qui n'est pas ext4"
+[ -s "$T/e2fsck.appels" ] && ko "e2fsck lancé sur des données refusées" || ok "données refusées : e2fsck n'est pas lancé"
+
+echo "--- contrôle des données par e2fsck -p (2026-12-12)"
+nouveau f1; dev sda25 erofs:ZR_SYS system 11673600; dev sda31 ext4:ZR_DATA userdata 232669184
+E2FSCK_CODE=1 lance; attend 0 ACCEPTE "e2fsck code 1 (corrigé sans risque) : démarrage"
+grep -q "e2fsck -p sda31 : code 1," "$T/log" && ok "code 1 noté dans le journal" || ko "journal : $(grep e2fsck "$T/log")"
+for c in 2 4 8 12 16 32 128; do
+	E2FSCK_CODE=$c lance; refus "e2fsck -p sda31 : code $c (voir" "e2fsck code $c"
+	[ -e "$T/run/ztos/donnees/.ztos-initialise" ] && ko "e2fsck code $c : copie initiale faite" || :
+done
+E2FSCK_ABSENT=1 lance; refus "pas de .*e2fsck-bouchon dans l'initramfs" "e2fsck absent de l'initramfs"
 
 echo "--- échecs pendant l'assemblage : tout est défait"
-defait() { attend 3 "$1" "$2"; remis_ro "$2"; [ "$(grep -c '^umount' "$T/montages")" = 3 ] && ok "$2 : trois démontages" || ko "$2 : $(cat "$T/montages")"; }
+defait() { attend 3 "$1" "$2"; remis_ro "$2"; [ "$(grep -c '^umount' "$T/montages")" = 6 ] && ok "$2 : six démontages" || ko "$2 : $(cat "$T/montages")"; }
 nouveau e1; dev sda25 erofs:ZR_SYS system 11673600; dev sda31 ext4:ZR_DATA userdata 232669184
 lance "-t erofs"; defait "montage du systeme (sda25, erofs) refuse" "montage du système refusé"
 lance "-t ext4 -o rw"; defait "montage des donnees (sda31) refuse" "montage des données refusé"
-lance "-t overlay"; defait "reunion du systeme et des donnees refusee" "réunion refusée"
+lance "-t overlay"; defait "reglages (/etc) refuses" "réglages refusés"
+lance "bind $T/run/ztos/donnees/home"; defait "montage de /home refuse" "montage de /home refusé"
 SANSINIT=1 lance; defait "pas de /sbin/init dans ZR_SYS" "système sans /sbin/init"
 grep -q "^mount -t ext4 -o rw" "$T/montages" && ko "données montées malgré un système sans init" || ok "système sans init : les données ne sont pas montées"
+SANSVAR=1 lance; defait "pas de /var dans ZR_SYS" "système sans /var"
+grep -q "^mount -t ext4 -o rw" "$T/montages" && ko "données montées malgré un système incomplet" || ok "système incomplet : les données ne sont pas montées"
 
 echo
 [ "$KO" = 0 ] && echo "PRE_ROOT_SYSDATA_OK" || { echo "$KO KO"; exit 1; }

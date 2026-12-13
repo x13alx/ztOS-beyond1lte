@@ -121,14 +121,23 @@ dit() {
 	{ echo "zgov-b1lte[$MODE]: $*" > "$ZV_KMSG"; } 2>/dev/null || true
 }
 
-mode() {
-	local c
-	c=$(cat "$ZV_CMDLINE" 2>/dev/null) || c=
-	if grep -qw 'zboot\.gov=off' <<<"$c" || [ -e "$ZV_CONF/gov.off" ]; then echo off
-	elif grep -qw 'zboot\.gov=on' <<<"$c" || [ -e "$ZV_CONF/gov.on" ]; then echo on
-	else echo simulation
+# lire_mode : MODE_LU = off, on ou simulation. Sans lancer de programme
+# (2026-12-12, docs/etudes/etude-reveils.md, décision de x13alx : mêmes lectures,
+# mêmes rythmes, mêmes écritures) : la ligne de commande est lue par read à
+# chaque passe, comme avant par cat ; « grep -w » devient une expression
+# rationnelle de bash, le mot entouré de ce qui n'est pas une lettre, un
+# chiffre ou « _ » (la définition d'un mot de grep -w). mode l'affiche.
+RE_GOV_OFF='(^|[^[:alnum:]_])zboot\.gov=off([^[:alnum:]_]|$)'
+RE_GOV_ON='(^|[^[:alnum:]_])zboot\.gov=on([^[:alnum:]_]|$)'
+lire_mode() {
+	local c=
+	{ IFS= read -r c < "$ZV_CMDLINE"; } 2>/dev/null
+	if [[ $c =~ $RE_GOV_OFF ]] || [ -e "$ZV_CONF/gov.off" ]; then MODE_LU=off
+	elif [[ $c =~ $RE_GOV_ON ]] || [ -e "$ZV_CONF/gov.on" ]; then MODE_LU=on
+	else MODE_LU=simulation
 	fi
 }
+mode() { lire_mode; echo "$MODE_LU"; }
 
 # zacpm ARGS : zacpm-b1lte, forcé en simulation sauf en mode on
 zacpm() {
@@ -149,9 +158,15 @@ niveaux() {
 	done
 }
 
-# lire_stat N : le relevé de la passe N (ZV_STAT, ou ZV_STAT/N)
+# lire_stat N : STAT = le relevé de la passe N (ZV_STAT, ou ZV_STAT/N), lu
+# en entier par read (intégré au shell, au lieu de cat), sans les fins de
+# ligne finales (comme $(cat …)) ; vide s'il manque
 lire_stat() {
-	if [ -d "$ZV_STAT" ]; then cat "$ZV_STAT/$1" 2>/dev/null; else cat "$ZV_STAT"; fi
+	local f=$ZV_STAT
+	[ -d "$f" ] && f=$f/$1
+	STAT=
+	{ IFS= read -r -d '' STAT < "$f"; } 2>/dev/null
+	while [[ $STAT == *$'\n' ]]; do STAT=${STAT%$'\n'}; done
 }
 
 # charge : CHARGE[grappe] en pour mille (cœur le plus chargé) depuis la passe
@@ -159,7 +174,8 @@ lire_stat() {
 declare -A CHARGE
 charge() {
 	local n=$1 s cpu u ni sy id io irq sirq st b t db dt c g p
-	s=$(lire_stat "$n") && [ -n "$s" ] || return 1
+	lire_stat "$n"; s=$STAT
+	[ -n "$s" ] || return 1
 	declare -A B T
 	while read -r cpu u ni sy id io irq sirq st _; do
 		[[ $cpu =~ ^cpu([0-9]+)$ ]] || continue
@@ -183,13 +199,13 @@ charge() {
 	done
 }
 
-# maintenant : ms depuis le démarrage (comme zenergie-b1lte)
-maintenant() {
+# lire_maintenant : MAINT = ms depuis le démarrage (comme zenergie-b1lte)
+lire_maintenant() {
 	local u f=$ZV_UPTIME
 	[ -d "$f" ] && f=$f/$PASSE
 	read -r u _ < "$f" 2>/dev/null || u=0
-	[[ $u =~ ^([0-9]+)\.([0-9]{2}) ]] || { echo 0; return; }
-	echo $((10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} * 10))
+	[[ $u =~ ^([0-9]+)\.([0-9]{2}) ]] || { MAINT=0; return; }
+	MAINT=$((10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} * 10))
 }
 
 # energie : le mode d'énergie publié par zenergie-b1lte (EMODE, EMOUV), puis
@@ -221,31 +237,33 @@ energie() {
 
 # niveau_sous GRAPPE MHZ : le plus haut niveau permis <= MHZ (le plus bas s'il
 # n'y en a pas) ; niveau_sur : le plus bas >= MHZ (le plus haut sinon)
+# (NV : le niveau trouvé ; sans sous-shell, 2026-12-12)
 niveau_sous() {
 	local f r=
 	for f in ${NIV[$1]}; do [ "$f" -le "$2" ] && r=$f; done
-	echo "${r:-${NIV[$1]%% *}}"
+	NV=${r:-${NIV[$1]%% *}}
 }
 niveau_sur() {
 	local f
-	for f in ${NIV[$1]}; do [ "$f" -ge "$2" ] && { echo "$f"; return; }; done
-	echo "${NIV[$1]##* }"
+	for f in ${NIV[$1]}; do [ "$f" -ge "$2" ] && { NV=$f; return; }; done
+	NV=${NIV[$1]##* }
 }
 
 # bornes : HAUT et BAS de chaque grappe et du g3d pour cette passe (mode
 # d'énergie et animation), toujours parmi les niveaux permis
 bornes() {
 	local g h b anim=
-	[ "$EMOUV" -gt "$(maintenant)" ] && anim=1
+	lire_maintenant
+	[ "$EMOUV" -gt "$MAINT" ] && anim=1
 	for g in $GRAPPES g3d; do
 		h=${NIV[$g]##* } b=${NIV[$g]%% *}
 		case $EMODE in
-		economie) [ -z "${ECO_HAUT[$g]:-}" ] || h=$(niveau_sous "$g" "${ECO_HAUT[$g]}") ;;
+		economie) [ -z "${ECO_HAUT[$g]:-}" ] || { niveau_sous "$g" "${ECO_HAUT[$g]}"; h=$NV; } ;;
 		standard)
-			[ -z "${STD_HAUT[$g]:-}" ] || h=$(niveau_sous "$g" "${STD_HAUT[$g]}")
-			[ -z "$anim" ] || [ "$g" != little ] || b=$(niveau_sur "$g" $SBOOT_LITTLE) ;;
+			[ -z "${STD_HAUT[$g]:-}" ] || { niveau_sous "$g" "${STD_HAUT[$g]}"; h=$NV; }
+			[ -z "$anim" ] || [ "$g" != little ] || { niveau_sur "$g" $SBOOT_LITTLE; b=$NV; } ;;
 		performance)
-			[ -z "${PERF_BAS[$g]:-}" ] || b=$(niveau_sur "$g" "${PERF_BAS[$g]}")
+			[ -z "${PERF_BAS[$g]:-}" ] || { niveau_sur "$g" "${PERF_BAS[$g]}"; b=$NV; }
 			[ -z "$anim" ] || [ "$g" = g3d ] || b=$h ;;
 		esac
 		[ "$b" -le "$h" ] || b=$h
@@ -255,24 +273,25 @@ bornes() {
 
 # choix GRAPPE : le niveau pour CHARGE[grappe] (Cluster.pick, zgov:223-232),
 # entre BAS et HAUT
+# (CHOIX : le niveau ; sans sous-shell, 2026-12-12)
 choix() {
 	local g=$1 lv haut cur want f
 	lv=${NIV[$g]}; haut=${HAUT[$g]}
 	cur=${CUR[$g]:-$haut}
-	if [ "${CHARGE[$g]}" -ge $SAUT ]; then echo "$haut"; return; fi
+	if [ "${CHARGE[$g]}" -ge $SAUT ]; then CHOIX=$haut; return; fi
 	want=$((cur * CHARGE[$g] * MARGE / 100000))
 	[ "$want" -ge "${BAS[$g]}" ] || want=${BAS[$g]}
 	for f in $lv; do
-		[ "$f" -ge "$want" ] && [ "$f" -le "$haut" ] && { echo "$f"; return; }
+		[ "$f" -ge "$want" ] && [ "$f" -le "$haut" ] && { CHOIX=$f; return; }
 	done
-	echo "$haut"
+	CHOIX=$haut
 }
 
 # temps : le temps écoulé depuis la passe précédente revient au niveau de
 # chaque grappe demandé jusque-là (avant les requêtes de cette passe)
 temps() {
 	local t d g k
-	t=$(maintenant)
+	lire_maintenant; t=$MAINT
 	if [ -n "$T_DERNIER" ]; then
 		d=$((t - T_DERNIER))
 		[ "$d" -ge 0 ] || d=0
@@ -292,8 +311,26 @@ publie() {
 		echo "energie=$EMODE"
 		for g in $GRAPPES g3d; do echo "$g=${CUR[$g]:-}"; done
 	} > "$ZV_RUN/zgov-b1lte.tmp" && mv -f "$ZV_RUN/zgov-b1lte.tmp" "$ZV_RUN/zgov-b1lte"
-	for k in "${!TEMPS[@]}"; do echo "$k ${TEMPS[$k]}"; done | sort -k1,1 -k2,2n > "$ZV_RUN/zgov-b1lte.temps.tmp" &&
+	# trié comme « sort -k1,1 -k2,2n » (grappe, puis MHz en nombre), par
+	# insertion, sans tube ni sort (2026-12-12) ; les clés sont uniques
+	local -a L=()
+	local l i
+	for k in "${!TEMPS[@]}"; do
+		l="$k ${TEMPS[$k]}"
+		i=${#L[@]}
+		while [ "$i" -gt 0 ] && temps_avant "$l" "${L[i - 1]}"; do L[i]=${L[i - 1]}; i=$((i - 1)); done
+		L[i]=$l
+	done
+	{ for l in "${L[@]}"; do echo "$l"; done; } > "$ZV_RUN/zgov-b1lte.temps.tmp" &&
 		mv -f "$ZV_RUN/zgov-b1lte.temps.tmp" "$ZV_RUN/zgov-b1lte.temps"
+}
+# temps_avant « g1 m1 … » « g2 m2 … » : vrai si la première ligne vient avant
+temps_avant() {
+	local g1=${1%% *} g2=${2%% *} m1 m2
+	m1=${1#* }; m1=${m1%% *}; m2=${2#* }; m2=${m2%% *}
+	[[ $g1 < $g2 ]] && return 0
+	[[ $g1 > $g2 ]] && return 1
+	[ "$m1" -lt "$m2" ]
 }
 
 arret() {
@@ -324,13 +361,18 @@ demande() {
 
 # g3d_voulu : la fréquence publiée par zgpu-b1lte, ramenée au plus haut niveau
 # permis qui ne la dépasse pas ; vide sans publication
+# (G3DV ; sans sous-shell, 2026-12-12. Avant, appelée dans « $( ) », le
+# message « illisible » de dit était capturé et pris pour la fréquence ;
+# désormais il va au journal, et G3DV reste vide : aucune requête, comme le
+# dit le message.)
 g3d_voulu() {
 	local v f r=
+	G3DV=
 	[ -f "$ZV_RUN/zgpu-b1lte.g3d" ] || return 0
 	read -r v < "$ZV_RUN/zgpu-b1lte.g3d" || return 0
 	[[ $v =~ ^[0-9]+$ ]] || { dit "zgpu-b1lte.g3d illisible ($v) : ignore"; return 0; }
 	for f in ${NIV[g3d]}; do [ "$f" -le "$v" ] && r=$f; done
-	echo "${r:-${NIV[g3d]%% *}}"
+	G3DV=${r:-${NIV[g3d]%% *}}
 }
 
 passe() {
@@ -354,7 +396,7 @@ passe() {
 			[ "${CUR[$g]:-}" = "$bas" ] || demande "$g" "$bas" "chaleur"
 			continue
 		fi
-		f=$(choix "$g")
+		choix "$g"; f=$CHOIX
 		raison="charge $((CHARGE[$g] / 10)) %"
 		if [ -n "${CUR[$g]:-}" ] && { [ "${CUR[$g]}" -gt "${HAUT[$g]}" ] || [ "${CUR[$g]}" -lt "${BAS[$g]}" ]; }; then
 			# hors des bornes du mode (changement de mode, fin d'une animation) : tout de suite
@@ -376,7 +418,7 @@ passe() {
 	if [ "$ZV_G3D" = 0 ]; then f=
 	elif [ -n "$chaud" ]; then f=${NIV[g3d]%% *}; raison=chaleur
 	else
-		f=$(g3d_voulu); raison="zgpu-b1lte"
+		g3d_voulu; f=$G3DV; raison="zgpu-b1lte"
 		# le mode d'énergie borne ce que veut zgpu-b1lte (jamais au-dessus)
 		if [ -n "$f" ] && [ "$f" -gt "${HAUT[g3d]}" ]; then f=${HAUT[g3d]}; raison="zgpu-b1lte, mode $EMODE"; fi
 	fi
@@ -386,7 +428,7 @@ passe() {
 
 run() {
 	local n=0 dm
-	MODE=$(mode)
+	lire_mode; MODE=$MODE_LU
 	case $MODE in
 	off) dit "desactive : zboot.gov=off ou $ZV_CONF/gov.off"; exit 0 ;;
 	on)
@@ -404,7 +446,7 @@ run() {
 	[ "$ZV_G3D" = 1 ] || dit "ZV_G3D=$ZV_G3D : aucune requete pour le G3D (les grappes seules)"
 	rm -f "$ZV_RUN/zgov-b1lte.temps"
 	while :; do
-		if [ "$(mode)" = off ]; then dit "gov.off ou zboot.gov=off : arret (frequences laissees en l'etat)"; exit 0; fi
+		lire_mode; if [ "$MODE_LU" = off ]; then dit "gov.off ou zboot.gov=off : arret (frequences laissees en l'etat)"; exit 0; fi
 		passe "$n" || { dit "fin des releves de charge ($ZV_STAT)"; exit 0; }
 		n=$((n + 1))
 		[ "$ZV_TOURS" -gt 0 ] && [ "$n" -ge "$ZV_TOURS" ] && exit 0

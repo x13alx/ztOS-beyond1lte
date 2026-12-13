@@ -1,0 +1,17 @@
+# Galaxy S10 (beyond1lte) : le vibreur au démarrage (ztOS 0.5.2, ligne 4,
+# marche 3, branche 052-max77705-m3). SIMULATION par défaut (règle 11) : aucun
+# module chargé tant que vibreur.on n'existe pas (/var/lib/ztos d'abord, puis
+# /etc/ztos ; accord de x13alx) ;
+# coupure : vibreur.off (l'un ou l'autre dossier, l'emporte toujours) ; garde anti-boucle
+# commune (zgarde-b1lte). Voir /usr/local/sbin/zvib-b1lte. Écrit pour ztOS
+# beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12. Activé par
+# layer.sh (lien dans multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zvib-b1lte (Galaxy S10) : vibreur au démarrage
+After=systemd-udevd.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zvib-b1lte charger
+TimeoutStartSec=60

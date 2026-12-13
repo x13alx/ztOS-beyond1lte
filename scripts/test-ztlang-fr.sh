@@ -343,8 +343,11 @@ fi
 #   2026-12-06 à la suite complète de lot-05, accord de x13alx) : les données
 #   d'exemple des rendus du shell de 0034 à 0038 (applis de la liste, leurs
 #   identifiants, une capture, son dossier, une notification) et « PM » des
-#   Paramètres (0045, gardé tel quel en français). Rien d'autre : un texte
-#   proche n'est pas pris.
+#   Paramètres (0045, gardé tel quel en français) ; les noms de modèles seuls
+#   des séries de fonds d'écran du cache de médias (décision de x13alx du
+#   2026-12-12, avec 0115 qui traduit les deux noms où il y a de l'anglais).
+#   Rien d'autre : un texte proche n'est pas pris (un nom coupé par « … »
+#   non plus : 0115 coupe la traduction, après ztlang).
 # shellcheck disable=SC2016 # le programme perl, entre apostrophes
 COMPOSE='
 use strict; use warnings;
@@ -356,7 +359,8 @@ my %EXEMPLE = (
 		"x13alx", "Messages", "Screenshot_20261206_101500.png", "ZTPHONE",
 		"firefox: the web browser, with its desktop entry and its icon on Start and in the app list",
 		"foot", "org.gnome.Maps", "ztfiles", "~/Pictures/Screenshots" ],
-	settings => [ "PM" ],
+	settings => [ "PM", "Lumia 1020", "Lumia 1520", "Lumia 640", "Lumia 925", "Lumia 928",
+		"Lumia 930", "Lumia Icon", "Lumia Cyan" ],
 );
 my %ex = map { $_ => 1 } @{ $EXEMPLE{$prog // ""} || [] };
 my (%val, @re);

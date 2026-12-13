@@ -243,6 +243,54 @@ cas() {
 	kill "$p"; wait "$p" 2>/dev/null || true
 	attend_un "bus revenu : publié au nouvel essai" capacity 50
 	if [ -z "$(find "$ZBATT_DIR" -name '.*.tmp')" ]; then pass "[$SHN] aucun .tmp laissé"; else fail "[$SHN] .tmp laissés"; fi
+	cas_noyau
+}
+
+# fps CAPACITY VOLTAGE_NOW CURRENT_NOW CHARGE_FULL_DESIGN : le faux
+# power_supply du noyau (marche 2 de la 0.5.2) ; « - » : attribut absent
+fps() {
+	local n=0 v f=(capacity voltage_now current_now charge_full_design)
+	mkdir -p "$PS"
+	for v in "$@"; do
+		if [ "$v" = - ]; then rm -f "$PS/${f[$n]}"; else echo "$v" > "$PS/${f[$n]}"; fi
+		n=$((n + 1))
+	done
+}
+# cas_noyau : la jauge tenue par le noyau (BOOT MAX77705=1) : lue dans
+# power_supply, plus jamais par I2C ; le chargeur (0x69) toujours par I2C
+cas_noyau() {
+	PS=$ZB_SYS/class/power_supply/max170xx_battery
+	echo "== jauge tenue par le noyau (power_supply max170xx_battery), sous $SHN"
+	rm -rf "$ZBATT_DIR"
+	# registres I2C de la jauge volontairement FAUX : ils ne doivent pas servir
+	regs 0x0100 0x0000 0 0x0001 0x60 0x33
+	fps 100 4332031 66875 3273000
+	local avant
+	avant=$(wc -l < "$ZB_LOG")
+	un_tour
+	attend "noyau : mêmes valeurs que par I2C (relevé du 2026-11-22)" 100 4332031 66875 1 Full
+	sortie oui "noyau : source dite au journal" "jauge lue par le noyau ("
+	sortie non "noyau : DesignCap 3273000 µAh, aucun message" DesignCap
+	if sed -n "$((avant + 1)),\$p" "$ZB_LOG" | grep -q '0x36'; then fail "[$SHN] noyau : la jauge encore lue par I2C"
+	else pass "[$SHN] noyau : aucune lecture I2C de la jauge (0x36)"; fi
+	if sed -n "$((avant + 1)),\$p" "$ZB_LOG" | grep -q 'i2cget -y 7 0x69 0xb3'; then pass "[$SHN] noyau : le chargeur (0x69) toujours lu par I2C"
+	else fail "[$SHN] noyau : chargeur pas lu"; fi
+	fps 42 3800000 -320000 3273000; regs 0x0100 0x0000 0 0x0001 0x00 0x01; un_tour
+	attend "noyau : décharge, courant négatif" 42 3800000 -320000 0 Discharging
+	fps 101 2499999 abc 3400000; regs 0x0100 0x0000 0 0x0001 0x60 0x33; un_tour
+	attend "noyau : capacity 101, 2499 mV, courant illisible : inconnus" ABSENT ABSENT ABSENT 1 Full
+	sortie oui "noyau : DesignCap 3400 mAh, message" "DesignCap 3400 mAh (noyau), attendu 3273"
+	fps 0 4500999 -0 -; un_tour
+	attend "noyau : 0 % gardé, 4500 mV gardé, « -0 » refusé" 0 4500999 ABSENT 1 Full
+	sortie oui "noyau : charge_full_design absent, message" "DesignCap illisible (noyau)"
+	fps 050 4501000 1-2 3273000; un_tour
+	attend "noyau : zéro de tête refusé, 4501 mV inconnu, « 1-2 » refusé" ABSENT ABSENT ABSENT 1 Full
+	fps - - - -; un_tour
+	attend "noyau : attributs absents : jauge inconnue, câble lu" ABSENT ABSENT ABSENT 1 Full
+	rm -rf "${PS:?}"
+	regs 0x6400 0xd89a 214 0x0cc9 0x60 0x33; un_tour
+	attend "noyau parti (BOOT sans la marche 2) : retour aux lectures I2C" 100 4332031 66875 1 Full
+	sortie oui "sans noyau : source dite au journal" "jauge lue par I2C (0x36)"
 }
 
 # bash appelé « sh » : le /bin/sh de l'image (Arch : /usr/bin/sh -> bash), en

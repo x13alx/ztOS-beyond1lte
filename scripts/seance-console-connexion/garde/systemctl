@@ -1,0 +1,16 @@
+#!/bin/sh
+# garde systemctl (relevé 052-console-connexion) : lecture seulement. Verbes
+# permis : show, cat, is-active, list-sockets ; options : -p NOM, --all,
+# --no-legend, --no-pager. Tout le reste (start, stop, restart, kill,
+# daemon-reload, enable, set-property…) est refusé sans rien faire.
+refus() { echo "garde systemctl : REFUS ($*)" >&2; exit 1; }
+v=
+for a in "$@"; do
+	case $a in
+	show|cat|is-active|list-sockets) [ -z "$v" ] && v=$a ;;
+	start|stop|restart|reload|try-restart|reload-or-restart|kill|clean|freeze|thaw|enable|disable|reenable|mask|unmask|link|revert|preset|preset-all|edit|set-property|bind|mount-image|daemon-reload|daemon-reexec|isolate|reboot|poweroff|halt|suspend|hibernate|kexec|switch-root|reset-failed|import-environment|set-environment|unset-environment|default|rescue|emergency|exit|soft-reboot|log-level|log-target|service-log-level|service-log-target) refus "$@" ;;
+	esac
+done
+[ -n "$v" ] || refus "$@"
+[ -n "${VRAI_SYSTEMCTL:-}" ] || refus "systemctl introuvable"
+exec "$VRAI_SYSTEMCTL" "$@"

@@ -20,7 +20,7 @@
 set -uo pipefail
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # la version du dépôt (VERSION, lue par version.sh) : le nom du noyau attendu
-# en découle (0.5.1 depuis le 2026-12-06 ; 0.5 avant), il n'est plus écrit en dur ici
+# en découle (0.5.2 depuis le 2026-12-12, 052-formeb ; 0.5.1 depuis le 2026-12-06 ; 0.5 avant), il n'est plus écrit en dur ici
 . "$SRC/scripts/version.sh" || exit 1
 KR=7.1.0$ZTOS_KSUFFIX
 T=$(mktemp -d)
@@ -40,12 +40,12 @@ vrai() {	# vrai DESCRIPTION COMMANDE… : la commande doit réussir
 
 # ---------------------------------------------------------------- 1. VERSION
 echo "== 1. VERSION et scripts/version.sh"
-vrai "VERSION du dépôt : ZTOS_VERSION=0.5.1, ZTOS_STAGE=alpha" \
-	bash -c '[ "$(grep -v "^#" "$1" | grep -v "^$")" = "$(printf "ZTOS_VERSION=0.5.1\nZTOS_STAGE=alpha")" ]' _ "$SRC/VERSION"
-vrai "valeurs calculées (0.5.1 alpha, 0.5.1-alpha, -ztos0.5.1-beyond1lte)" bash -c '
+vrai "VERSION du dépôt : ZTOS_VERSION=0.5.2, ZTOS_STAGE=alpha" \
+	bash -c '[ "$(grep -v "^#" "$1" | grep -v "^$")" = "$(printf "ZTOS_VERSION=0.5.2\nZTOS_STAGE=alpha")" ]' _ "$SRC/VERSION"
+vrai "valeurs calculées (0.5.2 alpha, 0.5.2-alpha, -ztos0.5.2-beyond1lte)" bash -c '
 	. "$1/scripts/version.sh" &&
-	[ "$ZTOS_PRETTY" = "0.5.1 alpha" ] && [ "$ZTOS_VERSION_ID" = "0.5.1-alpha" ] &&
-	[ "$ZTOS_KSUFFIX" = "-ztos0.5.1-beyond1lte" ] && [ "$ZTOS_VERSION" = 0.5.1 ] && [ "$ZTOS_STAGE" = alpha ]' _ "$SRC"
+	[ "$ZTOS_PRETTY" = "0.5.2 alpha" ] && [ "$ZTOS_VERSION_ID" = "0.5.2-alpha" ] &&
+	[ "$ZTOS_KSUFFIX" = "-ztos0.5.2-beyond1lte" ] && [ "$ZTOS_VERSION" = 0.5.2 ] && [ "$ZTOS_STAGE" = alpha ]' _ "$SRC"
 v() {	# v NOM CONTENU : un fichier VERSION d'essai
 	printf '%b' "$2" > "$T/V.$1"; echo "$T/V.$1"
 }
@@ -78,8 +78,8 @@ attendu non "un script en set -e qui lit un VERSION faux s'arrête" \
 vrai "ztos_balises : les quatre balises, plusieurs par ligne" bash -c '
 	. "$1/scripts/version.sh"
 	[ "$(printf "%s\n" "ztOS @ZTOS_PRETTY@ (@ZTOS_VERSION@, @ZTOS_VERSION_ID@), kernel @ZTOS_KERNEL@ / @ZTOS_PRETTY@" |
-		ztos_balises "7.1.0-ztos0.5.1-beyond1lte #47")" = \
-		"ztOS 0.5.1 alpha (0.5.1, 0.5.1-alpha), kernel 7.1.0-ztos0.5.1-beyond1lte #47 / 0.5.1 alpha" ]' _ "$SRC"
+		ztos_balises "7.1.0-ztos0.5.2-beyond1lte #47")" = \
+		"ztOS 0.5.2 alpha (0.5.2, 0.5.2-alpha), kernel 7.1.0-ztos0.5.2-beyond1lte #47 / 0.5.2 alpha" ]' _ "$SRC"
 bal() { bash -c '. "$1/scripts/version.sh"; echo "@ZTOS_KERNEL@" | ztos_balises "$2"' _ "$SRC" "$1"; }
 attendu non "ztos_balises : noyau sans #N" bal "7.1.0-ztos0.4-beyond1lte"
 attendu non "ztos_balises : noyau avec « | » (sed)" bal "7.1.0|x #4"
@@ -154,14 +154,185 @@ sed -n '/^# >>> version-noyau$/,/^# <<< version-noyau$/p' "$BB" > "$T/vn.sh"
 [ "$(grep -cE '^(profil_options|numero_construction|option_gpu|controle_gpu_cmdline)\(\)' "$T/vn.sh")" = 4 ] || { echo "extraction ratée (build-boot-b1lte.sh)"; exit 1; }
 # shellcheck disable=SC1091
 . "$T/vn.sh"
-for p in rescue1 rescue2a rescue2b rescue2c acpmread acpmon touchboot ufsro superro verrouram flashram flash; do
+for p in rescue1 rescue2a rescue2b rescue2c acpmread acpmon touchboot ufsro superro verrouram flashram flash recoveryram recovery; do
 	attendu oui "profil $p : connu, sans Wi-Fi ni racine" bash -c '. "$1"; profil_options "$2" && [ -z "$WLAN" ] && [ -z "$ROOTP" ]' _ "$T/vn.sh" "$p"
 done
-attendu oui "profil root : racine, Wi-Fi, GPU ET son (un seul noyau), UFS, zacpm on, ztouch" \
-	bash -c '. "$1"; profil_options root && [ "$ROOTP$WLAN$GPU$SON$UFS$ZTOUCH$ACPM" = 111111on ]' _ "$T/vn.sh"
-for p in rescue1 rescue2a rescue2b rescue2c acpmread acpmon touchboot ufsro superro verrouram flashram flash; do
+attendu oui "profil root : racine, Wi-Fi, GPU ET son (un seul noyau), UFS, zacpm on, ztouch, sans SYSDATA" \
+	bash -c '. "$1"; profil_options root && [ "$ROOTP$WLAN$GPU$SON$UFS$ZTOUCH$ACPM" = 111111on ] && [ -z "$SYSDATA" ]' _ "$T/vn.sh"
+# sysdata (2026-12-12, forme B) : root, plus SYSDATA, rien d'autre
+attendu oui "profil sysdata : les options de root, plus SYSDATA" \
+	bash -c '. "$1"; profil_options root; a="$MEM$ZCHG$SMP$KEYS$TOUCH$DECON$UFS$ACPM$ZTOUCH$ROOTP$WLAN$GPU$SON$ZSUPER$VERROU$ZFLASH$ZREC$ZDATA"
+		profil_options sysdata && [ "$MEM$ZCHG$SMP$KEYS$TOUCH$DECON$UFS$ACPM$ZTOUCH$ROOTP$WLAN$GPU$SON$ZSUPER$VERROU$ZFLASH$ZREC$ZDATA" = "$a" ] &&
+		[ "$SYSDATA" = 1 ]' _ "$T/vn.sh"
+for p in rescue1 rescue2a rescue2b rescue2c acpmread acpmon touchboot ufsro superro root verrouram flashram flash recoveryram recovery; do
+	attendu oui "profil $p : sans SYSDATA" bash -c '. "$1"; profil_options "$2" && [ -z "$SYSDATA" ]' _ "$T/vn.sh" "$p"
+done
+vrai "BINDER=0 : binder remis hors du noyau (le .config conservé ne le garde plus)" \
+	bash -c 'grep -qxF "0)	cfg --disable ANDROID_BINDER_IPC --disable ANDROID_BINDERFS ;;" "$1"' _ "$SRC/scripts/build-boot-b1lte.sh"
+vrai "sysdata : pre-root-sysdata.sh, overlay intégré, root inchangé (pre-root.sh, overlay en module)" \
+	bash -c 'grep -qxF "[ -z \"\$SYSDATA\" ] || PREROOT_SRC=\$B1LTE/pre-root-sysdata.sh" "$1" &&
+		grep -qxF "PREROOT_SRC=\$B1LTE/pre-root.sh" "$1" &&
+		grep -qxF "	cfg --enable OVERLAY_FS" "$1" && grep -qxF "	cfg --module OVERLAY_FS" "$1" &&
+		grep -qF "echo \"root : overlay n'"'"'est plus en module" "$1" &&
+		grep -qF "echo \"sysdata : init sans la branche zroot_assemble\"" "$1" &&
+		grep -qxF "	sysdata) profil_options root || return 1; SYSDATA=1; return 0 ;;" "$1" &&
+		grep -qxF "[ -z \"\$SYSDATA\" ] || PROFILE=root" "$1"' _ "$SRC/scripts/build-boot-b1lte.sh"
+for p in rescue1 rescue2a rescue2b rescue2c acpmread acpmon touchboot ufsro superro verrouram flashram flash recoveryram recovery; do
 	attendu oui "profil $p : sans GPU ni son" bash -c '. "$1"; profil_options "$2" && [ -z "$GPU" ] && [ -z "$SON" ]' _ "$T/vn.sh" "$p"
 done
+# recoveryram (2026-12-12) : la base de rescue2c, le tactile allumé comme dans
+# touchboot et root (demande de x13alx), zrecovery ; rien d'autre
+attendu oui "profil recoveryram : base rescue2c + tactile (zacpm on, ztouch) + zrecovery, sans UFS, zflash, zverrou, zsuper" \
+	bash -c '. "$1"; profil_options recoveryram && [ "$MEM$ZCHG$SMP$KEYS$TOUCH$DECON$ZTOUCH$ZREC$ACPM" = 11111111on ] &&
+		[ -z "$UFS$ZFLASH$ZDATA$VERROU$ZSUPER$ROOTP" ]' _ "$T/vn.sh"
+vrai "recoveryram et recovery : ztouch et zboot.acpm=on admis comme dans touchboot et root, et exigés" \
+	bash -c 'grep -qF "case \"\$PROFILE\" in touchboot|root|recoveryram|recovery) ;;" "$1" &&
+		grep -qF "case \"\$PROFILE\" in acpmon|touchboot|root|recoveryram|recovery) ;;" "$1" &&
+		grep -qF "echo \"\$PROFILE : zacpm-b1lte ou ztouch absent (tactile)\"" "$1" &&
+		grep -qF "echo \"recovery : zacpm-b1lte ou ztouch absent (tactile)\"" "$1" &&
+		grep -qF "echo \"\$PROFILE : zboot.acpm=on absent\"" "$1"' _ "$SRC/scripts/build-boot-b1lte.sh"
+# recovery (2026-12-12, la recovery complète) : recoveryram, plus l'UFS, zflash
+# et zdata ; rien d'autre
+attendu oui "profil recovery : les options de recoveryram, plus UFS, ZFLASH et ZDATA" \
+	bash -c '. "$1"; profil_options recoveryram; a="$MEM$ZCHG$SMP$KEYS$TOUCH$DECON$ACPM$ZTOUCH$ZREC"
+		profil_options recovery && [ "$MEM$ZCHG$SMP$KEYS$TOUCH$DECON$ACPM$ZTOUCH$ZREC" = "$a" ] &&
+		[ "$UFS$ZFLASH$ZDATA" = 111 ] && [ -z "$VERROU$ZSUPER$ROOTP$WLAN$GPU$SON$SYSDATA" ]' _ "$T/vn.sh"
+for p in rescue1 rescue2a rescue2b rescue2c acpmread acpmon touchboot ufsro superro root sysdata verrouram flashram flash recoveryram; do
+	attendu oui "profil $p : sans zdata" bash -c '. "$1"; profil_options "$2" && [ -z "$ZDATA" ]' _ "$T/vn.sh" "$p"
+done
+for p in rescue1 rescue2a rescue2b rescue2c acpmread acpmon touchboot ufsro superro root sysdata verrouram flashram flash; do
+	attendu oui "profil $p : sans zrecovery" bash -c '. "$1"; profil_options "$2" && [ -z "$ZREC" ]' _ "$T/vn.sh" "$p"
+done
+# zflash (lignes changées par 7cd80ee) : les contrôles de build-boot-b1lte.sh
+# citent les lignes actuelles, et ces lignes sont bien dans zflash-b1lte.sh
+ZF=$SRC/kernel/beyond1lte/zflash-b1lte.sh
+ZD=$SRC/kernel/beyond1lte/zdata-b1lte.sh
+ZU=$SRC/kernel/beyond1lte/zufs-b1lte.sh
+for l in 'ecrire-userdata:1) MODE=ufs CIBLE=userdata ZOPEN=flash ZOK=flashok ;;' \
+	'ecrire-system:1) MODE=ufs CIBLE=system ZOPEN=system ZOK=systemok ;;' \
+	'ram:1) MODE=ram CIBLE=ram ZOPEN= ZOK= ;;' \
+	'*) echo "usage : zflash ecrire-userdata | zflash ecrire-system | zflash ram (essai en RAM)" >&2; exit 2 ;;' \
+	'	PSIZE=119126622208	# PARTNAME=userdata, relevé du 2026-11-22 (règle 12)' \
+	'	[ "$CIBLE" != system ] || PSIZE=5976883200	# PARTNAME=system, relevé du 2026-12-12' \
+	'	$ZUFS $ZOPEN > "$W/zufs.log" 2>&1 || { tail -n 3 "$W/zufs.log"; die "zufs $ZOPEN a echoue"; }' \
+	'	[ "$CIBLE" != system ] || { R="ERR DISCARD refuse : pas pour la partition system"; return; }'; do
+	vrai "zflash : « ${l:0:50}… » dans zflash-b1lte.sh et contrôlée par build-boot" \
+		bash -c 'grep -qxF -- "$1" "$2" && grep -qF -- "$1" "$3"' _ "$l" "$ZF" "$SRC/scripts/build-boot-b1lte.sh"
+done
+vrai "zflash : MODE, CIBLE, ZOPEN, ZOK posés par les trois lignes du choix seulement ; deux tailles en dur" \
+	bash -c '[ "$(grep -c "MODE=" "$1")" = 3 ] && [ "$(grep -c "CIBLE=" "$1")" = 3 ] && [ "$(grep -c "ZOPEN=" "$1")" = 3 ] &&
+		[ "$(grep -c "ZOK=" "$1")" = 3 ] && [ "$(grep -c "PSIZE=[0-9]" "$1")" = 2 ]' _ "$ZF"
+vrai "zflash : 5 976 883 200 = 11 673 600 secteurs de 512 (system), la même taille dans zufs" \
+	bash -c '[ $((11673600 * 512)) = 5976883200 ] && grep -q "^SYSTEM_SIZE=5976883200	" "$1"' _ "$ZU"
+# sans mot, ou avec un mot inconnu : usage, code 2, AVANT toute action (ni
+# zufs, ni /run) ; vrai sh, sans téléphone
+for a in "" ecrire ecrire-systeme "ecrire-system x" ECRIRE-SYSTEM ram2; do
+	vrai "zflash « $a » : code 2, rien fait" bash -c 'set -f; d=$(mktemp -d); ZFLASH_RUN=$d ZFLASH_ZUFS=/bin/false sh "$1" $2 2>/dev/null; c=$?
+		[ "$c" = 2 ] && [ -z "$(ls -A "$d")" ]; r=$?; rm -rf "${d:?}"; exit $r' _ "$ZF" "$a"
+done
+for a in "" etat2 creer effacer "creer-userdata x" ecrire-userdata console console-allumer "console-on x" CONSOLE-ON; do
+	vrai "zdata « $a » : code 2, rien fait" bash -c 'set -f; d=$(mktemp -d); ZDATA_RUN=$d ZDATA_ZUFS=/bin/false sh "$1" $2 2>/dev/null; c=$?
+		[ "$c" = 2 ] && [ -z "$(ls -A "$d")" ]; r=$?; rm -rf "${d:?}"; exit $r' _ "$ZD" "$a"
+done
+vrai "recovery : zdata, mke2fs et crochets contrôlés dans build-boot (profil recovery seulement, zdata sans mode réel par défaut)" \
+	bash -c 'grep -qxF "	[ \"\$PROFILE\" = recovery ] && [ -n \"\$ZDATA\" ] || { echo \"zdata, mke2fs, zsha256 ou crochets hors du profil recovery\" >&2; exit 1; }" "$1" &&
+		grep -qF "grep -qxF '"'"'etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|console-on:1|console-off:1) MODE=\$1 ;;'"'"' \"\$zd\"" "$1" &&
+		grep -qxF "etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|console-on:1|console-off:1) MODE=\$1 ;;" "$2" &&
+		grep -qF "[ \"\$(strings -a \"\$BB\" | grep -cx blkdiscard)\" -ge 1 ] ||" "$1" &&
+		grep -qF "echo \"recovery : zdata, mke2fs et crochets absents\"" "$1" &&
+		grep -qF "echo \"recoveryram : zufs, zflash, zdata, mke2fs ou crochets present\"" "$1"' \
+		_ "$SRC/scripts/build-boot-b1lte.sh" "$ZD"
+# recovery 1.2 (2026-12-12) : zsha256 dans le profil recovery seulement,
+# AArch64 statique, et zflash ne s'y fie qu'après le contrôle contre busybox ;
+# les lignes de zflash que build-boot cite sont bien dans zflash
+vrai "recovery : zsha256 contrôlé dans build-boot (statique, recovery seulement, contrôle contre busybox dans zflash)" \
+	bash -c 'grep -qF "\"/bin/zsha256 \$ZSHA256_BIN\"" "$1" &&
+		grep -qF "echo \"recovery : \$ZSHA256_BIN n'"'"'est pas un exécutable AArch64 statique\"" "$1" &&
+		grep -qF "/bin/mke2fs |/bin/zsha256 |/bin/zsysver |/etc/zrecovery'"'"' \"\$LIST\" &&" "$1" &&
+		grep -qxF "ZSHA256=\${ZFLASH_ZSHA256:-/bin/zsha256}" "$2" && grep -qxF "controle_outil || true" "$2" &&
+		[ "$(grep -c "^	: > \"\$W/sha.outil\"\$" "$2")" = 1 ]' \
+		_ "$SRC/scripts/build-boot-b1lte.sh" "$ZF"
+# recovery 1.2 (2026-12-12) : le contrôle du crochet reinstall, rejoué tel
+# quel depuis build-boot sur le vrai crochet (accepté) et sur des copies
+# fautives (refusées) : effacement avant le système, sans le mot exigé,
+# effacement des données gardées, code 3 qui continue, état illisible traité
+# comme absent
+RI=$SRC/kernel/beyond1lte/zrecovery-reinstall.sh
+{
+	echo 'B1LTE=$1'
+	sed -n '/^	ri=\$(grep -v .*zrecovery-reinstall.sh/,/zrecovery-reinstall.sh fait autre chose/p' "$SRC/scripts/build-boot-b1lte.sh"
+} > "$T/controle-reinstall.sh"
+vrai "reinstall : le contrôle de build-boot est extrait (une fois, de ri= à son message)" \
+	bash -c '[ "$(grep -c "zrecovery-reinstall.sh fait autre chose" "$1")" = 1 ] && [ "$(wc -l < "$2")" -gt 15 ]' \
+	_ "$SRC/scripts/build-boot-b1lte.sh" "$T/controle-reinstall.sh"
+mkdir -p "$T/ri0"
+cp "$RI" "$T/ri0/zrecovery-reinstall.sh"
+attendu oui "reinstall : le contrôle accepte le crochet (choix, zflash, code 3, état, données)" bash "$T/controle-reinstall.sh" "$T/ri0"
+n=0
+for m in 's/^"\$BIN\/zflash" ecrire-system >> "\$L" 2>&1$/"$BIN\/zdata" effacer-userdata >> "$L" 2>\&1\n&/' \
+	's/^garder-donnees:1|effacer-donnees:1) DONNEES=\$1 ;;$/*:*) DONNEES=effacer-donnees ;;/' \
+	's/^0:garder-donnees)\techo donnees-gardees > "\$E" ;;$/0:garder-donnees)\t"$BIN\/zdata" effacer-userdata >> "$L" 2>\&1 ;;/' \
+	's/; exit 3 ;;$/ ;;/' \
+	's/^3:\*)/*:*)/'; do
+	n=$((n + 1)); mkdir -p "$T/ri$n"
+	sed "$m" "$RI" > "$T/ri$n/zrecovery-reinstall.sh"
+	# une copie identique (sed sans effet) compte comme acceptée : KO visible
+	attendu non "reinstall : copie fautive $n refusée par le contrôle" \
+		bash -c 'cmp -s "$1" "$2/zrecovery-reinstall.sh" && exit 0; bash "$3" "$2"' _ "$RI" "$T/ri$n" "$T/controle-reinstall.sh"
+done
+for a in "" garder effacer "garder-donnees x" GARDER-DONNEES; do
+	vrai "reinstall « $a » : code 2, rien fait" bash -c 'set -f; d=$(mktemp -d); ZR_RUN=$d ZR_BIN=/nonexistent sh "$1" $2 2>/dev/null; c=$?
+		[ "$c" = 2 ] && [ -z "$(ls -A "$d")" ]; r=$?; rm -rf "${d:?}"; exit $r' _ "$RI" "$a"
+done
+# recovery 1.2 (2026-12-12) : la console série. Le contrôle de build-boot
+# (crochet console et montages de zdata), rejoué tel quel sur les vrais
+# fichiers (accepté) et sur des copies fautives (refusées)
+CO=$SRC/kernel/beyond1lte/zrecovery-console.sh
+{
+	echo 'B1LTE=$1; zd=$B1LTE/zdata-b1lte.sh'
+	sed -n '/^	co=\$(grep -v .*zrecovery-console.sh/,/montages de la console série, témoin ou effacement/p' "$SRC/scripts/build-boot-b1lte.sh"
+} > "$T/controle-console.sh"
+vrai "console : le contrôle de build-boot est extrait (une fois, de co= à son message)" \
+	bash -c '[ "$(grep -c "montages de la console série, témoin ou effacement" "$1")" = 1 ] && [ "$(wc -l < "$2")" -gt 15 ] &&
+		grep -qxF "file /etc/zrecovery/console \$B1LTE/zrecovery-console.sh 0755 0 0" "$1"' \
+	_ "$SRC/scripts/build-boot-b1lte.sh" "$T/controle-console.sh"
+mkdir -p "$T/co0"; cp "$CO" "$ZD" "$T/co0/"
+attendu oui "console : le contrôle accepte le crochet et zdata (un mot exigé, montages, témoin, \$W gardé sous un montage)" bash "$T/controle-console.sh" "$T/co0"
+n=0
+for m in "c:s/^on:1) ZMODE=console-on ;;\$/on:1) ZMODE=effacer-userdata ;;/" \
+	"c:s/^\*) echo \"usage : console on | console off\" >&2; exit 2 ;;\$/*) ZMODE=console-on ;;/" \
+	"c:s/^\"\$BIN\/zdata\" \"\$ZMODE\" >> \"\$L\" 2>&1\$/&\n\"\$BIN\/zdata\" effacer-userdata >> \"\$L\" 2>\&1/" \
+	"c:s/^echo \"== console \$1 \$(date +%T)\" >> \"\$L\"\$/&\nmount -o remount,rw \/x/" \
+	"z:/^	tgt || die \"montage : cible non conforme\"\$/d" \
+	"z:s/^	if monte \"\$M\"; then\$/	if false; then/" \
+	"z:s/ro,noload,nosuid/ro,nosuid/" \
+	"z:s/^TEMOIN=\$TEMOIN_DIR\/console-serie.on\$/TEMOIN=\$TEMOIN_DIR\/console.on/"; do
+	n=$((n + 1)); mkdir -p "$T/co$n"; cp "$CO" "$ZD" "$T/co$n/"
+	case $m in c:*) f=zrecovery-console.sh ;; *) f=zdata-b1lte.sh ;; esac
+	sed "${m#?:}" "$T/co0/$f" > "$T/co$n/$f"
+	attendu non "console : copie fautive $n ($f) refusée par le contrôle" \
+		bash -c 'cmp -s "$1/$3" "$2/$3" && exit 0; bash "$4" "$2"' _ "$T/co0" "$T/co$n" "$f" "$T/controle-console.sh"
+done
+for a in "" marche "on off" ON console-on; do
+	vrai "console « $a » : code 2, rien fait" bash -c 'set -f; d=$(mktemp -d); ZR_RUN=$d ZR_BIN=/nonexistent sh "$1" $2 2>/dev/null; c=$?
+		[ "$c" = 2 ] && [ -z "$(ls -A "$d")" ]; r=$?; rm -rf "${d:?}"; exit $r' _ "$CO" "$a"
+done
+vrai "recovery : rescue-ui = zrecovery-ui.sh, qui lance zufs (sans argument) AVANT zsysver et zrecovery ; ni pre-root, zsuper, zverrou ni zdecon" \
+	bash -c 'grep -qxF "		grep -qxF \"file /etc/zboot/rescue-ui \$B1LTE/zrecovery-ui.sh 0755 0 0\" \"\$LIST\" &&" "$1" &&
+		grep -qF "{ echo \"\$PROFILE : pre-root, zsuper, zverrou ou zdecon present\" >&2; exit 1; }" "$1" &&
+		[ "$(grep -v "^[[:space:]]*#" "$2" | head -n 2)" = "if /bin/zufs > /run/zufs-recovery.log 2>&1; then
+	/bin/zsysver /run/zr-systeme > /run/zsysver.log 2>&1" ] &&
+		grep -qxF "		echo \"file /bin/zsysver \$B1LTE/zsysver-b1lte.sh 0755 0 0\" >> \"\$LIST\"" "$1" &&
+		grep -qF "{ echo \"recovery : zsysver-b1lte.sh n'"'"'est pas la lecture seule attendue\" >&2; exit 1; }" "$1" &&
+		[ "$(grep -c "/bin/zufs" "$2")" = 1 ] && ! grep -v "^[[:space:]]*#" "$2" | grep -qE "zufs (root|flash|system|lock)"' \
+		_ "$SRC/scripts/build-boot-b1lte.sh" "$SRC/kernel/beyond1lte/zrecovery-ui.sh"
+vrai "zrecovery : profils recoveryram et recovery seulement, statique AArch64, crochet « zrecovery --sans-stockage » seul (recoveryram), init qui le lance" \
+	bash -c 'grep -qF "	case \"\$PROFILE\" in recoveryram|recovery) ;; *) false ;; esac && [ -n \"\$ZREC\" ] ||" "$1" &&
+		grep -qF "! grep -qE '"'"'INTERP|DYNAMIC'"'"'" "$1" &&
+		[ "$(grep -v "^[[:space:]]*#" "$2" | grep -c .)" = 1 ] &&
+		grep -qxF "exec /bin/zrecovery --sans-stockage >> /run/zrecovery.log 2>&1" "$2" &&
+		grep -qxF "		/etc/zboot/rescue-ui" "$3"' \
+		_ "$SRC/scripts/build-boot-b1lte.sh" "$SRC/kernel/beyond1lte/zrecovery-ram.sh" "$SRC/kernel/beyond1lte/initramfs/init"
 vrai "le son n'est accepté que dans le profil root ; zboot.son jamais sur la ligne de commande" \
 	bash -c 'grep -qxF "	[ \"\$PROFILE\" = root ] || { echo \"son hors du profil root\" >&2; exit 1; }" "$1" &&
 		grep -qF "case \" \$CMDLINE \" in *\" zboot.son=\"*) echo" "$1"' _ "$SRC/scripts/build-boot-b1lte.sh"
@@ -269,23 +440,66 @@ attendu non "compteur illisible (« abc ») : refusé" numero_construction "$C.f
 vrai "compteur illisible : laissé tel quel" bash -c '[ "$(cat "$1")" = abc ]' _ "$C.faux"
 printf '12; rm -rf /\n' > "$C.cmd"
 attendu non "compteur « 12; rm -rf / » : refusé" numero_construction "$C.cmd"
+# compteur commun au BOOT et à la recovery (décision de x13alx du 2026-12-12) :
+# numero_construction COMMUN ANCIEN COMPTEUR… ; état du poste le 2026-12-12 :
+# b1-build et b1-build-recovery tous deux à 102
+K=$T/cc; mkdir -p "$K/b1-build" "$K/b1-build-recovery" "$K/out"
+cc_pose() {	# cc_pose COMMUN B1 RECO : pose les trois compteurs (« - » : absent)
+	rm -f "$K/commun" "$K/b1-build/kbuild-version" "$K/b1-build-recovery/kbuild-version"
+	[ "$1" = - ] || echo "$1" > "$K/commun"
+	[ "$2" = - ] || echo "$2" > "$K/b1-build/kbuild-version"
+	[ "$3" = - ] || echo "$3" > "$K/b1-build-recovery/kbuild-version"
+}
+cc_num() {	# cc_num ARBRE : numero_construction comme build-boot-b1lte.sh, WORK=ARBRE
+	bash -c '. "$1"; numero_construction "$2/commun" "$2/out/.version" "$2/$3/kbuild-version" "$2/b1-build/kbuild-version" "$2/b1-build-recovery/kbuild-version"' _ "$T/vn.sh" "$K" "$1"
+}
+cc_lit() { echo "$(cat "$K/commun" 2>/dev/null)/$(cat "$K/b1-build/kbuild-version" 2>/dev/null)/$(cat "$K/b1-build-recovery/kbuild-version" 2>/dev/null)"; }
+export -f cc_pose cc_num cc_lit; export K T
+echo 500 > "$K/out/.version"
+vrai "commun : 102 et 102, pas de commun -> 103 pour le BOOT ; les trois à 103" \
+	bash -c 'cc_pose - 102 102; [ "$(cc_num b1-build)" = 103 ] && [ "$(cc_lit)" = 103/103/103 ]'
+vrai "commun : puis la recovery prend 104 (pas un second 103)" \
+	bash -c '[ "$(cc_num b1-build-recovery)" = 104 ] && [ "$(cc_lit)" = 104/104/104 ]'
+vrai "commun : un compteur en retard (90) ne fait pas redescendre : 103, et il est relevé" \
+	bash -c 'cc_pose - 90 102; [ "$(cc_num b1-build)" = 103 ] && [ "$(cc_lit)" = 103/103/103 ]'
+vrai "commun : la recovery en retard (90) prend aussi 103, pas 91" \
+	bash -c 'cc_pose - 102 90; [ "$(cc_num b1-build-recovery)" = 103 ] && [ "$(cc_lit)" = 103/103/103 ]'
+vrai "commun en avance (110) : 111" \
+	bash -c 'cc_pose 110 102 102; [ "$(cc_num b1-build)" = 111 ] && [ "$(cc_lit)" = 111/111/111 ]'
+vrai "commun : .version (500) ignoré dès qu'un compteur existe" \
+	bash -c 'cc_pose - 102 -; [ "$(cc_num b1-build)" = 103 ]'
+vrai "commun : le compteur de l'arbre (le premier) est créé s'il manque, les autres non" \
+	bash -c 'cc_pose 102 - -; [ "$(cc_num b1-build-recovery)" = 103 ] && [ "$(cc_lit)" = 103//103 ]'
+vrai "commun illisible : refusé, rien d'écrit" \
+	bash -c 'cc_pose abc 102 102; ! cc_num b1-build >/dev/null 2>&1 && [ "$(cc_lit)" = abc/102/102 ]'
+vrai "compteur d'un arbre illisible : refusé, le commun n'est pas écrit" \
+	bash -c 'cc_pose 102 102 "7;x"; ! cc_num b1-build >/dev/null 2>&1 && [ "$(cc_lit)" = "102/102/7;x" ]'
+if command -v flock >/dev/null; then
+	vrai "commun : huit constructions en même temps, huit numéros différents (103 à 110)" \
+		bash -c 'cc_pose - 102 102; for i in 1 2 3 4 5 6 7 8; do cc_num b1-build > "$1.$i" & done; wait
+			[ "$(cat "$1".[1-8] | sort -n | tr "\n" " ")" = "103 104 105 106 107 108 109 110 " ] && [ "$(cc_lit)" = 110/110/110 ]' _ "$K/par"
+fi
 # le code : nom tiré de VERSION, utilisateur et hôte fixes, plus de b1/-wlan
 code() { grep -v '^[[:space:]]*#' "$1"; }
 vrai "LOCALVERSION = \$ZTOS_KSUFFIX pour tous les profils, LOCALVERSION_AUTO coupé" \
 	bash -c 'c=$(grep -v "^[[:space:]]*#" "$1"); grep -qxF "cfg --set-str LOCALVERSION \"\$ZTOS_KSUFFIX\"" <<<"$c" &&
 		[ "$(grep -c "LOCALVERSION \"" <<<"$c")" = 1 ] && grep -qxF "cfg --disable LOCALVERSION_AUTO" <<<"$c"' _ "$BB"
-vrai "KBUILD_BUILD_USER=x13alx, KBUILD_BUILD_HOST=ztos, numéro du compteur de WORK" \
+vrai "KBUILD_BUILD_USER=x13alx, KBUILD_BUILD_HOST=ztos, numéro du compteur commun (BOOT et recovery)" \
 	bash -c 'c=$(grep -v "^[[:space:]]*#" "$1"); grep -qF "export KBUILD_BUILD_USER=x13alx KBUILD_BUILD_HOST=ztos KBUILD_BUILD_VERSION" <<<"$c" &&
-		grep -qF "KBUILD_BUILD_VERSION=\$(numero_construction \"\$WORK/kbuild-version\" \"\$KOUT/.version\")" <<<"$c"' _ "$BB"
-vrai "WORK dans le dépôt : refusé avant le compteur" \
-	bash -c 'grep -n "WORK=\$WORK est dans le dépôt" "$1" | cut -d: -f1 > "$2.a"; grep -n "numero_construction \"\$WORK" "$1" | cut -d: -f1 > "$2.b"; [ "$(cat "$2.a")" -lt "$(cat "$2.b")" ]' _ "$BB" "$T/l"
+		grep -qxF "ZTOS_COMPTEUR=\${ZTOS_COMPTEUR:-\$HOME/src/ztos-numero-noyau}" <<<"$c" &&
+		grep -qxF "KBUILD_BUILD_VERSION=\$(numero_construction \"\$ZTOS_COMPTEUR\" \"\$KOUT/.version\" \"\$WORK/kbuild-version\" \\" <<<"$c" &&
+		grep -qxF "	\"\$HOME/src/b1-build/kbuild-version\" \"\$HOME/src/b1-build-recovery/kbuild-version\") || exit 1" <<<"$c" &&
+		[ "$(grep -c "numero_construction \"" <<<"$c")" = 1 ]' _ "$BB"
+vrai "WORK et ZTOS_COMPTEUR dans le dépôt : refusés avant le compteur" \
+	bash -c 'a=$(grep -n "WORK=\$WORK est dans le dépôt" "$1" | cut -d: -f1); z=$(grep -n "ZTOS_COMPTEUR=\$ZTOS_COMPTEUR est dans le dépôt" "$1" | cut -d: -f1)
+		b=$(grep -n "numero_construction \"\$ZTOS_COMPTEUR" "$1" | cut -d: -f1); [ -n "$a" ] && [ -n "$z" ] && [ "$a" -lt "$b" ] && [ "$z" -lt "$b" ]' _ "$BB"
 vrai "version vérifiée : Linux de l'arbre + suffixe, bannière, NOM.kernel" \
 	bash -c 'c=$(grep -v "^[[:space:]]*#" "$1"); grep -qF "[ \"\$KREL\" = \"\$KVER\$ZTOS_KSUFFIX\" ]" <<<"$c" &&
 		grep -qF "ztos_banniere \"\$IMG\" \"\$KREL\" \"\$KBUILD_BUILD_VERSION\"" <<<"$c" &&
 		grep -qF "echo \"\$KREL #\$KBUILD_BUILD_VERSION\" > \"\$OUT/\$NAME.kernel\"" <<<"$c"' _ "$BB"
 vrai "NOM.modules (BT_MODS en 0.5, REPOS_MODS et RTC_MODS en 0.5.1) : les index (0.4.1), kernel.release, kernel.build, boot.sha256 dans SHA256SUMS" \
 	bash -c 'grep -qF "sha256sum \$ROOT_MODS \$KIDX kernel.release kernel.build boot.sha256 > SHA256SUMS" "$1" && grep -qF "WM=\$OUT/\$NAME.modules" "$1" &&
-		grep -qxF "ROOT_MODS=\"\$WLAN_MODS \$GPU_MODS \$SON_MODS \$BT_MODS \$CAM_MODS \$REPOS_MODS \$RTC_MODS \$FLASH_MODS\"" "$1" && grep -qxF "		FLASH_MODS=\"s2mpb02-flash-b1lte.ko\"" "$1" && grep -qxF "		REPOS_MODS=\"zrepos-b1lte.ko\"" "$1" && grep -qxF "		RTC_MODS=\"zrtc-b1lte.ko\"" "$1" && grep -qxF "	GPU_MODS=\"gpu-sched.ko panfrost.ko\"" "$1" &&
+		grep -qxF "ROOT_MODS=\"\$WLAN_MODS \$GPU_MODS \$SON_MODS \$BT_MODS \$VIB_MODS \$CAM_MODS \$REPOS_MODS \$RTC_MODS \$FLASH_MODS \$MODEM_MODS\"" "$1" && grep -qxF "		FLASH_MODS=\"s2mpb02-flash-b1lte.ko\"" "$1" && grep -qxF "		REPOS_MODS=\"zrepos-b1lte.ko\"" "$1" && grep -qxF "		RTC_MODS=\"zrtc-b1lte.ko\"" "$1" && grep -qxF "	GPU_MODS=\"gpu-sched.ko panfrost.ko\"" "$1" &&
 		grep -qxF "	SON_MODS=\"soundcore.ko snd.ko snd-timer.ko snd-pcm.ko i2c-algo-bit.ko snd-zrn-abox-b1lte.ko\"" "$1"' _ "$BB"
 vrai "plus de « zboot-b1 », de « -wlan » ni de profil rootwlan dans le code" \
 	bash -c '! grep -v "^[[:space:]]*#" "$1" | grep -E "zboot-b1|-wlan\"|rootwlan|wlan\.modules|\.wlan-modules"' _ "$BB"
@@ -419,6 +633,35 @@ d=$(fabrique btbcm); avec_bt "$d"; echo bluetooth > "$T/m/faux-btbcm/hci_uart.ko
 attendu non "hci_uart.ko sans btbcm (protocole bcm absent)" cm "$d"
 d=$(fabrique btvm); avec_bt "$d"; echo "7.1.0-zboot-b1-wlan SMP preempt" > "$T/m/faux-btvm/btbcm.ko.vermagic"
 attendu non "btbcm.ko d'un autre noyau (vermagic)" cm "$d"
+# ztOS 0.5.2 (052-max77705-m3) : le lot du vibreur d'un BOOT VIBREUR=1, tout
+# ou rien ; max77693-haptic dépend de ff-memless seul, les deux autres de rien
+VIB_LIST="ff-memless.ko max77693-haptic.ko pwm-samsung.ko"
+avec_vib() {	# avec_vib DOSSIER [SAUF]
+	local d=$1 f=${1%.modules} m l
+	f=$T/m/faux-${f##*/}
+	for m in $VIB_LIST; do
+		[ "$m" != "${2:-}" ] || continue
+		echo "module $m" > "$d/$m"; echo "extra/$m" >> "$d/modules.order"
+		cp "$f/brcmfmac.ko.vermagic" "$f/$m.vermagic"
+	done
+	echo ff-memless > "$f/max77693-haptic.ko.depends"
+	l=$(cd "$d" && LC_ALL=C ls *.ko | paste -sd' ')
+	(cd "$d" && sha256sum $l $IDX_LIST kernel.release kernel.build boot.sha256 > SHA256SUMS)
+}
+d=$(fabrique vib); avec_vib "$d"
+attendu oui "dossier avec le lot du vibreur (VIBREUR=1)" cm "$d"
+d=$(fabrique vibbt); avec_vib "$d"; avec_bt "$d"
+attendu oui "dossier avec le vibreur et le Bluetooth" cm "$d"
+d=$(fabrique vibpart); avec_vib "$d" pwm-samsung.ko
+attendu non "lot du vibreur incomplet (pwm-samsung.ko manquant)" cm "$d"
+d=$(fabrique vibseul); echo "module pwm-samsung.ko" > "$d/pwm-samsung.ko"; echo extra/pwm-samsung.ko >> "$d/modules.order"; resomme "$d"
+attendu non "pwm-samsung.ko sans max77693-haptic.ko" cm "$d"
+d=$(fabrique vibdep); avec_vib "$d"; echo 'ff-memless,led-class' > "$T/m/faux-vibdep/max77693-haptic.ko.depends"
+attendu non "max77693-haptic.ko qui dépend d'un module hors du lot" cm "$d"
+d=$(fabrique vibdep0); avec_vib "$d"; : > "$T/m/faux-vibdep0/max77693-haptic.ko.depends"
+attendu non "max77693-haptic.ko sans ff-memless" cm "$d"
+d=$(fabrique vibpwm); avec_vib "$d"; echo ff-memless > "$T/m/faux-vibpwm/pwm-samsung.ko.depends"
+attendu non "pwm-samsung.ko avec une dépendance" cm "$d"
 # ztOS 0.4.1 : les index du noyau dans NOM.modules
 for i in $IDX_LIST; do
 	d=$(fabrique "sans-$i"); rm "$d/$i"; resomme "$d" 2>/dev/null
@@ -487,6 +730,32 @@ vrai "build-b1lte-image.sh : --modules obligatoire, --wlan-modules refusé, cont
 	bash -c 'grep -qF "[ -n \"\$MODS\" ] || die \"--modules DOSSIER obligatoire" "$1" &&
 		grep -qF -- "--wlan-modules) echo \"build-b1lte-image: --wlan-modules est remplacé par --modules (ztOS 0.4)\" >&2; exit 2 ;;" "$1" &&
 		[ "$(grep -n "controle_modules \"\$MODS\" \"\$ZTOS_KSUFFIX\"" "$1" | cut -d: -f1)" -lt "$(grep -n "^# --- busybox, Arch Linux ARM ---" "$1" | cut -d: -f1)" ]' _ "$BI"
+# --partitions obligatoire (décision de x13alx du 2026-12-12) : le vrai script,
+# lancé sans root, WORKDIR dans un dossier vide ; il doit s'arrêter en code 2
+# avec le message, sans rien écrire, avant toute autre étape.
+pas_de_partitions() {	# pas_de_partitions ATTENDU ARGUMENTS… : ATTENDU dans le message
+	local w=$T/wd-parts a=$1 c; shift
+	rm -rf "${w:?}"; mkdir -p "$w"
+	WORKDIR=$w bash "$BI" "$@" >"$T/parts.out" 2>&1; c=$?
+	[ "$c" = 2 ] && grep -qF -- "$a" "$T/parts.out" && grep -qF "rien n'est construit" "$T/parts.out" &&
+		[ -z "$(ls -A "$w")" ] || { echo "code $c"; cat "$T/parts.out"; return 1; }
+}
+vrai "build-b1lte-image.sh sans --partitions : arrêt (code 2), rien d'écrit" \
+	pas_de_partitions "--partitions est obligatoire" --modules / --media /
+vrai "build-b1lte-image.sh sans aucune option : même arrêt" \
+	pas_de_partitions "--partitions est obligatoire"
+vrai "build-b1lte-image.sh « --partitions » sans valeur : même arrêt" \
+	pas_de_partitions "--partitions est obligatoire" --partitions
+vrai "build-b1lte-image.sh « --partitions trois » : refusé" \
+	pas_de_partitions "reçu : « trois »" --partitions trois
+vrai "build-b1lte-image.sh : plus de forme par défaut (PARTS vide, contrôle avant l'heure de travail)" \
+	bash -c 'grep -qx "PARTS=" "$1" && ! grep -qE "^PARTS=(une|deux)" "$1" &&
+		[ "$(grep -n "^\[ -n \"\$PARTS\" \] ||" "$1" | cut -d: -f1)" -lt "$(grep -n "^# --- busybox, Arch Linux ARM ---" "$1" | cut -d: -f1)" ]' _ "$BI"
+if [ "$(id -u)" != 0 ]; then
+	vrai "build-b1lte-image.sh --partitions deux : le contrôle des partitions passe (arrêt plus loin, sans root)" \
+		bash -c 'w=$2/wd-deux; mkdir -p "$w"; WORKDIR=$w bash "$1" --partitions deux --modules / --media / >"$2/deux.out" 2>&1
+			! grep -qF -- "--partitions" "$2/deux.out" && [ -z "$(ls -A "$w")" ]' _ "$BI" "$T"
+fi
 
 # ------------------------------------------------------- 4. balises
 echo "== 4. balises et contrôles de la racine"
@@ -518,13 +787,13 @@ K47="$KR #47"
 r=$(racine bonne)
 attendu oui "remplace_balises" fx remplace_balises "$r" "$K47"
 vrai "os-release rempli : PRETTY_NAME, VERSION, VERSION_ID, ZTOS_KERNEL" bash -c '
-	grep -qx "PRETTY_NAME=\"ztOS 0.5.1 alpha\"" "$1/etc/os-release" && grep -qx "VERSION=\"0.5.1 alpha\"" "$1/etc/os-release" &&
-	grep -qx "VERSION_ID=\"0.5.1-alpha\"" "$1/etc/os-release" && grep -qx "ZTOS_KERNEL=\"$2\"" "$1/etc/os-release" &&
+	grep -qx "PRETTY_NAME=\"ztOS 0.5.2 alpha\"" "$1/etc/os-release" && grep -qx "VERSION=\"0.5.2 alpha\"" "$1/etc/os-release" &&
+	grep -qx "VERSION_ID=\"0.5.2-alpha\"" "$1/etc/os-release" && grep -qx "ZTOS_KERNEL=\"$2\"" "$1/etc/os-release" &&
 	cmp -s "$1/etc/os-release" "$1/usr/lib/os-release"' _ "$r" "$K47"
-vrai "en-tête « Part of ztOS 0.5.1 alpha, kernel $K47 », droits 755 gardés" bash -c '
-	grep -qx "# Part of ztOS 0.5.1 alpha, kernel $2" "$1/usr/local/sbin/zessai" && [ "$(stat -c %a "$1/usr/local/sbin/zessai")" = 755 ] &&
+vrai "en-tête « Part of ztOS 0.5.2 alpha, kernel $K47 », droits 755 gardés" bash -c '
+	grep -qx "# Part of ztOS 0.5.2 alpha, kernel $2" "$1/usr/local/sbin/zessai" && [ "$(stat -c %a "$1/usr/local/sbin/zessai")" = 755 ] &&
 	[ ! -e "$1/usr/local/sbin/zessai.balises" ]' _ "$r" "$K47"
-vrai "unité : « ztOS 0.5.1 »" grep -qx 'Description=ztOS 0.5.1' "$r/etc/systemd/system/zessai.service"
+vrai "unité : « ztOS 0.5.2 »" grep -qx 'Description=ztOS 0.5.2' "$r/etc/systemd/system/zessai.service"
 vrai "lien : ni suivi ni réécrit (la cible garde sa balise)" bash -c '[ -L "$1/etc/lien-balise" ] && grep -q "@ZTOS_PRETTY@" "$1/hors/cible"' _ "$r"
 attendu non "controle_balises : la balise derrière le lien (hors des dossiers traités) est trouvée" fx controle_balises "$r"
 rm -rf "${r:?}/hors" "$r/etc/lien-balise"

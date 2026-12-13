@@ -53,13 +53,13 @@
 #       à C8) pour l'arrêt (sécurité, signal, écriture refusée) et le
 #       débranchement, à la place des valeurs de S-Boot. Bits 7:6 de CNFG_02
 #       (OTG_ILIM, 01 sur le téléphone) et bit 7 de CNFG_09 jamais touchés ;
-#     - CÂBLE DU DÉPART (branché quand zchg démarre, jusqu'à son premier
-#       débranchement ; /run/zchg.depart) : jamais au-dessus de ce qu'a
-#       laissé S-Boot (entrée ET charge), sauf 1500 / 1500 sur le port USB-C
-#       qui annonce 3 A (SDP + Rp 3 A, la seule combinaison essayée : C4 à
-#       C8, V8). Sinon la référence si elle tient sous ces valeurs, sinon
-#       les valeurs de S-Boot GARDÉES (rien n'est écrit, même à l'arrêt).
-#       Pas de demande de 9 V (afc) sur ce câble ;
+#     - CÂBLE BRANCHÉ AU DÉMARRAGE (2026-12-12, constat S2 de la séance 052-1,
+#       docs/versions/052-charge-demarrage.md) : traité comme un câble
+#       branché après le démarrage, mêmes valeurs, même ordre (CNFG_09 puis
+#       CNFG_02). Jusque-là, règle du « câble du départ » (2026-12-06) :
+#       jamais au-dessus de ce qu'avait laissé S-Boot jusqu'au premier
+#       débranchement ; avec 0x13 / 0x49 (500 / 450 mA, redémarrage câble
+#       branché), rien n'était écrit et la charge restait à 450 mA ;
 #     - ARRÊT DE CONDITION (santé autre que bonne, gonflement chaud, froid 2e
 #       palier <= 5 °C) : référence, plus de relance du chien de garde (la
 #       charge s'arrête d'elle-même), /run/zchg.pid remplacé par
@@ -143,7 +143,9 @@
 #     max77705.h:145-149, 297-300). C'EST LUI QUI DONNE LE TYPE DE CÂBLE.
 #   CC_STATUS0 0x0a : CCIStat bits 5:4 = Rp annoncé (1 500 mA, 2 1,5 A,
 #     3 3 A ; max77705.h:155, 275-281).
-# Tension de la batterie : jauge 0x36, VCELL 0x09, 78,125 µV (comme zbatt).
+# Tension de la batterie : jauge 0x36, VCELL 0x09, 78,125 µV (comme zbatt) ;
+#   par le noyau (power_supply max170xx_battery) quand il tient la jauge
+#   (marche 2 de la 0.5.2), voir vcell.
 #
 # VALEURS (mA, 0,1 °C, mV) :
 #   courants par câble (numéros : sec_charging_common.h, enum sec_battery_cable)
@@ -279,9 +281,40 @@ while :; do
 	sleep 1
 done
 
-r8() { v=$(i2cget -y "$BUS" "$1" "$2" 2>/dev/null) && echo $((v)) || echo -1; }
+# lire8 ADRESSE REGISTRE : R8 = l'octet lu, ou -1. Sans sous-shell : seul
+# i2cget est lancé (2026-12-12, docs/etudes/etude-reveils.md, décision de
+# x13alx : mêmes lectures, mêmes rythmes, mêmes écritures, sans les lancements
+# de programmes inutiles). r8 l'affiche, pour les chemins rares.
+lire8() { if R8=$(i2cget -y "$BUS" "$1" "$2" 2>/dev/null); then R8=$((R8)); else R8=-1; fi; }
+r8() { lire8 "$1" "$2"; echo "$R8"; }
 hex() { printf '0x%02x' "$1"; }
-vcell() { v=$(i2cget -y "$BUS" 0x36 0x09 w 2>/dev/null) && echo $((v * 78125 / 1000000)) || echo -1; }
+# >>> vcell
+# vcell : tension de la batterie en mV, ou -1. Un seul propriétaire par puce :
+# quand le noyau tient la jauge (marche 2 de la 0.5.2, BOOT MAX77705=1,
+# docs/versions/052-max77705.md), elle est lue par lui, dans voltage_now
+# (µV ; VCELL x 625 / 8, max17042_battery.c l.333 de 7.3.7 : la même valeur
+# que la nôtre au mV près) ; i2cget y serait de toute façon refusé (EBUSY,
+# i2c-dev.c l.409-414). Sinon (BOOT sans la marche 2), lecture directe de
+# VCELL comme avant.
+# lire_vcell pose VB, sans sous-shell ; voltage_now lu par read (intégré au
+# shell) au lieu de cat (2026-12-12, etude-reveils.md) ; vcell l'affiche.
+FG_PSY=/sys/class/power_supply/max170xx_battery
+lire_vcell() {
+	if [ -d "$FG_PSY" ]; then
+		VB=
+		{ IFS= read -r VB < "$FG_PSY/voltage_now"; } 2>/dev/null
+		case $VB in
+		'' | *[!0-9]* | 0?*) VB=-1 ;;
+		*) VB=$((VB / 1000)) ;;
+		esac
+	elif VB=$(i2cget -y "$BUS" 0x36 0x09 w 2>/dev/null); then
+		VB=$((VB * 78125 / 1000000))
+	else
+		VB=-1
+	fi
+}
+vcell() { lire_vcell; echo "$VB"; }
+# <<< vcell
 cv_code() { if [ "$1" -le 4200 ]; then echo $(( ($1 - 4000) / 50 )); else echo $(( ($1 - 4200) / 10 + 4 )); fi; }
 cv_mv() { if [ "$1" -le 4 ]; then echo $(( $1 * 50 + 4000 )); else echo $(( ($1 - 4) * 10 + 4200 )); fi; }
 
@@ -290,14 +323,94 @@ T_BAT="328 378 437 504 585 680 788 914 1059 1224 1407 1608 1828 2058 2291 2425 2
 T_CHG="282 333 392 460 541 636 745 867 1016 1182 1366 1562 1787 2011 2256 2466 2712 2931 3123 3296 3443 3570 3673"
 T_USB="294 346 408 482 567 667 780 911 1058 1224 1405 1604 1816 2039 2259 2473 2688 2884 3060 3213 3346 3445 3544"
 
-adc() {	# adc <canal> : brut, ou -1 ; /run/adc.lock tient zbatt à l'écart
+# lire_adc <canal> : RA = brut, ou -1 ; /run/adc.lock tient zbatt à l'écart.
+# Sans sous-shell (2026-12-12, etude-reveils.md) : mêmes accès, même ordre.
+# Arrêt par TERM (2026-12-12, 052-reveils, test-chg-man O9 / N / Q5) : plus
+# de « $(( $(devmem …) | 1 )) ». systemctl stop (KillMode control-group par
+# défaut) envoie TERM à tous les processus de l'unité : un devmem tué y
+# laissait un texte vide, erreur fatale de dash, zchg mort SANS son piège
+# (référence non remise). Les deux registres lus avant écriture (CON2, CON1)
+# passent par une variable et sont vérifiés : illisibles, plus d'écriture,
+# verrou rendu, RA=-1 (santé ntc, comme une conversion qui ne finit pas).
+# Lus, les accès sont les mêmes, dans le même ordre, avec les mêmes valeurs.
+#
+# Le verrou de l'ADC (zchg et zbatt, 2026-12-12, décision de x13alx) : le
+# FICHIER /run/adc.lock, qui contient le PID de son détenteur. Avant, un
+# dossier pris par mkdir et rendu par rmdir : un TERM pendant lire_adc le
+# laissait (zbatt, ou zchg ensuite, sans températures jusqu'au redémarrage),
+# et aucune parade n'était sûre, car mkdir, processus à part, pouvait être
+# tué par le TERM de groupe APRÈS avoir créé le dossier (vu 2 fois sur 320
+# en dry sous charge, trace set -x). Maintenant :
+# - prendre_adc : le shell crée lui-même le fichier (set -C : O_CREAT|O_EXCL,
+#   aucun processus lancé) et y écrit son PID, dans la même commande ;
+# - rendre_adc : rm, seulement si le fichier contient notre PID ; refait une
+#   fois si rm a été tué avant d'agir ; jamais le verrou d'un autre ;
+# - les pièges (abandon, sortir_dry) appellent rendre_adc : le verrou est
+#   rendu s'il est à zchg, quel que soit l'instant du signal.
+# - détenteur mort sans rendre le verrou (KILL : systemd après
+#   TimeoutStopSec ; 2026-12-12, décision de x13alx) : le verrou est REPRIS,
+#   sans processus lancé (fichier lu par le shell, /proc/PID testé par
+#   « [ -d ] », intégré). Pour qu'un seul preneur reprenne un même mort, il
+#   crée d'abord, en exclusif (set -C), le marqueur /run/adc.lock.mort.<PID
+#   du mort> (son propre PID dedans) ; si ce marqueur est à un preneur mort
+#   lui aussi, au marqueur suivant, .mort.<mort>.<preneur mort>, etc. Le
+#   preneur relit alors le verrou : toujours au même mort, il y écrit son PID
+#   (réécriture par le shell, set +C) ; sinon il n'y touche pas. Les
+#   marqueurs restent dans /run (vidé au démarrage), sans gêne : un PID
+#   réemployé puis mort à son tour passe au marqueur suivant. Ce qui reste :
+#   un détenteur tué entre la création du fichier et l'écriture de son PID,
+#   dans la même commande du shell (fichier vide, jamais repris).
+pid_mort() { case $1 in '' | *[!0-9]*) return 1 ;; esac; [ ! -d "/proc/$1" ]; }
+prendre_adc() {
+	local r p q m
+	set -C; { echo $$ > /run/adc.lock; } 2>/dev/null; r=$?; set +C
+	[ $r = 0 ] && return 0
+	p=; { read -r p < /run/adc.lock; } 2>/dev/null
+	pid_mort "$p" || return 1
+	m=/run/adc.lock.mort.$p
+	while :; do
+		set -C; { echo $$ > "$m"; } 2>/dev/null; r=$?; set +C
+		[ $r = 0 ] && break
+		q=; { read -r q < "$m"; } 2>/dev/null
+		pid_mort "$q" || return 1
+		m=$m.$q
+	done
+	q=; { read -r q < /run/adc.lock; } 2>/dev/null
+	[ "$q" = "$p" ] || return 1
+	{ echo $$ > /run/adc.lock; } 2>/dev/null
+}
+rendre_adc() {
+	local p n
+	for n in 1 2; do
+		p=; { read -r p < /run/adc.lock; } 2>/dev/null
+		[ "$p" = "$$" ] || return 0
+		rm -f /run/adc.lock
+	done
+}
+# dry (2026-12-12, décision de x13alx) : avant, aucun piège, et un TERM pendant
+# lire_adc laissait le verrou. Maintenant : verrou rendu s'il est à zchg,
+# puis mort par le même signal, comme avant ; dry n'écrit toujours rien.
+sortir_dry() {	# sortir_dry INT|TERM
+	trap '' INT TERM
+	set +C
+	rendre_adc
+	trap - "$1"
+	kill -"$1" $$
+	exit 1
+}
+nombre() { case $1 in '' | *[!0-9A-Fa-fx]*) return 1 ;; esac; }
+lire_adc() {
+	local k c2 c1 i d
 	k=0
-	until mkdir /run/adc.lock 2>/dev/null; do
-		k=$((k + 1)); [ $k -gt 20 ] && { echo -1; return; }; sleep 0.1
+	until prendre_adc; do
+		k=$((k + 1)); [ $k -gt 20 ] && { RA=-1; return; }; sleep 0.1
 	done
 	c2=$(devmem $((ADC + 4)) 32)
+	nombre "$c2" || { rendre_adc; RA=-1; return; }
 	devmem $((ADC + 4)) 32 $(( (c2 & ~0xf) | $1 ))
-	devmem $ADC 32 $(( $(devmem $ADC 32) | 1 ))
+	c1=$(devmem $ADC 32)
+	nombre "$c1" || { rendre_adc; RA=-1; return; }
+	devmem $ADC 32 $(( c1 | 1 ))
 	i=0
 	while [ $i -lt 100 ]; do
 		d=$(devmem $((ADC + 8)) 32)
@@ -305,26 +418,34 @@ adc() {	# adc <canal> : brut, ou -1 ; /run/adc.lock tient zbatt à l'écart
 		i=$((i + 1))
 	done
 	devmem $((ADC + 0x14)) 32 1
-	rmdir /run/adc.lock
-	[ $i -lt 100 ] && echo $((d & 0xfff)) || echo -1
+	rendre_adc
+	if [ $i -lt 100 ]; then RA=$((d & 0xfff)); else RA=-1; fi
 }
 
-ntc() {	# ntc <brut> <table> : 0,1 °C, ou 9999 illisible ou hors table
+# lire_ntc <brut> <table> : RN = 0,1 °C, ou 9999 illisible ou hors table
+lire_ntc() {
+	local raw td pa pt x ta
 	raw=$1
-	[ "$raw" -ge 0 ] || { echo 9999; return; }
+	[ "$raw" -ge 0 ] || { RN=9999; return; }
 	set -- $2
-	[ "$raw" -ge "$1" ] || { echo 9999; return; }
+	[ "$raw" -ge "$1" ] || { RN=9999; return; }
 	td="$T_DATA "; pa=; pt=
 	for x; do
 		ta=${td%% *}; td=${td#* }
 		if [ "$raw" -le "$x" ]; then
-			[ -z "$pa" ] && { echo "$ta"; return; }
-			echo $(( pt + (ta - pt) * (raw - pa) / (x - pa) ))
+			if [ -z "$pa" ]; then RN=$ta; else RN=$(( pt + (ta - pt) * (raw - pa) / (x - pa) )); fi
 			return
 		fi
 		pa=$x; pt=$ta
 	done
-	echo 9999
+	RN=9999
+}
+# temperatures : TB, TC, TU (batterie, chargeur, usb), canaux 4, 3 et 1, dans
+# cet ordre, comme les trois « $(ntc "$(adc N)" …) » d'avant
+temperatures() {
+	lire_adc 4; lire_ntc "$RA" "$T_BAT"; TB=$RN
+	lire_adc 3; lire_ntc "$RA" "$T_CHG"; TC=$RN
+	lire_adc 1; lire_ntc "$RA" "$T_USB"; TU=$RN
 }
 
 # Seul endroit qui écrit un réglage du chargeur (avec ecrire_reference, qui
@@ -388,11 +509,9 @@ set_cv() {	# set_cv <mV> <raison>
 }
 
 SAVED=/run/zboot.chg-sboot
-PREMIER=
 if [ -s "$SAVED" ]; then
 	read -r s9 s2 s0 s4 < "$SAVED"
 else
-	PREMIER=1
 	s9=$(r8 0x69 0xc0); s2=$(r8 0x69 0xb9); s0=$(r8 0x69 0xb7); s4=$(r8 0x69 0xbb)
 fi
 for v in "$s9" "$s2" "$s0" "$s4"; do
@@ -417,20 +536,10 @@ fi
 S_IN=$(( ((s9 & 0x7f) + 1) * 25 )) S_CC=$(( (s2 & 0x3f) * 50 ))
 S_MODE=$((s0 & 0x0f)) S_CV=$((s4 & 0x3f))
 A_CV=$S_CV
-# le câble du départ (man, reel et afc) : branché au premier départ de zchg à
-# ce démarrage ; plafond = valeurs de S-Boot, jusqu'au premier débranchement
-CAPF=/run/zchg.depart
-CAP_IN= CAP_CC=
-if [ "$LIMITE" ]; then
-	if [ "$PREMIER" ] && [ "$bc0" -ge 0 ] && [ $((bc0 >> 7)) -eq 1 ] && [ $((bc0 & 3)) -ne 0 ]; then
-		echo "$B_IN $B_CC" > "$CAPF"
-	fi
-	[ -s "$CAPF" ] && read -r CAP_IN CAP_CC < "$CAPF"
-fi
 p6=$(r8 0x69 0xbd); LOCKED=
 [ "$p6" -ge 0 ] && [ $(((p6 >> 2) & 3)) -eq 3 ] || LOCKED=1
 say "demarre ; S-Boot : entree $B_IN mA, charge $B_CC mA, CNFG_00 mode $(hex "$S_MODE"), tension de fin $(cv_mv "$S_CV") mV (CNFG_04 $(hex "$S_CV")), CHGPROT $(( (p6 >> 2) & 3 ))${LOCKED:+ (verrouille)}"
-say "depart : CNFG_09 $(hex "$B9"), CNFG_02 $(hex "$B2") (bruts, laisses par S-Boot) ; BC_STATUS $(hex "$bc0"), CC_STATUS0 $(hex "$cc0"), vbadc $([ "$u0" -ge 0 ] && echo $((u0 >> 4)) || echo "?")${LIMITE:+ ; $REFN ($S_IN / $S_CC mA) pour l'arret et le debranchement}${CAP_IN:+ ; cable du depart : jamais au-dessus de $CAP_IN / $CAP_CC mA, sauf 1500 / 1500 sur USB-C 3 A}"
+say "depart : CNFG_09 $(hex "$B9"), CNFG_02 $(hex "$B2") (bruts, laisses par S-Boot) ; BC_STATUS $(hex "$bc0"), CC_STATUS0 $(hex "$cc0"), vbadc $([ "$u0" -ge 0 ] && echo $((u0 >> 4)) || echo "?")${LIMITE:+ ; $REFN ($S_IN / $S_CC mA) pour l'arret et le debranchement}"
 [ "$(cv_mv "$S_CV")" -eq $CV_NORMAL ] || say "tension de fin de S-Boot differente de chg_float_voltage ($CV_NORMAL mV)"
 [ "$S_MODE" -eq 5 ] || say "mode CNFG_00 de S-Boot $(hex "$S_MODE") (attendu 0x05, charge en cours)"
 [ "$WRITE" ] || say "SIMULATION : aucune ecriture I2C ; AFC non tentee"
@@ -438,9 +547,7 @@ say "depart : CNFG_09 $(hex "$B9"), CNFG_02 $(hex "$B2") (bruts, laisses par S-B
 # ecrire_reference <préfixe> : remet la référence (man, reel, afc ; dry et on :
 # les valeurs de S-Boot) dans CNFG_09 et CNFG_02 si elle a changé, relue.
 # Écrit lui-même, sans setreg (pas de boucle si une écriture échoue encore).
-# Câble du départ : un registre plus bas que la référence (S-Boot sous 900
-# mA) n'est jamais remonté, il garde sa valeur. Code 1 si un registre est
-# illisible ou relu différent.
+# Code 1 si un registre est illisible ou relu différent.
 ecrire_reference() {
 	er=0
 	for rv in "0xc0 CNFG_09 0x7f $((s9 & 0x7f))" "0xb9 CNFG_02 0x3f $((s2 & 0x3f))"; do
@@ -449,10 +556,6 @@ ecrire_reference() {
 		[ "$c" -ge 0 ] || { say "$1 : $3 illisible"; er=1; continue; }
 		n=$(( (c & ~$4) | $5 ))
 		[ "$n" -eq "$c" ] && { say "$1 : $3 deja a $(hex "$c") ($REFN)"; continue; }
-		if [ "$CAP_IN" ] && [ $((c & $4)) -lt "$5" ]; then
-			say "$1 : $3 garde a $(hex "$c"), sous la reference (cable du depart : jamais au-dessus des valeurs de S-Boot)"
-			continue
-		fi
 		i2cset -y "$BUS" 0x69 "$2" "$n" 2>/dev/null
 		rb=$(r8 0x69 "$2")
 		if [ "$rb" -eq "$n" ]; then say "$1 : ecrit 0x69:$(hex "$2") ($3) $(hex "$c") -> $(hex "$n"), relu $(hex "$rb")"
@@ -475,10 +578,19 @@ avertir_arret() {
 # abandon <raison> [fin|signal] : arrêt DÉFINITIF (man, reel, afc et on) :
 # référence remise, puis sortie (code 2) ; avertit, sauf sur un signal. La
 # relance du chien de garde s'arrête avec zchg : la charge s'arrête d'elle-même.
+# Plus aucun signal pendant l'abandon (2026-12-12) : un second TERM (timeout et
+# kill de groupe, Ctrl+C répété) relançait abandon, qui sortait AVANT d'avoir
+# remis la référence (4 fois sur 30 dans test-chg-man, cas H).
+# Verrou de l'ADC rendu d'abord, s'il est à nous (rendre_adc ; 2026-12-12 : un TERM pendant
+# lire_adc le laissait, 52 arrêts sur 240 dans Q5 ; zbatt n'avait plus de
+# températures). Aucune écriture du chargeur ni de l'ADC de plus ou en moins.
 ABANDON=
 abandon() {
+	trap '' INT TERM
 	[ "$ABANDON" ] && exit 2
 	ABANDON=1
+	set +C
+	rendre_adc 2>/dev/null
 	# afc : d'abord le retour à 5 V, puis la référence
 	[ "${mode:-}" = afc ] && [ "$AFC" ] && afc_5v "arret"
 	say "ARRET : $1 ; retour a la $REFN, puis plus de relance du chien de garde du chargeur ; debrancher le cable"
@@ -515,7 +627,7 @@ reprise() {	# reprise : câble rebranché et condition passée
 # charger_kick de wdt-pet.sh (CNFG_06 bits 1:0 = 01, le reste gardé)
 KICKS=0
 kick() {
-	c=$(r8 0x69 0xbd)
+	lire8 0x69 0xbd; c=$R8
 	[ "$c" -ge 0 ] || { say "chien de garde du chargeur : CNFG_06 illisible"; return 1; }
 	i2cset -y "$BUS" 0x69 0xbd $(( (c & ~3) | 1 )) 2>/dev/null &&
 		KICKS=$((KICKS + 1))
@@ -539,6 +651,9 @@ if [ "$WRITE" ]; then
 	[ "$MODE" = reel ] && say "REEL : charge reelle d'office ; CNFG_09 et CNFG_02 seulement, deux paliers (reference 0x23 / 0x12, essai 0x3b / 0x1e), relus ; AFC coupee ; chien de garde du chargeur relance ici tous les 5 tours"
 	[ "$MODE" = afc ] && say "AFC : comme reel, plus une demande de 9 V (entree 500 mA pendant le changement, puis 1650 / 2350 mA ; 3 h au plus) ; CNFG_09 et CNFG_02 seulement, relus ; chien de garde du chargeur relance ici tous les 5 tours"
 	[ "$LOCKED" ] && [ "$LIMITE" ] && abandon "CHGPROT verrouille au demarrage"
+else
+	# dry : verrou de l'ADC rendu sur INT ou TERM, puis mort par le signal
+	trap 'sortir_dry INT' INT; trap 'sortir_dry TERM' TERM
 fi
 # CNFG_12 : lu seulement, jamais écrit
 c12=$(r8 0x69 0xc3)
@@ -606,9 +721,7 @@ restore() {
 # Les températures sont celles de la charge réelle en 5 V : le chargeur chauffe
 # moins qu'en 9 V. sim9 : 9 V simulé en cours ; sim9lim : limité ; sim9max : plafond.
 sim9_demande() {	# au moment où le mode afc demanderait le 9 V
-	if [ "$CAP_IN" ]; then
-		say "simulation 9 V : non demande, cable du depart (jamais au-dessus de S-Boot)"
-	elif [ "$tb" -ge $AFC_TRY ]; then
+	if [ "$tb" -ge $AFC_TRY ]; then
 		say "simulation 9 V : non demande, batterie $tb >= $AFC_TRY"
 	else
 		sim9=1 sim9lim= sim9max= sim9t0=$(date +%s)
@@ -655,7 +768,7 @@ attente() {
 	while [ $_i -lt 6 ]; do
 		sleep 0.5
 		_i=$((_i + 1))
-		_b=$(r8 0x25 0x08)
+		lire8 0x25 0x08; _b=$R8
 		[ "$_b" -ge 0 ] || continue
 		if [ $((_b >> 7)) -eq 1 ] && [ $((_b & 3)) -ne 0 ]; then _p=1; else _p=0; fi
 		[ $_p -eq "$1" ] || return 0
@@ -673,8 +786,8 @@ while :; do
 		[ $((pass % 5)) -eq 0 ] && kick
 		pass=$((pass + 1))
 	fi
-	bc=$(r8 0x25 0x08)
-	cc=$(r8 0x25 0x0a)
+	lire8 0x25 0x08; bc=$R8
+	lire8 0x25 0x0a; cc=$R8
 	# type de câble : BC_STATUS seul ; Rp (CC_STATUS0) ne joue que sur SDP
 	dcp=0 cdp=0 sdp=0 rp=0
 	if [ "$bc" -ge 0 ] && [ $((bc >> 7)) -eq 1 ]; then
@@ -684,21 +797,16 @@ while :; do
 	case $rp in 1) rpn=500mA ;; 2) rpn=1.5A ;; 3) rpn=3A ;; *) rpn=aucun ;; esac
 	logdue=0; [ $((t = ${t:-0} + 1)) -ge 20 ] && { logdue=1; t=0; }
 	if [ $((dcp + cdp + sdp)) -eq 0 ]; then
-		# premier débranchement : fin du plafond du câble du départ
-		if [ "$CAP_IN" ]; then
-			rm -f "$CAPF"; CAP_IN= CAP_CC=
-			say "cable du depart debranche : plus de plafond aux valeurs de S-Boot"
-		fi
 		[ "$ARRETE" ] && [ -z "$REBRANCHE" ] && { REBRANCHE=1; say "arrete : cable debranche, reprise au rebranchement si la condition est passee"; }
 		if [ "$mode" != sboot ]; then restore "plus de cable (BC_STATUS $bc)"; mode=sboot; fi
 		if [ $logdue -eq 1 ]; then
-			tb=$(ntc "$(adc 4)" "$T_BAT"); tc=$(ntc "$(adc 3)" "$T_CHG"); tu=$(ntc "$(adc 1)" "$T_USB")
+			temperatures; tb=$TB tc=$TC tu=$TU
 			say "sans cable, BC_STATUS $bc, batterie $tb, chargeur $tc, usb $tu (0,1 C)${WRITE:+ ; chien de garde relance $KICKS fois}"
 		fi
 		attente 0; continue
 	fi
-	tb=$(ntc "$(adc 4)" "$T_BAT"); tc=$(ntc "$(adc 3)" "$T_CHG"); tu=$(ntc "$(adc 1)" "$T_USB")
-	vb=$(vcell)
+	temperatures; tb=$TB tc=$TC tu=$TU
+	lire_vcell; vb=$VB
 	temps="batterie $tb, chargeur $tc, usb $tu (0,1 C), VCELL $vb mV"
 
 	# type de câble -> ligne de courants
@@ -814,18 +922,8 @@ while :; do
 		elif [ $IN -ge $USBRP_IN ] && [ $CC -ge $USBRP_CC ]; then IN=$USBRP_IN CC=$USBRP_CC
 		else IN=$S_IN CC=$S_CC
 		fi
-		# câble du départ : jamais au-dessus de S-Boot. 1500 / 1500 seulement
-		# s'il tient sous ses deux valeurs, sinon la référence ; un registre
-		# où la référence elle-même dépasserait est gardé tel quel (« - »).
-		# Sauf sur le port USB-C qui annonce 3 A (SDP + Rp 3 A) : les deux
-		# paliers essayés en C4 à C8 et V8 restent permis
-		if [ "$CAP_IN" ] && ! { [ "$mode" = sdp ] && [ "$rp" -eq 3 ]; }; then
-			if [ $IN -gt "$CAP_IN" ] || [ $CC -gt "$CAP_CC" ]; then IN=$S_IN CC=$S_CC; fi
-			[ $IN -le "$CAP_IN" ] || IN=-
-			[ $CC -le "$CAP_CC" ] || CC=-
-		fi
 	fi
-	why="$mode (Rp $rpn), sante $health, gonflement $swell, froid $low${chglim:+, chargeur limite}${chgmax:+, chargeur au plafond ($CHG_MAX)}${mix:+, mix}${CAP_IN:+, cable du depart (S-Boot $CAP_IN / $CAP_CC mA)}"
+	why="$mode (Rp $rpn), sante $health, gonflement $swell, froid $low${chglim:+, chargeur limite}${chgmax:+, chargeur au plafond ($CHG_MAX)}${mix:+, mix}"
 
 	# application : couper d'abord ; reprendre après tension et courants.
 	# man, reel et afc : ni CNFG_00 ni CNFG_04 ; hors de la bonne santé, en
@@ -854,8 +952,6 @@ while :; do
 		elif [ -z "$AFC" ]; then
 			say "AFC 9 V non tentee ($MODE) ; aurait vise entree $AFC_IN mA, charge $AFC_CC mA"
 			[ "$MODE" = reel ] && sim9_demande
-		elif [ "$CAP_IN" ]; then
-			say "AFC 9 V non tentee : cable du depart (jamais au-dessus de S-Boot, $CAP_IN / $CAP_CC mA)"
 		elif [ "$tb" -lt $AFC_TRY ]; then
 			# pendant le changement de tension : entrée 500 mA, charge gardée
 			set_limits $PRE_AFC_IN $(( ${A_CC:-$((S_CC / 50))} * 50 )) "pendant la demande de 9 V (pre_afc_input_current l.15905)"

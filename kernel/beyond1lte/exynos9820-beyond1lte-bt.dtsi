@@ -1,36 +1,70 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Galaxy S10 (beyond1lte): UART_BT, the serial port of the BCM4375
- * Bluetooth core (ztOS 0.5, branch bluetooth-05, docs/etudes/etude-bluetooth.md).
- * Included by scripts/build-boot-b1lte.sh only with BT=1, root profile only:
- * a test BOOT, built after step B1 (read-only) of docs/procedures/procedure-bluetooth.md
- * has shown the UART_BT clock gates open and given its clock rate.
+ * Galaxy S10 (beyond1lte): the Bluetooth side of the BCM4375, held by the
+ * kernel (ztOS 0.5.2, line 3; docs/versions/052-bluetooth.md). Included by
+ * scripts/build-boot-b1lte.sh only with BT=1 (root and sysdata profiles,
+ * with PERIC=1: BT_WAKE is on PERIC0), after "#define BT_UART_HZ" and
+ * "#define BT_MAX_SPEED". Without BT=1 none of this is in the DTB.
  *
- * From the stock tree (releves/06-live.dts l.11522-11541): uart@10840000,
- * reg 0x100 (the USI registers of this port sit at +0xc0, inside it),
- * SPI 0x198 (408), FIFO 0x100, alias uart1. Mainline samsung_tty drives it
- * as "samsung,exynos8895-uart" (same generation, FIFO size from the tree,
- * 32-bit registers); the alias serial1 gives /dev/ttySAC1.
+ * What it describes, every value from the stock tree (releves/06-live.dts,
+ * line numbers below) unless said otherwise:
  *
- * The probe of the built-in samsung_tty masks the port interrupts (UINTM,
- * UINTP, UINTSP at +0x38, +0x30, +0x34): a write at boot, in this test
- * BOOT only. No pinctrl state (zbt-b1lte checks gpq0-0..3, function 2), no
- * USI node (zbt-b1lte checks SW_CONF and USI_CON), no child node: no serdev
- * device, the port stays a plain tty and btattach (zbt-b1lte-attach.service)
- * puts the hci_uart line discipline on it, in real mode only.
+ * - USI of UART_BT: the SW_CONF register (stock usi@10821000, l.9167-9173,
+ *   one 32-bit word) as a syscon of its own, nothing else of SYSREG_PERIC1;
+ *   the USI registers at +0xc0 of the stock UART window (uart@10840000,
+ *   reg 0x100, l.11527). The mainline exynos-usi driver (7.3.7,
+ *   drivers/soc/samsung/exynos-usi.c) sets SW_CONF to UART, takes USI_CON
+ *   out of reset and sets CLKREQ_ON in USI_OPTION, then populates the port:
+ *   what zbt-b1lte wrote by hand in 0.5 (bit for bit, except USI_OPTION bit
+ *   0, which the driver leaves as found).
+ * - The port: SPI 408 (0x198, l.11529), FIFO 256 (l.11528), driven as
+ *   "samsung,exynos8895-uart"; reg now stops at +0xc0, where the USI begins.
+ *   Its pins gpq0-0..3: function 2, pull-up (3), drive 0 (uart1-bus,
+ *   l.119-125). RTS/CTS wired (stock "rts" state, l.128-134):
+ *   uart-has-rtscts says so; samsung_tty sets AFC itself when hci_uart asks
+ *   for flow control (samsung_tty.c l.1568-1577).
+ * - The chip (stock "bluetooth", samsung,bcm43xx, l.17171-17177), as the
+ *   serdev child that hci_bcm drives under the one name 7.3.7 matches for
+ *   it without a patch, brcm,bcm4329-bt (hci_bcm.c l.1586):
+ *     shutdown-gpios       gpm8-0 (gpios[0], phandle 0xa9 = gpm8, l.612),
+ *                          high = powered (hci_bcm.c bcm_gpio_set_shutdown)
+ *     device-wakeup-gpios  gpg2-0 (gpios[1], 0x96 = gpg2, l.1574-1580)
+ *     host-wakeup          gpa2-3 (gpios[2], 0x136 = gpa2, l.43-51), rising
+ *                          edge as the pull-down of its pin implies
+ *     pin states           stock pinctrl-0 (0x316 0x317 0x318): bt-hostwake
+ *                          l.243-249, bt-btwake l.2357-2364, bt-en
+ *                          l.1184-1191
+ *     max-speed            BT_MAX_SPEED (build-boot: 3000000, or 115200 as
+ *                          the fallback of docs/reference/29, 3.6)
+ *   hci_bcm powers the chip only when hci_uart is loaded (zbt-b1lte, never
+ *   udev): at probe it drives gpm8-0 and gpg2-0 low (GPIOD_OUT_LOW), then
+ *   high on open, 100 ms, firmware brcm/BCM4362A2.hcd (btbcm.c l.494).
+ * - The CMGP pin controller is turned on here, for gpm8-0 only. No pin state
+ *   anywhere names gpm12-0 or gpm13-0 (the MAX77705 bus): controle_dtb_bt
+ *   refuses a DTB that does.
  *
- * Clocks: two fixed clocks stand in for the UART_BT gate and its ipclk, at
- * BT_UART_HZ, the rate read in step B1 (CMU_PERIC1 MUX 0x108001c0, DIV
- * 0x10801814). build-boot-b1lte.sh refuses BT=1 without it and defines it
- * before including this file. With clk_ignore_unused on the command line,
- * the kernel never gates them; enabling a fixed clock touches nothing.
+ * Power-down states: stock bt-btwake has con-pdn 3 (hold), pud-pdn 0; kept,
+ * gpg2 is a PERIC0 bank and has those registers. Stock bt-en has them too,
+ * but a CMGP bank (exynos850_bank_type_alive) has no such fields: asking
+ * would fail the state; CMGP stays powered in sleep anyway.
+ *
+ * Clocks: the two fixed clocks of 0.5 stand in for the UART_BT gate and its
+ * ipclk, at BT_UART_HZ (read in step B1: 200 MHz on 2026-12-07). With
+ * clk_ignore_unused, nothing gates them.
  *
  * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
- * 2026-12-06.
+ * 2026-12-06; rewritten for 0.5.2 on 2026-12-12.
  */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/soc/samsung,exynos-usi.h>
 
 #ifndef BT_UART_HZ
 #error "BT_UART_HZ (the UART_BT clock rate read in step B1) is not defined"
+#endif
+#ifndef BT_MAX_SPEED
+#error "BT_MAX_SPEED (3000000, or 115200 as a fallback) is not defined"
 #endif
 
 / {
@@ -54,14 +88,89 @@
 };
 
 &soc {
-	uart_bt: serial@10840000 {
-		compatible = "samsung,exynos8895-uart";
-		reg = <0x10840000 0x100>;
-		reg-io-width = <4>;
-		samsung,uart-fifosize = <256>;
-		interrupts = <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH>;
+	sysreg_usi_uart_bt: syscon@10821000 {
+		compatible = "samsung,exynos9820-peric1-sysreg", "syscon";
+		reg = <0x10821000 0x4>;
+	};
+
+	usi_uart_bt: usi@108400c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x108400c0 0x40>;
+		ranges;
+		#address-cells = <1>;
+		#size-cells = <1>;
 		clocks = <&uart_bt_pclk>, <&uart_bt_ipclk>;
-		clock-names = "uart", "clk_uart_baud0";
-		status = "okay";
+		clock-names = "pclk", "ipclk";
+		samsung,sysreg = <&sysreg_usi_uart_bt 0x0>;
+		samsung,mode = <USI_MODE_UART>;
+		samsung,clkreq-on;
+
+		uart_bt: serial@10840000 {
+			compatible = "samsung,exynos8895-uart";
+			reg = <0x10840000 0xc0>;
+			reg-io-width = <4>;
+			samsung,uart-fifosize = <256>;
+			interrupts = <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&uart_bt_pclk>, <&uart_bt_ipclk>;
+			clock-names = "uart", "clk_uart_baud0";
+			pinctrl-names = "default";
+			pinctrl-0 = <&bt_uart_pins>;
+			uart-has-rtscts;
+
+			bluetooth {
+				compatible = "brcm,bcm4329-bt";
+				shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>;
+				device-wakeup-gpios = <&gpg2 0 GPIO_ACTIVE_HIGH>;
+				interrupt-parent = <&gpa2>;
+				interrupts = <3 IRQ_TYPE_EDGE_RISING>;
+				interrupt-names = "host-wakeup";
+				pinctrl-names = "default";
+				pinctrl-0 = <&bt_en_pins>, <&bt_wake_pins>, <&bt_host_wake_pins>;
+				max-speed = <BT_MAX_SPEED>;
+			};
+		};
+	};
+};
+
+&pinctrl_alive {
+	/* uart1-bus, l.119-125: function 2, pull-up, drive 0 */
+	bt_uart_pins: bt-uart-pins {
+		samsung,pins = "gpq0-3", "gpq0-2", "gpq0-1", "gpq0-0";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <3>;
+		samsung,pin-drv = <0>;
+	};
+
+	/*
+	 * bt-hostwake, l.243-249: pull-down. Stock leaves function 0 (input,
+	 * its driver reads the level); here it is an interrupt, and the IRQ
+	 * request sets EINT (0xf) anyway (pinctrl-exynos.c l.225-257).
+	 */
+	bt_host_wake_pins: bt-host-wake-pins {
+		samsung,pins = "gpa2-3";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <1>;
+	};
+};
+
+&pinctrl_peric0 {
+	/* bt-btwake, l.2357-2364: output, no pull; in sleep: hold, no pull */
+	bt_wake_pins: bt-wake-pins {
+		samsung,pins = "gpg2-0";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+		samsung,pin-con-pdn = <3>;
+		samsung,pin-pud-pdn = <0>;
+	};
+};
+
+&pinctrl_cmgp {
+	status = "okay";
+
+	/* bt-en, l.1184-1191: output, no pull (no pdn fields on CMGP banks) */
+	bt_en_pins: bt-en-pins {
+		samsung,pins = "gpm8-0";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
 	};
 };

@@ -7,13 +7,18 @@
  */
 #include <ctype.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
+#include <linux/i2c.h>
+#include <linux/i2c-dev.h>
 #include <linux/reboot.h>
 
 #include "zr.h"
@@ -70,6 +75,25 @@ static const struct {
 	{ "s2mps19", ZR_I_PMIC, "Samsung S2MPS19" },
 	{ "maxim,max77705", ZR_I_CHARGER, "Maxim MAX77705" },
 	{ "-ufs", ZR_I_STORAGE, "UFS" },	/* a UFS host: the kind of the data disk */
+};
+
+/*
+ * Chips our tree reaches without a node of their own. The S2MPS19 is driven
+ * through the ACPM (no node: only "root" adds its RTC), the MAX77705 by our
+ * tools in user space on the bus 15d60000.i2c (zbatt.sh), so a search on
+ * "compatible" finds neither in "recoveryram". Both are soldered on this board
+ * (Samsung's tree, releves/06-live.dts: "samsung,s2mps19mfd",
+ * "maxim,max77705"). Named only when the tree says the board is this one and,
+ * if a node is given, that node is there and enabled.
+ */
+static const struct {
+	const char *board;		/* a whole string of the root "compatible" */
+	const char *node;		/* a node's name, or NULL */
+	enum zr_info what;
+	const char *name;
+} board_chips[] = {
+	{ "samsung,beyond1lte", NULL, ZR_I_PMIC, "Samsung S2MPS19" },
+	{ "samsung,beyond1lte", "i2c@15d60000", ZR_I_CHARGER, "Maxim MAX77705" },
 };
 
 static const struct {
@@ -131,6 +155,39 @@ static void dt_walk(struct zr_sys *s, const char *dir, int depth)
 	closedir(d);
 }
 
+/* A node of that name anywhere below dir, without a status or with "okay". */
+static int dt_has_node(const char *dir, const char *name, int depth)
+{
+	char path[512], status[32];
+	struct dirent *e;
+	int found = 0;
+	DIR *d;
+
+	if (depth > 6)
+		return 0;
+	d = opendir(dir);
+	if (!d)
+		return 0;
+	while (!found && (e = readdir(d))) {
+		struct stat st;
+		long n;
+
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+		if (stat(path, &st) || !S_ISDIR(st.st_mode))
+			continue;
+		if (!strcmp(e->d_name, name)) {
+			n = slurp(path, "/status", status, sizeof(status));
+			found = n <= 0 || !strcmp(status, "okay") || !strcmp(status, "ok");
+		} else {
+			found = dt_has_node(path, name, depth + 1);
+		}
+	}
+	closedir(d);
+	return found;
+}
+
 /* "Samsung Galaxy S10 (SM-G973F)": the maker, the model, the variant in brackets. */
 static void dt_board(struct zr_sys *s)
 {
@@ -168,6 +225,11 @@ static void dt_board(struct zr_sys *s)
 		put(s->dt[ZR_I_SERIAL], sizeof(s->dt[0]), list);
 	}
 	dt_walk(s, dir, 0);
+	n = slurp(dir, "/compatible", list, sizeof(list));
+	for (size_t i = 0; n > 0 && i < sizeof(board_chips) / sizeof(board_chips[0]); i++)
+		if (!s->dt[board_chips[i].what][0] && compatible_has(list, n, board_chips[i].board, 1) &&
+		    (!board_chips[i].node || dt_has_node(dir, board_chips[i].node, 0)))
+			put(s->dt[board_chips[i].what], sizeof(s->dt[0]), board_chips[i].name);
 }
 
 /* ---- sizes and buses ---- */
@@ -360,16 +422,132 @@ static int sys_info(void *ctx, enum zr_info what, enum zr_lang lang, char *buf, 
 	case ZR_I_MEMORY_GB: return memory_gb(s, buf, size);
 	case ZR_I_STORAGE: return storage(s, lang, buf, size);
 	case ZR_I_WIFI: return wifi(s, buf, size);
-	case ZR_I_IMEI:		/* asked of the modem, which the recovery does not start yet */
-	case ZR_I_BT:		/* answered by the chip itself, once its driver is in the kernel */
+	case ZR_I_SERIAL:
+		/*
+		 * Section 15, point 4 (2026-12-12). Only Samsung's boot loader
+		 * passes the serial number (on its command line, which uniLoader
+		 * does not forward); x13alx's decision for 0.5.2: "not available",
+		 * the uniLoader way in 0.6. A device tree that carries one is
+		 * still believed.
+		 */
+		if (s->dt[ZR_I_SERIAL][0]) {
+			snprintf(buf, size, "%s", s->dt[ZR_I_SERIAL]);
+			return 1;
+		}
+		snprintf(buf, size, "%s", zr_tr(lang, "non disponible"));
+		return 1;
+	case ZR_I_IMEI:
+		/* asked of the modem, which the recovery never starts */
+		snprintf(buf, size, "%s", zr_tr(lang, "non disponible"));
+		return 1;
+	case ZR_I_BT:
+		/*
+		 * Bluetooth is a second function of the Wi-Fi chip (BCM4375: the
+		 * Bluetooth firmware of this phone is bcm4375B1_*.hcd). The chip is
+		 * named only when its Wi-Fi function was read on the PCIe bus, never
+		 * from the device tree alone.
+		 */
+		if (!wifi(s, buf, size) || strcmp(buf, "Broadcom BCM4375")) {
+			buf[0] = 0;
+			return 0;
+		}
+		return 1;
 	case ZR_I_MODEM:
-		return 0;
+		/*
+		 * The LTE modem (CP) is inside the Exynos 9820 (the SM-G973F has no
+		 * separate modem chip, unlike the 5G model's S5100): named only when
+		 * the processor itself was recognised.
+		 */
+		if (strcmp(s->dt[ZR_I_CPU], "Samsung Exynos 9820"))
+			return 0;
+		snprintf(buf, size, "%s", zr_tr(lang, "intégré au processeur"));
+		return 1;
 	default:
 		if (what >= ZR_I_COUNT || !s->dt[what][0])
 			return 0;
 		snprintf(buf, size, "%s", s->dt[what]);
 		return 1;
 	}
+}
+
+/* ---- battery ---- */
+
+/*
+ * The fuel gauge of the MAX77705 (address 0x36 on the bus 15d60000.i2c) is
+ * read, never written: RepSOC (0x06, percent in the high byte) and AvgCurrent
+ * (0x0b, signed, positive when charging, 0.3125 mA per unit: 1.5625 uV over
+ * the 5 mOhm sense resistor of this phone, fg_resistor = 2 in its stock
+ * tree). Same registers and scale as zbatt.sh. No
+ * kernel driver holds the gauge in the recovery, so it is asked directly.
+ * With a `root` (tests on the PC), the file <root>/batterie stands for it:
+ * "78 -310" is 78 %, 310 mA drawn from the battery.
+ */
+static int gauge16(int fd, unsigned char reg, unsigned *value)
+{
+	unsigned char in[2];
+	struct i2c_msg msgs[2] = {
+		{ .addr = 0x36, .flags = 0, .len = 1, .buf = &reg },
+		{ .addr = 0x36, .flags = I2C_M_RD, .len = 2, .buf = in },
+	};
+	struct i2c_rdwr_ioctl_data data = { .msgs = msgs, .nmsgs = 2 };
+
+	if (ioctl(fd, I2C_RDWR, &data) != 2)
+		return -1;
+	*value = in[0] | (unsigned)in[1] << 8;
+	return 0;
+}
+
+static int battery_read(const struct zr_sys *s, int *percent, int *ma)
+{
+	char dir[256], path[300];
+	unsigned soc, cur;
+	struct dirent *e;
+	int fd = -1, ok;
+	DIR *d;
+
+	if (s->root[0]) {
+		char text[32];
+
+		return slurp(s->root, "/batterie", text, sizeof(text)) > 0 &&
+		       sscanf(text, "%d %d", percent, ma) == 2 && *percent >= 0 && *percent <= 100;
+	}
+	snprintf(dir, sizeof(dir), "/sys/bus/platform/devices/15d60000.i2c");
+	d = opendir(dir);
+	if (!d)
+		return 0;
+	while (fd < 0 && (e = readdir(d)) != NULL)
+		if (!strncmp(e->d_name, "i2c-", 4)) {
+			snprintf(path, sizeof(path), "/dev/%s", e->d_name);
+			fd = open(path, O_RDWR | O_CLOEXEC);
+		}
+	closedir(d);
+	if (fd < 0)
+		return 0;
+	ok = !gauge16(fd, 0x06, &soc) && !gauge16(fd, 0x0b, &cur);
+	close(fd);
+	if (!ok)
+		return 0;
+	*percent = (int)(soc >> 8) + ((soc & 0xff) >= 0x80);
+	if (*percent > 100)
+		*percent = 100;
+	*ma = (cur < 0x8000 ? (int)cur : (int)cur - 0x10000) * 3125 / 10000;
+	return 1;
+}
+
+/* Asked at every picture, read at most once every 20 seconds. */
+static int sys_battery(void *ctx, int *percent, int *ma)
+{
+	struct zr_sys *s = ctx;
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	if (!s->batt_at || t.tv_sec - s->batt_at >= 20) {
+		s->batt_ok = battery_read(s, &s->batt_percent, &s->batt_ma);
+		s->batt_at = t.tv_sec ? t.tv_sec : 1;
+	}
+	*percent = s->batt_percent;
+	*ma = s->batt_ma;
+	return s->batt_ok;
 }
 
 /* ---- logs of the last start ---- */
@@ -418,10 +596,37 @@ static int worrying(const char *line)
 	return 0;
 }
 
+/*
+ * Text of `used` bytes, ended by a newline, into lines (pointers into text,
+ * which is changed in place): identifiers blanked, control characters made
+ * spaces, empty lines left out. Returns the count; *out is NULL on failure.
+ */
+static size_t split_lines(char *text, size_t used, struct zr_log_line **out)
+{
+	size_t count = 0, n = 0;
+
+	text[used] = 0;
+	blank_identifiers(text);
+	for (size_t i = 0; i < used; i++) {
+		if ((unsigned char)text[i] < 0x20 && text[i] != '\n')
+			text[i] = ' ';		/* nothing but text reaches the screen */
+		count += text[i] == '\n';
+	}
+	*out = calloc(count ? count : 1, sizeof(struct zr_log_line));
+	if (!*out)
+		return 0;
+	for (char *p = text, *nl; (nl = strchr(p, '\n')); p = nl + 1) {
+		*nl = 0;
+		if (*p)
+			(*out)[n++] = (struct zr_log_line){ p, worrying(p) };
+	}
+	return n;
+}
+
 static size_t sys_log(void *ctx, enum zr_log_tab tab, const struct zr_log_line **lines)
 {
 	struct zr_sys *s = ctx;
-	size_t used = 0, count = 0, n = 0;
+	size_t used = 0;
 	char *text;
 
 	*lines = NULL;
@@ -444,29 +649,183 @@ static size_t sys_log(void *ctx, enum zr_log_tab tab, const struct zr_log_line *
 				text[used++] = '\n';
 		}
 	}
-	text[used] = 0;
 	if (!used) {
 		free(text);
 		return 0;
 	}
-	blank_identifiers(text);
-	for (size_t i = 0; i < used; i++) {
-		if ((unsigned char)text[i] < 0x20 && text[i] != '\n')
-			text[i] = ' ';		/* nothing but text reaches the screen */
-		count += text[i] == '\n';
-	}
 	s->log_text[tab] = text;
-	s->log_lines[tab] = calloc(count ? count : 1, sizeof(struct zr_log_line));
-	if (!s->log_lines[tab])
-		return 0;
-	for (char *p = text, *nl; (nl = strchr(p, '\n')); p = nl + 1) {
-		*nl = 0;
-		if (*p)
-			s->log_lines[tab][n++] = (struct zr_log_line){ p, worrying(p) };
-	}
-	s->log_count[tab] = n;
+	s->log_count[tab] = split_lines(text, used, &s->log_lines[tab]);
 	*lines = s->log_lines[tab];
-	return n;
+	return s->log_count[tab];
+}
+
+/* ---- the journal of the work at hand ---- */
+
+/*
+ * What zflash and zdata say while they work (the hooks gather it in
+ * /run/zrecovery-travail.log): its last 128 KiB, from the first whole line.
+ * Asked at every picture, read again only when the file has changed size,
+ * and at most twice a second.
+ */
+#define WORKLOG_MAX (128 * 1024)
+
+static long ms_now(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+static size_t sys_worklog(void *ctx, const struct zr_log_line **lines)
+{
+	struct zr_sys *s = ctx;
+	const long now = ms_now();
+	char path[512], *text, *start;
+	struct stat st;
+	size_t used;
+	FILE *f;
+
+	*lines = s->wl_lines;
+	if (s->wl_at && now - s->wl_at < 500)
+		return s->wl_count;
+	s->wl_at = now ? now : 1;
+	snprintf(path, sizeof(path), "%s/run/zrecovery-travail.log", s->root);
+	if (stat(path, &st) || st.st_size == s->wl_size)
+		return s->wl_count;
+	f = fopen(path, "rb");
+	if (!f)
+		return s->wl_count;
+	text = malloc(WORKLOG_MAX + 2);
+	if (!text) {
+		fclose(f);
+		return s->wl_count;
+	}
+	if (st.st_size > WORKLOG_MAX)
+		fseek(f, (long)(st.st_size - WORKLOG_MAX), SEEK_SET);
+	used = fread(text, 1, WORKLOG_MAX, f);
+	fclose(f);
+	start = text;
+	if (st.st_size > WORKLOG_MAX) {		/* the first line is cut: left out */
+		char *nl = memchr(text, '\n', used);
+
+		start = nl ? nl + 1 : text + used;
+	}
+	used -= (size_t)(start - text);
+	memmove(text, start, used);
+	if (used && text[used - 1] != '\n')
+		text[used++] = '\n';	/* a line still being written */
+	free(s->wl_text);
+	free(s->wl_lines);
+	s->wl_text = text;
+	s->wl_count = split_lines(text, used, &s->wl_lines);
+	s->wl_size = (long)st.st_size;
+	*lines = s->wl_lines;
+	return s->wl_count;
+}
+
+/* ---- the data, before a reinstallation ---- */
+
+/*
+ * "zdata etat" says, reading two and sixteen bytes of userdata and nothing
+ * else, whether it holds ztOS data: code 0 valid, 3 none; anything else, or
+ * no storage, is "unknown", and the screen then offers no switch.
+ */
+/* zdata with one word, waited for; its code, -1 if it did not run to its end */
+static int zdata_code(const struct zr_sys *s, const char *word)
+{
+	char path[256];
+	int status;
+	pid_t pid;
+
+	snprintf(path, sizeof(path), "%s/bin/zdata", s->root);
+	pid = fork();
+	if (!pid) {
+		const int null = open("/dev/null", O_RDWR);
+
+		if (null >= 0) {
+			dup2(null, 1);
+			dup2(null, 2);
+		}
+		execl(path, "zdata", word, (char *)NULL);
+		_exit(127);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+		return -1;
+	return WEXITSTATUS(status);
+}
+
+static enum zr_data sys_data(void *ctx)
+{
+	const struct zr_sys *s = ctx;
+	int code;
+
+	if (s->no_storage)
+		return ZR_DATA_UNKNOWN;
+	code = zdata_code(s, "etat");
+	return code == 0 ? ZR_DATA_VALID : code == 3 ? ZR_DATA_NONE : ZR_DATA_UNKNOWN;
+}
+
+/* ---- the serial console of ztOS ---- */
+
+/*
+ * Its state is the mark in the data, read by "zdata console-etat" (the data
+ * mounted read-only, then unmounted; no lock changed): once, then again after
+ * each change and after each reset or reinstallation. Never while one of them
+ * runs: zdata and zflash have the partition then.
+ */
+static void console_reap(struct zr_sys *s, int wait)
+{
+	int status;
+	pid_t r;
+
+	if (s->console_pid <= 0)
+		return;
+	r = waitpid((pid_t)s->console_pid, &status, wait ? 0 : WNOHANG);
+	if (!r)
+		return;
+	s->console_pid = 0;
+	s->console_failed = r < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+	s->console_read = 0;
+}
+
+static enum zr_console sys_console(void *ctx, int *failed)
+{
+	struct zr_sys *s = ctx;
+	int code;
+
+	*failed = 0;
+	if (s->no_storage)
+		return ZR_CONSOLE_UNKNOWN;
+	console_reap(s, 0);
+	if (s->console_pid > 0)
+		return ZR_CONSOLE_BUSY;
+	if (s->job_state == ZR_JOB_RUNNING)
+		return ZR_CONSOLE_UNKNOWN;
+	if (!s->console_read) {
+		code = zdata_code(s, "console-etat");
+		s->console_state = code == 0 ? ZR_CONSOLE_ON : code == 5 ? ZR_CONSOLE_OFF : code == 3 ? ZR_CONSOLE_NO_DATA :
+				   code == 6 ? ZR_CONSOLE_NEVER_STARTED : ZR_CONSOLE_UNKNOWN;
+		s->console_read = 1;
+	}
+	*failed = s->console_failed;
+	return s->console_state;
+}
+
+/* the hook /etc/zrecovery/console, in the background: the screen says "being changed" meanwhile */
+static pid_t hook_start(const struct zr_sys *s, const char *name, const char *arg);
+
+static void console_set(struct zr_sys *s, int on)
+{
+	if (s->no_storage || s->console_pid > 0 || s->job_state == ZR_JOB_RUNNING)
+		return;
+	s->console_failed = 0;
+	s->console_read = 0;
+	s->console_pid = hook_start(s, "console", on ? "on" : "off");
+	if (s->console_pid <= 0) {
+		s->console_pid = 0;
+		s->console_failed = 1;
+	}
 }
 
 /* ---- actions ---- */
@@ -501,16 +860,43 @@ static void hook(const struct zr_sys *s, const char *name, const char *arg)
 
 /*
  * Reset and reinstallation: long, and done by the image's scripts, which hold
- * the checks (zreset with its list, zflash with its guards). The screens only
- * start them, after the typed word, and follow them.
+ * the checks (zdata with its guards, zflash with its guards). The screens only
+ * start them, after the typed word, and follow them. The reinstallation is
+ * always told what to do with the data, in so many words: "garder-donnees"
+ * (kept if valid, created otherwise) or "effacer-donnees" (erased and created
+ * again after the system), the second only when the screen announced it.
  */
-static void job_start(struct zr_sys *s, int reinstall)
+static void job_start(struct zr_sys *s, enum zr_action action)
 {
 	if (s->job_state == ZR_JOB_RUNNING)
 		return;
-	s->job_kind = reinstall;
-	s->job_pid = hook_start(s, reinstall ? "reinstall" : "reset", NULL);
+	console_reap(s, 1);	/* a change of the console still at work ends first: one zdata at a time */
+	s->console_read = 0;	/* the data may change: the console is read again afterwards */
+	s->console_failed = 0;
+	s->job_kind = action != ZR_ACT_RESET;
+	s->job_pid = action == ZR_ACT_RESET ? hook_start(s, "reset", NULL) :
+		     hook_start(s, "reinstall", action == ZR_ACT_REINSTALL_FRESH ? "effacer-donnees" : "garder-donnees");
 	s->job_state = s->job_pid > 0 ? ZR_JOB_RUNNING : ZR_JOB_FAILED;
+}
+
+/*
+ * Calling the reinstallation off: a note for zflash, which looks for it
+ * between two requests of the PC and stops (code 3, lock put back) only if
+ * nothing has been written yet; otherwise it removes the note and goes on.
+ */
+static void job_cancel(struct zr_sys *s)
+{
+	char path[256];
+	FILE *f;
+
+	if (s->job_state != ZR_JOB_RUNNING || !s->job_kind)
+		return;
+	snprintf(path, sizeof(path), "%s/run/zrecovery.annuler", s->root);
+	f = fopen(path, "w");
+	if (f) {
+		fputs("annuler\n", f);
+		fclose(f);
+	}
 }
 
 static enum zr_job sys_job(void *ctx, char *line, size_t size)
@@ -521,11 +907,13 @@ static enum zr_job sys_job(void *ctx, char *line, size_t size)
 
 	line[0] = 0;
 	if (s->job_state == ZR_JOB_RUNNING && s->job_pid > 0 && waitpid((pid_t)s->job_pid, &status, WNOHANG) == s->job_pid) {
-		s->job_state = WIFEXITED(status) && !WEXITSTATUS(status) ? ZR_JOB_DONE : ZR_JOB_FAILED;
+		/* code 3 of the reinstallation: called off before anything was written */
+		s->job_state = !WIFEXITED(status) ? ZR_JOB_FAILED : !WEXITSTATUS(status) ? ZR_JOB_DONE :
+			       WEXITSTATUS(status) == 3 && s->job_kind ? ZR_JOB_CANCELLED : ZR_JOB_FAILED;
 		s->job_pid = 0;
 	}
 	if (s->job_state != ZR_JOB_NONE &&
-	    slurp(s->root, s->job_kind ? "/run/zflash.journal" : "/run/zreset.journal", text, sizeof(text)) > 0) {
+	    slurp(s->root, "/run/zrecovery.etape", text, sizeof(text)) > 0) {	/* the step, written by zflash and zdata */
 		trim(text);
 		last = strrchr(text, '\n');
 		blank_identifiers(text);
@@ -539,7 +927,9 @@ static void sys_action(void *ctx, enum zr_action action)
 	static const char *const names[] = {
 		[ZR_ACT_RESTART] = "restart", [ZR_ACT_POWEROFF] = "poweroff", [ZR_ACT_DOWNLOAD] = "download",
 		[ZR_ACT_USB_SHELL_ON] = "usb-shell on", [ZR_ACT_USB_SHELL_OFF] = "usb-shell off",
-		[ZR_ACT_COPY_LOGS] = "copy-logs", [ZR_ACT_RESET] = "reset", [ZR_ACT_REINSTALL] = "reinstall",
+		[ZR_ACT_COPY_LOGS] = "copy-logs", [ZR_ACT_RESET] = "reset", [ZR_ACT_REINSTALL] = "reinstall garder-donnees",
+		[ZR_ACT_REINSTALL_FRESH] = "reinstall effacer-donnees", [ZR_ACT_CANCEL] = "cancel",
+		[ZR_ACT_CONSOLE_ON] = "console on", [ZR_ACT_CONSOLE_OFF] = "console off",
 	};
 	struct zr_sys *s = ctx;
 
@@ -553,10 +943,12 @@ static void sys_action(void *ctx, enum zr_action action)
 			fprintf(f, "%s\n", names[action]);
 			fclose(f);
 		}
-		if (action == ZR_ACT_RESET || action == ZR_ACT_REINSTALL) {
-			s->job_kind = action == ZR_ACT_REINSTALL;
+		if (action == ZR_ACT_RESET || action == ZR_ACT_REINSTALL || action == ZR_ACT_REINSTALL_FRESH) {
+			s->job_kind = action != ZR_ACT_RESET;
 			s->job_state = ZR_JOB_DONE;
 		}
+		if (action == ZR_ACT_CONSOLE_ON || action == ZR_ACT_CONSOLE_OFF)
+			s->console_read = 0;	/* read again from the sample tree */
 		return;
 	}
 	switch (action) {
@@ -575,8 +967,24 @@ static void sys_action(void *ctx, enum zr_action action)
 	case ZR_ACT_USB_SHELL_ON: hook(s, "usb-shell", "on"); break;
 	case ZR_ACT_USB_SHELL_OFF: hook(s, "usb-shell", "off"); break;
 	case ZR_ACT_COPY_LOGS: hook(s, "copy-logs", NULL); break;
-	case ZR_ACT_RESET: job_start(s, 0); break;
-	case ZR_ACT_REINSTALL: job_start(s, 1); break;
+	case ZR_ACT_RESET:
+	case ZR_ACT_REINSTALL:
+	case ZR_ACT_REINSTALL_FRESH:
+		/* without storage there is nothing to erase or to write: say so, never "done" */
+		if (s->no_storage) {
+			s->job_kind = action != ZR_ACT_RESET;
+			s->job_state = ZR_JOB_FAILED;
+			break;
+		}
+		job_start(s, action);
+		break;
+	case ZR_ACT_CANCEL:
+		job_cancel(s);
+		break;
+	case ZR_ACT_CONSOLE_ON:
+	case ZR_ACT_CONSOLE_OFF:
+		console_set(s, action == ZR_ACT_CONSOLE_ON);
+		break;
 	}
 }
 
@@ -585,6 +993,10 @@ void zr_sys_ops(struct zr_sys *s, struct zr_ops *ops)
 	ops->log = sys_log;
 	ops->action = sys_action;
 	ops->job = sys_job;
+	ops->battery = sys_battery;
+	ops->data = sys_data;
+	ops->worklog = sys_worklog;
+	ops->console = sys_console;
 	ops->ctx = s;
 	ops->info = sys_info;
 	ops->version = s->version[0] ? s->version : NULL;

@@ -55,11 +55,20 @@ cp -a --no-preserve=ownership "$DEVSRC/overlay/." "$R/"
 dans_R "$R/usr/lib/os-release"
 pas_lien "$R/usr/lib/os-release"
 install -m644 "$DEVSRC/overlay/etc/os-release" "$R/usr/lib/os-release"
-# Le dépôt est sur un disque Windows (/mnt/a) : les droits n'y sont pas
+# Le dépôt peut être sur un disque Windows, vu de WSL : les droits n'y sont pas
 # gardés, tout s'y lit 0777. Droits remis ici : 0755 aux dossiers, 0644 aux
 # fichiers, puis 0755 aux seuls programmes (plus bas).
 (cd "$DEVSRC/overlay" && find . -type d) | while read -r d; do chmod 755 "$R/$d"; done
 (cd "$DEVSRC/overlay" && find . -type f) | while read -r f; do chmod 644 "$R/$f"; done
+# console série (0.5.2, 2026-12-12, défaut relevé par x13alx) : le délai
+# d'inactivité de ttyGS0 (overlay/etc/profile.d/ztos-console-serie.sh) vaut
+# aussi pour les shells interactifs qui ne sont pas de connexion (sudo -s) :
+# une ligne à la fin de /etc/bash.bashrc d'Arch. Relu par controle_console.
+dans_R "$R/etc/bash.bashrc"
+[ -f "$R/etc/bash.bashrc" ] && [ ! -L "$R/etc/bash.bashrc" ] || die "/etc/bash.bashrc absent ou lien"
+! grep -q 'ztos-console-serie' "$R/etc/bash.bashrc" || die "/etc/bash.bashrc nomme déjà ztos-console-serie"
+printf '%s\n' '[ -r /etc/profile.d/ztos-console-serie.sh ] && . /etc/profile.d/ztos-console-serie.sh	# ztOS : délai de la console série' \
+	>> "$R/etc/bash.bashrc"
 # le son (ztOS 0.4) : sa couche à part (overlay-son, écrite sur la branche du
 # son avant d'être branchée ici), mêmes droits ; zson-b1lte exécutable plus bas
 garde_copie "$DEVSRC/overlay-son" "$R"
@@ -111,7 +120,6 @@ for t in ztemp zbatt zthermal zcharge; do
 done
 install -m755 "$K/zchg-b1lte.sh" "$R/usr/local/bin/zchg"
 install -m755 "$K/ztouch-b1lte.sh" "$R/usr/local/bin/ztouch"
-install -m755 "$K/zsuper-b1lte.sh" "$R/usr/local/bin/zsuper"
 install -m755 "$K/zvendor-firmware-b1lte.sh" "$R/usr/local/sbin/zvendor-firmware"
 # chemins fixés DANS les scripts (pas des variables de test) :
 #   ztouch-b1lte appelle /bin/zacpm-b1lte ; le noyau appelle /bin/zufs pour chaque
@@ -143,6 +151,22 @@ chmod 755 "$R/usr/local/sbin/zwlan-b1lte" "$R/usr/local/bin/zwifi-join" "$R/usr/
 # surcouche, exécutable ici ; simulation par défaut (relu par controle_bt)
 dans_R "$R/usr/local/sbin/zbt-b1lte"
 chmod 755 "$R/usr/local/sbin/zbt-b1lte"
+# Vibreur (ztOS 0.5.2, ligne 4, marche 3, branche 052-max77705-m3) :
+# zvib-b1lte, posé par la surcouche, exécutable ici ; simulation par défaut
+# (relu par controle_vibreur)
+dans_R "$R/usr/local/sbin/zvib-b1lte"
+chmod 755 "$R/usr/local/sbin/zvib-b1lte"
+# modem (ztOS 0.5.2, décision de x13alx du 2026-12-12 : zmodemd dans l'image) :
+# zmodemd-b1lte (le lanceur) et zmodemd@.service, posés par la surcouche ;
+# zmodemd (kernel/beyond1lte/modem/zmodemd, quatre fichiers) dans
+# /usr/local/lib/zmodemd. ARRÊTÉ par défaut : l'unité n'a pas de [Install],
+# rien ne la lie (controle_modem) ; elle se démarre à la main pour une séance.
+dans_R "$R/usr/local/sbin/zmodemd-b1lte" "$R/usr/local/lib/zmodemd"
+chmod 755 "$R/usr/local/sbin/zmodemd-b1lte"
+install -d -m755 "$R/usr/local/lib/zmodemd"
+for f in zmodemd.py zmodem_boot.py zmodem_ipc.py zmodem_nv.py; do
+	install -m644 "$K/modem/zmodemd/$f" "$R/usr/local/lib/zmodemd/$f"
+done
 # l'heure (ztOS 0.4.1, décision de x13alx, 2026-11-26) : 50-zb1lte-heure, posé
 # par la surcouche, relance timesyncd quand le réseau arrive ; le dispatcher
 # de NetworkManager ne lance qu'un script exécutable, à root, non inscriptible
@@ -214,6 +238,12 @@ chmod 644 "$R/etc/ztos/gpu.on"
 # son minuteur n'est PAS activé ici (x13alx l'active à la main)
 dans_R "$R/usr/local/sbin/zmesure-b1lte"
 chmod 755 "$R/usr/local/sbin/zmesure-b1lte"
+# ssh-on et ssh-off (ztOS 0.5.2, décision de x13alx du 2026-12-11) : sshd reste
+# arrêté au démarrage (build-b1lte-image.sh le désactive, controle_acces le
+# relit) ; ssh-on le démarre à la main jusqu'au redémarrage et affiche
+# l'adresse du téléphone, ssh-off l'arrête. Posés par la surcouche.
+dans_R "$R/usr/local/bin/ssh-on" "$R/usr/local/bin/ssh-off"
+chmod 755 "$R/usr/local/bin/ssh-on" "$R/usr/local/bin/ssh-off"
 # son (ztOS 0.4) : zson-b1lte (charge le cœur du son et snd-zrn-abox-b1lte,
 # garde, Haut-parleurs en début de session), posé par overlay-son
 dans_R "$R/usr/local/sbin/zson-b1lte"
@@ -229,6 +259,30 @@ mkdir -p "$R/etc/ztos"
 pas_lien "$R/etc/ztos/micro.on"
 : > "$R/etc/ztos/micro.on"
 chmod 644 "$R/etc/ztos/micro.on"
+# LDO18M pour la capture (ztOS 0.5.2, décision de x13alx du 2026-12-11, option A
+# de docs/versions/contenu-052.md, après la séance 6 conforme) :
+# /etc/ztos/codec.on posé ici, vide. Le pilote du son lance
+# « zacpm-b1lte codec on » à l'ouverture d'une capture et « codec off » à sa
+# fermeture ; avec codec.on, zacpm-b1lte écrit les bits 7:6 de 0x57 (LDO18M)
+# seulement. Seul fichier codec.* de l'image. Coupure sans rien reconstruire :
+# /etc/ztos/codec.off (l'emporte toujours) ou zboot.codec=off ;
+# zboot.codec=dry : rien d'écrit. Relu par controle_codec.
+dans_R "$R/etc/ztos/codec.on"
+pas_lien "$R/etc/ztos/codec.on"
+: > "$R/etc/ztos/codec.on"
+chmod 644 "$R/etc/ztos/codec.on"
+# Bluetooth et vibreur réels par défaut (branche 053-defauts, décision de x13alx
+# du 2026-12-12 : Bluetooth A1 à A10, B1 à B12, USI_OPTION 0x2 ; vibreur V1 à
+# V7) : /etc/ztos/bt.on et /etc/ztos/vibreur.on posés ici, vides ; seuls
+# fichiers bt.* et vibreur.* de l'image. Coupure sans rien reconstruire :
+# bt.off ou vibreur.off dans /var/lib/ztos (l'emporte toujours). Relus par
+# controle_bt et controle_vibreur.
+for f in bt.on vibreur.on; do
+	dans_R "$R/etc/ztos/$f"
+	pas_lien "$R/etc/ztos/$f"
+	: > "$R/etc/ztos/$f"
+	chmod 644 "$R/etc/ztos/$f"
+done
 # le repos et la RTC (ztOS 0.5.1, décision de x13alx du 2026-12-07, après les
 # séances conformes du même jour) : zrepos-b1lte (C2 réel sur le cœur 2,
 # masque 0x04 écrit dans le script, garde anti-boucle commune) et zrtc-b1lte
@@ -276,6 +330,18 @@ dans_R "$R/usr/local/sbin/ztactile-b1lte" "$R/etc/polkit-1/rules.d/50-ztactile-b
 chmod 755 "$R/usr/local/sbin/ztactile-b1lte"
 pas_lien "$R/etc/polkit-1/rules.d/50-ztactile-b1lte.rules"
 install -m644 "$DEVSRC/polkit/50-ztactile-b1lte.rules" "$R/etc/polkit-1/rules.d/50-ztactile-b1lte.rules"
+# la console série éteinte par défaut (0.5.2, décision de x13alx du 2026-12-12,
+# correctif ztMETRO 0114) : serial-getty@ttyGS0 reste lié (getty.target),
+# mais ne démarre que si /var/lib/ztos/console-serie.on existe dans les
+# données (surcouche : usr/lib/systemd/system/serial-getty@ttyGS0.service.d/
+# ztos-temoin.conf). ztos-console-serie exécutable, son unité
+# ztos-console-serie@.service (surcouche, liée nulle part), sa règle polkit
+# posée seule comme celle du tactile. Le témoin n'est jamais dans l'image.
+# Relu par controle_console_serie.
+dans_R "$R/usr/local/sbin/ztos-console-serie" "$R/etc/polkit-1/rules.d/50-ztos-console-serie.rules"
+chmod 755 "$R/usr/local/sbin/ztos-console-serie"
+pas_lien "$R/etc/polkit-1/rules.d/50-ztos-console-serie.rules"
+install -m644 "$DEVSRC/polkit/50-ztos-console-serie.rules" "$R/etc/polkit-1/rules.d/50-ztos-console-serie.rules"
 # ztOS 0.3 : nos copies des scripts de téléchargement de beyondx (notifications
 # en clés anglaises), lancés par zcommons-walls.service et ztos-media.service
 dans_R "$R/usr/local/libexec/zcommons-fetch" "$R/usr/local/libexec/ztos-media-fetch"
@@ -304,10 +370,23 @@ want() {
 want sysinit.target zboot-grow zufs-root zboot-guards zvendor-firmware
 want multi-user.target zboot-firstboot zboot-usb-gadget ztouch zbatt-pub zlowbatt zlowbatt-boot zwlan-b1lte zwifi-signal zgpu-b1lte zson-b1lte
 want graphical.target zwlan-b1lte-ok zgpu-b1lte-ok zson-b1lte-ok zgardes-avertir-b1lte
-# Bluetooth (ztOS 0.5) : zbt-b1lte en simulation tant que /etc/ztos/bt.on
-# n'existe pas (absent de l'image) ; zbt-b1lte-attach jamais lié
+# Bluetooth (ztOS 0.5) : zbt-b1lte, réel par défaut depuis la branche
+# 053-defauts (/etc/ztos/bt.on posé plus bas, décision de x13alx du 2026-12-12 ;
+# sans témoin, simulation) ; bt.off (/var/lib/ztos ou /etc/ztos) l'emporte
+# toujours. Depuis la 0.5.2, plus de btattach : la puce est tenue par le
+# noyau (hci_bcm), zbt-b1lte charge seulement ses modules
 want multi-user.target zbt-b1lte
 want graphical.target zbt-b1lte-ok
+# Vibreur (ztOS 0.5.2, marche 3) : zvib-b1lte, réel par défaut depuis
+# 053-defauts (/etc/ztos/vibreur.on posé plus bas ; sans témoin, simulation) ;
+# vibreur.off (/var/lib/ztos ou /etc/ztos) l'emporte toujours. Il charge
+# seulement pwm-samsung et max77693-haptic, que udev ne charge jamais (liste noire)
+want multi-user.target zvib-b1lte
+# Modem (053-defauts, décision de x13alx du 2026-12-12) : zmodemd en réel au
+# démarrage (zmodemd-b1lte@reel) ; modem.off (/var/lib/ztos ou /etc/ztos) ou
+# zboot.modem=off : rien n'est fait. EFS jamais écrit (lecture seule vérifiée).
+mkdir -p "$S/multi-user.target.wants"
+ln -sfT /etc/systemd/system/zmodemd-b1lte@.service "$S/multi-user.target.wants/zmodemd-b1lte@reel.service"
 # le repos et la RTC (ztOS 0.5.1) : le C2 après l'interface, la RTC après
 # zclock-b1lte
 want graphical.target zrepos-b1lte zrepos-b1lte-ok
@@ -333,6 +412,8 @@ want multi-user.target zchg-b1lte
 # unité posée par la surcouche. Code ÉTEINT par défaut : aucun
 # /var/lib/zrn-passcode dans l'image, le démon le crée au premier démarrage.
 # Secours (code oublié) : console série, metro, sudo zrn-passcode recover.
+# Depuis la 0.5.2, la console est éteinte par défaut : sans l'interface, elle
+# se rallume depuis la recovery (docs/versions/052-etat.md, section 7.1).
 want multi-user.target zrn-passcoded
 dans_R "$R/usr/local/lib/ztos/passcoded/test-vault.sh" "$R/usr/local/share/doc/ztos/zrn-passcode.md"
 install -Dm755 "$DEVSRC/passcoded/test-vault.sh" "$R/usr/local/lib/ztos/passcoded/test-vault.sh"
@@ -445,7 +526,7 @@ controle_session_lang() {
 #   (conf.d/50-zb1lte-usb0.conf : [keyfile], unmanaged-devices=interface-name:usb0) ;
 # - zwlan et zwlan-guard (ceux de beyondx) absents.
 controle_wlan() {
-	local c=$1/etc/modprobe.d/zb1lte-premier-demarrage.conf code m f a
+	local c=$1/etc/modprobe.d/zb1lte-premier-demarrage.conf code m f a b
 	local s=$1/usr/local/sbin/zwlan-b1lte d=$1/etc/systemd/system
 	[ -f "$c" ] || return 1
 	code=$(grep -v '^[[:space:]]*#' "$c") || return 1
@@ -528,9 +609,11 @@ controle_gpu() {
 	done
 	! grep -qiE 'rmmod|i2c|zacpm' <<<"$code" || return 1
 	# devmem : la valeur par défaut de ZG_DEVMEM, et un seul appel, dans lit()
+	# (052-reveils, 2026-12-12 : lit() pose MOT au lieu d'afficher ; toujours
+	# une seule lecture de 32 bits, jamais trois arguments)
 	[ "$(grep -ci 'devmem' <<<"$code")" = 2 ] || return 1
 	grep -qxF 'ZG_DEVMEM=${ZG_DEVMEM:-devmem}' <<<"$code" || return 1
-	[ "$(grep -c 'ZG_DEVMEM "' <<<"$code")" = 1 ] && grep -qxF '	$ZG_DEVMEM "$1" 32' <<<"$code" || return 1
+	[ "$(grep -c 'ZG_DEVMEM "' <<<"$code")" = 1 ] && grep -qxF '	MOT=$($ZG_DEVMEM "$1" 32)' <<<"$code" || return 1
 	# 0.4.1 : la garde levée seulement si l'interface tourne vraiment
 	for f in 'ZG_STABLE=${ZG_STABLE:-20}' 'ZG_ATTENTE_UI=${ZG_ATTENTE_UI:-120}' 'ZG_ZTMETRO=${ZG_ZTMETRO:-/usr/local/bin/ztmetro}' \
 		'n=$(rendu_gpu "$p")' '"$ZG_SYS"/class/drm/renderD*' '= panfrost ] || continue' \
@@ -825,6 +908,8 @@ controle_zmesure() {
 # deux unités seulement, et ne dit jamais « YES » (aucune installation sans mot
 # de passe). Les mises à jour de beyondx (ztos-update*, qui tirent les versions
 # de ztOS de Zerone) sont absentes, et rien sous systemd ne les nomme.
+# 0.5.2 (052-sans-aur) : relu avant forme_b, donc sur la forme A et sur la
+# racine de la forme B avant le retrait ; ensuite, controle_sans_store.
 # controle_tactile RACINE (ztOS 0.5.1, 2026-12-06, T1 de
 # docs/etudes/etude-ecran-eteint.md, décision de x13alx) : le tactile au repos écran
 # éteint, lancé par ztMETRO (correctif 0061) au travers de polkit.
@@ -918,20 +1003,59 @@ controle_gardes() {
 }
 # controle_store_cles RACINE (ztOS 0.5, 2026-12-06, décision 1.4 de x13alx) :
 # ztstore-helper envoie les clés store.installed et store.removed (traduites
-# par ztMETRO), plus aucun titre anglais (« Installed », « Removed »)
+# par ztMETRO), plus aucun titre anglais (« Installed », « Removed ») ;
+# complété le 2026-12-12 (0.5.2, 052-magasin) : la garde de lecture seule
+# (base de pacman non inscriptible : refus, rien demandé à pacman) est là, une
+# fois, avant le premier appel à pacman
+# 0.5.2 (052-sans-aur) : relu par layer.sh, avant forme_b (forme A, et forme B
+# avant le retrait de ztstore-helper ; ensuite, controle_sans_store).
 controle_store_cles() {
-	local h=$1/usr/local/sbin/ztstore-helper code
+	local h=$1/usr/local/sbin/ztstore-helper code g p
 	[ -f "$h" ] && [ ! -L "$h" ] && [ -x "$h" ] || return 1
 	code=$(grep -v '^[[:space:]]*#' "$h") || return 1
 	[ "$(grep -c 'tell store\.installed ' <<<"$code")" = 2 ] &&
 		[ "$(grep -c 'tell store\.removed ' <<<"$code")" = 1 ] &&
-		! grep -qE 'tell "?(Installed|Removed)' <<<"$code"
+		! grep -qE 'tell "?(Installed|Removed)' <<<"$code" || return 1
+	g=$(grep -nxF '	[ -w "$(pacman-conf DBPath)" ] || fail "the system is read-only: nothing can be installed or removed"' \
+		<<<"$code" | cut -d: -f1 || true)
+	p=$(grep -n 'pacman --noconfirm' <<<"$code" | head -n 1 | cut -d: -f1 || true)
+	[ -n "$g" ] && [ -n "$p" ] && [ "$(wc -l <<<"$g")" = 1 ] && [ "$g" -lt "$p" ]
+}
+# pieces_store : les cinq pièces d'installation du Store, relatives à la
+# racine (gardées hors de skip.txt par build-b1lte-image.sh, ztstore-helper
+# remplacé par notre copie) ; exigées par controle_store (forme A), retirées
+# par forme_b et absentes selon controle_sans_store (forme B)
+pieces_store() {
+	printf '%s\n' etc/systemd/system/ztstore-install@.service etc/systemd/system/ztstore-admin@.service \
+		etc/polkit-1/rules.d/50-ztstore.rules usr/local/sbin/ztstore-helper \
+		usr/local/libexec/ztstore/ztstore-aur
+}
+# controle_sans_store RACINE (0.5.2, 2026-12-12, 052-sans-aur, décision de
+# x13alx : sur le système en lecture seule, ni AUR ni outils d'installation) :
+# en forme B, sur l'image finie, aucune des cinq pièces (pieces_store), ni
+# leur dossier /usr/local/libexec/ztstore, ni sous un lien ; aucun fichier
+# nommé ztstore-install@, ztstore-admin@, ztstore-helper, ztstore-aur ou
+# 50-ztstore.rules ailleurs dans les unités, polkit, /usr/local/{s,}bin ou
+# libexec ; aucune unité, règle polkit ou sudoers qui les nomme. Le Store
+# lui-même (/usr/local/bin/ztstore, ses sections, son .desktop) reste.
+controle_sans_store() {
+	local r=$1 f d
+	for f in $(pieces_store) usr/local/libexec/ztstore; do
+		[ ! -e "$r/$f" ] && [ ! -L "$r/$f" ] || return 1
+	done
+	[ -z "$(find "$r/etc/systemd" "$r/usr/lib/systemd" "$r/etc/polkit-1" "$r/usr/share/polkit-1" \
+		"$r/usr/local/bin" "$r/usr/local/sbin" "$r/usr/local/libexec" -xdev \
+		\( -name 'ztstore-install@*' -o -name 'ztstore-admin@*' -o -name 'ztstore-helper*' \
+		-o -name 'ztstore-aur*' -o -name '*ztstore*.rules' \) 2>/dev/null | head -n 1)" ] || return 1
+	for d in etc/systemd usr/lib/systemd etc/polkit-1 usr/share/polkit-1 etc/sudoers etc/sudoers.d; do
+		[ -e "$r/$d" ] || continue
+		! grep -rqsE 'ztstore-(install|admin|helper|aur)' "$r/$d" || return 1
+	done
+	return 0
 }
 controle_store() {
 	local r=$1 f code
-	for f in etc/systemd/system/ztstore-install@.service etc/systemd/system/ztstore-admin@.service \
-			etc/polkit-1/rules.d/50-ztstore.rules usr/local/sbin/ztstore-helper \
-			usr/local/libexec/ztstore/ztstore-aur; do
+	for f in $(pieces_store); do
 		[ -f "$r/$f" ] && [ ! -L "$r/$f" ] || return 1
 	done
 	[ -x "$r/usr/local/sbin/ztstore-helper" ] && [ -x "$r/usr/local/libexec/ztstore/ztstore-aur" ] || return 1
@@ -1171,7 +1295,9 @@ controle_gov() {
 # - /etc/ztos/micro.on : un vrai fichier (pas un lien), mode 644, vide ; et
 #   AUCUN autre fichier /etc/ztos/micro.* (off, probe…) dans l'image ;
 # - zson-b1lte garde ses coupures : dans son code (hors commentaires),
-#   micro.off lu avant tout, puis zboot.micro, puis micro.on.
+#   micro.off lu avant tout, puis zboot.micro, puis micro.on ; chaque micro.*
+#   cherché aussi dans /var/lib/ztos, d'abord (0.5.2, forme B, décision de
+#   x13alx du 2026-12-12), et aucun micro.* dans celui de l'image.
 controle_micro() {
 	local z=$1/usr/local/sbin/zson-b1lte f=$1/etc/ztos/micro.on code a b c
 	[ -f "$f" ] && [ ! -L "$f" ] && [ ! -s "$f" ] && [ "$(stat -c %a "$f")" = 644 ] || return 1
@@ -1180,9 +1306,42 @@ controle_micro() {
 	done
 	[ -f "$z" ] && [ ! -L "$z" ] || return 1
 	code=$(sed -n '/^micro_mode() {$/,/^}$/p' "$z" | grep -v '^[[:space:]]*#') || return 1
-	a=$(grep -nF 'if [ -e "$ZS_ZTOS/micro.off" ]; then echo "off 0"; return; fi' <<<"$code" | head -n 1 | cut -d: -f1)
+	a=$(grep -nF 'if [ -e "$ZS_DONNEES/micro.off" ] || [ -e "$ZS_ZTOS/micro.off" ]; then echo "off 0"; return; fi' <<<"$code" | head -n 1 | cut -d: -f1)
+	grep -qx 'ZS_DONNEES=${ZS_DONNEES:-/var/lib/ztos}' "$z" || return 1
+	grep -qxF '		if [ -e "$ZS_DONNEES/micro.on" ]; then m=on' <<<"$code" &&
+		grep -qxF '		elif [ -e "$ZS_DONNEES/micro.probe" ]; then m=probe' <<<"$code" || return 1
+	for f in "$1"/var/lib/ztos/micro.*; do
+		[ ! -e "$f" ] && [ ! -L "$f" ] || return 1
+	done
 	b=$(grep -nF 'zboot\.micro=' <<<"$code" | head -n 1 | cut -d: -f1)
 	c=$(grep -nF 'if [ -e "$ZS_ZTOS/micro.on" ]; then m=on' <<<"$code" | head -n 1 | cut -d: -f1)
+	[ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] || return 1
+}
+# controle_codec RACINE (ztOS 0.5.2, 2026-12-11) : LDO18M pour la capture.
+# - /etc/ztos/codec.on : un vrai fichier (pas un lien), mode 644, vide ; et
+#   AUCUN autre fichier /etc/ztos/codec.* (off, read) dans l'image ;
+# - /usr/bin/zacpm-b1lte lit /etc/ztos et garde ses coupures : dans codec_mode
+#   (hors commentaires), codec.off lu avant tout, puis zboot.codec=off, puis
+#   codec.on ; chaque codec.* cherché aussi dans /var/lib/ztos, d'abord (0.5.2,
+#   forme B, décision de x13alx du 2026-12-12), et aucun dans celui de l'image.
+controle_codec() {
+	local z=$1/usr/bin/zacpm-b1lte f=$1/etc/ztos/codec.on code a b c
+	[ -f "$f" ] && [ ! -L "$f" ] && [ ! -s "$f" ] && [ "$(stat -c %a "$f")" = 644 ] || return 1
+	for f in "$1"/etc/ztos/codec.*; do
+		[ "$f" = "$1/etc/ztos/codec.on" ] || { [ ! -e "$f" ] && [ ! -L "$f" ]; } || return 1
+	done
+	[ -f "$z" ] && [ ! -L "$z" ] || return 1
+	grep -qx 'CODEC_CONF=/etc/ztos' "$z" || return 1
+	code=$(sed -n '/^codec_mode() {$/,/^}$/p' "$z" | grep -v '^[[:space:]]*#') || return 1
+	a=$(grep -nF 'if [ -e "$CODEC_DONNEES/codec.off" ] || [ -e "$CODEC_CONF/codec.off" ]; then echo off; return; fi' <<<"$code" | head -n 1 | cut -d: -f1)
+	grep -qx 'CODEC_DONNEES=/var/lib/ztos' "$z" || return 1
+	grep -qxF '		if [ -e "$CODEC_DONNEES/codec.on" ]; then echo on' <<<"$code" &&
+		grep -qxF '		elif [ -e "$CODEC_DONNEES/codec.read" ]; then echo read' <<<"$code" || return 1
+	for f in "$1"/var/lib/ztos/codec.*; do
+		[ ! -e "$f" ] && [ ! -L "$f" ] || return 1
+	done
+	b=$(grep -nF '*" zboot.codec=off "*) echo off ;;' <<<"$code" | head -n 1 | cut -d: -f1)
+	c=$(grep -nF 'if [ -e "$CODEC_CONF/codec.on" ]; then echo on' <<<"$code" | head -n 1 | cut -d: -f1)
 	[ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] || return 1
 }
 # controle_marche RACINE NOM : /etc/ztos/NOM.on, un vrai fichier (pas un
@@ -1464,26 +1623,85 @@ controle_charge() {
 	grep -qxF '*" zboot.chg=reel "*)' <<<"$code" &&
 		grep -A2 -xF '*" zboot.chg=reel "*)' <<<"$code" | grep -qx '	exit 0 ;;' || return 1
 }
-# controle_bt RACINE (ztOS 0.5, 2026-12-06, branche bluetooth-05,
-# docs/etudes/etude-bluetooth.md) : le Bluetooth se charge par zbt-b1lte SEULEMENT,
-# et jamais en réel d'office (règle 11).
+# controle_vibreur RACINE (ztOS 0.5.2, 2026-12-12, branche 052-max77705-m3,
+# docs/versions/052-max77705.md section 14) : le vibreur se charge par
+# zvib-b1lte SEULEMENT ; réel par défaut depuis 053-defauts (décision de x13alx
+# du 2026-12-12, V1 à V7 accordés) : /etc/ztos/vibreur.on dans l'image, seul
+# vibreur.* ; vibreur.off (données ou /etc/ztos) lu avant tout, l'emporte.
+# - zb1lte-premier-demarrage.conf : « blacklist pwm_samsung » et « blacklist
+#   max77693_haptic » actives ; aucune ligne active de modprobe.d ni de
+#   modules-load.d (etc et usr/lib) ne nomme pwm-samsung ni max77693-haptic ;
+# - zvib-b1lte.service (« … charger ») lié dans multi-user.target.wants ;
+# - le script exécutable ; dans son code : les témoins cherchés d'abord dans
+#   /var/lib/ztos puis dans /etc/ztos (0.5.2, forme B : /etc en lecture
+#   seule, décision de x13alx du 2026-12-12), vibreur.off avant tout, la
+#   simulation par défaut, la garde commune ; devmem seulement en lecture
+#   (quatre appels, tous « ADRESSE 32 », sans valeur), i2ctransfer seulement en
+#   pointeur puis lecture (w1@0x66 … r1) ; ni i2cset, ni i2cget, ni rmmod ;
+# - /etc/ztos/vibreur.on : vrai fichier, vide, 644, seul vibreur.* de l'image ;
+#   aucun vibreur.* dans /var/lib/ztos de l'image ; vibreur.off lu avant vibreur.on.
+controle_vibreur() {
+	local c=$1/etc/modprobe.d/zb1lte-premier-demarrage.conf code m f a b
+	local s=$1/usr/local/sbin/zvib-b1lte d=$1/etc/systemd/system
+	[ -f "$c" ] || return 1
+	code=$(grep -v '^[[:space:]]*#' "$c") || return 1
+	for m in pwm_samsung max77693_haptic; do grep -qx "blacklist $m" <<<"$code" || return 1; done
+	for f in "$1"/etc/modprobe.d/*.conf "$1"/usr/lib/modprobe.d/*.conf \
+		"$1"/etc/modules-load.d/*.conf "$1"/usr/lib/modules-load.d/*.conf; do
+		[ -f "$f" ] || continue
+		code=$(grep -vE '^[[:space:]]*(#|blacklist[[:space:]])' "$f") || continue
+		! grep -qiE 'pwm[-_]samsung|max77693[-_]haptic' <<<"$code" || return 1
+	done
+	grep -qx 'ExecStart=/usr/local/sbin/zvib-b1lte charger' "$d/zvib-b1lte.service" 2>/dev/null || return 1
+	[ "$(readlink "$d/multi-user.target.wants/zvib-b1lte.service")" = /etc/systemd/system/zvib-b1lte.service ] || return 1
+	[ -x "$s" ] || return 1
+	code=$(grep -v '^[[:space:]]*#' "$s") || return 1
+	for m in 'ZV_DONNEES=${ZV_DONNEES:-/var/lib/ztos}' 'ZV_ZTOS=${ZV_ZTOS:-/etc/ztos}' \
+		'if [ -e "$ZV_DONNEES/$1" ]; then' 'elif [ -e "$ZV_ZTOS/$1" ]; then' \
+		'if interrupteur vibreur.off > /dev/null; then echo off; return; fi' \
+		'if interrupteur vibreur.on > /dev/null; then echo on; else echo dry; fi' \
+		'/usr/local/lib/ztos/zgarde-b1lte' 'zgarde_reste' 'zgarde_marque'; do
+		grep -qF -- "$m" <<<"$code" || return 1
+	done
+	! grep -qiE 'rmmod|i2c(get|set)|insmod' <<<"$code" || return 1
+	[ "$(grep -c '"$ZV_DEVMEM" ' <<<"$code")" = 4 ] || return 1
+	! grep -E '"\$ZV_DEVMEM" ' <<<"$code" | grep -vqE '"\$ZV_DEVMEM" "\$[A-Za-z_]+" 32 2>/dev/null' || return 1
+	[ "$(grep -c '"\$ZV_I2CTRANSFER" ' <<<"$code")" = 1 ] &&
+		grep -qF '"$ZV_I2CTRANSFER" -y "$bus" w1@0x66 "${x#*:}" r1 2>/dev/null' <<<"$code" || return 1
+	a=$(grep -nF 'if interrupteur vibreur.off > /dev/null; then echo off; return; fi' <<<"$code" | head -n 1 | cut -d: -f1)
+	b=$(grep -nF 'if interrupteur vibreur.on > /dev/null; then echo on; else echo dry; fi' <<<"$code" | head -n 1 | cut -d: -f1)
+	[ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] || return 1
+	f=$1/etc/ztos/vibreur.on
+	[ -f "$f" ] && [ ! -L "$f" ] && [ ! -s "$f" ] && [ "$(stat -c %a "$f")" = 644 ] || return 1
+	for f in "$1"/etc/ztos/vibreur.* "$1"/var/lib/ztos/vibreur.*; do
+		[ "$f" = "$1/etc/ztos/vibreur.on" ] || { [ ! -e "$f" ] && [ ! -L "$f" ]; } || return 1
+	done
+}
+# controle_bt RACINE (ztOS 0.5, 2026-12-06, branche bluetooth-05 ; 0.5.2,
+# 2026-12-12, branche 052-bluetooth, docs/versions/052-bluetooth.md) : le
+# Bluetooth se charge par zbt-b1lte SEULEMENT, réel par défaut depuis 053-defauts
+# (accords de x13alx du 2026-12-12) ; depuis la 0.5.2, le noyau tient la puce (hci_bcm) et le script
+# n'écrit plus rien dans le matériel.
 # - zb1lte-premier-demarrage.conf : « blacklist hci_uart » et « blacklist
 #   btbcm » actives ; aucune ligne active de modprobe.d ni de modules-load.d
 #   (etc et usr/lib) ne nomme hci_uart, btbcm ni btattach ;
 # - zbt-b1lte.service (« … charger », avant bluetooth.service) lié dans
 #   multi-user.target.wants ; zbt-b1lte-ok.service (« … interface-atteinte »,
-#   après greetd et zbt-b1lte) dans graphical.target.wants ;
-#   zbt-b1lte-attach.service (btattach -P bcm sur ttySAC1) présent, sans
-#   [Install], lié NULLE PART (seul zbt-b1lte le démarre) ;
+#   après greetd et zbt-b1lte) dans graphical.target.wants ; plus de
+#   zbt-b1lte-attach.service (ni fichier ni lien) ;
 # - le script exécutable ; dans son code : l'interrupteur (zboot.bt=, bt.off),
 #   la simulation par défaut, la garde commune (zgarde-b1lte), /efs en lecture
-#   seule (losetup -r, getro, ro,noload ; un seul montage), l'adresse masquée ;
-#   ni rmmod, ni outil i2c ;
-# - /etc/ztos : ni bt.on ni bt.hcd dans l'image ; aucun .hcd dans
+#   seule (losetup -r, getro, ro,noload ; un seul montage), l'adresse masquée,
+#   le lien brcm/BCM4362A2.hcd ; devmem en lecture seulement (un seul appel,
+#   sans valeur à écrire) ; ni btattach, ni rmmod, ni outil i2c ;
+# - les interrupteurs lus dans /var/lib/ztos (les données, forme B) puis dans
+#   /etc/ztos, bt.off d'abord (décision de x13alx du 2026-12-12) ;
+# - /etc/ztos/bt.on : vrai fichier, vide, 644, seul bt.* de l'image ; aucun bt.* dans
+#   /var/lib/ztos de l'image ; bt.off lu avant bt.on ; aucun .hcd dans
 #   /usr/lib/firmware (ils viennent de VENDOR, par zvendor-firmware, sur le
 #   téléphone).
 controle_bt() {
-	local c=$1/etc/modprobe.d/zb1lte-premier-demarrage.conf code m f a
+	local c=$1/etc/modprobe.d/zb1lte-premier-demarrage.conf code m f a b
 	local s=$1/usr/local/sbin/zbt-b1lte d=$1/etc/systemd/system
 	[ -f "$c" ] || return 1
 	code=$(grep -v '^[[:space:]]*#' "$c") || return 1
@@ -1499,22 +1717,108 @@ controle_bt() {
 	grep -qx 'ExecStart=/usr/local/sbin/zbt-b1lte interface-atteinte' "$d/zbt-b1lte-ok.service" 2>/dev/null || return 1
 	a=$(grep '^After=' "$d/zbt-b1lte-ok.service") || return 1
 	grep -qw 'greetd\.service' <<<"$a" && grep -qw 'zbt-b1lte\.service' <<<"$a" || return 1
-	grep -qx 'ExecStart=/usr/bin/btattach -B /dev/ttySAC1 -P bcm -S 115200' "$d/zbt-b1lte-attach.service" 2>/dev/null || return 1
-	! grep -q '^\[Install\]' "$d/zbt-b1lte-attach.service" || return 1
 	[ "$(readlink "$d/multi-user.target.wants/zbt-b1lte.service")" = /etc/systemd/system/zbt-b1lte.service ] || return 1
 	[ "$(readlink "$d/graphical.target.wants/zbt-b1lte-ok.service")" = /etc/systemd/system/zbt-b1lte-ok.service ] || return 1
-	[ -z "$(find "$d" -name 'zbt-b1lte-attach.service' -type l 2>/dev/null)" ] || return 1
+	[ -z "$(find "$1/etc/systemd" "$1/usr/lib/systemd" -name 'zbt-b1lte-attach.service' 2>/dev/null)" ] || return 1
 	[ -x "$s" ] || return 1
 	code=$(grep -v '^[[:space:]]*#' "$s") || return 1
-	for m in 'zboot\.bt=' '$ZB_ZTOS/bt.off' '$ZB_ZTOS/bt.on' 'else echo dry; fi' \
+	for m in 'zboot\.bt=' 'ZB_DONNEES=${ZB_DONNEES:-/var/lib/ztos}' 'if [ -e "$ZB_DONNEES/$1" ]; then' \
+		'elif [ -e "$ZB_ZTOS/$1" ]; then' 'if interrupteur bt.off > /dev/null; then echo off; return; fi' \
+		'if interrupteur bt.on > /dev/null; then echo on; else echo dry; fi' \
 		'/usr/local/lib/ztos/zgarde-b1lte' 'zgarde_reste' 'zgarde_marque' '$ZB_LOSETUP -r ' '--getro' \
-		'-t ext4 -o ro,noload,nodev,nosuid,noexec' 'masque_adr'; do
+		'-t ext4 -o ro,noload,nodev,nosuid,noexec' 'masque_adr' 'FW_NOM=BCM4362A2.hcd'; do
 		grep -qF -- "$m" <<<"$code" || return 1
 	done
-	! grep -qiE 'rmmod|i2c(get|set|transfer)' <<<"$code" || return 1
+	! grep -qiE 'btattach|rmmod|i2c(get|set|transfer)' <<<"$code" || return 1
 	[ "$(grep -c '\$ZB_MOUNT ' <<<"$code")" = 1 ] || return 1
-	[ ! -e "$1/etc/ztos/bt.on" ] && [ ! -e "$1/etc/ztos/bt.hcd" ] || return 1
+	[ "$(grep -c '\$ZB_DEVMEM ' <<<"$code")" = 1 ] && grep -qF 'v=$($ZB_DEVMEM "$1" 32 2>/dev/null)' <<<"$code" || return 1
+	a=$(grep -nF 'if interrupteur bt.off > /dev/null; then echo off; return; fi' <<<"$code" | head -n 1 | cut -d: -f1)
+	b=$(grep -nF 'if interrupteur bt.on > /dev/null; then echo on; else echo dry; fi' <<<"$code" | head -n 1 | cut -d: -f1)
+	[ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] || return 1
+	f=$1/etc/ztos/bt.on
+	[ -f "$f" ] && [ ! -L "$f" ] && [ ! -s "$f" ] && [ "$(stat -c %a "$f")" = 644 ] || return 1
+	for f in "$1"/etc/ztos/bt.* "$1"/var/lib/ztos/bt.*; do
+		[ "$f" = "$1/etc/ztos/bt.on" ] || { [ ! -e "$f" ] && [ ! -L "$f" ]; } || return 1
+	done
 	[ -z "$(find "$1/usr/lib/firmware" -name '*.hcd' 2>/dev/null | head -n 1)" ]
+}
+# controle_modem RACINE K (ztOS 0.5.2, 2026-12-12, décision de x13alx : zmodemd
+# dans l'image ; docs/versions/052-modem.md) ; depuis 053-defauts (décision
+# de x13alx du 2026-12-12) : le modem démarre EN RÉEL au démarrage, modem.off
+# l'emporte toujours.
+# - zmodemd-b1lte@.service : ExecStart=… demarrer %i, la coupure
+#   ConditionKernelCommandLine=!zboot.modem=off, Restart=no, [Install] avec
+#   WantedBy=multi-user.target ; le seul lien d'une unité zmodemd* dans
+#   etc/systemd et usr/lib/systemd : multi-user.target.wants/
+#   zmodemd-b1lte@reel.service vers l'unité ; aucune ligne active de
+#   modules-load.d ni de modprobe.d qui nomme le module ;
+# - le lanceur exécutable ; dans son code : modem.off (données, puis
+#   /etc/ztos) lu avant zboot.modem=off et avant tout le reste, la coupure (zboot\.modem=off), la
+#   lecture seule vérifiée (--getro, sans --setrw), sim=1, et sim=0 avec
+#   SYS_REV=0xaa seulement, la marque d'un chargement interrompu, exec du
+#   démon par python3 -I ; ni rmmod, ni dd, ni mkfs ; depuis le 2026-12-13
+#   (décision de x13alx) la copie de NV au premier démarrage : efs par son nom,
+#   blockdev --setro, empreinte sha256 avant et après, zmodemd copie-nv puis
+#   verifie, sa marque ; dans demarrer : partitions, copie_nv, puis module ;
+# - zmodemd : exactement ses quatre fichiers dans /usr/local/lib/zmodemd,
+#   identiques à ceux de K/modem/zmodemd ;
+# - le module zrn-modem-b1lte.ko dans extra/ du seul noyau de l'image (BOOT
+#   construit avec MODEM=1) ; ni modem.on ni modem.hw (0.5.1) dans /etc/ztos.
+controle_modem() {
+	local u=$1/etc/systemd/system/zmodemd-b1lte@.service s=$1/usr/local/sbin/zmodemd-b1lte
+	local z=$1/usr/local/lib/zmodemd code f l n w c m
+	[ -f "$u" ] && [ ! -L "$u" ] || return 1
+	grep -qx 'ExecStart=/usr/local/sbin/zmodemd-b1lte demarrer %i' "$u" || return 1
+	grep -qx 'ConditionKernelCommandLine=!zboot.modem=off' "$u" || return 1
+	grep -qx 'Restart=no' "$u" || return 1
+	[ "$(sed -n '/^\[Install\]$/,$p' "$u" | grep -v '^[[:space:]]*\(#\|$\)' | paste -sd' ')" = '[Install] WantedBy=multi-user.target' ] || return 1
+	w=$1/etc/systemd/system/multi-user.target.wants/zmodemd-b1lte@reel.service
+	l=$(find "$1/etc/systemd" "$1/usr/lib/systemd" -name 'zmodemd*' 2>/dev/null | LC_ALL=C sort | paste -sd' ')
+	[ "$l" = "$w $u" ] || return 1
+	[ -L "$w" ] && [ "$(readlink "$w")" = /etc/systemd/system/zmodemd-b1lte@.service ] || return 1
+	for f in "$1"/etc/modprobe.d/*.conf "$1"/usr/lib/modprobe.d/*.conf \
+		"$1"/etc/modules-load.d/*.conf "$1"/usr/lib/modules-load.d/*.conf; do
+		[ -f "$f" ] || continue
+		code=$(grep -vE '^[[:space:]]*(#|blacklist[[:space:]])' "$f") || continue
+		! grep -qiE 'zrn[-_]modem' <<<"$code" || return 1
+	done
+	[ -x "$s" ] && [ ! -L "$s" ] || return 1
+	code=$(grep -v '^[[:space:]]*#' "$s") || return 1
+	for f in "grep -qx 'zboot\.modem=off'" 'SYS_REV=0xaa' '"$BLOCKDEV" --getro' '"$INSMOD" "$MOD" sim=1 ||' \
+		'"$INSMOD" "$MOD" sim=0 sys_rev=$SYS_REV ||' 'MARQUE=$ETAT/chargement' 'exec "$PYTHON" -I "$DEMON" demon' \
+		'DEMON=${ZM_DEMON:-/usr/local/lib/zmodemd/zmodemd.py}' 'MARQUE_NV=$ETAT/copie-nv' 'e=$(part efs) ||' \
+		'"$BLOCKDEV" --setro "$DEV/$e" ||' 'a=$("$SHA256" < "$DEV/$e" | cut -c1-64)' \
+		'"$PYTHON" -I "$DEMON" copie-nv --etat "$ETAT"; r=$?' 'b=$("$SHA256" < "$DEV/$e" | cut -c1-64)' \
+		'[ "$a" = "$b" ] || meurt' '"$PYTHON" -I "$DEMON" verifie --etat "$ETAT" || meurt'; do
+		grep -qF -- "$f" <<<"$code" || return 1
+	done
+	[ "$(grep -c 'SYS_REV=' <<<"$code")" = 1 ] || return 1
+	grep -qxF 'DONNEES=${ZM_DONNEES:-/var/lib/ztos}' <<<"$code" && grep -qxF 'ZTOS=${ZM_ZTOS:-/etc/ztos}' <<<"$code" &&
+		grep -qxF '	[ -e "$DONNEES/modem.off" ] || [ -e "$ZTOS/modem.off" ]' <<<"$code" || return 1
+	f=$(sed -n '/^demarrer() {$/,/^}$/p' <<<"$code")
+	l=$(grep -n '^	if coupe_temoin; then' <<<"$f" | head -n 1 | cut -d: -f1)
+	n=$(grep -n '^	if coupe; then' <<<"$f" | head -n 1 | cut -d: -f1)
+	w=$(grep -n '^	partitions ' <<<"$f" | head -n 1 | cut -d: -f1)
+	c=$(grep -n '^	copie_nv$' <<<"$f" | head -n 1 | cut -d: -f1)
+	m=$(grep -n '^	module "$voulu"$' <<<"$f" | head -n 1 | cut -d: -f1)
+	[ -n "$l" ] && [ -n "$n" ] && [ -n "$w" ] && [ -n "$c" ] && [ -n "$m" ] &&
+		[ "$l" -lt "$n" ] && [ "$n" -lt "$w" ] && [ "$w" -lt "$c" ] && [ "$c" -lt "$m" ] || return 1
+	! grep -qE '(^|[;&|[:space:]])(rmmod|dd|mkfs[.a-z0-9]*)[[:space:]]+[[:alnum:]_$"/-]|--setrw' <<<"$code" || return 1
+	l=$(cd "$z" 2>/dev/null && LC_ALL=C ls -A | paste -sd' ') || return 1
+	[ "$l" = "zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodemd.py" ] || return 1
+	for f in zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodemd.py; do
+		cmp -s "$z/$f" "$2/modem/zmodemd/$f" || return 1
+	done
+	n=0
+	for f in "$1"/usr/lib/modules/*/; do
+		[ -d "$f" ] || continue
+		n=$((n + 1))
+		[ -f "$f/extra/zrn-modem-b1lte.ko" ] && [ ! -L "$f/extra/zrn-modem-b1lte.ko" ] || return 1
+	done
+	[ "$n" = 1 ] || return 1
+	for f in "$1"/etc/ztos/modem.* "$1"/var/lib/ztos/modem.*; do
+		[ ! -e "$f" ] && [ ! -L "$f" ] || return 1
+	done
 }
 # controle_lampe RACINE (ztOS 0.5, 2026-12-06, docs/procedures/flash-b1lte.md, tuile
 # lampe du correctif 0041) :
@@ -1605,6 +1909,168 @@ controle_pitch() {
 		"$1/usr/local/lib/zboot" "$1/etc/udev/rules.d" "$1/usr/lib/udev/rules.d" 2>/dev/null || true)
 	[ "$code" = "$u" ] || return 1
 	return 0
+}
+# forme_b RACINE (2026-12-12, système en lecture seule, forme B ;
+# docs/etudes/etude-partitions-distinctes.md, section 16) : appelée par
+# build-b1lte-image.sh --partitions deux, au rangement, et là seulement.
+# - zboot-grow (unité et lien) retiré : les données sont créées à la taille de
+#   userdata par la recovery, rien à agrandir ;
+# - la base de pacman suit le système : /var/lib/pacman va dans
+#   /usr/lib/ztos/pacman (lecture seule, comme SteamOS), DBPath réglé dans
+#   pacman.conf. Sinon, copiée dans les données au premier démarrage, elle ne
+#   suivrait plus le système après une mise à jour. Aucune installation n'est
+#   possible sur le système en service (la base est en lecture seule).
+# - 0.5.2 (2026-12-12, 052-sans-aur, décision de x13alx : sur le système en
+#   lecture seule, l'AUR et les outils d'installation sont retirés de
+#   l'image) : les pièces d'installation du Store (pieces_store) sont
+#   retirées : ztstore-helper, ztstore-aur (et son dossier, qui n'a que lui),
+#   ztstore-install@ et ztstore-admin@, 50-ztstore.rules. Le Store (0090) n'y
+#   fait plus appel sur une base en lecture seule. La forme A les garde
+#   (système inscriptible ; controle_store et controle_store_cles).
+# Rend 1 sans rien forcer si la racine n'a pas la forme attendue.
+forme_b() {
+	local r=$1 c=$1/etc/pacman.conf f
+	[ -d "$r/var/lib/pacman/local" ] && [ ! -L "$r/var/lib/pacman" ] || return 1
+	[ ! -e "$r/usr/lib/ztos/pacman" ] && [ ! -L "$r/usr/lib/ztos/pacman" ] || return 1
+	[ "$(grep -cx '#DBPath      = /var/lib/pacman/' "$c")" = 1 ] || return 1
+	grep -qE '^[[:space:]]*DBPath' "$c" && return 1
+	# les pièces du Store telles que la couche les pose (fichiers ordinaires ;
+	# le dossier de ztstore-aur n'a rien d'autre), sinon rien n'est touché
+	for f in $(pieces_store); do
+		[ -f "$r/$f" ] && [ ! -L "$r/$f" ] || return 1
+	done
+	[ ! -L "$r/usr/local/libexec/ztstore" ] && [ "$(ls -A "$r/usr/local/libexec/ztstore")" = ztstore-aur ] || return 1
+	for f in $(pieces_store); do
+		rm -f "$r/$f"
+	done
+	rmdir "$r/usr/local/libexec/ztstore" || return 1
+	rm -f "$r/etc/systemd/system/zboot-grow.service" "$r/etc/systemd/system/sysinit.target.wants/zboot-grow.service"
+	mkdir -p "$r/usr/lib/ztos"
+	mv "$r/var/lib/pacman" "$r/usr/lib/ztos/pacman"
+	rm -f "$r/usr/lib/ztos/pacman/db.lck"
+	sed -i 's|^#DBPath      = /var/lib/pacman/$|DBPath      = /usr/lib/ztos/pacman/|' "$c"
+}
+# controle_forme_b RACINE (2026-12-12) : la racine faite pour l'EROFS du
+# système, sur l'image finie :
+# - ni zboot-grow, ni zsuper, ni ZR_ARCH dans les unités ; fstab sans « / » ;
+# - base de pacman seulement dans /usr/lib/ztos/pacman (local/ présent, aucun
+#   verrou), DBPath réglé une fois, plus de /var/lib/pacman ;
+# - 0.5.2 (052-sans-aur) : aucune pièce d'installation du Store
+#   (controle_sans_store) ;
+# - identité de la machine et clés d'hôte SSH absentes : machine-id vide,
+#   aucun ssh_host_* (créés au premier démarrage, dans les données) ;
+#   marqueur /etc/zboot-firstboot présent, et le premier démarrage saute le
+#   contrôle d'agrandissement sur l'EROFS ;
+# - micrologiciels : zvendor-firmware vise /run/ztos/firmware, et zbt-b1lte
+#   et zson-b1lte lisent là (rien dans /usr/lib/firmware).
+controle_forme_b() {
+	local r=$1 d=$1/etc/systemd/system
+	[ ! -e "$d/zboot-grow.service" ] && [ ! -L "$d/sysinit.target.wants/zboot-grow.service" ] || return 1
+	[ ! -e "$r/usr/local/bin/zsuper" ] || return 1
+	! grep -rqs 'ZR_ARCH' "$d" "$r/etc/fstab" || return 1
+	! awk '$1 !~ /^#/ && $2 == "/" { f = 1 } END { exit !f }' "$r/etc/fstab" || return 1
+	[ ! -e "$r/var/lib/pacman" ] && [ ! -L "$r/var/lib/pacman" ] || return 1
+	[ -d "$r/usr/lib/ztos/pacman/local" ] && [ ! -e "$r/usr/lib/ztos/pacman/db.lck" ] || return 1
+	[ "$(grep -E '^[[:space:]]*DBPath' "$r/etc/pacman.conf")" = 'DBPath      = /usr/lib/ztos/pacman/' ] || return 1
+	controle_sans_store "$r" || return 1
+	[ -f "$r/etc/machine-id" ] && [ ! -L "$r/etc/machine-id" ] && [ ! -s "$r/etc/machine-id" ] || return 1
+	[ -z "$(find "$r/etc/ssh" -name 'ssh_host_*' 2>/dev/null | head -n 1)" ] || return 1
+	[ -f "$r/etc/zboot-firstboot" ] || return 1
+	grep -qF 'if [ "$(findmnt -no FSTYPE /)" != erofs ]; then' "$r/usr/local/sbin/zboot-firstboot-b1lte" || return 1
+	grep -qx 'ExecStart=/usr/local/sbin/zvendor-firmware /run/ztos/firmware' "$d/zvendor-firmware.service" || return 1
+	grep -qx 'ZB_FW=${ZB_FW:-/run/ztos/firmware}	# 2026-12-12 : cible de zvendor-firmware, en mémoire' \
+		"$r/usr/local/sbin/zbt-b1lte" || return 1
+	grep -qx 'ZS_FW=${ZS_FW:-/run/ztos/firmware}	# 2026-12-12 : cible de zvendor-firmware, en mémoire' \
+		"$r/usr/local/sbin/zson-b1lte" || return 1
+	[ -z "$(find "$r/usr/lib/firmware" -name 'brcmfmac4375*' -o -name 'calliope*' -o -name '*.hcd' 2>/dev/null | head -n 1)" ] || return 1
+	# 0.5.2 (2026-12-12, écart E6 du relevé de la forme B) : les fonds et
+	# sonneries téléchargés vont dans les données (/var/local/share), jamais
+	# dans /usr ; /var/local existe dans l'image (copié dans les données)
+	grep -qx 'DL=/var/local/share' "$r/usr/local/libexec/ztos-media-fetch" &&
+		grep -qx 'DL_SHARE=/var/local/share' "$r/usr/local/libexec/zcommons-fetch" || return 1
+	! grep -hv '^[[:space:]]*#' "$r/usr/local/libexec/ztos-media-fetch" "$r/usr/local/libexec/zcommons-fetch" |
+		grep -qE -- '-C /( |$)|> */usr/|chmod -R [^|]*/usr/|/usr/local/share 16' || return 1
+	[ -d "$r/var/local" ] && [ ! -L "$r/var/local" ]
+}
+# controle_console RACINE (0.5.2, 2026-12-12, défaut relevé par x13alx : la
+# console série rendait la session précédente) : le délai d'inactivité de
+# ttyGS0 est posé (vrai fichier, TMOUT=600 en lecture seule, ttyGS0
+# seulement) et /etc/bash.bashrc le lit une fois, en dernière ligne. Le
+# raccrochage à la fermeture du port est dans le noyau
+# (scripts/patch-acm-dtr-hangup.py, appliqué par build-boot-b1lte.sh).
+controle_console() {
+	local f=$1/etc/profile.d/ztos-console-serie.sh b=$1/etc/bash.bashrc
+	[ -f "$f" ] && [ ! -L "$f" ] && [ -f "$b" ] && [ ! -L "$b" ] || return 1
+	grep -qxF 'if [ -n "${BASH_VERSION:-}" ] && [ "$(tty 2>/dev/null)" = /dev/ttyGS0 ]; then' "$f" &&
+		grep -qx '		TMOUT=600' "$f" && grep -qx '	readonly TMOUT' "$f" && grep -qx '	export TMOUT' "$f" || return 1
+	[ "$(grep -v '^[[:space:]]*#' "$f" | grep -c 'TMOUT=')" = 1 ] || return 1
+	[ "$(grep -c 'ztos-console-serie' "$b")" = 1 ] &&
+		[ "$(tail -n 1 "$b")" = '[ -r /etc/profile.d/ztos-console-serie.sh ] && . /etc/profile.d/ztos-console-serie.sh	# ztOS : délai de la console série' ]
+}
+# controle_console_serie RACINE (0.5.2, décision de x13alx du 2026-12-12,
+# correctif ztMETRO 0114) : la console série est éteinte par défaut.
+# - serial-getty@ttyGS0 : toujours lié dans getty.target.wants (le lien
+#   d'origine), et une seule surcharge, la nôtre, sous /usr/lib :
+#   ztos-temoin.conf, exactement « [Unit] » et
+#   « ConditionPathExists=/var/lib/ztos/console-serie.on » (hors
+#   commentaires) ; aucune surcharge de serial-getty@.service, ni sous /etc
+#   ni sous /usr/lib, aucune autre de serial-getty@ttyGS0 ;
+# - le témoin nulle part dans l'image (ni /var, d'où il serait copié dans
+#   les données au premier démarrage, ni /etc, ni /usr) ;
+# - le gadget USB garde son port série (acm.GS0 lié dans zboot-usb-gadget) ;
+# - ztos-console-serie : fichier ordinaire, exécutable ; dans son code (hors
+#   commentaires) : le témoin et l'unité ci-dessus, « systemctl start » et
+#   « systemctl stop » de cette unité seulement, aucun sudo, rien du gadget
+#   (usb_gadget, UDC) ; écritures : le témoin et le journal du noyau ;
+# - ztos-console-serie@.service : « … %i », StateDirectory=ztos, sans
+#   [Install], lié nulle part ;
+# - 50-ztos-console-serie.rules : fichier ordinaire, une seule règle, un seul
+#   « YES », pour manage-units, les unités ztos-console-serie@on.service et
+#   @off.service seulement, le verbe start, une session locale et active.
+# Appelé sur l'image finie par build-b1lte-image.sh (le lien de
+# getty.target.wants y est posé après cette couche), comme controle_console.
+controle_console_serie() {
+	local r=$1 s u g c d code n
+	s=$r/usr/local/sbin/ztos-console-serie u=$r/etc/systemd/system/ztos-console-serie@.service
+	g=$r/etc/polkit-1/rules.d/50-ztos-console-serie.rules
+	d=$r/usr/lib/systemd/system/serial-getty@ttyGS0.service.d c=$d/ztos-temoin.conf
+	[ "$(readlink "$r/etc/systemd/system/getty.target.wants/serial-getty@ttyGS0.service")" = /usr/lib/systemd/system/serial-getty@.service ] ||
+		return 1
+	[ -f "$c" ] && [ ! -L "$c" ] && [ ! -L "$d" ] || return 1
+	[ "$(find "$d" -mindepth 1 | wc -l)" = 1 ] || return 1
+	[ "$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$c" | tr '\n' '|')" = '[Unit]|ConditionPathExists=/var/lib/ztos/console-serie.on|' ] ||
+		return 1
+	for n in "$r/etc/systemd/system/serial-getty@.service.d" "$r/usr/lib/systemd/system/serial-getty@.service.d" \
+		"$r/etc/systemd/system/serial-getty@ttyGS0.service.d" "$r/etc/systemd/system/serial-getty@ttyGS0.service"; do
+		[ ! -e "$n" ] && [ ! -L "$n" ] || return 1
+	done
+	[ -z "$(find "$r/var" "$r/etc" "$r/usr" -name 'console-serie.on' 2>/dev/null | head -n 1)" ] || return 1
+	grep -qxF '	"$g/functions/ncm.usb0" "$g/functions/acm.GS0"' "$r/usr/local/sbin/zboot-usb-gadget" &&
+		grep -qxF 'ln -s "$g/functions/acm.GS0" "$g/configs/c.1/"' "$r/usr/local/sbin/zboot-usb-gadget" || return 1
+	[ -f "$s" ] && [ ! -L "$s" ] && [ -x "$s" ] || return 1
+	code=$(grep -v '^[[:space:]]*#' "$s") || return 1
+	for n in 'DIR=${ZCONSOLE_DIR:-/var/lib/ztos}' 'TEMOIN=$DIR/console-serie.on' 'UNITE=serial-getty@ttyGS0.service' \
+		'if ! systemctl start "$UNITE"; then' 'if ! systemctl stop "$UNITE"; then' 'pkill -HUP -t ttyGS0'; do
+		sed 's/^[[:space:]]*//' <<<"$code" | grep -qxF -- "$n" || return 1
+	done
+	[ "$(grep -c 'systemctl' <<<"$code")" = 2 ] || return 1
+	! grep -qE '\bsudo\b|usb_gadget|/UDC|configfs' <<<"$code" || return 1
+	# cibles des redirections : le témoin et le journal du noyau, rien d'autre
+	[ "$(grep -oE '[0-9]?>+ *"[^"]*"' <<<"$code" | sed -E 's/^[0-9]?>+ *//' | sort -u | tr '\n' ' ')" = '"$KMSG" "$TEMOIN" ' ] || return 1
+	! grep -qE '>+ *[^ &"/]|>+ */[^d]|\btee\b' <<<"$code" || return 1
+	grep -qx 'ExecStart=/usr/local/sbin/ztos-console-serie %i' "$u" 2>/dev/null && grep -qx 'StateDirectory=ztos' "$u" || return 1
+	! grep -qx '\[Install\]' "$u" || return 1
+	n=$(find "$r/etc/systemd/system" "$r/usr/lib/systemd/system" -name 'ztos-console-serie@*' -path '*.wants/*' 2>/dev/null | wc -l)
+	[ "$n" = 0 ] || return 1
+	[ -f "$g" ] && [ ! -L "$g" ] || return 1
+	code=$(grep -v '^[[:space:]]*//' "$g") || return 1
+	[ "$(grep -c 'polkit\.addRule' <<<"$code")" = 1 ] && [ "$(grep -c 'polkit\.Result\.' <<<"$code")" = 1 ] || return 1
+	[ "$(grep -o 'action\.lookup("unit") == "[^"]*"' <<<"$code" | sort | tr '\n' ' ')" = \
+		'action.lookup("unit") == "ztos-console-serie@off.service" action.lookup("unit") == "ztos-console-serie@on.service" ' ] || return 1
+	for n in 'if (action.id == "org.freedesktop.systemd1.manage-units" &&' 'action.lookup("verb") == "start" &&' \
+		'subject.local && subject.active) {' 'return polkit.Result.YES;'; do
+		grep -qF -- "$n" <<<"$code" || return 1
+	done
 }
 # <<< controles-couche
 controle_watchdog "$R/etc/systemd/system.conf.d" ||
@@ -1703,7 +2169,7 @@ controle_zmesure "$R" || die "zmesure-b1lte : absent, activé d'office, unité n
 controle_store "$R" || die "Store : un de ses cinq fichiers manque (ou est un lien), règle polkit sans mot de passe, ou ztos-update* dans l'image"
 controle_gardes "$R" || die "gardes : zgarde-b1lte absente ou modifiée (seuils, 2 échecs, accès matériel), non chargée par zgpu/zwlan/zson-b1lte, zgardes-b1lte non exécutable ou trop large, zgardes-avertir-b1lte non activé, zgardes-reprise-b1lte activé, ou règle polkit autre que « start » de cette unité par la session active"
 controle_tactile "$R" || die "tactile au repos : ztactile-b1lte absent, non exécutable ou trop large (autre écriture que inhibited de 1-0048, sans simulation), son unité liée ou avec un [Install], tactile.on dans l'image, ou règle polkit autre que « start » de ztactile-b1lte@on|off par la session active"
-controle_store_cles "$R" || die "ztstore-helper : notifications sans les clés store.installed et store.removed (notre copie de la surcouche absente ?)"
+controle_store_cles "$R" || die "ztstore-helper : notifications sans les clés store.installed et store.removed, ou sans la garde de lecture seule (notre copie de la surcouche absente ?)"
 # Appareils et services (2026-11-26, correctif 0012) : notre components (la
 # surcouche, copiée après celui de beyondx) ne liste que les services du S10
 controle_components "$R" ||
@@ -1721,6 +2187,9 @@ controle_gov "$R" ||
 # les micros (0.5.1) : micro.on d'office, coupures gardées
 controle_micro "$R" ||
 	die "micros : /etc/ztos/micro.on absent (ou lien, non vide, pas en 644), autre fichier /etc/ztos/micro.* dans l'image, ou coupures (micro.off, zboot.micro) retirées de zson-b1lte"
+# LDO18M pour la capture (0.5.2) : codec.on d'office, coupures gardées
+controle_codec "$R" ||
+	die "codec : /etc/ztos/codec.on absent (ou lien, non vide, pas en 644), autre fichier /etc/ztos/codec.* dans l'image, ou coupures (codec.off, zboot.codec) retirées de zacpm-b1lte"
 # le repos et la RTC (0.5.1) : réels d'office, coupures et garde gardées
 controle_repos "$R" ||
 	die "repos : zrepos-b1lte ou ses unités absents, modifiés ou non activés, masque autre que 0x04, coupures (repos.off, zboot.repos), refus sur un BOOT d'essai ou garde retirés, accès matériel direct, /etc/ztos/repos.on absent (ou lien, non vide, pas en 644), autre fichier /etc/ztos/repos.*, ou module chargé ailleurs"
@@ -1755,9 +2224,12 @@ controle_charge "$R" "$K" ||
 # le verrouillage par code (lot 3, 2026-12-04) : zrn-passcoded
 controle_passcoded "$R" ||
 	die "code : zrn-passcoded ou zrn-passcode absents (ou pas en 0755 à root, ou pas ELF), unité absente, modifiée (confinement, root, StateDirectory) ou non activée, /var/lib/zrn-passcode dans l'image, ou doc de secours absente"
-# le Bluetooth (ztOS 0.5, 2026-12-06) : zbt-b1lte seulement, simulation par défaut
+# le Bluetooth (ztOS 0.5, 2026-12-06) : zbt-b1lte seulement, réel par défaut (bt.on, 053-defauts), bt.off l'emporte
 controle_bt "$R" ||
-	die "Bluetooth : liste noire sans hci_uart ou btbcm, chargement hors zbt-b1lte, zbt-b1lte ou sa garde non activés, btattach activé, /efs autrement qu'en lecture seule, bt.on ou bt.hcd dans l'image, ou un .hcd dans l'image"
+	die "Bluetooth : liste noire sans hci_uart ou btbcm, chargement hors zbt-b1lte, zbt-b1lte ou sa garde non activés, zbt-b1lte-attach présent, zbt-b1lte qui écrit dans le matériel, /efs autrement qu'en lecture seule, /etc/ztos/bt.on absent (ou lien, non vide, pas en 644), un autre bt.* dans l'image, bt.off plus lu avant bt.on, ou un .hcd dans l'image"
+# le vibreur (ztOS 0.5.2, marche 3) : zvib-b1lte seulement, réel par défaut (vibreur.on, 053-defauts), vibreur.off l'emporte
+controle_vibreur "$R" ||
+	die "vibreur : liste noire sans pwm_samsung ou max77693_haptic, chargement hors zvib-b1lte, zvib-b1lte non activé, zvib-b1lte qui écrit dans le matériel, /etc/ztos/vibreur.on absent (ou lien, non vide, pas en 644), un autre vibreur.* dans l'image, ou vibreur.off plus lu avant vibreur.on"
 # Compte (ztOS 0.4, 2026-11-24, décisions de x13alx) : 99-ztos-alarm de beyondx
 # (alarm : systemctl, reboot et touch sans mot de passe) et le gabarit
 # zrn-pushd (Waydroid, joker « push * » ; ztos-waydroid-recover n'est pas dans

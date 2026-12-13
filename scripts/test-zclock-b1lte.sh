@@ -12,16 +12,22 @@
 #     lecture avec et sans RUDR (commande affichée : w0 = 0<<12 | 2<<8 |
 #     reg), décodage (dont l'heure d'initialisation du DT, 2019-01-01
 #     12:00), RTC perdue, registres invalides, erreurs de l'APM, rtc set
-#     (7 registres puis WUDR, valeurs et ordre ; au changement de seconde :
-#     annonce, une attente, puis les 8 écritures seules ; réveil en retard,
-#     date sans %N, heure figée), refus d'une heure non sûre,
+#     (7 registres puis WUDR, valeurs et ordre ; depuis le 2026-12-12,
+#     052-horloge : durée d'une commande mesurée sur rtc_etat, SEC..YEAR de
+#     la seconde visée AVANT elle, attente, puis WUDR seul ; écritures trop
+#     lentes, réveil en retard, 3 essais ratés sans WUDR, date sans %N
+#     refusée, heure figée ; écart compté à l'instant du RUDR, ZRTC_SYS),
+#     refus d'une heure non sûre,
 #     verrou ; modes read, rudr et on sans table ACPM : arrêt sans écriture ;
 #     fonctions extraites : liste blanche (registres interdits refusés sans
 #     aucun accès), écritures réelles selon le mode, calendrier ;
 #   B zclock-b1lte (copie sous dash ; faux zacpm-b1lte, date, systemctl) :
 #     démarrage (plausibilité : 2019, planchers du dépôt, de l'image et de
 #     timesyncd, futur lointain ; RTC perdue ; erreurs ; modes off, dry,
-#     read, rudr, on), écriture (écart de 2 s au plus, heure non sûre,
+#     read, rudr, on ; heure du RUDR + temps écoulé depuis lui, ZRTC_SYS_MS,
+#     décision de x13alx du 2026-12-12 : écoulé nul, 2 s, passage d'une
+#     seconde, d'une minute, de minuit, écoulé négatif ou de plus de 30 s,
+#     date sans %N), écriture (écart de 2 s au plus, heure non sûre,
 #     arrêt), /run/zclock-b1lte ;
 #   C unités et layer.sh : controle_horloge, extrait TEL QUEL de layer.sh,
 #     sur une racine posée par le VRAI bloc de layer.sh, puis sur des pièges.
@@ -103,9 +109,17 @@ run() {
 }
 # ns LIGNE… : les réponses de « date -u +%s.%N » pour le prochain run
 ns() { printf '%s\n' "$@" > "$T/ns"; }
-# ns_ok EPOCH : la seconde EPOCH commence 600 ms après le début ; réveil à
-# +0,3 ms ; WUDR lu à +12 ms
-ns_ok() { ns "$(($1 - 1)).400000000" "$(($1 - 1)).400100000" "$1.000300000" "$1.012000000"; }
+# ns_ok EPOCH (2026-12-12, 052-horloge) : les réponses de date -u +%s.%N d'un
+# rtc set sans accroc, seconde visée EPOCH, 100 ms par commande ACPM :
+# t0 (EPOCH-2).100 ; fin de rtc_etat (4 lectures) .500 ; départ .500 ->
+# seconde visée (500 + 8 x 100 ms) = EPOCH ; SEC..YEAR finis (EPOCH-1).200 ;
+# attente de 800,2 ms ; réveil EPOCH.0003 ; WUDR rendu à +150 ms ; RUDR
+# encadré par EPOCH.200 et EPOCH.250. [L0 L1] remplacent ces deux derniers.
+ns_ok() {
+	ns "$(($1 - 2)).100000000" "$(($1 - 2)).500000000" "$(($1 - 2)).500000000" \
+		"$(($1 - 1)).200000000" "$(($1 - 1)).200000000" "$1.000300000" "$1.150000000" \
+		"${2:-$1.200000000}" "${3:-$1.250000000}"
+}
 has() { grep -qF -- "$1" "$T/out"; }
 lig() { grep -nF -- "$1" "$T/out" | head -n1 | cut -d: -f1; }
 avant() { local a b; a=$(lig "$1"); b=$(lig "$2"); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
@@ -209,16 +223,21 @@ verifie "APM rend 5 à RUDR : arrêt, code 1, pas d'heure" eval 'code 1 && has "
 run "" "rtc" ZACPM_SIM_NOANSWER=1
 verifie "APM muet : code 1, pas d'heure" eval 'code 1 && has "pas de reponse" && ! has ZRTC_EPOCH'
 
-# --- rtc set (simulation)
+# --- rtc set (simulation) ; refait le 2026-12-12 (052-horloge) : SEC..YEAR
+# avant la seconde visée, WUDR seul à son début, écart compté au RUDR
 NOW=$(ep "$N1")
+read -r s m h w d mo y <<<"$(regs "$N1")"
+# (les octets en une chaîne : dans verifie, « local d » masquerait $d)
+REGS1="$s $m $h $w $d $mo $y"
+# ZT_NOW (date -u +%s, l'heure APRÈS la relecture) 3 s plus tard : l'ancien
+# contrôle aurait dit « ecart 3 s : ECRITURE NON CONFIRMEE »
 ns_ok "$NOW"
-run "" "rtc set" ZT_NOW="$NOW" ZACPM_SIM_RTC="$SIMF" ZT_USLEEP_OUT=1
+run "" "rtc set" ZT_NOW="$((NOW + 3))" ZACPM_SIM_RTC="$SIMF" ZT_USLEEP_OUT=1
 verifie "rtc set (dry) : code 0" code 0
 verifie "rtc set (dry) : aucun appel à devmem" sans_hw
-read -r s m h w d mo y <<<"$(regs "$N1")"
 verifie "rtc set : valeurs de Samsung (15:20:30 jeudi : HOUR 0x4f, WEEK 0x10)" \
 	has "SEC..YEAR = 0x1e 0x14 0x4f 0x10 0x03 0x0c 0x1a, puis WUDR"
-verifie "rtc set : valeurs = GNU date" has "SEC..YEAR = $s $m $h $w $d $mo $y, puis WUDR"
+verifie "rtc set : valeurs = GNU date" has "SEC..YEAR = $REGS1, puis WUDR"
 i=5 prev=
 for v in $s $m $h $w $d $mo $y; do
 	l="(reg $(printf '0x%02x' $i), valeur $v, masque 0xff)"
@@ -227,67 +246,99 @@ for v in $s $m $h $w $d $mo $y; do
 	[ -z "$prev" ] || verifie "rtc set : reg $(printf '0x%02x' $((i - 1))) avant $(printf '0x%02x' $i)" avant "$prev" "$l"
 	prev=$l i=$((i + 1))
 done
-verifie "rtc set : WUDR (0x02/0x02) après YEAR" avant "$prev" "(reg 0x02, valeur 0x02, masque 0x02)"
-verifie "rtc set : WUDR w1 = 0x00020202" has "w1=0x00020202 (reg 0x02, valeur 0x02, masque 0x02)"
-verifie "rtc set : relue avec RUDR après WUDR" avant "(reg 0x02, valeur 0x02, masque 0x02)" "(reg 0x02, valeur 0x01, masque 0x01)"
-verifie "rtc set : relue à l'heure écrite" has "simulation : ecriture relue (ecart 0 s)"
+WUDRL="(reg 0x02, valeur 0x02, masque 0x02)"
+verifie "rtc set : WUDR (0x02/0x02) après YEAR" avant "$prev" "$WUDRL"
+verifie "rtc set : WUDR w1 = 0x00020202" has "w1=0x00020202 $WUDRL"
+verifie "rtc set : relue avec RUDR après WUDR" avant "$WUDRL" "(reg 0x02, valeur 0x01, masque 0x01)"
 verifie "rtc set : jamais CTRL, WTSR_SMPL, CAPSEL, MSEC ni alarmes" \
 	eval '! grep -E "ecrirait.*\\(reg 0x(0[0134]|0c|0d|0e|0f|1[0-9a]),"  "$T/out"'
 verifie "rtc set : 8 mises à jour exactement (7 registres + WUDR) et le RUDR de relecture" \
 	test "$(grep -c ecrirait "$T/out")" = 9
-# changement de seconde (2026-12-04)
-verifie "rtc set : seconde suivante annoncée avant l'attente" \
-	avant "(epoch $NOW) au changement de seconde (essai 1) : SEC..YEAR = $s" "USLEEP 600100"
-verifie "rtc set : attente jusqu'au changement de seconde (600 ms - 0,1 ms + 0,2 ms), avant SEC" \
-	avant "USLEEP 600100" "(reg 0x05, valeur $s, masque 0xff)"
-entre_sec_wudr() {	# les lignes de SEC à WUDR : seulement les 8 écritures
+verifie "rtc set : durée d'une commande mesurée sur rtc_etat (100 ms), seconde visée annoncée avant SEC" \
+	avant "(epoch $NOW) (essai 1 ; 100 ms par commande : SEC..YEAR avant cette seconde, WUDR a son debut) : SEC..YEAR = $REGS1" "(reg 0x05, valeur $s, masque 0xff)"
+verifie "rtc set : rtc_etat (CAPSEL) avant l'annonce" avant "CAPSEL 0xf0" "(essai 1 ;"
+verifie "rtc set : SEC..YEAR, PUIS l'attente du changement de seconde (800,2 ms), PUIS WUDR" \
+	eval 'avant "$prev" "USLEEP 800200" && avant "USLEEP 800200" "$WUDRL"'
+entre_year_wudr() {	# entre le dernier YEAR et WUDR : seulement l'attente
 	local a b
-	a=$(lig "(reg 0x05, valeur $s, masque 0xff)"); b=$(lig "(reg 0x02, valeur 0x02, masque 0x02)")
-	[ -n "$a" ] && [ -n "$b" ] && [ $((b - a + 1)) = 8 ] && [ "$(sed -n "${a},${b}p" "$T/out" | grep -c 'ecrirait : commande')" = 8 ]
+	a=$(grep -nF -- "(reg 0x0b, valeur $1, masque 0xff)" "$T/out" | tail -n 1 | cut -d: -f1); b=$(lig "$WUDRL")
+	[ -n "$a" ] && [ -n "$b" ] && [ "$b" -gt "$a" ] || return 1
+	# (sed « N,Mp » avec M < N imprime quand même la ligne N)
+	[ $((b - a)) = 1 ] || [ "$(sed -n "$((a + 1)),$((b - 1))p" "$T/out" | grep -vc '^USLEEP ')" = 0 ]
 }
-verifie "rtc set : de SEC à WUDR, rien que les 8 écritures (ni attente ni message)" entre_sec_wudr
-verifie "rtc set : une seule attente avant WUDR" test "$(sed -n "1,$(lig "(reg 0x02, valeur 0x02, masque 0x02)")p" "$T/out" | grep -c USLEEP)" = 1
-verifie "rtc set : délai de WUDR affiché (+12 ms)" avant "(reg 0x02, valeur 0x02, masque 0x02)" "WUDR a +12 ms du changement de seconde"
+verifie "rtc set : entre YEAR et WUDR, rien que l'attente (ni écriture ni message)" entre_year_wudr "$y"
+verifie "rtc set : les 7 registres d'affilée" \
+	test "$(($(lig "$prev") - $(lig "(reg 0x05, valeur $s, masque 0xff)")))" = 6
+verifie "rtc set : WUDR envoyé entre +0 et +150 ms du changement de seconde" \
+	avant "$WUDRL" "WUDR envoye entre +0 et +150 ms du changement de seconde"
+verifie "rtc set : RUDR encadré par l'heure du système (50 ms)" \
+	has "figee par RUDR entre 15:20:30.200 et 15:20:30.250 (systeme), duree 50 ms"
+verifie "rtc set : écart compté au RUDR (0 s), pas après la lecture (3 s)" \
+	has "simulation : ecriture relue (ecart 0 s au RUDR)"
 
-# (les octets en une chaîne : dans verifie, « local d » masquerait $d)
-REGS1="$s $m $h $w $d $mo $y"
-# réveil en retard (200 ms) : nouvel essai sur la seconde suivante
-ns "$((NOW - 2)).400000000" "$((NOW - 2)).400100000" "$((NOW - 1)).200000000" \
-	"$((NOW - 1)).200100000" "$((NOW - 1)).200200000" "$NOW.000300000" "$NOW.009000000"
-run "" "rtc set" ZT_NOW="$NOW" ZACPM_SIM_RTC="$SIMF" ZT_USLEEP_OUT=1
-verifie "retard de 200 ms : nouvel essai, écrit à la seconde suivante" \
-	eval 'code 0 && has "reveil en retard (epoch $((NOW - 1)), +200 ms) : nouvel essai" && has "(epoch $NOW) au changement de seconde (essai 2) : SEC..YEAR = $REGS1"'
-verifie "retard : une seule série d'écritures (9 dont le RUDR), SEC = $s, relue à 0 s" \
-	eval '[ "$(grep -c ecrirait "$T/out")" = 9 ] && entre_sec_wudr && has "ecriture relue (ecart 0 s)" && has "WUDR a +9 ms"'
-verifie "retard : seconde du 1er essai jamais écrite" \
-	eval '! grep -q "ecrirait.*(reg 0x05, valeur $(printf "0x%02x" $(((s + 59) % 60))), masque" "$T/out"'
+# relecture sans %N au RUDR : écart compté après la lecture (comme avant)
+ns_ok "$NOW" "$NOW.N" "$NOW.N"
+run "" "rtc set" ZT_NOW="$NOW" ZACPM_SIM_RTC="$SIMF"
+verifie "RUDR sans %N : écart compté après la lecture, 0 s, code 0" \
+	eval 'code 0 && has "ecriture relue (ecart 0 s apres la lecture)" && ! has "figee par RUDR entre"'
+ns_ok "$NOW" "$NOW.N" "$NOW.N"
+run "" "rtc set" ZT_NOW="$((NOW + 3))" ZACPM_SIM_RTC="$SIMF"
+verifie "RUDR sans %N, 3 s après : ECRITURE NON CONFIRMEE (après la lecture), code 1" \
+	eval 'code 1 && has "ecart 3 s avec le systeme (apres la lecture) : ECRITURE NON CONFIRMEE"'
+# RTC relue 3 s derrière le système à l'instant du RUDR : vrai défaut
+ns_ok "$NOW" "$((NOW + 3)).200000000" "$((NOW + 3)).250000000"
+run "" "rtc set" ZT_NOW="$((NOW + 3))" ZACPM_SIM_RTC="$SIMF"
+verifie "RTC 3 s derrière au RUDR : ECRITURE NON CONFIRMEE (au RUDR), code 1" \
+	eval 'code 1 && has "ecart 3 s avec le systeme (au RUDR) : ECRITURE NON CONFIRMEE"'
+ns_ok "$NOW" "$((NOW + 2)).400000000" "$((NOW + 2)).600000000"
+run "" "rtc set" ZT_NOW="$((NOW + 5))" ZACPM_SIM_RTC="$SIMF"
+verifie "RUDR à cheval sur deux secondes (+2,4 / +2,6 s, milieu +2,5) : écart 2 s, confirmé" \
+	eval 'code 0 && has "ecriture relue (ecart 2 s au RUDR)"'
 
-# trois réveils en retard : écrit tel quel, à la seconde du réveil
-ns "$((NOW - 4)).500000000" "$((NOW - 4)).500000000" "$((NOW - 3)).300000000" \
-	"$((NOW - 3)).300000000" "$((NOW - 3)).300000000" "$((NOW - 2)).300000000" \
-	"$((NOW - 2)).300000000" "$((NOW - 2)).300000000" "$NOW.100000000" "$NOW.150000000"
-run "" "rtc set" ZT_NOW="$NOW" ZACPM_SIM_RTC="$SIMF"
-verifie "3 réveils en retard : écrit tel quel à la seconde du réveil, recalculée" \
-	eval 'code 0 && [ "$(grep -c "nouvel essai" "$T/out")" = 2 ] && avant "(epoch $NOW) (3e reveil en retard : ecrite telle quelle) : SEC..YEAR = $REGS1" "(reg 0x05, valeur $s, masque 0xff)" && entre_sec_wudr && has "WUDR a +150 ms" && has "ecriture relue (ecart 0 s)"'
+# SEC..YEAR finis après le début de la seconde visée : nouvel essai, durée
+# d'une commande remesurée sur les 7 écritures (1 600 ms : 229 ms)
+R2=$(regs "$(date -u -d "@$((NOW + 2))" '+%Y-%m-%d %H:%M:%S')")
+ns "$((NOW - 2)).100000000" "$((NOW - 2)).500000000" "$((NOW - 2)).500000000" "$NOW.100000000" \
+	"$NOW.100000000" "$((NOW + 1)).000000000" "$((NOW + 1)).000000000" "$((NOW + 2)).000300000" \
+	"$((NOW + 2)).100000000" "$((NOW + 2)).150000000" "$((NOW + 2)).200000000"
+run "" "rtc set" ZT_NOW="$((NOW + 2))" ZACPM_SIM_RTC="$SIMF"
+verifie "écritures trop lentes : nouvel essai, seconde visée recalculée (+2 s, 229 ms par commande)" \
+	eval 'code 0 && [ "$(grep -c "nouvel essai" "$T/out")" = 1 ] && has "SEC..YEAR finis a 15:20:30.100, apres le debut de la seconde visee : nouvel essai" && has "(epoch $((NOW + 2))) (essai 2 ; 229 ms par commande"'
+verifie "écritures trop lentes : 2 séries de 7, un seul WUDR, après la 2e série, relue à 0 s" \
+	eval '[ "$(grep -c "masque 0xff)" "$T/out")" = 14 ] && [ "$(grep -cF "$WUDRL" "$T/out")" = 1 ] && entre_year_wudr "$(echo $R2 | cut -d" " -f7)" && avant "(reg 0x05, valeur $(echo $R2 | cut -d" " -f1), masque 0xff)" "$WUDRL" && has "ecriture relue (ecart 0 s au RUDR)"'
+verifie "écritures trop lentes : la 2e série porte la seconde visée (+2 s)" \
+	eval '[ "$(grep -F "(reg 0x05," "$T/out" | tail -n 1 | grep -c "valeur $(echo $R2 | cut -d" " -f1),")" = 1 ]'
 
-# date sans %N (busybox) : regards toutes les 10 ms, pas de délai affiché
-ns "$((NOW - 1)).N" "$((NOW - 1)).N" "$((NOW - 1)).N" "$NOW.N" "$NOW.N"
-run "" "rtc set" ZT_NOW="$NOW" ZACPM_SIM_RTC="$SIMF"
-verifie "date sans %N : 2 attentes de 10 ms, puis écriture de la seconde $N1" \
-	eval 'code 0 && [ "$(grep -c "^USLEEP 10000\$" "$T/usleep.log")" = 2 ] && has "(epoch $NOW) au changement de seconde (essai 1)" && entre_sec_wudr && ! has "WUDR a +" && has "ecriture relue (ecart 0 s)"'
+# trois essais trop lents : WUDR jamais envoyé
+ns "$((NOW - 2)).100000000" "$((NOW - 2)).500000000" "$((NOW - 2)).500000000" "$NOW.100000000" \
+	"$NOW.100000000" "$((NOW + 2)).500000000" "$((NOW + 2)).500000000" "$((NOW + 6)).100000000"
+run "" "rtc set" ZT_NOW="$((NOW + 6))" ZACPM_SIM_RTC="$SIMF"
+verifie "3 essais trop lents : WUDR NON ENVOYE, code 1, 21 écritures de registres, ni WUDR ni relecture" \
+	eval 'code 1 && has "3e essai : WUDR NON ENVOYE, le compteur de la RTC n'"'"'a pas change" && [ "$(grep -c "masque 0xff)" "$T/out")" = 21 ] && ! grep -qF "$WUDRL" "$T/out" && ! has "valeur 0x01, masque 0x01" && [ "$(grep -c "nouvel essai" "$T/out")" = 2 ]'
 
-# heure qui n'avance plus : rien n'est écrit
+# réveil en retard (200 ms) : nouvel essai, registres réécrits
+ns "$((NOW - 2)).100000000" "$((NOW - 2)).500000000" "$((NOW - 2)).500000000" \
+	"$((NOW - 1)).200000000" "$((NOW - 1)).200000000" "$NOW.200000000" \
+	"$NOW.200000000" "$((NOW + 1)).000000000" "$((NOW + 1)).000000000" "$((NOW + 2)).000300000" \
+	"$((NOW + 2)).050000000" "$((NOW + 2)).100000000" "$((NOW + 2)).150000000"
+run "" "rtc set" ZT_NOW="$((NOW + 2))" ZACPM_SIM_RTC="$SIMF"
+verifie "réveil en retard de 200 ms : nouvel essai, seconde +2, registres réécrits, un seul WUDR" \
+	eval 'code 0 && has "reveil en retard (epoch $NOW, +200 ms) : nouvel essai" && has "(epoch $((NOW + 2))) (essai 2 ;" && [ "$(grep -c "masque 0xff)" "$T/out")" = 14 ] && [ "$(grep -cF "$WUDRL" "$T/out")" = 1 ] && has "WUDR envoye entre +0 et +50 ms" && has "ecart 0 s au RUDR"'
+
+# date sans %N (busybox) : l'instant de WUDR ne peut pas être visé
+ns "$NOW.N"
 run "" "rtc set" ZT_NOW="$NOW" ZACPM_SIM_RTC="$SIMF"
-verifie "heure figée : une attente de 1 s, pas de seconde (plafond 1,5 s), code 1, RIEN écrit" \
-	eval 'code 1 && has "n'"'"'atteint pas l'"'"'epoch $((NOW + 1)) : RIEN N'"'"'EST ECRIT" && [ "$(cat "$T/usleep.log")" = "USLEEP 1000200" ] && ! has ecrirait && sans_hw'
-ns $(for i in $(seq 160); do echo "$NOW.N"; done)
+verifie "date sans %N : rien n'est écrit, code 2, aucune commande" \
+	eval 'code 2 && has "sans nanosecondes : l'"'"'instant de WUDR ne peut pas etre vise, RIEN N'"'"'EST ECRIT" && ! has ecrirait && sans_hw'
+
+# heure qui n'avance plus : SEC..YEAR affichés, WUDR jamais
 run "" "rtc set" ZT_NOW="$NOW" ZACPM_SIM_RTC="$SIMF"
-verifie "heure figée, date sans %N : 150 regards de 10 ms (1,5 s), code 1, RIEN écrit" \
-	eval 'code 1 && has "RIEN N'"'"'EST ECRIT" && [ "$(grep -c "^USLEEP 10000\$" "$T/usleep.log")" = 150 ] && [ "$(wc -l < "$T/usleep.log")" = 150 ] && ! has ecrirait && sans_hw'
+verifie "heure figée : une attente (1 s), plafond, code 1, WUDR NON ENVOYE" \
+	eval 'code 1 && has "n'"'"'atteint pas l'"'"'epoch $((NOW + 1)) : WUDR NON ENVOYE" && [ "$(cat "$T/usleep.log")" = "USLEEP 1000200" ] && ! grep -qF "$WUDRL" "$T/out" && sans_hw'
 ns "abc"
 run "" "rtc set" ZT_NOW="$NOW" ZACPM_SIM_RTC="$SIMF"
 verifie "date -u +%s.%N illisible : code 2, rien écrit" \
-	eval 'code 2 && has "illisible (date -u +%s.%N)" && ! has ecrirait'
+	eval 'code 2 && has "illisible ou sans nanosecondes" && ! has ecrirait'
 for t in "2019-01-01 12:00:00" "2025-12-31 23:59:59" "2100-01-01 00:00:00"; do
 	run "" "rtc set" ZT_NOW="$(ep "$t")"
 	verifie "rtc set refusé : heure du système $t (hors 2026-2099), code 2, rien affiché" \
@@ -299,6 +350,20 @@ ns_ok "$NOW"
 run "" "rtc set" ZT_NOW="$NOW" ZACPM_SIM_RET=5 ZACPM_SIM_RTC="$SIMF"
 verifie "rtc set, APM rend 5 sur SEC : arrêt avant WUDR" \
 	eval 'code 1 && has "arret avant WUDR" && ! has "valeur 0x02, masque 0x02"'
+
+# lecture : seconde du système à l'instant du RUDR (ZRTC_SYS)
+ns "$NOW.900000000" "$((NOW + 1)).300000000"
+run "" "rtc" ZT_NOW="$((NOW + 4))" ZACPM_SIM_RTC="$SIMF" ZACPM_SIM_RTC_NOW="$(regs "$N1")"
+verifie "rtc : ZRTC_SYS = milieu de l'encadrement du RUDR (+1,1 s : $((NOW + 1))), pas l'heure après la lecture" \
+	eval 'code 0 && grep -qx "ZRTC_SYS=$((NOW + 1))" "$T/out" && has "figee par RUDR entre 15:20:30.900 et 15:20:31.300 (systeme), duree 400 ms"'
+verifie "rtc : ZRTC_SYS_MS = milieu de l'encadrement en ms ($((NOW + 1)).100), pour le temps écoulé au démarrage" \
+	eval 'grep -qx "ZRTC_SYS_MS=$((NOW * 1000 + 1100))" "$T/out"'
+ns "$NOW.N" "$NOW.N"
+run "" "rtc" ZT_NOW="$NOW" ZACPM_SIM_RTC="$SIMF"
+verifie "rtc sans %N : pas de ZRTC_SYS_MS" eval '! grep -q "^ZRTC_SYS_MS=" "$T/out"'
+verifie "rtc sans %N : pas de ZRTC_SYS" eval 'code 0 && grep -q "^ZRTC_EPOCH=" "$T/out" && ! grep -q "^ZRTC_SYS=" "$T/out"'
+run "" "rtc fige" ZT_NOW="$NOW" ZACPM_SIM_RTC="$SIMF"
+verifie "rtc fige : pas de ZRTC_SYS (pas de RUDR)" eval 'code 0 && ! grep -q "^ZRTC_SYS=" "$T/out"'
 
 # --- modes réels sans table ACPM (faux /dev/mem vide) : arrêt, aucune écriture
 for c in read rudr on; do
@@ -466,6 +531,8 @@ case "\$1 \$2" in
 	echo "zacpm[x]: RTC : (faux)"
 	[ -n "\${ZF_EPOCH:-}" ] && echo "ZRTC_EPOCH=\$ZF_EPOCH"
 	echo "ZRTC_RUDR=\${ZF_RUDR:-oui}"
+	[ -n "\${ZF_SYS:-}" ] && echo "ZRTC_SYS=\$ZF_SYS"
+	[ -n "\${ZF_SYSMS:-}" ] && echo "ZRTC_SYS_MS=\$ZF_SYSMS"
 	exit \${ZF_RC:-0} ;;
 "rtc set") echo "zacpm[x]: RTC : ecrite (faux)"; exit \${ZF_SETRC:-0} ;;
 *) exit 9 ;;
@@ -475,6 +542,7 @@ cat > "$T/b/bin/date" <<EOS
 #!/bin/sh
 case "\$*" in
 "-u +%s") echo "\$ZC_NOW" ;;
+"-u +%s.%N") echo "\${ZC_NS:-\$ZC_NOW.N}" ;;
 "-u -s @"*) echo "DATE \$*" >> $T/b/log; exit \${ZF_DATERC:-0} ;;
 *) exec /usr/bin/date "\$@" ;;
 esac
@@ -558,6 +626,42 @@ verifie "sans argument : usage, code 2" code 2
 zc "ecrire" ZC_NOW=$B0
 verifie "ecrire sans moment : usage, code 2" code 2
 
+# --- démarrage : heure du RUDR + temps écoulé depuis lui (décision de x13alx du
+# 2026-12-12, 0.5.2). Le système est à B0 (heure d'avant le réglage) ; le
+# RUDR à B0.080 (ZRTC_SYS_MS) ; ZC_NS = l'heure juste avant date -u -s.
+# dem DESCRIPTION RTC NS ATTENDU [VAR=…] : ATTENDU = l'argument de date -s
+dem() {
+	local d=$1 r=$2 n=$3 a=$4; shift 4
+	zc demarrage ZF_EPOCH="$r" ZF_SYSMS=$((B0 * 1000 + 80)) ZC_NS="$n" ZC_NOW=$B0 "$@"
+	verifie "$d" eval 'code 0 && log "DATE -u -s $a" && [ "$(grep -c "^DATE " "$T/b/log")" = 1 ] && etat "pose=$a" && etat etat=regle'
+}
+R0=$(ep "2027-03-01 10:00:00")
+dem "écoulé nul (zéros de tête : .080) : @RTC.000" "$R0" "$B0.080000000" "@$R0.000"
+verifie "écoulé nul : ecoule_ms=0, annoncé" eval 'etat ecoule_ms=0 && has "heure du RUDR + 0 ms ecoules depuis lui"'
+dem "écoulé de 2 s : @RTC+2.000" "$R0" "$((B0 + 2)).080000000" "@$((R0 + 2)).000"
+verifie "écoulé de 2 s : ecoule_ms=2000, heure annoncée 10:00:02" eval 'etat ecoule_ms=2000 && has "reglee depuis la RTC : 2027-03-01 10:00:02 UTC"'
+dem "passage d'une seconde du système (RUDR à .080, réglage à +1 s .030) : 950 ms, pas 1 s" "$R0" "$((B0 + 1)).030000000" "@$R0.950"
+verifie "passage d'une seconde : ecoule_ms=950" etat ecoule_ms=950
+R1=$(ep "2027-03-01 10:00:59")
+dem "passage d'une minute : 10:00:59 + 1,3 s = 10:01:00.300" "$R1" "$((B0 + 1)).380000000" "@$(ep "2027-03-01 10:01:00").300"
+verifie "passage d'une minute : heure annoncée 10:01:00" has "reglee depuis la RTC : 2027-03-01 10:01:00 UTC"
+R2=$(ep "2027-03-01 23:59:59")
+dem "passage de minuit : 2027-03-01 23:59:59 + 2,5 s = 2027-03-02 00:00:01.500" "$R2" "$((B0 + 2)).580000000" "@$(ep "2027-03-02 00:00:01").500"
+verifie "passage de minuit : heure annoncée 2027-03-02 00:00:01, epoch posé = RTC + 2,5 s" \
+	eval 'has "reglee depuis la RTC : 2027-03-02 00:00:01 UTC" && [ "$(/usr/bin/date -u -d "@$((R2 + 2)).500" "+%F %T.%3N")" = "2027-03-02 00:00:01.500" ]'
+dem "écoulé négatif (heure du système reculée) : heure du RUDR telle quelle" "$R0" "$((B0 - 1)).000000000" "@$R0"
+verifie "écoulé négatif : ecoule_ms vide, annoncé" eval 'etat ecoule_ms= && has "ecart de -1080 ms hors de 0 a 30000"'
+dem "écoulé de plus de 30 s (heure du système sautée) : heure du RUDR telle quelle" "$R0" "$((B0 + 31)).000000000" "@$R0"
+dem "date sans %N : heure du RUDR telle quelle" "$R0" "$B0.N" "@$R0"
+verifie "date sans %N : annoncé" has "(date sans %N)"
+zc demarrage ZF_EPOCH="$R0" ZC_NS="$((B0 + 2)).080000000" ZC_NOW=$B0
+verifie "sans ZRTC_SYS_MS : heure du RUDR telle quelle, comme avant" eval 'log "DATE -u -s @$R0" && ! log "DATE -u -s @$R0." && has "(pas de ZRTC_SYS_MS)"'
+zc demarrage ZF_MODE=dry ZF_RUDR=simule ZF_EPOCH="$R1" ZF_SYSMS=$((B0 * 1000 + 80)) ZC_NS="$((B0 + 1)).380000000" ZC_NOW=$B0
+verifie "dry : « reglerait » à l'heure corrigée (10:01:00.300), horloge non touchée" \
+	eval 'sans_date && etat etat=simulation && has "horloge a 2027-03-01 10:01:00 UTC (@$(ep "2027-03-01 10:01:00").300, heure du RUDR + 1300 ms"'
+zc demarrage ZF_RUDR=non ZF_EPOCH="$R0" ZF_SYSMS=$((B0 * 1000 + 80)) ZC_NS="$B0.080000000" ZC_NOW=$B0
+verifie "heure figée (sans RUDR) : rien posé, même avec ZRTC_SYS_MS" eval 'sans_date && etat etat=fige'
+
 # --- écriture
 propre
 echo "construite 2027-01-10T08:00Z" > "$BUILDF"
@@ -598,6 +702,16 @@ verifie "heure du système en 2019 : non sûre" eval 'sans_set && sans_lecture &
 zc "ecrire arret" ZF_MODE=on ZF_EPOCH=$((N - 4)) ZC_NOW=$N
 verifie "à l'arrêt, écart 4 s : écrite, moment=arret" eval 'code 0 && log "ZACPM rtc set" && etat ecriture_etat=ecrite && etat ecriture_moment=arret'
 verifie "heure sûre : timesyncd interrogé (is-active)" log "SYSTEMCTL is-active --quiet systemd-timesyncd.service"
+# écart compté à l'instant du RUDR (ZRTC_SYS, 2026-12-12, 052-horloge) : cas
+# du relevé forme-b-052, RTC 1 s derrière au RUDR, lue 3 s après lui
+ecr "ZRTC_SYS : RTC à 1 s au RUDR, 4 s après la lecture : rien à écrire" 4 ZF_SYS=$((N - 3)) -- \
+	'sans_set && etat ecriture_etat=inutile && etat ecriture_ecart_s=1 && has "ecart 1 s au RUDR (sync) : rien a ecrire"'
+ecr "ZRTC_SYS : RTC à 3 s au RUDR : rtc set appelé" 3 ZF_MODE=on ZF_SYS=$N -- \
+	'log "ZACPM rtc set" && etat ecriture_etat=ecrite && etat ecriture_ecart_s=3 && has "ecart 3 s au RUDR (sync) : zacpm-b1lte rtc set"'
+ecr "ZRTC_SYS : RTC 3 s en avance au RUDR : rtc set appelé" -3 ZF_MODE=on ZF_SYS=$N -- \
+	'log "ZACPM rtc set" && etat ecriture_ecart_s=-3'
+ecr "sans ZRTC_SYS : écart compté après la lecture, comme avant" 4 -- \
+	'log "ZACPM rtc set" && etat ecriture_ecart_s=4 && has "ecart 4 s apres la lecture (sync)"'
 
 # ===================================================================
 echo "== C. unités et layer.sh"
@@ -631,7 +745,7 @@ racine() {	# racine DOSSIER : fausse racine posée comme layer.sh (zacpm-b1lte, 
 }
 racine "$T/r0"
 attendu oui "racine posée comme layer.sh" controle_horloge "$T/r0" "$Z"
-attendu oui "racine posée deux fois (liens déjà là)" bash -c '. "$1"; dans_R() { :; }; R=$2; . "$3"; controle_horloge "$2" "$4"' _ "$T/f.sh" "$T/r0" "$T/bloc.sh" "$Z"
+attendu oui "racine posée deux fois (liens déjà là)" bash -c '. "$1"; dans_R() { :; }; pas_lien() { local p; for p; do if [ -L "$p" ]; then rm -f -- "$p"; fi; done; }; R=$2; . "$3"; controle_horloge "$2" "$4"' _ "$T/f.sh" "$T/r0" "$T/bloc.sh" "$Z"
 piege() { rm -rf "${T:?}/$1"; racine "$T/$1"; echo "$T/$1"; }
 s=usr/local/sbin/zclock-b1lte u=etc/systemd/system
 p=$(piege m644); chmod 644 "$p/$s"

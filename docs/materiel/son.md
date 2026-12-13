@@ -1,6 +1,6 @@
 # Son
 
-État : **sortie fonctionnelle** depuis la 0.4 : haut-parleur du bas ; écouteur pas encore vérifié sur la 0.5.1. **Micro partiel** en 0.5.1 : le pilote est actif dans l'image et le micro a été essayé en séance (+24 dB), mais aucune source n'apparaît dans PipeWire.
+État : **sortie fonctionnelle** depuis la 0.4 : les deux haut-parleurs jouent ensemble (stéréo). **Défaut connu en 0.5.1** : l'écouteur sonne plus fort que le haut-parleur du bas. **Micro partiel** en 0.5.1 : le pilote est actif dans l'image et le micro a été essayé en séance (+24 dB), mais aucune source n'apparaît dans PipeWire.
 
 ## Le matériel
 
@@ -25,10 +25,11 @@ Le pilote **`snd-zrn-abox-b1lte`** (`kernel/beyond1lte/son/`) est un module uniq
 Côté système :
 
 - `zson-b1lte` charge le pilote au démarrage, derrière un garde-fou anti-boucle. Un noyau différent de celui de l'image ne bloque plus rien : le son est simplement absent pour ce démarrage ;
-- une seule sortie à la fois, choisie dans le bandeau de lecture de ztMETRO : **haut-parleur du bas** ou **écouteur**.
+- deux sorties, choisies dans le bandeau de lecture de ztMETRO : **« Haut-parleurs »**, les deux ensemble en stéréo (canal gauche à l'écouteur, droit au haut-parleur du bas, comme la sortie « dual-speaker » d'Android), et **« Écouteur »**, l'écouteur seul.
 
 ## Pas encore
 
+- Équilibre des deux haut-parleurs (l'écouteur est aujourd'hui plus fort que celui du bas).
 - Micro dans PipeWire (écart de la 0.5.1, à corriger).
 - Prise jack.
 - Bascule automatique vers l'écouteur à l'approche de l'oreille (capteur de proximité).

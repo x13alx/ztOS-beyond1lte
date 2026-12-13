@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-12, ztOS 0.5.2
+# Galaxy S10 (beyond1lte) : allume (%i = on) ou éteint (%i = off) la console
+# série (ztos-console-serie). Lancé par ztMETRO (correctif 0114, options
+# développeur) au travers de polkit (/etc/polkit-1/rules.d/50-ztos-console-serie.rules :
+# ce démarrage seulement) : pas de sudo. Jamais lancé au démarrage : aucun
+# lien, pas de [Install]. Le témoin est dans /var/lib/ztos (StateDirectory=,
+# dans les données).
+[Unit]
+Description=ztos-console-serie (Galaxy S10) : console série %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ztos-console-serie %i
+StateDirectory=ztos
+StateDirectoryMode=0755
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+TimeoutStartSec=30

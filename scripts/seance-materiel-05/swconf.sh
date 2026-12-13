@@ -45,10 +45,18 @@ case $MODE in sim | ecrire | retour) ;; *) echo "usage : bash swconf.sh sim | ec
 SORTIE=$HOME/swconf-$MODE.txt
 DEPART=$HOME/swconf-depart.txt
 SYS=${SWCONF_SYS:-/sys}
-exec > >(tee "$SORTIE") 2>&1
-R=ARRET
-trap 'echo "== resultat : $R"; echo FIN; sync' EXIT
-stop() { echo "ARRET $*"; exit 1; }
+# le tee dans sa propre session (setsid) : ni Ctrl+C ni la fermeture du
+# Terminal ne l'atteignent, le résultat arrive toujours au fichier (un trap ''
+# dans la substitution ne tient pas à l'exec : vérifié le 2026-12-11)
+exec > >(exec setsid tee "$SORTIE") 2>&1
+# R=CONFORME posé seulement à la fin de chaque mode ; ARRET par stop ; un
+# signal ou une sortie avant : INTERROMPU (2026-12-11 ; avant : ARRET)
+R=INTERROMPU SIGNAL=''
+trap 'rc=$?; [ "$R" != INTERROMPU ] || [ -n "$SIGNAL" ] || echo "interrompu : sortie avant la fin (code $rc)"; echo "== resultat : $R"; echo FIN; sync' EXIT
+trap 'echo "interrompu : signal INT"; SIGNAL=INT R=INTERROMPU; exit 130' INT
+trap 'echo "interrompu : signal TERM"; SIGNAL=TERM R=INTERROMPU; exit 143' TERM
+trap 'echo "interrompu : signal HUP"; SIGNAL=HUP R=INTERROMPU; exit 129' HUP
+stop() { echo "ARRET $*"; R=ARRET; exit 1; }
 echo "== swconf.sh $MODE : $(date '+%F %T')"
 # shellcheck disable=SC1090
 . "${2:-$HOME/seance-auto/capteurs/lectures-h2a.sh}" || stop "lectures-h2a.sh illisible"

@@ -8,9 +8,13 @@
  *   zrecovery-image screens DIR WIDTH HEIGHT   DIR/<lang>/<n>-<name>.ppm, six languages
  *   zrecovery-image scenario                   walks through the screens, checks each step
  *   zrecovery-image bench WIDTH HEIGHT         time to draw one screen again
+ *   zrecovery-image work DIR WIDTH HEIGHT      the screens new in recovery 1.2, six languages
  *   zrecovery-image sys ROOT SYSTEM STATE FILE what zr-sys.c reads under ROOT (a tree of sample files),
  *                                              printed, and the device screen drawn into FILE.ppm;
  *                                              SYSTEM and STATE may be ""
+ *   zrecovery-image job ROOT WHAT [annuler]    the long action started for real under ROOT (test hooks),
+ *                                              followed, and called off while it waits for the PC;
+ *                                              WHAT console-on / console-off: the console's hook, followed
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,8 +111,70 @@ static enum zr_job sample_job(void *ctx, char *line, size_t size)
 	return sample_state;
 }
 
+static enum zr_data sample_data_state = ZR_DATA_VALID;
+
+static enum zr_data sample_data(void *ctx)
+{
+	(void)ctx;
+	return sample_data_state;
+}
+
+/* the journal of the work: what zflash says while it copies the system; sample_wl_more lines more when it grows */
+static int sample_wl_more;
+
+static size_t sample_worklog(void *ctx, const struct zr_log_line **lines)
+{
+	static const char *const head[] = {
+		"== reinstall 09:41:02", "zflash: debut, mode ufs, tranches de 256 Mio, ports 5560/5561",
+		"zflash: cible /dev/sda25 (5976883200 octets)", "zflash: pret : en attente du PC (scripts/flash-userdata.sh ou flash-systeme.sh)",
+		"zflash: MANIFEST 2818572288 11 -> OK manifeste : 2818572288 octets, 11 tranches, cible /dev/sda25 (5976883200 octets)",
+	};
+	static struct zr_log_line out[5 + 12 + 2 * 40];
+	static char more[12 + 2 * 40][96];
+	int n = 0, k = 0;
+
+	(void)ctx;
+	for (size_t i = 0; i < sizeof(head) / sizeof(head[0]); i++)
+		out[n++] = (struct zr_log_line){ head[i], 0 };
+	for (int i = 0; i < 11; i++, k++) {
+		snprintf(more[k], sizeof(more[k]), "zflash: HASH %d -> HASH %d 5f0c...%02d diff", i, i, i);
+		out[n++] = (struct zr_log_line){ more[k], 0 };
+	}
+	snprintf(more[k], sizeof(more[k]), "zflash: WIPE0 : tranche 0 mise a zero sur /dev/sda25");
+	out[n++] = (struct zr_log_line){ more[k++], 0 };
+	/* tranches 1 to 5 written, the sixth on its way (the pictures: "6 / 11"); the scenario makes it longer */
+	for (int i = 1; i <= 5 + 4 * sample_wl_more && i <= 40; i++) {
+		snprintf(more[k], sizeof(more[k]), "zflash: tranche %d : ecriture sur /dev/sda25 a %d Mio", i, i * 256);
+		out[n++] = (struct zr_log_line){ more[k++], 0 };
+		snprintf(more[k], sizeof(more[k]), "zflash: WRITE %d -> WRITE %d 9a1e...%02d ok", i, i, i);
+		out[n++] = (struct zr_log_line){ more[k++], 0 };
+	}
+	*lines = out;
+	return (size_t)n;
+}
+
+static int sample_battery(void *ctx, int *percent, int *ma)
+{
+	(void)ctx;
+	*percent = 78;
+	*ma = -310;
+	return 1;
+}
+
+/* the serial console of ztOS, as the data would say; and whether the last change failed */
+static enum zr_console sample_console_state = ZR_CONSOLE_OFF;
+static int sample_console_failed;
+
+static enum zr_console sample_console(void *ctx, int *failed)
+{
+	(void)ctx;
+	*failed = sample_console_failed;
+	return sample_console_state;
+}
+
 static const struct zr_ops sample = {
-	.info = sample_info, .log = sample_log, .action = sample_action, .job = sample_job,
+	.info = sample_info, .log = sample_log, .action = sample_action, .job = sample_job, .battery = sample_battery,
+	.data = sample_data, .worklog = sample_worklog, .console = sample_console,
 	.version = "0.5.2", .version_from_system = 1, .kernel = "7.3.7",
 };
 
@@ -165,6 +231,89 @@ static int screens(const char *dir, int w, int h)
 	return 0;
 }
 
+/*
+ * The screens of recovery 1.2, in the six languages, DIR/<lang>/<name>.ppm:
+ * the reinstallation's confirmation (switch on, off, no data found), the
+ * follow-up screen (waiting with "cancel", cancelling, copying, done, reset,
+ * failed), the journal of the work, the device screen.
+ */
+static int work(const char *dir, int w, int h)
+{
+	static const char *const codes[ZR_LANGS] = { "en", "fr", "de", "it", "es", "pt" };
+	static const struct {
+		const char *name, *line;
+		enum zr_screen screen;
+		enum zr_job state;
+		enum zr_data data;
+		int reinstall, keep, cancelling;
+		long now;
+		enum zr_console console;
+		int console_failed;
+	} shots[] = {
+		{ "4-confirmation-garder", "", ZR_S_CONFIRM, ZR_JOB_NONE, ZR_DATA_VALID, 1, 1, 0, 1000, ZR_CONSOLE_OFF, 0 },
+		{ "4-confirmation-effacer", "", ZR_S_CONFIRM, ZR_JOB_NONE, ZR_DATA_VALID, 1, 0, 0, 1000, ZR_CONSOLE_OFF, 0 },
+		{ "4-confirmation-sans-donnees", "", ZR_S_CONFIRM, ZR_JOB_NONE, ZR_DATA_NONE, 1, 1, 0, 1000, ZR_CONSOLE_OFF, 0 },
+		{ "6-appareil", "", ZR_S_DEVICE, ZR_JOB_NONE, ZR_DATA_VALID, 0, 1, 0, 1000, ZR_CONSOLE_OFF, 0 },
+		{ "7-suivi-attente", "attente", ZR_S_WORK, ZR_JOB_RUNNING, ZR_DATA_VALID, 1, 1, 0, 2400, ZR_CONSOLE_OFF, 0 },
+		{ "7-suivi-annulation", "attente", ZR_S_WORK, ZR_JOB_RUNNING, ZR_DATA_VALID, 1, 1, 1, 2400, ZR_CONSOLE_OFF, 0 },
+		{ "7-suivi-copie", "ecriture 6 11", ZR_S_WORK, ZR_JOB_RUNNING, ZR_DATA_VALID, 1, 1, 0, 2900, ZR_CONSOLE_OFF, 0 },
+		{ "7-suivi-termine", "", ZR_S_WORK, ZR_JOB_DONE, ZR_DATA_VALID, 1, 1, 0, 3000, ZR_CONSOLE_OFF, 0 },
+		{ "7-suivi-remise-a-zero", "effacement", ZR_S_WORK, ZR_JOB_RUNNING, ZR_DATA_VALID, 0, 1, 0, 3300, ZR_CONSOLE_OFF, 0 },
+		{ "7-suivi-echec", "", ZR_S_WORK, ZR_JOB_FAILED, ZR_DATA_VALID, 1, 1, 0, 3000, ZR_CONSOLE_OFF, 0 },
+		{ "8-journal-travail", "ecriture 6 11", ZR_S_WORKLOG, ZR_JOB_RUNNING, ZR_DATA_VALID, 1, 1, 0, 2900, ZR_CONSOLE_OFF, 0 },
+		/* the serial console of ztOS on the home screen */
+		{ "3-accueil-console-eteinte", "", ZR_S_HOME, ZR_JOB_NONE, ZR_DATA_VALID, 0, 1, 0, 1000, ZR_CONSOLE_OFF, 0 },
+		{ "3-accueil-console-allumee", "", ZR_S_HOME, ZR_JOB_NONE, ZR_DATA_VALID, 0, 1, 0, 1000, ZR_CONSOLE_ON, 0 },
+		{ "3-accueil-console-modification", "", ZR_S_HOME, ZR_JOB_NONE, ZR_DATA_VALID, 0, 1, 0, 1000, ZR_CONSOLE_BUSY, 0 },
+		{ "3-accueil-console-refus", "", ZR_S_HOME, ZR_JOB_NONE, ZR_DATA_VALID, 0, 1, 0, 1000, ZR_CONSOLE_OFF, 1 },
+		{ "3-accueil-console-jamais-demarre", "", ZR_S_HOME, ZR_JOB_NONE, ZR_DATA_VALID, 0, 1, 0, 1000, ZR_CONSOLE_NEVER_STARTED, 0 },
+	};
+	const size_t count = sizeof(shots) / sizeof(shots[0]);
+	struct zr_canvas c;
+	struct zr_ui ui;
+	char path[512];
+
+	if (zr_canvas_init(&c, w, h))
+		return 1;
+	mkdir(dir, 0755);
+	for (int l = 0; l < ZR_LANGS; l++) {
+		snprintf(path, sizeof(path), "%s/%s", dir, codes[l]);
+		mkdir(path, 0755);
+		for (size_t i = 0; i < count; i++) {
+			zr_ui_init(&ui, &sample);
+			ui.lang = l;
+			ui.screen = shots[i].screen;
+			ui.reinstall = shots[i].reinstall;
+			ui.data = shots[i].data;
+			ui.keep_data = shots[i].keep;
+			ui.cancelling = shots[i].cancelling;
+			ui.follow = 1;
+			if (shots[i].screen == ZR_S_CONFIRM) {	/* the word, two letters short */
+				const char *word = zr_tr(l, "installer");
+
+				snprintf(ui.word, sizeof(ui.word), "%.*s", (int)strlen(word) - 2, word);
+			}
+			sample_state = shots[i].state;
+			sample_line = shots[i].line;
+			sample_console_state = shots[i].console;
+			sample_console_failed = shots[i].console_failed;
+			zr_ui_draw(&ui, &c, 0);
+			zr_ui_draw(&ui, &c, shots[i].now);
+			snprintf(path, sizeof(path), "%s/%s/%s.ppm", dir, codes[l], shots[i].name);
+			if (write_ppm(&c, path)) {
+				perror(path);
+				return 1;
+			}
+		}
+	}
+	sample_state = ZR_JOB_NONE;
+	sample_line = "";
+	sample_console_state = ZR_CONSOLE_OFF;
+	sample_console_failed = 0;
+	printf("IMAGES_OK : %zu images %dx%d\n", ZR_LANGS * count, w, h);
+	return 0;
+}
+
 /* ---- scenario ---- */
 
 static int failed;
@@ -197,6 +346,15 @@ static const struct zr_hot *target(int id)
 	return &su.hot[0];
 }
 
+static int has_target(int id)
+{
+	settle();
+	for (int i = 0; i < su.hots; i++)
+		if (su.hot[i].id == id)
+			return 1;
+	return 0;
+}
+
 static void touch_id(int id)
 {
 	const struct zr_hot *h = target(id);
@@ -221,6 +379,243 @@ static uint32_t sum(void)
 	for (size_t i = 0; i < (size_t)sc.w * sc.h; i++)
 		s = s * 31 + sc.px[i];
 	return s;
+}
+
+static const int installer[] = { 7, 25, 11, 4, 0, 18, 18, 2, 3 };	/* i n s t a l l e r, French keyboard */
+
+/* from home, the reinstall tile, the word: the confirmation ready to go */
+static void to_reinstall(enum zr_data data)
+{
+	sample_data_state = data;
+	touch_id(4);
+	for (int i = 0; i < 9; i++)
+		touch_id(200 + installer[i]);
+}
+
+/* recovery 1.2: the switch "keep my data", cancelling while waiting for the PC, the journal of the work */
+static void scenario_12(void)
+{
+	zr_ui_init(&su, &sample);
+	su.lang = ZR_FR;
+	su.screen = ZR_S_HOME;
+	sample_state = ZR_JOB_NONE;
+	sample_line = "";
+
+	/* the switch */
+	traced = 0;
+	to_reinstall(ZR_DATA_VALID);
+	check("valid data: the switch 'garder mes données' is offered, on", su.data == ZR_DATA_VALID && has_target(4) && su.keep_data);
+	sample_state = ZR_JOB_RUNNING;
+	sample_line = "attente";
+	touch_id(2);
+	check("switch left on: reinstallation keeping the data", traced == 1 && trace[0] == ZR_ACT_REINSTALL && su.screen == ZR_S_WORK);
+	sample_state = ZR_JOB_NONE;
+	su.screen = ZR_S_HOME;
+	traced = 0;
+	to_reinstall(ZR_DATA_VALID);
+	touch_id(4);
+	check("one touch turns it off", !su.keep_data && !traced);
+	touch_id(4);
+	touch_id(4);
+	check("and on and off again", !su.keep_data);
+	{
+		uint32_t off;
+
+		settle();
+		off = sum();
+		touch_id(4);
+		check("the screen says something else once it is on again", sum() != off);
+		touch_id(4);
+	}
+	sample_state = ZR_JOB_RUNNING;
+	touch_id(2);
+	check("switch turned off: reinstallation erasing the data, asked once", traced == 1 && trace[0] == ZR_ACT_REINSTALL_FRESH);
+	sample_state = ZR_JOB_NONE;
+	su.screen = ZR_S_HOME;
+	traced = 0;
+	to_reinstall(ZR_DATA_NONE);
+	check("no ztOS data: no switch", !has_target(4));
+	sample_state = ZR_JOB_RUNNING;
+	touch_id(2);
+	check("and the data are created, never erased", traced == 1 && trace[0] == ZR_ACT_REINSTALL);
+	sample_state = ZR_JOB_NONE;
+	su.screen = ZR_S_HOME;
+	traced = 0;
+	to_reinstall(ZR_DATA_UNKNOWN);
+	check("data unreadable: no switch either", !has_target(4));
+	sample_state = ZR_JOB_RUNNING;
+	touch_id(2);
+	check("and nothing is erased", traced == 1 && trace[0] == ZR_ACT_REINSTALL);
+	sample_state = ZR_JOB_NONE;
+	su.screen = ZR_S_HOME;
+	traced = 0;
+	touch_id(5);
+	check("the reset has no switch", su.screen == ZR_S_CONFIRM && !su.reinstall && !has_target(4));
+	touch_id(1);
+
+	/* cancelling */
+	traced = 0;
+	to_reinstall(ZR_DATA_VALID);
+	sample_state = ZR_JOB_RUNNING;
+	sample_line = "attente";
+	touch_id(2);
+	traced = 0;
+	check("waiting for the PC: 'annuler' is offered", has_target(5) && has_target(4));
+	touch_id(5);
+	check("'annuler' asks the system once", traced == 1 && trace[0] == ZR_ACT_CANCEL && su.cancelling);
+	check("then the button is gone, the screen stays", !has_target(5) && su.screen == ZR_S_WORK);
+	touch_id(4);
+	touch_id(4);
+	check("still no button after a look at the journal", !has_target(5) && traced == 1);
+	sample_state = ZR_JOB_CANCELLED;
+	settle();
+	check("called off: home again", su.screen == ZR_S_HOME && !su.cancelling);
+	sample_state = ZR_JOB_NONE;
+	traced = 0;
+	to_reinstall(ZR_DATA_VALID);
+	sample_state = ZR_JOB_RUNNING;
+	sample_line = "attente";
+	touch_id(2);
+	check("a new reinstallation can be called off again", has_target(5));
+	sample_line = "verification";
+	check("once the PC has sent its list: no 'annuler'", !has_target(5));
+	sample_line = "ecriture 1 11";
+	check("while it writes: no 'annuler'", !has_target(5));
+
+	/* the journal of the work */
+	sample_wl_more = 4;	/* longer than its box */
+	traced = 0;
+	touch_id(4);
+	check("the ring opens the journal of the work, on its last lines",
+	      su.screen == ZR_S_WORKLOG && su.scroll_max > 0 && su.scroll == su.scroll_max && su.follow);
+	check("its own ring is there, and the log box", has_target(4) && has_target(3));
+	check("the work goes on: nothing asked of the system", !traced);
+	{
+		const struct zr_hot *box = target(3);
+		const float x = box->x + 50, y = box->y + 40;
+		float was;
+
+		zr_ui_event(&su, ZR_EV_PRESS, x, y);
+		zr_ui_event(&su, ZR_EV_DRAG, x, y + 200);
+		zr_ui_event(&su, ZR_EV_RELEASE, x, y + 200);
+		settle();
+		check("dragging down goes back up the journal, and stops following", su.scroll == su.scroll_max - 200 && !su.follow);
+		was = su.scroll;
+		sample_wl_more = 6;
+		settle();
+		check("it grows: the view stays where the finger left it", su.scroll == was && su.scroll_max > was + 200);
+		zr_ui_event(&su, ZR_EV_PRESS, x, y + 200);
+		zr_ui_event(&su, ZR_EV_DRAG, x, y - 9000);
+		zr_ui_event(&su, ZR_EV_RELEASE, x, y - 9000);
+		settle();
+		check("back at the end, it follows again", su.follow && su.scroll == su.scroll_max);
+		was = su.scroll_max;
+		sample_wl_more = 8;
+		settle();
+		check("and keeps to the last line as it grows", su.scroll == su.scroll_max && su.scroll_max > was);
+		sample_wl_more = 0;
+	}
+	check("no rest while the work goes on, even on the journal", !zr_ui_rest(&su, clock_ms + ZR_REST_MS + 1000) && !su.asleep);
+	key(ZR_EV_SELECT);
+	while (su.hot[su.focus].id != 3)
+		key(ZR_EV_DOWN);
+	key(ZR_EV_SELECT);
+	key(ZR_EV_UP);
+	check("power on the box, volume up: the keys scroll the journal", su.scrolling && su.scroll < su.scroll_max && !su.follow);
+	key(ZR_EV_SELECT);
+	while (su.hot[su.focus].id != 4)
+		key(ZR_EV_DOWN);
+	key(ZR_EV_SELECT);
+	check("the ring, with the keys: back to the mark and the step", su.screen == ZR_S_WORK && !traced);
+	sample_state = ZR_JOB_DONE;
+	touch_id(4);
+	check("once done, the journal is still there", su.screen == ZR_S_WORKLOG);
+	touch_id(4);
+	check("and the ring comes back to 'redémarrer'", su.screen == ZR_S_WORK && has_target(1));
+	sample_state = ZR_JOB_NONE;
+	sample_line = "";
+	sample_data_state = ZR_DATA_VALID;
+}
+
+/* recovery 1.2: the serial console of ztOS, its switch on the home screen */
+static void scenario_console(void)
+{
+	static const enum zr_console no_switch[] = { ZR_CONSOLE_BUSY, ZR_CONSOLE_NO_DATA, ZR_CONSOLE_NEVER_STARTED, ZR_CONSOLE_UNKNOWN };
+
+	zr_ui_init(&su, &sample);
+	su.lang = ZR_FR;
+	su.screen = ZR_S_HOME;
+	sample_console_state = ZR_CONSOLE_OFF;
+	sample_console_failed = 0;
+	traced = 0;
+	check("console off: its switch is there", has_target(8));
+	touch_id(8);
+	check("touched: the console asked on, once", traced == 1 && trace[0] == ZR_ACT_CONSOLE_ON);
+	check("the knob stays where the data say until they say otherwise", su.console_shown == ZR_CONSOLE_OFF && !zr_ui_busy(&su, clock_ms));
+	sample_console_state = ZR_CONSOLE_BUSY;
+	check("being changed: no switch", !has_target(8));
+	check("and the screen is drawn again until it is read", zr_ui_busy(&su, clock_ms + 5000));
+	{	/* the keys go through the targets only: none of them is the console */
+		int found = 0;
+
+		settle();
+		for (int i = 0; i < su.hots; i++)
+			found |= su.hot[i].id == 8;
+		check("nor by the keys", !found && su.hots == 8);
+	}
+	zr_ui_init(&su, &sample);
+	su.lang = ZR_FR;
+	su.screen = ZR_S_HOME;
+	sample_console_state = ZR_CONSOLE_OFF;
+	settle();
+	sample_console_state = ZR_CONSOLE_ON;
+	zr_ui_draw(&su, &sc, clock_ms);
+	check("read on: the knob slides", su.console_shown == ZR_CONSOLE_ON && zr_ui_busy(&su, clock_ms + 60));
+	settle();
+	check("and comes to rest", !zr_ui_busy(&su, clock_ms));
+	traced = 0;
+	touch_id(8);
+	check("touched: the console asked off, once", traced == 1 && trace[0] == ZR_ACT_CONSOLE_OFF);
+	for (size_t i = 0; i < sizeof(no_switch) / sizeof(no_switch[0]); i++) {
+		sample_console_state = no_switch[i];
+		traced = 0;
+		check(i == 0 ? "busy: nothing to touch" : i == 1 ? "no data: nothing to touch" :
+		      i == 2 ? "ztOS never started on the data: nothing to touch" : "unreadable: nothing to touch",
+		      !has_target(8) && !traced);
+	}
+	sample_console_state = ZR_CONSOLE_OFF;
+	sample_console_failed = 1;
+	check("a refused change: the switch is still there, to try again", has_target(8));
+	sample_console_failed = 0;
+	/* the keys: from the USB shell, down to the console, then the device information */
+	zr_ui_init(&su, &sample);
+	su.lang = ZR_FR;
+	su.screen = ZR_S_HOME;
+	settle();
+	su.focus_shown = 1;
+	su.focus = 6;
+	key(ZR_EV_DOWN);
+	check("volume down from the USB shell: the console", su.hot[su.focus].id == 8);
+	key(ZR_EV_DOWN);
+	check("then the device information, still the last entry", su.hot[su.focus].id == 7 && su.focus == su.hots - 1);
+	/* every language, the longest state: the device row still clear of the notes at the bottom */
+	for (int l = 0; l < ZR_LANGS; l++) {
+		const enum zr_console st[] = { ZR_CONSOLE_ON, ZR_CONSOLE_NEVER_STARTED };
+		int fits = 1;
+
+		for (int k = 0; k < 2; k++) {
+			const struct zr_hot *d;
+
+			zr_ui_init(&su, &sample);
+			su.lang = l;
+			su.screen = ZR_S_HOME;
+			sample_console_state = st[k];
+			d = target(7);
+			fits &= d->y + d->h + 8 <= 823 - 20 - (2 * 12 * zr_line(ZR_REGULAR) + 4);	/* the two notes */
+		}
+		check(zr_lang_names[l], fits);
+	}
+	sample_console_state = ZR_CONSOLE_OFF;
 }
 
 static int scenario(void)
@@ -320,15 +715,19 @@ static int scenario(void)
 		for (int i = 0; i < 7; i++)
 			touch_id(200 + effacer[i]);
 		sample_state = ZR_JOB_RUNNING;
-		sample_line = "zreset: vide /var/log/journal";
+		sample_line = "effacement";
 		touch_id(2);
 		check("the full word, then the button: one reset asked, and its screen", traced == 1 && trace[0] == ZR_ACT_RESET && su.screen == ZR_S_WORK && !su.reinstall);
-		check("no way out while it runs", su.hots == 0 && zr_ui_busy(&su, clock_ms));
+		check("no way out while it runs: the ring of the journal only", su.hots == 1 && su.hot[0].id == 4 && zr_ui_busy(&su, clock_ms));
+		check("no 'cancel' during a reset", !has_target(5));
 		sample_state = ZR_JOB_DONE;
 		settle();
-		check("once done, 'retour' is offered", su.hots == 1);
+		check("once done, 'retour' and 'redémarrer' are offered, and the ring", su.hots == 3 && has_target(4));
+		traced = 0;
 		touch_id(1);
-		check("and leads home", su.screen == ZR_S_HOME);
+		check("'redémarrer' asks for a restart, once", traced == 1 && trace[0] == ZR_ACT_RESTART);
+		touch_id(3);
+		check("'retour' leads home", su.screen == ZR_S_HOME);
 		/* reinstallation: its own word */
 		traced = 0;
 		touch_id(4);
@@ -340,19 +739,25 @@ static int scenario(void)
 		for (int i = 0; i < 9; i++)
 			touch_id(3);
 		{
-			static const int installer[] = { 7, 25, 11, 4, 0, 18, 18, 2, 3 };	/* i n s t a l l e r */
-
 			for (int i = 0; i < 9; i++)
 				touch_id(200 + installer[i]);
 		}
 		sample_state = ZR_JOB_RUNNING;
-		sample_line = "";
+		sample_line = "ecriture 3 23";
 		touch_id(2);
 		check("'installer', then the button: one reinstallation asked", traced == 1 && trace[0] == ZR_ACT_REINSTALL && su.screen == ZR_S_WORK && su.reinstall);
+		check("no way out while it writes, and the mark is moving", su.hots == 1 && su.hot[0].id == 4 && zr_ui_busy(&su, clock_ms));
+		sample_state = ZR_JOB_DONE;
+		settle();
+		check("installed: one button, 'redémarrer', and the ring", su.hots == 2 && has_target(1) && has_target(4));
+		traced = 0;
+		touch_id(1);
+		check("which asks for a restart and nothing else", traced == 1 && trace[0] == ZR_ACT_RESTART && su.screen == ZR_S_WORK);
 		sample_state = ZR_JOB_FAILED;
 		settle();
-		touch_id(1);
-		check("after a failure, 'retour' leads home", su.screen == ZR_S_HOME);
+		check("after a failure: 'journaux' and 'retour', and the ring", su.hots == 3);
+		touch_id(3);
+		check("'retour' leads home", su.screen == ZR_S_HOME);
 		sample_state = ZR_JOB_NONE;
 	}
 	{	/* a finger that slides away does not press */
@@ -449,6 +854,8 @@ static int scenario(void)
 		}
 		check(zr_lang_names[l], ok && !strcmp(su.word, zr_tr(l, "effacer")));
 	}
+	scenario_12();
+	scenario_console();
 	printf(failed ? "SCENARIO_REFUS : %d\n" : "SCENARIO_OK\n", failed);
 	return failed != 0;
 }
@@ -497,6 +904,25 @@ static int sys(const char *root, const char *system, const char *state, const ch
 	printf("version=%s\nfrom_system=%d\nkernel=%s\n", ops.version ? ops.version : "", ops.version_from_system, ops.kernel);
 	for (int i = 0; i < ZR_I_COUNT; i++)
 		printf("%s=%s\n", names[i], ops.info(ops.ctx, i, ZR_FR, buf, sizeof(buf)) ? buf : "");
+	{
+		int percent = 0, ma = 0, ok = ops.battery(ops.ctx, &percent, &ma);
+
+		printf("batterie=%s%d %% %d mA\n", ok ? "" : "non lue ", percent, ma);
+	}
+	printf("donnees=%d\n", ops.data(ops.ctx));
+	{
+		int failed;
+		const enum zr_console cs = ops.console(ops.ctx, &failed);
+
+		printf("console=%d\n", cs);
+	}
+	{
+		size_t n = ops.worklog(ops.ctx, &lines);
+
+		printf("travail=%zu\n", n);
+		for (size_t i = 0; i < n; i++)
+			printf("travail:%s%s\n", lines[i].warn ? "!" : " ", lines[i].text);
+	}
 	printf("remember=%d\n", zr_sys_remember(&s));
 	for (int t = 0; t < ZR_LOG_TABS; t++) {
 		size_t n = ops.log(ops.ctx, t, &lines);
@@ -524,12 +950,87 @@ static int sys(const char *root, const char *system, const char *state, const ch
 	return write_ppm(&c, buf) != 0;
 }
 
+/*
+ * The long action for real, under ROOT: zr-sys.c starts ROOT/etc/zrecovery/
+ * reinstall (or reset), a script of the test, follows its step and, with
+ * "annuler", calls it off as soon as it waits for the PC. Prints what the
+ * screen would see. Only these actions: this tool never restarts anything.
+ */
+static int job(const char *root, const char *what, int cancel)
+{
+	struct zr_ops ops = sample;
+	struct zr_sys s;
+	enum zr_job st = ZR_JOB_NONE;
+	const struct zr_log_line *lines;
+	char line[160] = "", seen[160] = "";
+	size_t n;
+
+	zr_sys_init(&s, root, "", "");
+	zr_sys_ops(&s, &ops);
+	/* the serial console: its state read, the hook started, followed until the state is read again */
+	if (!strcmp(what, "console-on") || !strcmp(what, "console-off")) {
+		const struct timespec t = { 0, 10 * 1000 * 1000 };
+		int failed, busy = 0;
+		enum zr_console cs = ops.console(ops.ctx, &failed);
+
+		printf("console_avant=%d\n", cs);
+		ops.action(ops.ctx, !strcmp(what, "console-on") ? ZR_ACT_CONSOLE_ON : ZR_ACT_CONSOLE_OFF);
+		for (int i = 0; i < 1000; i++) {	/* at most 10 s */
+			cs = ops.console(ops.ctx, &failed);
+			if (cs != ZR_CONSOLE_BUSY)
+				break;
+			busy = 1;
+			nanosleep(&t, NULL);
+		}
+		printf("occupe=%d\nconsole=%d\nrefus=%d\n", busy, cs, failed);
+		return 0;
+	}
+	if (!strcmp(what, "reinstall"))
+		ops.action(ops.ctx, ZR_ACT_REINSTALL);
+	else if (!strcmp(what, "reinstall-fresh"))
+		ops.action(ops.ctx, ZR_ACT_REINSTALL_FRESH);
+	else if (!strcmp(what, "reset"))
+		ops.action(ops.ctx, ZR_ACT_RESET);
+	else
+		return 2;
+	for (int i = 0; i < 1000; i++) {	/* at most 10 s */
+		const struct timespec t = { 0, 10 * 1000 * 1000 };
+
+		st = ops.job(ops.ctx, line, sizeof(line));
+		if (strcmp(line, seen)) {
+			printf("etape=%s\n", line);
+			snprintf(seen, sizeof(seen), "%s", line);
+		}
+		if (st != ZR_JOB_RUNNING)
+			break;
+		if (cancel && !strcmp(line, "attente")) {
+			printf("annule\n");
+			ops.action(ops.ctx, ZR_ACT_CANCEL);
+			cancel = 0;
+		}
+		nanosleep(&t, NULL);
+	}
+	{
+		const struct timespec t = { 0, 600 * 1000 * 1000 };	/* the journal is read again twice a second at most */
+
+		nanosleep(&t, NULL);
+	}
+	n = ops.worklog(ops.ctx, &lines);
+	printf("etat=%s\ntravail=%zu\n", st == ZR_JOB_DONE ? "termine" : st == ZR_JOB_FAILED ? "echec" :
+	       st == ZR_JOB_CANCELLED ? "annule" : "en cours", n);
+	for (size_t i = 0; i < n; i++)
+		printf("travail: %s\n", lines[i].text);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (zr_font_init(_binary_zrecovery_zpol_start, _binary_zrecovery_zpol_end - _binary_zrecovery_zpol_start)) {
 		fprintf(stderr, "zrecovery: bad font data\n");
 		return 1;
 	}
+	if (argc == 5 && !strcmp(argv[1], "work"))
+		return work(argv[2], atoi(argv[3]), atoi(argv[4]));
 	if (argc == 5 && !strcmp(argv[1], "screens"))
 		return screens(argv[2], atoi(argv[3]), atoi(argv[4]));
 	if (argc == 2 && !strcmp(argv[1], "scenario"))
@@ -538,6 +1039,9 @@ int main(int argc, char **argv)
 		return sys(argv[2], argv[3], argv[4], argv[5]);
 	if (argc == 4 && !strcmp(argv[1], "bench"))
 		return bench(atoi(argv[2]), atoi(argv[3]));
-	fprintf(stderr, "usage: zrecovery-image screens DIR WIDTH HEIGHT | scenario | bench WIDTH HEIGHT | sys ROOT SYSTEM STATE FILE\n");
+	if ((argc == 4 || (argc == 5 && !strcmp(argv[4], "annuler"))) && !strcmp(argv[1], "job"))
+		return job(argv[2], argv[3], argc == 5);
+	fprintf(stderr, "usage: zrecovery-image screens DIR WIDTH HEIGHT | work DIR WIDTH HEIGHT | scenario | bench WIDTH HEIGHT\n"
+		"       | sys ROOT SYSTEM STATE FILE | job ROOT reinstall|reinstall-fresh|reset [annuler]\n");
 	return 2;
 }

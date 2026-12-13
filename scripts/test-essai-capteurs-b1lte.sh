@@ -252,7 +252,7 @@ L4=$(ligne 'PE=$(choix_peric "${PERIC:-0}" "$PROFILE") || exit 1')
 L5=$(ligne 'HO=$(choix_essai HUB "${HUB:-0}" "$PROFILE" "${HUB_SPI_HZ:-}" "$PE") || exit 1')
 L6=$(ligne 'FO=$(choix_essai FLASH "${FLASH:-0}" "$PROFILE" "${FLASH_I2C_HZ:-}" "$PE") || exit 1')
 vrai "E2 choix après PERIC, avant le DT (l.$L4 < l.$L5 < l.$L6 < l.$L1)" test "${L4:-0}" -lt "${L5:-0}" -a "${L5:-0}" -lt "${L6:-0}" -a "${L6:-0}" -lt "${L1:-0}"
-L7=$(ligne 'controle_dtb_peric "$DTBP" "$PE" "$HO" "$FO" || exit 1')
+L7=$(ligne 'controle_dtb_peric "$DTBP" "$PE" "$HO" "$FO" "$BO" || exit 1')
 L8=$(ligne 'controle_dtb_hub "$DTB" "$HO" "${HUB_SPI_HZ:-}" || exit 1')
 L9=$(ligne 'controle_dtb_flash "$DTB" "$FO" "${FLASH_I2C_HZ:-}" || exit 1')
 L10=$(ligne 'echo "=== uniLoader ==="')
@@ -262,7 +262,7 @@ L11=$(ligne '	[ -z "$bad" ] || { echo "root : IIO change des options hors IIO :"
 L12=$(ligne '	[ -z "$bad" ] || { echo "root : le son change des options intégrées hors SND_ :" >&2; echo "$bad" >&2; exit 1; }')
 L13=$(ligne '# contrôles du profil')
 vrai "E4 options IIO (root) après le son, avant les contrôles (l.$L12 < l.$L11 < l.$L13)" test "${L12:-0}" -lt "${L11:-0}" -a "${L11:-0}" -lt "${L13:-0}"
-vrai "E5 ROOT_MODS (l'image) sans les modules d'essai du hub ; le flash y entre par FLASH_MODS (0.5.1)" grep -qx 'ROOT_MODS="$WLAN_MODS $GPU_MODS $SON_MODS $BT_MODS $CAM_MODS $REPOS_MODS $RTC_MODS $FLASH_MODS"' "$BB"
+vrai "E5 ROOT_MODS (l'image) sans les modules d'essai du hub ; le flash y entre par FLASH_MODS (0.5.1), le modem par MODEM_MODS (0.5.2)" grep -qx 'ROOT_MODS="$WLAN_MODS $GPU_MODS $SON_MODS $BT_MODS $VIB_MODS $CAM_MODS $REPOS_MODS $RTC_MODS $FLASH_MODS $MODEM_MODS"' "$BB"
 vrai "E6 modules d'essai dans OUT/NOM.essai" grep -qx '	EM=$OUT/$NAME.essai' "$BB"
 vrai "E7 modules d'essai refusés dans l'initramfs" grep -qF "grep -qE 'industrialio|kfifo_buf|bcm4775|s2mpb02|zrtc' \"\$LIST\" &&" "$BB"
 vrai "E8 dry=1 contrôlé sur les deux modules (sur celui de la caméra, et sur le flash de l'image en 0.5.1)" test "$(grep -c "grep -q '^dry:.\*(default 1)'" "$BB")" = 4
