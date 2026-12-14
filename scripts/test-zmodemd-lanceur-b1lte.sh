@@ -208,7 +208,7 @@ racine() {	# comme la couche : surcouche, lanceur 755, zmodemd, module
 		"$R/usr/lib/modules/7.3.7-essai/extra" "$R/etc/ztos"
 	cp "$UNITE" "$R/etc/systemd/system/"
 	install -m755 "$LANCEUR" "$R/usr/local/sbin/zmodemd-b1lte"
-	for f in zmodemd.py zmodem_boot.py zmodem_ipc.py zmodem_nv.py; do install -m644 "$K/modem/zmodemd/$f" "$R/usr/local/lib/zmodemd/"; done
+	for f in zmodemd.py zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py; do install -m644 "$K/modem/zmodemd/$f" "$R/usr/local/lib/zmodemd/"; done
 	: > "$R/usr/lib/modules/7.3.7-essai/extra/zrn-modem-b1lte.ko"
 	ln -s /etc/systemd/system/zmodemd-b1lte@.service "$R/etc/systemd/system/multi-user.target.wants/zmodemd-b1lte@reel.service"
 	mkdir -p "$R/var/lib/ztos"

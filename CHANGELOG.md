@@ -6,6 +6,31 @@ Ce qui a changé à chaque version du portage pour le Galaxy S10, la plus récen
 - **Changed** : ce qui marche autrement.
 - **Fixed** : ce qui était cassé.
 
+## [0.5.3.3] - 2026-12-14
+
+Nouveau noyau de la série 0.5.3 (toujours Linux 7.3.7 : module du modem avec le chemin des paquets de données, Bluetooth complété pour `bluetoothd`), puis trois images. La 0.5.3.2 a été installée sur le téléphone de test le 13 décembre au soir, la 0.5.3.3 le 14 : elles sont réunies ici. Ce qui suit est éprouvé sur le téléphone, sauf mention contraire.
+
+### Added
+- **Données mobiles 4G** (IPv4) par notre démon `zmodemd` : adresse, route et DNS de l'opérateur. IPv6 : pas encore.
+- **SMS** envoyés et reçus dans Messages ; compteur de caractères juste pour les caractères étendus de l'alphabet GSM (0131).
+- **Appels entrants et sortants** : sonnerie, prise d'appel, raccroché, historique des appels (0120, 0121). Ils passent sans VoLTE. **Pas encore de son pendant l'appel** : on ne s'entend pas.
+- **IMEI par `*#06#`**, lu sur le modem, jamais écrit dans les journaux.
+- **Code PIN de la SIM au déverrouillage** : une page ordinaire, ouverte après le déverrouillage, avec le clavier et un bouton « plus tard » toujours visible (0127).
+- **ztOS Recovery 1.3** : titre et batterie dégagés du trou de la caméra ; journal et retour derrière un cercle en bas à droite ; saisie de confirmation, boutons et clavier calés en bas, à portée du pouce ; dans « informations sur l'appareil », le modem, son micrologiciel, la révision de la carte, les partitions du modem et l'état de la copie du NV, lus sans démarrer le modem, sans IMEI. Validée à l'écran sur le téléphone ; l'écran du modem reste à voir. [docs/recovery.md](docs/recovery.md).
+- Écran de démarrage : « ztOS 0.5.3.3 », « based on arch linux arm » (0119). L'appli « Messagerie » s'appelle « Messages » (0123) ; le brouillon d'un envoi raté est gardé (0122).
+
+### Changed
+- Fin d'appel sans son (0132) : le son joué jusque-là était le signal « numéro non attribué ». Les sons « occupé » et « appel coupé » restent.
+
+### Fixed
+- Bluetooth : l'état est gardé d'un démarrage à l'autre, le téléphone n'est jamais visible d'office, un échec est dit (0126).
+- Les noms des contacts et du réseau ne passent plus par la traduction (0124) ; dans Messages, « réessayer » renvoie directement le message (0125).
+
+### Problèmes connus
+- Pas de son pendant les appels, micro très faible : prévu pour la 0.5.3.4.
+- Bluetooth : les enceintes ne se connectent pas encore, et un appareil appairé ne se supprime pas.
+- Pas encore de veille : le téléphone chauffe la nuit. La garde de chaleur protège en attendant.
+
 ## [0.5.2.4] - 2026-12-13
 
 Corrections de l'image seule, sur le noyau de la 0.5.2 (noyau inchangé). Les images 0.5.2.1 à 0.5.2.4 ont été installées sur le téléphone de test le même jour : elles sont réunies ici. Ce qui suit est éprouvé sur le téléphone, sauf mention contraire.

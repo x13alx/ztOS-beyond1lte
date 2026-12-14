@@ -72,7 +72,8 @@ echo id-2 > "$T/r/proc/sys/kernel/random/boot_id"; chk '[ "$(vm "$E51")" = dry ]
 neuf; s prendre afc; chk '[ "$(vm "$E51")" = dry ]' "V5 séance afc : simulation"
 h=$(sha256sum < kernel/beyond1lte/zveille-b1lte.sh | cut -d' ' -f1)
 for f in pose veille; do chk "grep -qx SUMS_HOOK=$h scripts/telephone/$f.sh" "V6 empreinte du crochet dans $f.sh"; done
-for f in scripts/telephone/*.sh; do chk "sh -n $f" "V7 syntaxe $f"; done
+# V7 : chaque script avec le shell de sa ligne #! (0.5.3.2 : releve-053-essai-ipv4.sh du shell 2 est en bash, les autres en sh)
+for f in scripts/telephone/*.sh; do case $(head -n1 "$f") in "#!/bin/bash") i=bash ;; *) i=sh ;; esac; chk "$i -n $f" "V7 syntaxe ($i) $f"; done
 for f in scripts/seance/c*.sh scripts/seance-materiel-05/bt.sh scripts/seance-repos/repos.sh; do chk "bash -n $f" "V7 syntaxe $f"; done
 # defaire.sh : cibles remasquées avant que la séance soit rendue
 chk '[ "$(grep -n "systemctl mask suspend" scripts/telephone/defaire.sh | cut -d: -f1)" -lt "$(grep -n "rendre veille" scripts/telephone/defaire.sh | cut -d: -f1)" ]' "V8 masque, puis séance rendue"

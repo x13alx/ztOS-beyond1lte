@@ -115,6 +115,18 @@ d=$(date +%s); o=$(PATH="$T/faux-nc:$PATH" timeout 60 bash "$V" recovery-avant 2
 grep -q 'muet' <<<"$o" && mauvais "relevé complet pris pour muet : $o" || bon
 grep -q 'attendu #98' <<<"$o" && mauvais "recovery #104 refusée : $o" || bon
 kill -0 "$(cat "$T/faux-nc/pid")" 2>/dev/null && mauvais "faux nc resté en marche" || bon
+# la recovery 1.3 (#115, 2026-12-14) est reconnue ; un autre numéro (#116) non
+for n in 115 116; do
+	sed "s/noyau #104 /noyau #$n /" "$T/faux-nc/nc" > "$T/faux-nc/nc.$n" && chmod 755 "$T/faux-nc/nc.$n"
+	mkdir -p "$T/faux-nc-$n" && cp "$T/faux-nc/nc.$n" "$T/faux-nc-$n/nc"
+	o=$(PATH="$T/faux-nc-$n:$PATH" timeout 60 bash "$V" recovery-avant 2>&1)
+	if [ "$n" = 115 ]; then
+		grep -q 'attendu #98' <<<"$o" && mauvais "recovery #115 (1.3) refusée : $o" || bon
+	else
+		grep -qF 'noyau de la recovery « #116 », attendu #98, #102, #104 ou #115' <<<"$o" && bon || mauvais "recovery #116 acceptée : $o"
+	fi
+	kill "$(cat "$T/faux-nc-$n/pid")" 2>/dev/null || true
+done
 # recovery-apres et l'interrupteur « garder mes données » de la recovery 1.2 :
 # allumé -> données gardées ; éteint -> données effacées puis recréées, dit
 # dans le verdict ; mode illisible -> arrêt (053-defauts)
@@ -130,14 +142,23 @@ apres() {	# apres MODE ETAPE TOUCHEES : la réponse d'une recovery après réins
 		'ro 37' 'zdata 0' 'ioerr 0' "etape $2" 'fin-reinstall 1' "donnees-touchees $3" "mode $1" 'end-complet 1' \
 		"sha-system $(sha "$IMG")" '==== FIN' > "$T/faux-nc2/reponse"
 }
+# l'image en argument (2026-12-13) : empreinte du SHA256SUMS.txt de son dossier
+N9=$SV/systeme/ztos-0.5.2.9-abc1234-system.img
+cp "$IMG" "$N9"; echo "$(sha "$N9")  ztos-0.5.2.9-abc1234-system.img" >> "$SV/systeme/SHA256SUMS.txt"
 apres garder-donnees donnees-gardees 0
-attend 0 "recovery-apres OK : .*données gardées (« garder mes données » allumé)" env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres
+attend 1 "recovery-apres ARRET : image du système à donner : .*aucune par défaut" env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres
+attend 1 "recovery-apres ARRET : absent : " env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres "$SV/systeme/nulle-part.img"
+cp "$IMG" "$SV/systeme/ztos-0.5.2.8-def5678-system.img"
+attend 1 "recovery-apres ARRET : ztos-0.5.2.8-def5678-system.img absente du SHA256SUMS.txt" env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres "$SV/systeme/ztos-0.5.2.8-def5678-system.img"
+echo "$(printf '%064d' 0)  ztos-0.5.2.8-def5678-system.img" >> "$SV/systeme/SHA256SUMS.txt"
+attend 1 "recovery-apres ARRET : ztos-0.5.2.8-def5678-system.img : .* au lieu de " env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres "$SV/systeme/ztos-0.5.2.8-def5678-system.img"
+attend 0 "recovery-apres OK : système 0.5.2.9 identique à l'image .*données gardées (« garder mes données » allumé)" env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres "$N9"
 apres effacer-donnees donnees-creees 2
-attend 0 "recovery-apres OK : .*DONNÉES EFFACÉES puis recréées (« garder mes données » éteint)" env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres
+attend 0 "recovery-apres OK : .*DONNÉES EFFACÉES puis recréées (« garder mes données » éteint)" env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres "$N9"
 apres garder-donnees donnees-creees 1
-attend 1 "recovery-apres ARRET : « garder mes données » allumé, mais le journal" env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres
+attend 1 "recovery-apres ARRET : « garder mes données » allumé, mais le journal" env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres "$N9"
 apres '' donnees-gardees 0
-attend 1 "recovery-apres ARRET : mode de la réinstallation illisible" env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres
+attend 1 "recovery-apres ARRET : mode de la réinstallation illisible" env PATH="$T/faux-nc2:$PATH" timeout 30 bash "$V" recovery-apres "$N9"
 # verdict-052-systeme.ps1 : l'édition de ligne de bash coupée AVANT l'envoi du
 # script (sinon les tabulations lancent la complétion et figent la session :
 # défaut vu par x13alx le 2026-12-12), fin dès la ligne VERDICT (053-defauts)

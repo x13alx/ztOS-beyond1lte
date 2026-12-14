@@ -12,9 +12,21 @@
 
 #define ZR_W 390.0f
 
+/*
+ * The hole of the front camera, top right of the S10 panel: the box Android
+ * keeps clear for it, 203 x 149 pixels of 1440 (LineageOS beyond1lte,
+ * config_mainBuiltInDisplayCutout "M 0,0 H -203 V 149 H 0 V 0 Z @right";
+ * the same ZTMETRO_CUTOUT=203x149@right in etc/ztos/session.env). In units,
+ * so it follows the width like everything else; nothing is drawn in it, nor
+ * within ZR_CUT_MARGIN of it.
+ */
+#define ZR_CUT_W (203.0f * ZR_W / 1440.0f)
+#define ZR_CUT_H (149.0f * ZR_W / 1440.0f)
+#define ZR_CUT_MARGIN 8.0f
+
 /* The recovery has a version of its own, apart from the ztOS it serves. Change it here, nowhere else. */
 #define ZR_RECOVERY_NAME "ztOS Recovery"
-#define ZR_RECOVERY_VERSION "1.2"
+#define ZR_RECOVERY_VERSION "1.3"
 
 /* ---- canvas (zr-draw.c) ---- */
 struct zr_canvas {
@@ -103,7 +115,9 @@ enum zr_console {
 };
 enum zr_info {
 	ZR_I_BRAND, ZR_I_MODEL, ZR_I_VARIANT, ZR_I_CODENAME, ZR_I_SERIAL, ZR_I_IMEI, ZR_I_CPU, ZR_I_GPU,
-	ZR_I_MEMORY_GB, ZR_I_STORAGE, ZR_I_PMIC, ZR_I_CHARGER, ZR_I_WIFI, ZR_I_BT, ZR_I_MODEM, ZR_I_COUNT,
+	ZR_I_MEMORY_GB, ZR_I_STORAGE, ZR_I_PMIC, ZR_I_CHARGER, ZR_I_WIFI, ZR_I_BT, ZR_I_MODEM,
+	/* recovery 1.3: the modem, read without starting it (radio, its TOC; the partitions; the copy of NV) */
+	ZR_I_MODEM_FW, ZR_I_BOARD_REV, ZR_I_MODEM_PARTS, ZR_I_NV, ZR_I_COUNT,
 };
 enum zr_log_tab { ZR_LOG_KERNEL, ZR_LOG_SYSTEM, ZR_LOG_CRASH, ZR_LOG_TABS };
 
@@ -209,6 +223,10 @@ struct zr_sys {
 	/* the serial console: the hook changing it (0 if none), its state as last read */
 	long console_pid;
 	int console_state, console_read, console_failed;
+	/* the modem (recovery 1.3), read once: radio's version block, the copy of NV (zdata nv-etat) */
+	int modem_read;
+	char cp_model[16], cp_fw[16];
+	int nv_read, nv_code;
 	char *log_text[ZR_LOG_TABS];
 	struct zr_log_line *log_lines[ZR_LOG_TABS];
 	size_t log_count[ZR_LOG_TABS];

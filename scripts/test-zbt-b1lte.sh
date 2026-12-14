@@ -63,7 +63,11 @@ cat > "$B/modprobe" <<'EOF'
 #!/bin/bash
 echo "modprobe $*" >> "$Z/appels"
 [ "$1" = hci_uart ] && [ "${ZT_HCI:-}" != - ] && mkdir -p "$Z/sys/class/bluetooth/hci0" &&
-	{ [ "${ZT_IDX:-}" = - ] || : > "$Z/index"; }	# installation finie : l'index dans mgmt
+	case ${ZT_IDX:-} in	# installation finie : l'index dans mgmt
+	-) ;;
+	nc) : > "$Z/nonconf" ;;	# correction B (BOOT #106) : non configuré, fermé
+	*) : > "$Z/index" ;;
+	esac
 exit 0
 EOF
 cat > "$B/btmgmt" <<'EOF'
@@ -72,12 +76,21 @@ echo "btmgmt $*" >> "$Z/appels"
 case $* in
 info)	# l'index tel que le noyau le montre
 	[ -e "$Z/index" ] && printf 'hci0:\tPrimary controller\n' || echo 'Index list with 0 items' ;;
+config)	# les index non configurés (BlueZ client/mgmt.c l.1215 et l.1260)
+	if [ -e "$Z/nonconf" ]; then printf 'Unconfigured index list with 1 item\nhci0:\tUnconfigured controller\n'
+	else echo 'Unconfigured index list with 0 items'; fi ;;
 *public-addr*)
 	n=$(cat "$Z/refus" 2>/dev/null || echo 0)
 	if [ "$n" -lt "${ZT_REFUS:-0}" ]; then echo $((n + 1)) > "$Z/refus"; exit 1; fi
 	# mgmt.c set_public_address : index retiré ; rouvert et rajouté seulement
 	# si le contrôleur était vraiment éteint (HCIDEVDOWN), sinon perdu
 	# (etude-bt-adresse.md, section 5)
+	# non configuré : l'adresse le configure, le noyau l'ouvre et l'ajoute
+	# aux index configurés (ZT_NC_RESTE : il reste non configuré)
+	if [ -e "$Z/nonconf" ]; then
+		[ -n "${ZT_NC_RESTE:-}" ] || { rm -f "$Z/nonconf"; : > "$Z/index"; }
+		exit 0
+	fi
 	rm -f "$Z/index"
 	[ -e "$Z/eteint" ] && : > "$Z/index" ;;
 esac
@@ -247,8 +260,18 @@ grep -q 'HCIDEVDOWN refuse (essai 0)' "$Z/sortie" && grep -q "AVERTISSEMENT : ad
 	! grep -q 'adresse posee' "$Z/sortie" && sans_adr &&
 	pass "O HCIDEVDOWN refusé, index perdu : avertissement clair, jamais « adresse posee »" || fail "O index perdu : $(cat "$Z/sortie")"
 neuf; : > "$Z/ztos/bt.on"; export ZT_IDX=-; zb charger; unset ZT_IDX
-grep -q 'AVERTISSEMENT : hci0 absent de btmgmt info apres 5 s (installation pas finie ?)' "$Z/sortie" &&
+grep -q 'AVERTISSEMENT : hci0 absent de btmgmt info et de btmgmt config apres 5 s (installation pas finie ?)' "$Z/sortie" &&
 	pass "O index jamais apparu : dit avant de poser l'adresse" || fail "O index absent : $(cat "$Z/sortie")"
+# BOOT #106, correction B : le contrôleur finit l'installation non configuré
+neuf; : > "$Z/ztos/bt.on"; export ZT_IDX=nc; zb charger; unset ZT_IDX
+[ "$(grep -E '^(modprobe|btmgmt|hcidown)' "$Z/appels" | paste -sd'|')" = "modprobe bluetooth|modprobe btbcm|modprobe hci_uart|btmgmt info|btmgmt config|btmgmt --index 0 public-addr $ADR|btmgmt info" ] &&
+	pass "O non configuré (#106) : accepté tout de suite, pas de HCIDEVDOWN, public-addr, index configuré vérifié" || fail "O non configuré, appels : $(grep -E '^(modprobe|btmgmt|hcidown)' "$Z/appels" | paste -sd'|')"
+grep -q 'hci0 non configure (attend son adresse) apres 0 s' "$Z/sortie" && grep -q 'hci0 de retour dans btmgmt info apres 0 s' "$Z/sortie" &&
+	! grep -q AVERTISSEMENT "$Z/sortie" && sans_adr && [ -e "$Z/run/zbt-b1lte.charge" ] &&
+	pass "O non configuré : ni attente ni faux avertissement, « adresse posee » après retour configuré" || fail "O non configuré : $(cat "$Z/sortie")"
+neuf; : > "$Z/ztos/bt.on"; export ZT_IDX=nc ZT_NC_RESTE=1; zb charger; unset ZT_IDX ZT_NC_RESTE
+grep -q "AVERTISSEMENT : adresse acceptee mais hci0 absent de btmgmt info apres 5 s" "$Z/sortie" && ! grep -q 'adresse posee' "$Z/sortie" &&
+	pass "O non configuré resté non configuré : avertissement, jamais « adresse posee »" || fail "O non configuré resté : $(cat "$Z/sortie")"
 # l'ioctl lui-même : texte de hci_eteint (HCIDEVDOWN = _IOW('H', 202, int)), Python valide
 grep -q "fcntl.ioctl(s.fileno(), 0x400448ca, int(sys.argv\[1\]))" "$ZBT" && grep -q "python3 -I -c" "$ZBT" &&
 	sed -n "/^python3 -I -c '/,/^' \"\$1\"/p" "$ZBT" 2>/dev/null | sed '1d;$d' | python3 -I -c 'import ast,sys; ast.parse(sys.stdin.read())' &&
@@ -389,6 +412,11 @@ faute "btattach revenu dans le script" 'echo "btattach -B /dev/ttySAC1 -P bcm" >
 faute "rmmod" 'echo "rmmod btbcm" >> "$R/$S"'
 faute "autre nom de micrologiciel" 'sed -i "s|^FW_NOM=BCM4362A2.hcd$|FW_NOM=BCM.hcd|" "$R/$S"'
 faute "zbt-b1lte pas exécutable" 'chmod 644 "$R/$S"'
+faute "main.conf absent (AutoEnable vrai par défaut)" 'rm "$R/etc/bluetooth/main.conf"'
+faute "AutoEnable=true" 'sed -i "s/^AutoEnable=false$/AutoEnable=true/" "$R/etc/bluetooth/main.conf"'
+faute "AutoEnable en commentaire" 'sed -i "s/^AutoEnable=false$/#AutoEnable=false/" "$R/etc/bluetooth/main.conf"'
+faute "deux AutoEnable" 'echo AutoEnable=true >> "$R/etc/bluetooth/main.conf"'
+faute "visible d'office" 'printf "[General]\nDiscoverable=true\n" >> "$R/etc/bluetooth/main.conf"'
 
 echo "--- B : choix_bt, choix_bt_vitesse et controle_dtb_bt (build-boot-b1lte.sh)"
 BB=$SRC/scripts/build-boot-b1lte.sh

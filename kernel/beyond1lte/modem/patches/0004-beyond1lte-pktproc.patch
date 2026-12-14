@@ -1,0 +1,110 @@
+beyond1lte : pktproc, la file de réception des données du modem LTE
+
+Le noyau d'origine du S10 a CONFIG_CP_PKTPROC=y (k9820
+exynos9820-beyond1lte_defconfig) ; beyondx ne l'a pas, et mettait sa zone
+zéro-copie au début de modem_spare, là où le modem attend pktproc.
+Notre code (zrn_pktproc.c, zrn_pktproc.h : sources et recoupements) :
+en-tête à INIT_START, lecture à chaque passage NAPI, zone zéro-copie à
+modem_spare + 0x1100000, taille annoncée 0x5f00000.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13.
+
+--- a/shm_ipc.c
++++ b/shm_ipc.c
+@@ -11,6 +11,7 @@
+ */
+ 
+ #include <linux/io.h>
++#include "zrn_pktproc.h"	/* beyond1lte : pktproc (correctif 0004) */
+ #include <linux/platform_device.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -309,7 +310,10 @@
+ unsigned shm_get_zmb_size(void)
+ {
+ #ifdef CONFIG_CP_LINEAR_WA
+-	return pdata.spare_size;
++	/* beyond1lte (ztOS, 2026-12-13) : la zone zéro-copie ne prend plus tout
++	 * modem_spare ; pktproc en occupe le début (zrn_pktproc.h ; Samsung
++	 * k9820 mcu_ipc/shm_ipc.c l.262-302 : 0x500000 après 0x1100000) */
++	return ZRN_ZMB_SIZE;
+ #else
+ 	return pdata.zmb_size;
+ #endif
+@@ -554,8 +558,9 @@
+ #else /* CONFIG_CP_PKTPROC */
+ void __iomem *shm_get_zmb_region(void)
+ {
+-	if (!pdata.v_zmb)
+-		pdata.v_zmb = shm_get_databuf_region();
++	/* beyond1lte : à modem_spare + 0x1100000, après pktproc (zrn_pktproc.h) */
++	if (!pdata.v_zmb && shm_get_databuf_region())
++		pdata.v_zmb = shm_get_databuf_region() + ZRN_ZMB_OFF;
+ 
+ 	return pdata.v_zmb;
+ }
+@@ -568,7 +573,8 @@
+ dma_addr_t shm_zmb_dma_addr(void *v)
+ {
+ #ifdef CONFIG_CP_LINEAR_WA
+-	return (dma_addr_t)(pdata.p_spare_addr + ((u8 *)v - (u8 *)shm_get_zmb_region()));
++	return (dma_addr_t)(pdata.p_spare_addr + ZRN_ZMB_OFF +
++			     ((u8 *)v - (u8 *)shm_get_zmb_region()));
+ #else
+ 	return (dma_addr_t)(pdata.p_addr + pdata.zmb_off + ((u8 *)v - (u8 *)shm_get_zmb_region()));
+ #endif
+--- a/link_device_memory_sbd.c
++++ b/link_device_memory_sbd.c
+@@ -20,6 +20,7 @@
+  */
+ 
+ #include <soc/samsung/exynos-modem-ctrl.h>
++#include "zrn_pktproc.h"	/* beyond1lte : pktproc (correctif 0004) */
+ #include "modem_prj.h"
+ #include "modem_utils.h"
+ #include "link_device_memory.h"
+@@ -489,7 +490,10 @@
+ 	 * sl->shmem_size is used to calculate offset of ZMB
+ 	 * 0x5000_0000 = End of IPC region + 0x0490_0000
+ 	 */
+-	sl->shmem_size = shmem_size + 0x4900000;
++	/* beyond1lte (ztOS, 2026-12-13) : + pktproc (0x1100000) devant la zone
++	 * zéro-copie, comme le noyau d'origine du S10 (CONFIG_CP_PKTPROC=y,
++	 * k9820 link_device_memory_sbd.c l.471-475) : 0x5f00000 ; zrn_pktproc.h */
++	sl->shmem_size = shmem_size + 0x4900000 + ZRN_PP_SHMEM_EXTRA;
+ #else
+ 	sl->shmem_size = shmem_size;
+ #endif
+--- a/link_device_shmem.c
++++ b/link_device_shmem.c
+@@ -13,6 +13,7 @@
+  */
+ 
+ #include <linux/irq.h>
++#include "zrn_pktproc.h"	/* beyond1lte : pktproc (correctif 0004) */
+ #include <linux/time.h>
+ #include <linux/interrupt.h>
+ #include <linux/timer.h>
+@@ -503,6 +504,11 @@
+ 	}
+ #endif
+ 
++	/* beyond1lte (ztOS, 2026-12-13) : l'en-tête pktproc avant init_sbd_link
++	 * et PIF_INIT_DONE, comme setup_pktproc d'origine (k9820
++	 * link_device_shmem.c l.471-477) */
++	zrn_pktproc_setup();
++
+ 	err = init_sbd_link(&mld->sbd_link_dev);
+ 	if (err < 0) {
+ 		mif_err("%s: init_sbd_link fail(%d)\n", ld->name, err);
+@@ -2608,6 +2614,11 @@
+ 			budget -= ps_rcvd;
+ 			total_ps_rcvd += ps_rcvd;
+ 		}
++		/* beyond1lte (ztOS, 2026-12-13) : la file pktproc, lue à chaque
++		 * passage comme les anneaux (k9820 link_device_shmem.c l.2688-2698) */
++		ps_rcvd = zrn_pktproc_rx(mld, budget, pass_skb_to_net);
++		budget -= ps_rcvd;
++		total_ps_rcvd += ps_rcvd;
+ 	}
+ 
+ #ifdef CONFIG_CP_PKTPROC

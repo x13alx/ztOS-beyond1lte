@@ -1,6 +1,6 @@
 # Modem
 
-État : **partiel** (0.5.2.4, 13 décembre 2026). Le modem démarre, lit la carte SIM, prend son code PIN saisi dans les Paramètres et s'inscrit au réseau 4G. Pas encore d'appels, de SMS ni de données mobiles. L'interface est prête (choix du réseau, barre d'état, nom de l'opérateur).
+État : **partiel** (0.5.3.3, 14 décembre 2026). Le modem démarre, lit la carte SIM, prend son code PIN (demandé au déverrouillage) et s'inscrit au réseau 4G. **Données mobiles 4G (IPv4)**, **SMS envoyés et reçus** et **appels entrants et sortants** marchent, avec l'historique des appels et l'IMEI par `*#06#`. **Pas encore de son pendant l'appel** ; pas de VoLTE (les appels passent sans) ; pas d'IPv6.
 
 ## Le matériel
 
@@ -8,25 +8,20 @@ Le S10 n'a qu'un modem : le **Shannon S5000AP intégré** au SoC (appelé CP). I
 
 ## La voie retenue
 
-Le S10 5G a déjà fait l'essentiel sur le même SoC. Son portage contient un module pour le noyau mainline, `zrn-modem.ko`, qui reprend le pilote Samsung (`modem_v1`, `mcu_ipc`, `shm_ipc`) avec la séquence d'allumage du CP. Il y fonctionne pour les appels et les SMS.
-
-Pour le S10 :
-
-1. le module de beyondx **sans toute la partie S5100** (PCIe, GPIO, SPI) ;
-2. `cbd` de Samsung pour démarrer le CP, et `rild-lite` pour lui parler ;
-3. les services `zcell` et `zsms` pour les applis Téléphone et Messages de ztMETRO, déjà dans l'image.
-
-Le noyau 7.3.7 a tout ce que le module demande ; aucune des fonctions qu'il appelle n'a disparu depuis 7.1.
+1. **Le module du noyau** : celui du S10 5G (`zrn-modem.ko`, qui reprend le pilote Samsung `modem_v1`, `mcu_ipc`, `shm_ipc` avec la séquence d'allumage du CP), **sans toute la partie S5100** (PCIe, GPIO, SPI). Depuis le noyau 0.5.3, il porte aussi le chemin des paquets de données (pktproc), sans lequel les données mobiles ne passaient pas.
+2. **Notre démon `zmodemd`**, à la place de `cbd` et de la RIL de Samsung : il démarre le CP, lui parle en messages IPC de Samsung, tient la SIM, l'inscription, les données (`rmnet0`, adresse, route, DNS de l'opérateur), les SMS et les appels.
+3. **Les applis Téléphone et Messages de ztMETRO**, branchées sur `zmodemd`.
 
 ## Pistes en cours
 
-- Révision de la carte : lire les broches comme le pilote de Samsung, avant d'essayer d'autres valeurs.
-- Carte SIM non lue ; erreurs « Request processing is disabled » et « Incomplete IPC » de la RIL.
-- VoLTE en dernier.
+- **Son des appels** : la voix passe par le DSP audio (ABOX) ; la séance de réglage est préparée (0.5.3.4), avec le micro.
+- **VoLTE** : enregistrement IMS chez l'opérateur, puis appels et SMS par la 4G (0.6).
+- **IPv6** sur les données mobiles (0.6).
+- **SIM posée ou retirée téléphone allumé** (0.6).
 
 ## Points d'attention
 
-- **Révision de la carte** : le CP choisit ses réglages radio d'après une valeur transmise par le pilote. Avec une valeur fausse, il reste en « appels d'urgence seulement ». La valeur du S10 est à relever.
-- **Identité du téléphone** : EFS et `cpefs` (IMEI, calibration) ne sont **jamais** écrits ; aucun identifiant n'entre dans le dépôt ni dans les journaux.
-- **`*#06#`** : l'IMEI doit venir du modem lui-même. Deux défauts du code repris sont à corriger avant : `rild-lite` écrirait ces réponses dans le journal, et l'appli Téléphone enverrait `*#06#` comme un appel.
-- Chaque écriture matérielle (registres PMU, appels au moniteur sécurisé) passe d'abord en simulation.
+- **Identité du téléphone** : EFS et `cpefs` (IMEI, calibration) ne sont **jamais** écrits ; aucun identifiant n'entre dans le dépôt ni dans les journaux. L'IMEI de `*#06#` est lu sur le modem et seulement affiché.
+- **Numéros et textes** : jamais écrits dans les journaux.
+- **Appels d'urgence** : pas encore de commande dédiée ; un numéro d'urgence part aujourd'hui comme un appel ordinaire.
+- Chaque nouvelle écriture vers le modem ou le matériel passe d'abord en simulation.

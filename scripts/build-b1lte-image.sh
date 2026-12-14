@@ -150,8 +150,9 @@ MODS_KO="brcmfmac-wcc.ko brcmfmac.ko brcmutil.ko cfg80211.ko gpu-sched.ko i2c-al
 # avec BT=1 (tout le lot ou rien) : le cœur, btbcm, hci_uart, et ce que le
 # cœur demande pour ECDH (ecdh_generic, ecc, kpp ; =m dans la configuration
 # de root). controle_modules ajoute ce lot à MODS_KO quand bluetooth.ko est
-# dans le dossier ; MODS_SANS_BT garde la liste de base.
-MODS_BT="bluetooth.ko btbcm.ko ecc.ko ecdh_generic.ko hci_uart.ko kpp.ko"
+# dans le dossier ; MODS_SANS_BT garde la liste de base. 0.5.3 (BOOT #112) :
+# rfcomm, bnep et uinput en plus, pour bluetoothd (HFP, réseau, AVRCP).
+MODS_BT="bluetooth.ko bnep.ko btbcm.ko ecc.ko ecdh_generic.ko hci_uart.ko kpp.ko rfcomm.ko uinput.ko"
 MODS_SANS_BT=$MODS_KO
 # ztOS 0.5.2 (052-max77705-m3) : le vibreur, seulement si le BOOT a été
 # construit avec VIBREUR=1 (tout le lot ou rien) : le PWM du SoC,
@@ -689,6 +690,14 @@ if [ "${#FWPKG[@]}" -gt 0 ]; then
 fi
 QQ=$(ch pacman -Qq)
 ! grep -E '^linux-firmware(-|$)' <<<"$QQ" || die "linux-firmware encore installé"
+# 0.5.3.1 : Angelfish, navigateur système, et ce qui le met dans la liste des
+# applis (son entrée, son programme, son icône) ; sa place dans le journal
+grep -qx angelfish <<<"$QQ" && [ -x "$R/usr/bin/angelfish" ] &&
+	grep -qx 'Exec=angelfish %u' "$R/usr/share/applications/org.kde.angelfish.desktop" &&
+	! grep -qE '^(NoDisplay=true|Hidden=true|OnlyShowIn=)' "$R/usr/share/applications/org.kde.angelfish.desktop" &&
+	[ -s "$R/usr/share/icons/hicolor/scalable/apps/org.kde.angelfish.svg" ] ||
+	die "Angelfish absent, ou son entrée, son programme ou son icône manquent"
+say "Angelfish $(ch pacman -Q angelfish | cut -d' ' -f2), qt6-webengine $(ch pacman -Qi qt6-webengine | sed -n 's/^Installed Size *: //p')"
 # premier contrôle des micrologiciels dès les paquets (échec en 20 min, pas en 1 h)
 controle_fw
 ch gpgconf --homedir /etc/pacman.d/gnupg --kill all >/dev/null 2>&1 || true
@@ -1023,6 +1032,11 @@ say "rangement"
 pas_lien "$R/etc/zboot-firstboot" "$R/etc/machine-id" "$R/etc/ztos-build"
 touch "$R/etc/zboot-firstboot"
 rm -f "$R/etc/resolv.conf"; ln -sfT /run/systemd/resolve/stub-resolv.conf "$R/etc/resolv.conf"
+# 0.5.3.1 (décision de x13alx du 2026-12-13) : DNS de secours FDN et LDN seuls,
+# sans Quad9 ; aucun autre FallbackDNS (ni resolved.conf, ni autre conf.d)
+r=$(cat "$R/etc/systemd/resolved.conf" "$R"/etc/systemd/resolved.conf.d/*.conf "$R"/usr/lib/systemd/resolved.conf.d/*.conf 2>/dev/null | grep -E '^[[:space:]]*FallbackDNS[[:space:]]*=' || true)	# (set -e : un dossier absent n'arrête pas)
+[ "$r" = 'FallbackDNS=80.67.169.12#ns0.fdn.fr 2001:910:800::12#ns0.fdn.fr 80.67.188.188 2001:913::8' ] ||
+	die "systemd-resolved : DNS de secours autres que FDN et LDN (50-zb1lte-secours.conf), ou réglés ailleurs"
 : > "$R/etc/machine-id"
 rm -rf --one-file-system "${R:?}/var/log/pacman.log" "${R:?}"/root/.bash_history "${R:?}"/etc/ssh/ssh_host_*
 {
@@ -1050,6 +1064,12 @@ if [ "$PARTS" = deux ]; then
 fi
 cleanup
 trap - EXIT
+
+# Décision de x13alx du 2026-12-13 : le système s'appelle « ztOS » ; l'ancien nom
+# (« ZT Metro OS » et ses variantes) ne doit rester nulle part dans l'image,
+# binaires compris
+say "nom du système"
+bash "$SRC/scripts/controle-nom-ztos.sh" "$R" || die "l'ancien nom du système (ZT Metro OS) est dans l'image"
 
 if [ "$PARTS" = deux ]; then
 	say "image du système (deux partitions)"

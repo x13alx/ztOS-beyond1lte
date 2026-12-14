@@ -123,6 +123,18 @@
  *    (gph0-6/7, gph1-1/2) go through gpiolib, under its bank lock, with the
  *    same values; without one, the registers as before (gph_take, gph_path,
  *    gph_direct: see "gph-verrou" below; docs/etudes/gph0-son-hub.md, way A).
+ * Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-13, ztOS 0.5.3 (branch 053-son):
+ *  - seance_son (bool, 0600, root only, 0 by default): the key of the sound
+ *    session with x13alx (rule 11). Without it, as before: call=1 is refused
+ *    unless call_mode=1 (simulation), the ipc parameter refuses every raw
+ *    DSP message, and vss_cp=1 is refused at probe;
+ *  - vss_cp (0444) is a load-time parameter again, 0 by default; it maps the
+ *    CP's VSS (beyondx b05e159 l.270-274, l.3695-3704) only with seance_son=1
+ *    at load;
+ *  - call_mode=2, the real call path (beyondx's call_set, l.838-887, plus
+ *    Samsung's Audio Mode and Sound Type), runs only with seance_son=1 and
+ *    vss_cp=1; call_mode=1 logs the same list of actions, in the same order,
+ *    one function for both (call_run).
  */
 #include <crypto/sha2.h>
 #include <linux/delay.h>
@@ -347,8 +359,19 @@ MODULE_PARM_DESC(graph, "1: stock's speaker graph through WDMA3/RDMA7, 0: RDMA0 
  * RDMA7 (the DSP may drive RDMA7 from CHCONV4CH by itself) */
 /* 1: the DSP sees the CP's VSS firmware and parameters, as stock's abox.c maps
  * them (its magic word cleared, vss_mark_clear()); 0: zeroed stand-ins.
- * ztOS 0.4: always 0, no longer a parameter (no 5G modem, no calls). */
-static const int vss_cp;
+ * ztOS 0.4 to 0.5.2: always 0. ztOS 0.5.3: a load-time parameter again, as in
+ * beyondx (b05e159 l.270-274), 0 by default, and refused at probe without
+ * seance_son=1 (rule 11: mapping the CP's memory is a new hardware step;
+ * beyondx's zaudio-vss.sh guard exists because the mapping has hung boots,
+ * so it never goes in modprobe.d: set by hand, for one load, in the session). */
+static int vss_cp;
+module_param(vss_cp, int, 0444);
+MODULE_PARM_DESC(vss_cp, "map the CP's VSS region at 0xa0000000 instead of a stand-in (needs seance_son=1)");
+
+/* ztOS 0.5.3: the session's key (see the header), read at each use */
+static bool seance_son;
+module_param(seance_son, bool, 0600);
+MODULE_PARM_DESC(seance_son, "1: allow vss_cp=1, call_mode=2 and ipc, for the sound session with x13alx (rule 11)");
 
 static int rt_streams = 3;
 module_param(rt_streams, int, 0644);
@@ -922,6 +945,198 @@ static void rt_for_call(bool on)
 	}
 }
 
+/* ==== chemin d'appel : début (scripts/test-son-appel-b1lte.sh compile cette
+ * section seule, avec gcc, hors du noyau) ====
+ *
+ * Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-12, branch 06-inventaire (0.6, ligne 6: the call's sound; study:
+ * docs/etudes/etude-son-appel.md). Read in full before writing: Samsung's
+ * abox_vss.c, the call parts of abox.c (modem notifier, VSS mapping),
+ * abox_rdma.c and abox_wdma.c (PLATFORM_CALL), abox_cmpnt_v20.c (Audio Mode,
+ * Sound Type); beyondx b05e159 snd-zrn-abox-bx.c (call_set, vss_cp,
+ * vss_mark_clear, zaudio-vss.sh); this driver's call section.
+ *
+ * call_mode (0444, set at load only):
+ *   0 (default) call=1 refused, as since ztOS 0.4;
+ *   1 SIMULATION: call=1 and call=0 log, in order, every action of the real
+ *     path ("call sim #n: ... (not sent)" for a message to the DSP, "(not
+ *     done)" for the rest: call_on, the buffers, the realtime streams and
+ *     UAIF1, WDMA4, the amps), the same list as call_mode 2 (call_run);
+ *     nothing is sent, nothing written, call_on never set;
+ *   2 the real path (ztOS 0.5.3, 053-son): only with seance_son=1 and
+ *     vss_cp=1 (the CP's VSS mapped at probe), else call=1 is refused as in
+ *     mode 0; call=0 is always allowed, to end a call.
+ * call_speaker (0644): the call's output, 0 the earpiece (SET_TYPE VOICE),
+ * 1 the speaker (SET_TYPE SPEAKER); read at call=1 only. The amps in a call
+ * follow call_amp_mask (2, the earpiece, by default), not call_speaker.
+ *
+ * The order: Samsung's HAL sets "Audio Mode" IN_CALL and "Sound Type" before
+ * it opens the call PCMs (abox_cmpnt_v20.c audio_mode_put_ipc and
+ * sound_type_put_ipc: IPC_SYSTEM ABOX_SET_MODE / ABOX_SET_TYPE, param1);
+ * then libaudioproxy's proxy_start_voice_call opens "Voice Call RX" (RDMA4)
+ * and "Voice Call TX" (WDMA2) as this driver did since beyondx: OPEN both,
+ * SET_BUFFER and HW_PARAMS each, PREPARE both, TRIGGER both. Off: the
+ * reverse, then Audio Mode NORMAL. ABOX_START_VSS is not here: Samsung sends
+ * it from its modem notifier when the CP comes online (abox.c), once per CP
+ * start, not per call.
+ */
+static int call_mode;
+module_param(call_mode, int, 0444);
+MODULE_PARM_DESC(call_mode, "0 calls refused (default), 1 simulation (logged, nothing sent), 2 real (needs seance_son=1 and vss_cp=1)");
+static int call_speaker;
+module_param(call_speaker, int, 0644);
+/* call_mode 1: the simulated call's state (read-only: call_sim) */
+static bool call_sim;
+module_param(call_sim, bool, 0444);
+MODULE_PARM_DESC(call_speaker, "the call's output: 0 earpiece (default), 1 speaker");
+
+#define CALL_MODE_NORMAL	0	/* enum audio_mode, Samsung's abox.h */
+#define CALL_MODE_IN_CALL	2
+#define CALL_TYPE_VOICE		0	/* enum sound_type */
+#define CALL_TYPE_SPEAKER	1
+#define CALL_STEPS_MAX		16
+
+struct call_step {
+	u32 ipc, ch, type, a, b, c;
+	const char *what;
+};
+
+static int call_step_add(struct call_step *s, int n, u32 ipc, u32 ch, u32 type,
+			 u32 a, u32 b, u32 c, const char *what)
+{
+	if (n >= CALL_STEPS_MAX)
+		return n;
+	s[n] = (struct call_step){ ipc, ch, type, a, b, c, what };
+	return n + 1;
+}
+
+/* the messages of call=1 (on) or call=0 (off), in order; returns how many */
+static int call_steps(bool on, u32 rate, u32 period_bytes, bool speaker,
+		      struct call_step *s)
+{
+	int n = 0;
+
+	if (on) {
+		n = call_step_add(s, n, IPC_SYSTEM, 0, ABOX_SET_MODE, CALL_MODE_IN_CALL, 0, 0, "audio mode IN_CALL");
+		n = call_step_add(s, n, IPC_SYSTEM, 0, ABOX_SET_TYPE,
+				  speaker ? CALL_TYPE_SPEAKER : CALL_TYPE_VOICE, 0, 0,
+				  speaker ? "sound type SPEAKER" : "sound type VOICE");
+		n = call_step_add(s, n, IPC_PCMPLAYBACK, 4, PCM_PLTDAI_OPEN, 0, 0, 0, "rx RDMA4 open");
+		n = call_step_add(s, n, IPC_PCMCAPTURE, 2, PCM_PLTDAI_OPEN, 0, 0, 0, "tx WDMA2 open");
+		n = call_step_add(s, n, IPC_PCMPLAYBACK, 4, PCM_SET_BUFFER, IOVA_RDMA4, period_bytes, 4, "rx buffer");
+		n = call_step_add(s, n, IPC_PCMPLAYBACK, 4, PCM_PLTDAI_HW_PARAMS, rate, 16, 2, "rx hw params");
+		n = call_step_add(s, n, IPC_PCMCAPTURE, 2, PCM_SET_BUFFER, IOVA_WDMA2, period_bytes, 4, "tx buffer");
+		n = call_step_add(s, n, IPC_PCMCAPTURE, 2, PCM_PLTDAI_HW_PARAMS, rate, 16, 2, "tx hw params");
+		n = call_step_add(s, n, IPC_PCMPLAYBACK, 4, PCM_PLTDAI_PREPARE, 0, 0, 0, "rx prepare");
+		n = call_step_add(s, n, IPC_PCMCAPTURE, 2, PCM_PLTDAI_PREPARE, 0, 0, 0, "tx prepare");
+		n = call_step_add(s, n, IPC_PCMPLAYBACK, 4, PCM_PLTDAI_TRIGGER, 1, 0, 0, "rx start");
+		n = call_step_add(s, n, IPC_PCMCAPTURE, 2, PCM_PLTDAI_TRIGGER, 1, 0, 0, "tx start");
+	} else {
+		n = call_step_add(s, n, IPC_PCMCAPTURE, 2, PCM_PLTDAI_TRIGGER, 0, 0, 0, "tx stop");
+		n = call_step_add(s, n, IPC_PCMPLAYBACK, 4, PCM_PLTDAI_TRIGGER, 0, 0, 0, "rx stop");
+		n = call_step_add(s, n, IPC_PCMCAPTURE, 2, PCM_PLTDAI_HW_FREE, 0, 0, 0, "tx hw free");
+		n = call_step_add(s, n, IPC_PCMPLAYBACK, 4, PCM_PLTDAI_HW_FREE, 0, 0, 0, "rx hw free");
+		n = call_step_add(s, n, IPC_PCMCAPTURE, 2, PCM_PLTDAI_CLOSE, 0, 0, 0, "tx close");
+		n = call_step_add(s, n, IPC_PCMPLAYBACK, 4, PCM_PLTDAI_CLOSE, 0, 0, 0, "rx close");
+		n = call_step_add(s, n, IPC_SYSTEM, 0, ABOX_SET_MODE, CALL_MODE_NORMAL, 0, 0, "audio mode NORMAL");
+	}
+	return n;
+}
+
+/* one action of a call that is not a message: logged; done only for real */
+static void call_note(bool real, int *k, const char *what)
+{
+	if (real)
+		pr_info(ZLOG "call #%d: %s (done)\n", ++*k, what);
+	else
+		pr_info(ZLOG "call sim #%d: %s (not done)\n", ++*k, what);
+}
+
+/* a message of call_steps(): IPC_SYSTEM as "ipcid task msgtype param1"
+ * (the ipc parameter's form; Samsung's ABOX_IPC_MSG msg.system), the DMAs'
+ * through dma_msg() as beyondx's CALL_R and CALL_W */
+static int call_send(const struct call_step *s)
+{
+	u32 m[4] = { s->ipc, s->ch, s->type, s->a };
+
+	if (s->ipc == IPC_SYSTEM)
+		return ipc_send(m, 4);
+	return dma_msg(s->ipc, s->ch, s->type, s->a, s->b, s->c);
+}
+
+/*
+ * call=1 or call=0: REAL (call_mode 2, call_set has checked seance_son and
+ * vss_cp) or SIMULATED (call_mode 1: every action logged, none done, call_on
+ * never set). One list for both, so what the simulation logs before a step
+ * of the session is what the real path then does, in that order.
+ * On, as beyondx's call_set (b05e159 l.849-866, l.877-883): call_on, the two
+ * buffers zeroed; the messages, Audio Mode and Sound Type first (Samsung's
+ * order), stopping at the first that fails as beyondx's ?: chain does; then
+ * the realtime streams and UAIF1 (rt_for_call), WDMA4 (vi_start: without it
+ * the VSS sends only zeros, beyondx l.760-768), the amps (all off first: the
+ * earpiece, on for stereo media through its protection, must not stay on
+ * that way into a handset call; then call_amp_mask).
+ * Off (l.867-876): WDMA4 off, every message sent whatever fails, call_on 0,
+ * rt_for_call(false), the amps (the AP's mask).
+ */
+static int call_run(bool on, bool real)
+{
+	struct call_step s[CALL_STEPS_MAX];
+	int i, n, k = 0, r, ret = 0;
+
+	n = call_steps(on, call_rate, CALL_PERIOD_BYTES, call_speaker == 1, s);
+	if (on) {
+		if (real) {
+			WRITE_ONCE(call_on, 1);
+			memset(call_r, 0, CALL_BYTES);
+			memset(call_w, 0, CALL_BYTES);
+		}
+		call_note(real, &k, "call_on=1, the RDMA4 and WDMA2 buffers zeroed");
+	} else {
+		if (real)
+			vi_stop();
+		call_note(real, &k, "WDMA4 off (vi_stop)");
+	}
+	for (i = 0; i < n; i++) {
+		if (!real) {
+			pr_info(ZLOG "call sim #%d: %s: ipc %u ch %u type %u (%#x %u %u) (not sent)\n",
+				++k, s[i].what, s[i].ipc, s[i].ch, s[i].type, s[i].a, s[i].b, s[i].c);
+			continue;
+		}
+		r = call_send(&s[i]);
+		pr_info(ZLOG "call #%d: %s: ipc %u ch %u type %u (%#x %u %u) (sent, %d)\n",
+			++k, s[i].what, s[i].ipc, s[i].ch, s[i].type, s[i].a, s[i].b, s[i].c, r);
+		if (r && !ret)
+			ret = r;
+		if (r && on) {
+			pr_warn(ZLOG "call #%d failed (%d): the next messages are not sent\n", k, r);
+			break;
+		}
+	}
+	if (on) {
+		if (real)
+			rt_for_call(true);
+		call_note(real, &k, "the realtime streams and UAIF1 for the call, if not running (rt_for_call 1)");
+		if (real)
+			vi_start();
+		call_note(real, &k, "WDMA4 on if call_vi=1, the VSS's echo reference (vi_start)");
+	} else {
+		if (real)
+			WRITE_ONCE(call_on, 0);
+		call_note(real, &k, "call_on=0");
+		if (real)
+			rt_for_call(false);
+		call_note(real, &k, "the realtime streams, UAIF1 and the amps' power off unless the AP's stream runs (rt_for_call 0)");
+	}
+	if (real) {
+		amps_power(false);
+		amps_apply();
+	}
+	call_note(real, &k, on ? "the amps: all off, then call_amp_mask (amps_power 0, amps_apply)" :
+		  "the amps: all off, then as the AP's stream needs (amps_power 0, amps_apply)");
+	return ret;
+}
+
 static int call_set(const char *arg, const struct kernel_param *kp)
 {
 	bool on;
@@ -929,53 +1144,37 @@ static int call_set(const char *arg, const struct kernel_param *kp)
 
 	if (ret)
 		return ret;
-	if (on) {	/* ztOS 0.4 */
-		pr_warn(ZLOG "call=1 refused: no calls in ztOS 0.4 (no modem)\n");
+	if (call_mode == 1) {	/* nothing sent, nothing written */
+		/* call_sim, never call_on: the amps and the realtime streams read
+		 * call_on, and a simulated call must not change the real sound */
+		if (on == call_sim)
+			return 0;
+		if (on)
+			pr_info(ZLOG "call sim: call_mode=2 would %s (seance_son=%d vss_cp=%d)\n",
+				READ_ONCE(seance_son) && vss_cp ? "do the following" : "refuse call=1",
+				READ_ONCE(seance_son), vss_cp);
+		call_run(on, false);
+		call_sim = on;
+		pr_info(ZLOG "call streams %s (simulation)\n", on ? "on" : "off");
+		return 0;
+	}
+	/* ztOS 0.4 to 0.5.2: always refused; 0.5.3: the session's real path */
+	if (on && (call_mode != 2 || !READ_ONCE(seance_son) || !vss_cp)) {
+		pr_warn(ZLOG "call=1 refused: call_mode=%d seance_son=%d vss_cp=%d (the real path needs 2, 1 and 1: the session with x13alx)\n",
+			call_mode, READ_ONCE(seance_son), vss_cp);
 		return -EOPNOTSUPP;
 	}
 	if (!booted || !call_r || !call_w)
 		return -ENODEV;
 	if (on == !!call_on)
 		return 0;
-	if (on) {
-		WRITE_ONCE(call_on, 1);
-		memset(call_r, 0, CALL_BYTES);
-		memset(call_w, 0, CALL_BYTES);
-		ret = CALL_R(PCM_PLTDAI_OPEN, 0, 0, 0) ?:
-		      CALL_W(PCM_PLTDAI_OPEN, 0, 0, 0) ?:
-		      CALL_R(PCM_SET_BUFFER, IOVA_RDMA4, CALL_PERIOD_BYTES, 4) ?:
-		      CALL_R(PCM_PLTDAI_HW_PARAMS, call_rate, 16, 2) ?:
-		      CALL_W(PCM_SET_BUFFER, IOVA_WDMA2, CALL_PERIOD_BYTES, 4) ?:
-		      CALL_W(PCM_PLTDAI_HW_PARAMS, call_rate, 16, 2) ?:
-		      CALL_R(PCM_PLTDAI_PREPARE, 0, 0, 0) ?:
-		      CALL_W(PCM_PLTDAI_PREPARE, 0, 0, 0) ?:
-		      CALL_R(PCM_PLTDAI_TRIGGER, 1, 0, 0) ?:
-		      CALL_W(PCM_PLTDAI_TRIGGER, 1, 0, 0);
-		/* after the VSS has its streams (zcell's silence has them running
-		 * by then, as in the calls that worked) */
-		rt_for_call(true);
-		vi_start();
-	} else {
-		vi_stop();
-		CALL_W(PCM_PLTDAI_TRIGGER, 0, 0, 0);
-		CALL_R(PCM_PLTDAI_TRIGGER, 0, 0, 0);
-		CALL_W(PCM_PLTDAI_HW_FREE, 0, 0, 0);
-		CALL_R(PCM_PLTDAI_HW_FREE, 0, 0, 0);
-		CALL_W(PCM_PLTDAI_CLOSE, 0, 0, 0);
-		ret = CALL_R(PCM_PLTDAI_CLOSE, 0, 0, 0);
-		WRITE_ONCE(call_on, 0);
-		rt_for_call(false);
-	}
+	ret = call_run(on, true);
 	pr_info(ZLOG "call streams %s (%d)\n", on ? "on" : "off", ret);
-	/* call_amp_mask while the call runs. All off first: the earpiece, on
-	 * for stereo media through its protection (dsp_vol_boost), must not stay
-	 * on that way into a handset call (spk_route) */
-	amps_power(false);
-	amps_apply();
 	return ret;
 }
 static const struct kernel_param_ops call_ops = { .set = call_set, .get = param_get_int };
 module_param_cb(call, &call_ops, &call_on, 0644);
+/* ==== chemin d'appel : fin ==== */
 
 /*
  * The loudest sample in up to 8 KB of a DMA's buffer, read where the DMA
@@ -1266,6 +1465,11 @@ static int ipc_set(const char *arg, const struct kernel_param *kp)
 	}
 	if (n < 3)
 		return -EINVAL;
+	/* ztOS 0.5.3: a raw message reaches the DSP only in the session */
+	if (!READ_ONCE(seance_son)) {
+		pr_warn(ZLOG "ipc refused: seance_son=0 (raw DSP messages: the session with x13alx)\n");
+		return -EPERM;
+	}
 	if (m[0] == IPC_SYSTEM && m[2] == ABOX_START_VSS)
 		vss_mark_clear("START_VSS");
 	return ipc_send(m, n);
@@ -4697,6 +4901,12 @@ static int dsp_start(struct device *dev)
 			memset(wdma4_buf, 0, VI_BYTES);
 			ret = mmu_map(IOVA_WDMA4, wdma4_pa, VI_BYTES);
 		}
+	}
+	/* ztOS 0.5.3, 053-son: vss_cp only with seance_son */
+	if (vss_cp && !READ_ONCE(seance_son)) {
+		pr_warn(ZLOG "vss_cp=%d refused: seance_son=0 (the CP's VSS stays unmapped, stand-ins used)\n",
+			vss_cp);
+		vss_cp = 0;
 	}
 	if (!ret)
 		ret = vss_cp ? mmu_map(IOVA_VSS, CP_VSS_PA, CP_VSS_SIZE) :

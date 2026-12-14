@@ -1,6 +1,6 @@
 # ztOS recovery
 
-Situation au 13 décembre 2026 : **ztOS Recovery 1.2 est sur le téléphone de test** ; la 1.1 y a installé ztOS sur le nouveau partitionnement le 12 décembre. Elle démarre, s'utilise au doigt, et a écrit le système et créé les données ; ztOS a démarré ensuite. Aucune image n'est distribuée par ce dépôt : on la construit soi-même. Livrée avec la version 0.5.2 ; ce qui reste à faire est listé plus bas.
+Situation au 14 décembre 2026 : **ztOS Recovery 1.3 est sur le téléphone de test** depuis le 14 décembre, validée à l'écran (titre dégagé de la caméra, cercle du journal, saisie en bas) ; l'écran du modem reste à voir sur le téléphone. La 1.1 y a installé ztOS sur le nouveau partitionnement le 12 décembre. Elle démarre, s'utilise au doigt, et a écrit le système et créé les données ; ztOS a démarré ensuite. Aucune image n'est distribuée par ce dépôt : on la construit soi-même. Livrée avec la version 0.5.2 ; ce qui reste à faire est listé plus bas.
 
 ## Ce que c'est
 
@@ -22,7 +22,15 @@ L'image de RECOVERY est signée de notre propre clé, qui reste hors du dépôt.
 - **Contrôle indépendant après l'installation** : l'empreinte (SHA-256) de la partition écrite, relue sur le téléphone, est égale à celle de l'image construite sur le PC.
 - **Premier démarrage de ztOS** ensuite, sur le nouveau partitionnement ([partitions.md](partitions.md)).
 
-## Nouveau en 1.2 (sur le téléphone depuis le 13 décembre 2026)
+## Nouveau en 1.3 (sur le téléphone depuis le 14 décembre 2026)
+
+- **Trou de la caméra respecté** : le titre est remonté, l'étiquette et la batterie se placent à gauche du trou (203 × 149 px en haut à droite, plus une marge) ; aucun pixel n'y est dessiné, contrôlé sur les 132 écrans des six langues.
+- **Journal et retour derrière un cercle discret en bas à droite**, toujours à la même place ; les boutons se rangent à sa gauche.
+- **Confirmation à portée du pouce** : la saisie du mot, les boutons et le clavier sont calés en bas de l'écran, au-dessus de la note ; le vide passe en haut.
+- **Le modem dans « informations sur l'appareil »**, lu sans jamais démarrer le modem : nom du modem, version du micrologiciel (lue dans l'en-tête de la partition `radio`, ouverte en lecture seule), révision de la carte, présence et taille des partitions du modem, et état de la copie du NV (« faite » ou « pas encore faite », d'après les noms et tailles des fichiers seulement, jamais leur contenu, qui porte l'IMEI). Pas encore vu sur le téléphone.
+- Rien ne change dans l'installation : même mot à saisir, même procédure depuis le PC.
+
+## Nouveau en 1.2 (sur le téléphone du 13 au 14 décembre 2026)
 
 Écrit et essayé sur le PC ; la 1.2 est sur le téléphone, mais ces points n'y ont pas encore servi (prochaine réinstallation) :
 
@@ -62,7 +70,7 @@ Durées relevées sur le téléphone de test, première installation : état ini
 
 ## Nom et version
 
-- La recovery elle-même : **ztOS Recovery 1.2**, affiché en dernière ligne de « informations sur l'appareil ». Ce numéro est défini à un seul endroit du code.
+- La recovery elle-même : **ztOS Recovery 1.3**, affiché en dernière ligne de « informations sur l'appareil ». Ce numéro est défini à un seul endroit du code.
 - En tête des écrans : « ztOS <version> recovery », par exemple « ztOS 0.5.2 recovery », avec la version lue dans l'identité du système installé (`/etc/os-release`) ; sans système installé lisible, « ztOS recovery ».
 
 ## Entrée
@@ -88,16 +96,16 @@ Fond noir, tuiles plates, police Open Sans allégée, accent bleu canard ; rouge
    | remise à zéro | efface les données | rouge |
 
    Dessous : un interrupteur **shell par USB** et l'entrée **informations sur l'appareil**.
-4. **Confirmation.** Pour la réinstallation et la remise à zéro : l'écran dit ce qui sera effacé et ce qui reste, rappelle la partition visée, et demande de saisir un mot, au clavier de la langue choisie. Le bouton reste éteint tant que le mot n'est pas complet.
+4. **Confirmation.** Pour la réinstallation et la remise à zéro : l'écran dit ce qui sera effacé et ce qui reste, rappelle la partition visée, et demande de saisir un mot, au clavier de la langue choisie. Depuis la 1.3, la saisie, les boutons et le clavier sont en bas de l'écran. Le bouton reste éteint tant que le mot n'est pas complet.
 5. **Journaux.** Trois onglets (noyau, système, plantage), en plein écran, en lecture seule.
-6. **Informations sur l'appareil.** Lecture seule. Toutes les valeurs sont lues sur le matériel au démarrage, aucune n'est écrite en dur ; une valeur illisible s'affiche « non lu ». Dernières lignes : batterie (niveau et courant), version de la recovery.
+6. **Informations sur l'appareil.** Lecture seule. Toutes les valeurs sont lues sur le matériel au démarrage, aucune n'est écrite en dur ; une valeur illisible s'affiche « non lu ». Depuis la 1.3, cinq lignes sur le modem (modem, micrologiciel, révision de la carte, partitions du modem, copie du NV). Dernières lignes : batterie (niveau et courant), version de la recovery.
 7. **Suivi.** Pendant une installation ou une remise à zéro : le logo parcouru par une lumière, l'opération, l'étape en cours, et « Ne pas éteindre le téléphone. » ; aucune issue tant que le travail tourne. À la fin : « redémarrer » après une installation ; « retour » et « redémarrer » après une remise à zéro ; « journaux » et « retour » après un échec.
 
 Navigation au doigt, ou aux touches : volume pour se déplacer, marche pour valider.
 
 ## Les écrans en images
 
-Les sept écrans, dans les six langues. Ces images sont produites par le programme lui-même, dans sa variante qui dessine dans des fichiers (`kernel/beyond1lte/recovery/zr-image.c` : `screens` pour les six premiers écrans, `work` pour le suivi), avec des données d'exemple : batterie à 78 %, version 0.5.2. Le numéro de série et l'IMEI n'y figurent pas : ils ne s'affichent que sur l'appareil.
+Les sept écrans, dans les six langues. Ces images sont produites par le programme lui-même, dans sa variante qui dessine dans des fichiers (`kernel/beyond1lte/recovery/zr-image.c` : `screens` pour les six premiers écrans, `work` pour le suivi), avec des données d'exemple : batterie à 78 %, système 0.5.2 dans le titre, recovery 1.3 (images refaites le 14 décembre 2026). Le numéro de série et l'IMEI n'y figurent pas : ils ne s'affichent que sur l'appareil.
 
 Première ligne : choix de la langue, avertissement, accueil, confirmation, journaux, informations sur l'appareil. Seconde ligne, l'écran de suivi : en attente du PC, copie du système, installation terminée, remise à zéro.
 

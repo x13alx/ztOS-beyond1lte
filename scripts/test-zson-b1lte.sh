@@ -535,8 +535,12 @@ if git -C "$BXF" cat-file -e b05e159:audio/beyondx/snd-zrn-abox-bx.c 2>/dev/null
 else
 	fail "omonullos-beyondx b05e159 introuvable dans $BXF (en-tête non comparé)"
 fi
-sans "vss_cp n'est plus un paramètre" 'module_param[_a-z]*\(vss_cp'
-chk "vss_cp toujours 0 (const)" grep -qx 'static const int vss_cp;' "$P"
+# 0.5.3 (053-son) : vss_cp redevient un paramètre de chargement, 0 par défaut,
+# refusé au sondage sans seance_son (test-son-appel-b1lte.sh le vérifie en détail)
+chk "vss_cp : paramètre de chargement, 0 par défaut" bash -c 'grep -qx "static int vss_cp;" "$1" && grep -qx "module_param(vss_cp, int, 0444);" "$1"' _ "$P"
+chk "vss_cp sans seance_son (0600, 0 par défaut) remis à 0 au sondage" \
+	bash -c 'grep -qx "static bool seance_son;" "$1" && grep -qx "module_param(seance_son, bool, 0600);" "$1" &&
+		grep -qxF "	if (vss_cp && !READ_ONCE(seance_son)) {" "$1"' _ "$P"
 sans "plus d'amp_gain ni de dsp_gain" '\b(amp_gain|dsp_gain)\b'
 chk "dry à 0 par défaut, lecture seule" bash -c 'grep -qx "static int dry;" "$1" && grep -qx "module_param(dry, int, 0444);" "$1"' _ "$P"
 chk "amp_dsp=3 et amp_mask=3 par défaut" bash -c 'grep -q "^static int amp_dsp = 3;" "$1" && grep -q "^static int amp_mask = 3;" "$1"' _ "$P"

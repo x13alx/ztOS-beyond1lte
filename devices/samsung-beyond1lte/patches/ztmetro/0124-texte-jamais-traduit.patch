@@ -1,0 +1,272 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0124 de ztMETRO (le texte des
+personnes et du réseau n'est jamais traduit).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0123.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13
+(branche 053-defauts, ztOS 0.5.3.1), décision de x13alx du 2026-12-13
+(docs/etudes/diagnostic-essais-053.md, point 1).
+- Essai de x13alx : la bulle « test » lue « tester », « yes » lue « oui » :
+  zmc_text, zmc_text_line et zmc_text_width cherchent toute la chaîne dans
+  la table de la langue (zt_tr, code d'amont).
+- Le cœur : zmc_text_raw, zmc_text_line_raw, zmc_text_width_raw dessinent
+  et mesurent sans traduire ; les trois d'origine traduisent puis les
+  appellent (rien ne change pour le reste).
+- Messages : bulles, leur largeur et leur hauteur, aperçu de la liste,
+  case de saisie, nom ou numéro (liste et en-tête).
+- Téléphone : historique, numéros abrégés, suggestions du clavier, numéro
+  composé, nom sous le clavier, écran d'appel, fiche d'un contact.
+- Contacts : liste, lettres, fiche.
+
+--- a/contacts/ztcontacts.c
++++ b/contacts/ztcontacts.c
+@@ -133,7 +133,7 @@ static void dialable(const char *number, char *out, size_t size) {
+ static void person_row(cairo_t *cr, double y, const struct contact *c, int who) {
+ 	contact_tile(cr, MARGIN, y + 3, 48, c->name, c->uid);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text_line(cr, c->name, FONT_SEMILIGHT, 22, MARGIN + 60, y + 13, zmc.width - 2 * MARGIN - 60);
++	zmc_text_line_raw(cr, c->name, FONT_SEMILIGHT, 22, MARGIN + 60, y + 13, zmc.width - 2 * MARGIN - 60);
+ 	if (who >= 0) {
+ 		zmc_add_hit(0, y, zmc.width, 54, ACT_OPEN, who);
+ 	}
+@@ -210,7 +210,7 @@ static void draw_row(cairo_t *cr, int row) {
+ 	cairo_rectangle(cr, MARGIN, 6, 42, 42);
+ 	cairo_fill(cr);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text(cr, text, FONT_SEMILIGHT, 26, MARGIN + 6, 14, 0);
++	zmc_text_raw(cr, text, FONT_SEMILIGHT, 26, MARGIN + 6, 14, 0);
+ }
+ 
+ static bool row_hit(int row, double x, double y, struct zmc_hit *hit) {
+@@ -313,7 +313,7 @@ static double draw_card(cairo_t *cr) {
+ 	contact_tile(cr, MARGIN, y, 150, c->name, c->uid);
+ 	y += 162;
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	y += zmc_text(cr, c->name, FONT_LIGHT, 34, MARGIN, y, zmc.width - 2 * MARGIN) + 12;
++	y += zmc_text_raw(cr, c->name, FONT_LIGHT, 34, MARGIN, y, zmc.width - 2 * MARGIN) + 12;
+ 
+ 	if (c->mobile[0]) {
+ 		y = zmc_entry(cr, y, "call mobile", c->mobile, ACT_CALL, 0);
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -488,9 +488,17 @@ static PangoFontDescription *font_at(const char *font, double size) {
+ 	return desc;
+ }
+ 
++/* ztOS (Galaxy S10) 0124: zmc_text, zmc_text_line and zmc_text_width look the
++ * whole string up in the language table (zt_tr); the _raw ones draw it as it
++ * is, for what a person wrote or the network sent (a message "test" or "yes",
++ * a name, a number), which must never come out translated. */
+ double zmc_text(cairo_t *cr, const char *s, const char *font, double size,
+ 		double x, double y, double wrap_width) {
+-	s = zt_tr(s);
++	return zmc_text_raw(cr, zt_tr(s), font, size, x, y, wrap_width);
++}
++
++double zmc_text_raw(cairo_t *cr, const char *s, const char *font, double size,
++		double x, double y, double wrap_width) {
+ 	if (dotmatrix()) {
+ 		return dm_type(cr, s, size, x, y, 0, 0, false, wrap_width);
+ 	}
+@@ -511,7 +519,10 @@ double zmc_text(cairo_t *cr, const char *s, const char *font, double size,
+ 
+ /* One line of it, with an ellipsis where it would not fit in the width. */
+ void zmc_text_line(cairo_t *cr, const char *s, const char *font, double size, double x, double y, double width) {
+-	s = zt_tr(s);
++	zmc_text_line_raw(cr, zt_tr(s), font, size, x, y, width);
++}
++
++void zmc_text_line_raw(cairo_t *cr, const char *s, const char *font, double size, double x, double y, double width) {
+ 	if (dotmatrix()) {
+ 		dm_type(cr, s, size, x, y, width, 0, false, 0);
+ 		return;
+@@ -3758,7 +3769,10 @@ void zmc_osk_box(int bottom) {
+ }
+ 
+ double zmc_text_width(const char *s, const char *font, double size) {
+-	s = zt_tr(s);
++	return zmc_text_width_raw(zt_tr(s), font, size);
++}
++
++double zmc_text_width_raw(const char *s, const char *font, double size) {
+ 	if (dotmatrix()) {
+ 		return dm_type_width(s, size);
+ 	}
+--- a/core/zrnmetrocore.h
++++ b/core/zrnmetrocore.h
+@@ -263,6 +263,9 @@ void zmc_osk_box(int bottom);
+ void zmc_toggle(cairo_t *cr, double x, double y, bool on);
+ /* How wide `s` comes out in `font` at `size` points. */
+ double zmc_text_width(const char *s, const char *font, double size);
++/* ztOS (Galaxy S10) 0124: the same, never translated (what a person wrote or
++ * the network sent) */
++double zmc_text_width_raw(const char *s, const char *font, double size);
+ /* `s` with its middle at cx. */
+ void zmc_text_centred(cairo_t *cr, const char *s, const char *font, double size, double cx, double y);
+ /* One of the phone's round buttons: a ring 44 points across with a glyph in
+@@ -342,6 +345,11 @@ void zmc_slider(cairo_t *cr, double x, double y, double w, int percent, const ch
+ double zmc_text(cairo_t *cr, const char *s, const char *font, double size, double x, double y, double wrap_width);
+ /* one line, ending in an ellipsis where it is wider than the width */
+ void zmc_text_line(cairo_t *cr, const char *s, const char *font, double size, double x, double y, double width);
++/* ztOS (Galaxy S10) 0124: zmc_text and zmc_text_line look the whole string up
++ * in the language table; these draw it as it is, for what a person wrote or
++ * the network sent (messages, names, numbers) */
++double zmc_text_raw(cairo_t *cr, const char *s, const char *font, double size, double x, double y, double wrap_width);
++void zmc_text_line_raw(cairo_t *cr, const char *s, const char *font, double size, double x, double y, double width);
+ void zmc_add_hit(double x, double y, double w, double h, int action, int arg);
+ void zmc_set_rgb(cairo_t *cr, uint32_t color);
+ /* A picture (a person's photo) cut to a square at x, y, `size` points across.
+--- a/messages/ztmessages.c
++++ b/messages/ztmessages.c
+@@ -480,7 +480,7 @@ static double draw_threads(cairo_t *cr) {
+ 		}
+ 		cairo_new_path(cr);
+ 		if (unread) zmc_accent(cr); else cairo_set_source_rgb(cr, 1, 1, 1);
+-		zmc_text_line(cr, name, unread ? FONT_SEMIBOLD : FONT_SEMILIGHT, 24, left, y - 3, zmc.width - left - MARGIN - when_w - 10);
++		zmc_text_line_raw(cr, name, unread ? FONT_SEMIBOLD : FONT_SEMILIGHT, 24, left, y - 3, zmc.width - left - MARGIN - when_w - 10);
+ 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 		zmc_text(cr, when, FONT_REGULAR, 12.5, zmc.width - MARGIN - when_w, y + 8, 0);
+ 		/* its last line, on one line */
+@@ -498,7 +498,7 @@ static double draw_threads(cairo_t *cr) {
+ 		} else if (unread) {
+ 			cairo_set_source_rgb(cr, 1, 1, 1);
+ 		}
+-		zmc_text_line(cr, line, FONT_REGULAR, 14, left, y + 30, zmc.width - left - MARGIN);
++		zmc_text_line_raw(cr, line, FONT_REGULAR, 14, left, y + 30, zmc.width - left - MARGIN);
+ 		zmc_add_hit(0, y - 2, zmc.width, 58, ACT_OPEN, t);
+ 		if (t == menu_for) {
+ 			menu_at = y + 56;
+@@ -519,7 +519,7 @@ static double draw_threads(cairo_t *cr) {
+ static double text_height(cairo_t *cr, const char *text, const char *font, double size, double width) {
+ 	cairo_save(cr);
+ 	cairo_set_source_rgba(cr, 0, 0, 0, 0);
+-	double h = zmc_text(cr, text, font, size, 0, -10000, width);
++	double h = zmc_text_raw(cr, text, font, size, 0, -10000, width);
+ 	cairo_restore(cr);
+ 	return h;
+ }
+@@ -607,7 +607,7 @@ static void draw_compose(cairo_t *cr, double y, int page) {
+ 		cairo_save(cr);
+ 		cairo_rectangle(cr, MARGIN, y + 8, box_w, box_h);
+ 		cairo_clip(cr);
+-		zmc_text(cr, text, FONT_REGULAR, BOX_FONT_SIZE, MARGIN + 10,
++		zmc_text_raw(cr, text, FONT_REGULAR, BOX_FONT_SIZE, MARGIN + 10,
+ 			y + 8 + 11 - fmax(0, whole + 22 - box_h), inner);
+ 		cairo_restore(cr);
+ 	} else {
+@@ -738,7 +738,7 @@ static void bubble(cairo_t *cr, const struct message *m, double x, double y, dou
+ 	}
+ 	cairo_new_path(cr);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	double used = zmc_text(cr, m->text, FONT_REGULAR, 15, x + pad, y + 8 + pad, w - 2 * pad);
++	double used = zmc_text_raw(cr, m->text, FONT_REGULAR, 15, x + pad, y + 8 + pad, w - 2 * pad);
+ 	cairo_new_path(cr);
+ 	/* when, and what became of it, in the foot of the bubble */
+ 	double sw = zmc_text_width(stamp, FONT_REGULAR, 11.5);
+@@ -758,7 +758,7 @@ static void bubble_size(cairo_t *cr, const struct message *m, char *stamp, size_
+ 	/* as wide as it needs, up to most of the screen */
+ 	double w = most, stamp_w = zmc_text_width(stamp, FONT_REGULAR, 11.5) + 2 * pad;
+ 	if (!strchr(m->text, '\n')) {
+-		double one = zmc_text_width(m->text, FONT_REGULAR, 15) + 2 * pad + 2;
++		double one = zmc_text_width_raw(m->text, FONT_REGULAR, 15) + 2 * pad + 2;
+ 		if (one < most) w = fmax(one, fmax(stamp_w, 64));
+ 	}
+ 	w = fmin(fmax(w, stamp_w), zmc.width - 2 * MARGIN);
+@@ -770,7 +770,7 @@ static double draw_thread(cairo_t *cr) {
+ 	const char *name = name_of(with);
+ 	double y = zmc_header(cr, "");
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text_line(cr, name, FONT_SEMILIGHT, 28, MARGIN, 46, zmc.width - 2 * MARGIN);
++	zmc_text_line_raw(cr, name, FONT_SEMILIGHT, 28, MARGIN, 46, zmc.width - 2 * MARGIN);
+ 	cairo_new_path(cr);
+ 	time_t since = sample ? 0 : hidden_before(with);
+ 	/* A short conversation sits on the box, not under the title: with the
+--- a/phone/ztphone.c
++++ b/phone/ztphone.c
+@@ -417,7 +417,7 @@ static double draw_history(cairo_t *cr) {
+ 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 		zmc_text(cr, when, FONT_REGULAR, 13, zmc.width - MARGIN - tw, y + 6, 0);
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+-		zmc_text_line(cr, name_of(c->number), FONT_SEMILIGHT, 24, MARGIN + 58, y, zmc.width - MARGIN - 58 - tw - 14);
++		zmc_text_line_raw(cr, name_of(c->number), FONT_SEMILIGHT, 24, MARGIN + 58, y, zmc.width - MARGIN - 58 - tw - 14);
+ 		if (missed) {
+ 			zmc_accent(cr);
+ 		} else {
+@@ -461,7 +461,7 @@ static double draw_speed(cairo_t *cr) {
+ 			cairo_rectangle(cr, x, ty, side, h);
+ 			cairo_fill(cr);
+ 			cairo_set_source_rgb(cr, 1, 1, 1);
+-			zmc_text_line(cr, speed[i].name[0] ? speed[i].name : speed[i].number, FONT_SEMILIGHT, 20,
++			zmc_text_line_raw(cr, speed[i].name[0] ? speed[i].name : speed[i].number, FONT_SEMILIGHT, 20,
+ 				x + 12, ty + h - 50, side - 24);
+ 			cairo_set_source_rgb(cr, 0.85, 0.85, 0.85);
+ 			zmc_text(cr, "mobile", FONT_REGULAR, 12.5, x + 12, ty + h - 26, 0);
+@@ -528,9 +528,9 @@ static void draw_suggestions(cairo_t *cr, double y, double bottom) {
+ 			number_has(c->other, digits) ? c->other : t9_word(c->name, digits) ? c->mobile : NULL;
+ 		if (!num || !num[0] || !strcmp(num, digits)) continue;
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+-		zmc_text_line(cr, c->name, FONT_REGULAR, 16, MARGIN, y + 1, zmc.width * 0.55);
++		zmc_text_line_raw(cr, c->name, FONT_REGULAR, 16, MARGIN, y + 1, zmc.width * 0.55);
+ 		zmc_accent(cr);
+-		zmc_text_line(cr, num, FONT_REGULAR, 13.5, MARGIN, y + 21, zmc.width - 2 * MARGIN);
++		zmc_text_line_raw(cr, num, FONT_REGULAR, 13.5, MARGIN, y + 21, zmc.width - 2 * MARGIN);
+ 		zmc_add_hit(0, y, zmc.width, row, ACT_SUGGEST, i);
+ 		y += row;
+ 	}
+@@ -555,15 +555,15 @@ static void contacts_row_draw(cairo_t *cr, int row) {
+ 		cairo_rectangle(cr, MARGIN, 8, 42, 42);
+ 		cairo_fill(cr);
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+-		zmc_text(cr, text, FONT_SEMILIGHT, 26, MARGIN + 6, 16, 0);
++		zmc_text_raw(cr, text, FONT_SEMILIGHT, 26, MARGIN + 6, 16, 0);
+ 		return;
+ 	}
+ 	const struct contact *c = &contacts[v];
+ 	contact_tile(cr, MARGIN, 7, 48, c->name, c->uid);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text_line(cr, c->name, FONT_SEMILIGHT, 24, MARGIN + 60, 6, zmc.width - 2 * MARGIN - 60);
++	zmc_text_line_raw(cr, c->name, FONT_SEMILIGHT, 24, MARGIN + 60, 6, zmc.width - 2 * MARGIN - 60);
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	zmc_text_line(cr, c->mobile[0] ? c->mobile : c->other, FONT_REGULAR, 13.5, MARGIN + 60, 37, zmc.width - 2 * MARGIN - 60);
++	zmc_text_line_raw(cr, c->mobile[0] ? c->mobile : c->other, FONT_REGULAR, 13.5, MARGIN + 60, 37, zmc.width - 2 * MARGIN - 60);
+ }
+ 
+ static bool contacts_row_hit(int row, double x, double y, struct zmc_hit *hit) {
+@@ -637,7 +637,7 @@ static double draw_keypad(cairo_t *cr) {
+ 	const char *shown = digits[0] ? digits : imei_shown;
+ 	double size = strlen(shown) > 13 ? 26 : 34;
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text(cr, shown, FONT_LIGHT, size, MARGIN, y + (34 - size) / 2, zmc.width - 2 * MARGIN - 50);
++	zmc_text_raw(cr, shown, FONT_LIGHT, size, MARGIN, y + (34 - size) / 2, zmc.width - 2 * MARGIN - 50);
+ 	if (digits[0]) {
+ 		const char *name = name_of(digits);
+ 		/* backspace: an arrow-shaped key with a cross in it */
+@@ -657,7 +657,7 @@ static double draw_keypad(cairo_t *cr) {
+ 		zmc_add_hit(bx - 14, y - 4, 68, 52, ACT_ERASE, 0);
+ 		if (strcmp(name, digits)) {
+ 			zmc_accent(cr);
+-			zmc_text(cr, name, FONT_REGULAR, 13.5, MARGIN, y + 42, zmc.width - 2 * MARGIN);
++			zmc_text_raw(cr, name, FONT_REGULAR, 13.5, MARGIN, y + 42, zmc.width - 2 * MARGIN);
+ 		}
+ 	}
+ 	if (keypad_note) {	/* ztOS (Galaxy S10) 0025 (a code has no name: never both) */
+@@ -722,7 +722,7 @@ static double draw_call(cairo_t *cr) {
+ 	y += 44;
+ 	const char *who = number[0] ? number : "Unknown number", *name = name_of(who);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	y += zmc_text(cr, name, FONT_LIGHT, strlen(name) > 14 ? 36 : 48, MARGIN, y, w) + 12;
++	y += zmc_text_raw(cr, name, FONT_LIGHT, strlen(name) > 14 ? 36 : 48, MARGIN, y, w) + 12;
+ 	cairo_set_source_rgb(cr, .65, .65, .65);
+ 	zmc_text(cr, reply_hint ? "Unlock to write a text reply" : strcmp(name, who) ? who : "mobile", FONT_REGULAR, 18, MARGIN, y, w);
+ 	y += 40;
+@@ -804,7 +804,7 @@ static double draw_entry(cairo_t *cr) {
+ 	const char *name = name_of(entry);
+ 	bool known = strcmp(name, entry) != 0;
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	y += zmc_text(cr, name, FONT_LIGHT, 32, MARGIN, y - 8, zmc.width - 2 * MARGIN) + 8;
++	y += zmc_text_raw(cr, name, FONT_LIGHT, 32, MARGIN, y - 8, zmc.width - 2 * MARGIN) + 8;
+ 	y = zmc_entry(cr, y, "call", entry, ACT_ENTRY_CALL, 0);
+ 	y = zmc_entry(cr, y, "text", entry, ACT_ENTRY_TEXT, 0);
+ 	if (!known) {

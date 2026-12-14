@@ -67,6 +67,15 @@
 #           s au plus) ; « adresse posee » seulement alors, sinon un
 #           AVERTISSEMENT clair (l'index manque : Bluetooth inutilisable
 #           jusqu'au prochain démarrage).
+#        Avec le BOOT #106 (correction B, btbcm : l'adresse par défaut du
+#        BCM4375B1 reconnue), le contrôleur finit l'installation « non
+#        configuré », fermé (hci_power_on, branche HCI_UNCONFIGURED) : il
+#        n'est pas dans « btmgmt info » mais dans « btmgmt config »
+#        (« hci0: Unconfigured controller », une tabulation après « hci0: », BlueZ client/mgmt.c l.1215).
+#        En a, l'index non configuré est accepté aussi ; alors pas de
+#        HCIDEVDOWN (déjà fermé) : public-addr le configure, le noyau
+#        l'ouvre et l'ajoute aux index configurés, vérifié en d. Plus
+#        d'attente de ZB_ATTENTE_ADR s ni de faux avertissement (2026-12-13).
 #   zbt-b1lte interface-atteinte (zbt-b1lte-ok.service, après greetd) : garde
 #     levée si le Bluetooth est chargé (hci0 présent).
 #   zbt-b1lte lire               À LA MAIN, root : LECTURE SEULE, le relevé
@@ -285,6 +294,9 @@ fcntl.ioctl(s.fileno(), 0x400448ca, int(sys.argv[1]))
 }
 # index_present : hci0 dans la liste de mgmt (« btmgmt info », ligne « hci0: »)
 index_present() { $ZB_BTMGMT info 2>/dev/null | grep -q '^hci0:'; }
+# index_non_configure : hci0 dans la liste des index non configurés
+# (« btmgmt config », ligne « hci0: Unconfigured controller », une tabulation après « hci0: », BOOT #106)
+index_non_configure() { $ZB_BTMGMT config 2>/dev/null | grep -q '^hci0:'; }
 
 fin_propre() {	# un échec net (pas un blocage) : la garde n'a pas lieu d'être
 	[ "$MODE" = on ] && [ -n "${GARDE:-}" ] && zgarde_leve "$ZB_ETAT"
@@ -376,15 +388,23 @@ charger() {
 	# 8. l'adresse dans le contrôleur, VRAIMENT éteint (correction A du
 	# 2026-12-13, en-tête) ; a. l'installation finie (index dans mgmt)
 	a=$(cat "$ZB_RUN/zbt-b1lte/adresse")
+	# configuré (BOOT d'avant #106) ou non configuré (correction B, #106)
+	local idx=
 	for ((r = 0; r <= ZB_ATTENTE_ADR; r++)); do
-		index_present && break
+		if index_present; then idx=configure; break; fi
+		if index_non_configure; then idx=non-configure; break; fi
 		$ZB_SLEEP 1
 	done
-	[ "$r" -le "$ZB_ATTENTE_ADR" ] || dit "AVERTISSEMENT : hci0 absent de btmgmt info apres $ZB_ATTENTE_ADR s (installation pas finie ?)"
-	# b. HCIDEVDOWN, puis c. public-addr ; réessayés chaque seconde
+	case $idx in
+	non-configure) dit "hci0 non configure (attend son adresse) apres ${r} s" ;;
+	configure) ;;
+	*) dit "AVERTISSEMENT : hci0 absent de btmgmt info et de btmgmt config apres $ZB_ATTENTE_ADR s (installation pas finie ?)" ;;
+	esac
+	# b. HCIDEVDOWN (sauf non configuré : déjà fermé), puis c. public-addr ;
+	# réessayés chaque seconde
 	local pose=
 	for ((r = 0; r <= ZB_ATTENTE_ADR; r++)); do
-		hci_eteint 0 >/dev/null 2>&1 || dit "HCIDEVDOWN refuse (essai $r)"
+		[ "$idx" = non-configure ] || hci_eteint 0 >/dev/null 2>&1 || dit "HCIDEVDOWN refuse (essai $r)"
 		if $ZB_BTMGMT --index 0 public-addr "$a" >/dev/null 2>&1; then
 			pose=$r
 			break

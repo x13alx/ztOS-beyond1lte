@@ -24,8 +24,17 @@
 #define T_SWITCH	120
 
 #define PAD	20.0f
-#define TOP	44.0f
+/*
+ * recovery 1.3: the first line (small label, battery) goes up into the band
+ * of the camera hole, on its left only; the titles under it start below the
+ * hole and its margin (1.2: 44).
+ */
+#define TOP	24.0f
 #define INNER	(ZR_W - 2 * PAD)
+/* the right edge of whatever is drawn in the band of the camera hole */
+#define SAFE_R	(ZR_W - ZR_CUT_W - ZR_CUT_MARGIN)
+/* the bottom band of the screens with the ring: buttons on its left, the ring on its right */
+#define BAND	48.0f
 
 struct style {
 	int face;
@@ -149,7 +158,7 @@ static float header(struct zr_ui *ui, struct zr_canvas *c, const char *title, fl
 	return y + text(c, PAD, y, INNER, &st, title);
 }
 
-/* Top right of every screen: the battery level, a "+" in front while it charges. */
+/* Top of every screen, left of the camera hole: the battery level, a "+" in front while it charges. */
 static void battery_mark(struct zr_ui *ui, struct zr_canvas *c)
 {
 	int percent, ma;
@@ -160,7 +169,7 @@ static void battery_mark(struct zr_ui *ui, struct zr_canvas *c)
 		return;
 	snprintf(v, sizeof(v), "%s%d %%", ma > 0 ? "+ " : "", percent);
 	w = zr_text_width(S_LABEL.face, S_LABEL.size, S_LABEL.spacing, v, strlen(v));
-	zr_text(c, ZR_W - PAD - w, TOP + zr_ascent(S_LABEL.face, S_LABEL.size), S_LABEL.face, S_LABEL.size, S_LABEL.spacing,
+	zr_text(c, SAFE_R - w, TOP + zr_ascent(S_LABEL.face, S_LABEL.size), S_LABEL.face, S_LABEL.size, S_LABEL.spacing,
 		percent <= 15 && ma <= 0 ? RED : GREY_L, v, strlen(v));
 }
 
@@ -501,7 +510,18 @@ static void draw_confirm(struct zr_ui *ui, struct zr_canvas *c)
 	y += 14;
 	for (int i = 0; i < 3; i++)
 		y += text(c, PAD + 12, y, INNER - 24, &box, facts[i]) + (i < 2 ? 6 : 14);
-	y += 18 * k;
+	/*
+	 * recovery 1.3 (x13alx's choice C): what is typed and touched sits at the
+	 * bottom, just above the note, under the thumb; the room left over goes
+	 * between the box and the word to type. Never above the box: k already
+	 * made the whole screen fit.
+	 */
+	{
+		const float input_h = text(NULL, 0, 0, INNER, &label, line) + 8 * k + 48 + 18 * k + 48 + 18 * k + 3 * (kh + 4) - 4;
+		const float bottom_y = zr_height(c) - PAD - note_h - 10 - input_h;
+
+		y = bottom_y > y + 18 * k ? bottom_y : y + 18 * k;
+	}
 	y += text(c, PAD, y, INNER, &label, line) + 8 * k;
 	zr_fill(c, PAD, y, INNER, 48, WHITE);
 	text(c, PAD + 12, y + (48 - line_h(&typed)) / 2, INNER - 24, &typed, ui->word);
@@ -596,13 +616,14 @@ static void work_status(struct zr_ui *ui, enum zr_job job, const char *line, con
 }
 
 /*
- * The ring in the top right corner, there all through the action: a prompt
- * in it opens the journal of the work, an arrow in it comes back. The target
- * is larger than the ring, for the finger.
+ * The ring in the bottom right corner, under the thumb, there all through the
+ * action (recovery 1.3; 1.2: top right): a prompt in it opens the journal of
+ * the work, an arrow in it comes back, at the same place. Centred in the
+ * bottom band; the target is larger than the ring, for the finger.
  */
 static void ring(struct zr_ui *ui, struct zr_canvas *c, enum zr_icon icon)
 {
-	const float x = ZR_W - PAD - RING, y = TOP - 6;
+	const float x = ZR_W - PAD - RING, y = zr_height(c) - PAD - BAND + (BAND - RING) / 2;
 
 	zr_icon(c, icon, x, y, RING, 1.3f, GREY_B);
 	hot(ui, x - 8, y - 8, RING + 16, RING + 16, ID_W_RING);
@@ -655,17 +676,25 @@ static void draw_work(struct zr_ui *ui, struct zr_canvas *c)
 
 	ring(ui, c, ZR_ICON_SHELL_RING);	/* the journal, whatever the state */
 	if (job == ZR_JOB_RUNNING) {	/* no way out while it writes */
-		const float wy = zr_height(c) - PAD - line_h(&warn);
+		const float band = zr_height(c) - PAD - BAND, wy = band + (BAND - line_h(&warn)) / 2;
 
+		/* in the bottom band, beside the ring: centred on the screen, it never reaches it */
 		text_box(c, PAD, wy, INNER, &warn, T("Ne pas éteindre le téléphone."), CENTER, 0);
 		if (can_cancel(ui, job, line))
-			button(ui, c, PAD, wy - 18 - 48, INNER, 48, BLACK, WHITE, T("annuler"), ID_W_CANCEL);
-	} else if (job == ZR_JOB_FAILED) {
-		two_buttons(ui, c, zr_height(c) - PAD - 48, 48, T("journaux"), BLACK, ID_W_LOGS, T("retour"), BLACK, WHITE, ID_W_BACK);
-	} else if (ui->reinstall) {	/* installed: nothing else to do here than to start it */
-		button(ui, c, PAD, zr_height(c) - PAD - 48, INNER, 48, BLACK, WHITE, T("redémarrer"), ID_W_RESTART);
-	} else {			/* reset: the menu is still of use (reinstalling, for one) */
-		two_buttons(ui, c, zr_height(c) - PAD - 48, 48, T("retour"), BLACK, ID_W_BACK, T("redémarrer"), BLACK, WHITE, ID_W_RESTART);
+			button(ui, c, PAD, band - 14 - 48, INNER, 48, BLACK, WHITE, T("annuler"), ID_W_CANCEL);
+	} else {
+		/* the buttons share the bottom band with the ring, on its left */
+		const float y = zr_height(c) - PAD - BAND, w = INNER - RING - 12, half = (w - 10) / 2;
+
+		if (job == ZR_JOB_FAILED) {
+			button(ui, c, PAD, y, half, BAND, BLACK, WHITE, T("journaux"), ID_W_LOGS);
+			button(ui, c, PAD + half + 10, y, half, BAND, BLACK, WHITE, T("retour"), ID_W_BACK);
+		} else if (ui->reinstall) {	/* installed: nothing else to do here than to start it */
+			button(ui, c, PAD, y, w, BAND, BLACK, WHITE, T("redémarrer"), ID_W_RESTART);
+		} else {		/* reset: the menu is still of use (reinstalling, for one) */
+			button(ui, c, PAD, y, half, BAND, BLACK, WHITE, T("retour"), ID_W_BACK);
+			button(ui, c, PAD + half + 10, y, half, BAND, BLACK, WHITE, T("redémarrer"), ID_W_RESTART);
+		}
 	}
 }
 
@@ -721,18 +750,13 @@ static void log_box(struct zr_ui *ui, struct zr_canvas *c, float y, float bh, co
 
 static void draw_logs(struct zr_ui *ui, struct zr_canvas *c)
 {
-	const struct style big = { ZR_LIGHT, 30, 1.1f, 0, WHITE }, small = { ZR_BOLD, 12, 0, 1, GREY_L };
 	const char *const tabs[ZR_LOG_TABS] = { T("noyau"), T("système"), T("plantage") };
 	const struct zr_log_line *lines = NULL;
-	char name[48], up[48];
-	float y = TOP, x = PAD, bottom = zr_height(c) - PAD - 48;
+	float y, x = PAD, bottom = zr_height(c) - PAD - 48;
 	size_t n;
 
-	title_of(ui, name, sizeof(name));
-	upper(up, sizeof(up), name);
-	text_box(c, PAD, y + zr_ascent(ZR_LIGHT, 30) + (line_h(&big) - 30 * zr_line(ZR_LIGHT)) / 2 - zr_ascent(ZR_BOLD, 12),
-		 INNER, &small, up, RIGHT, 0);
-	y += text(c, PAD, y, INNER, &big, T("journaux")) + 14;
+	/* recovery 1.3: the common header (1.2: the small label on the right, where the battery and the camera hole are) */
+	y = header(ui, c, T("journaux"), 30, 1.1f) + 14;
 	for (int t = 0; t < ZR_LOG_TABS; t++) {
 		const struct style st = { ZR_LIGHT, 18, 0, 0, t == (int)ui->tab ? WHITE : 0x8f8f8f };
 		const float w = zr_text_width(ZR_LIGHT, 18, 0, tabs[t], strlen(tabs[t]));
@@ -763,14 +787,16 @@ static void draw_worklog(struct zr_ui *ui, struct zr_canvas *c)
 
 	work_status(ui, job, line, &what, &now, detail, sizeof(detail));
 	ring(ui, c, ZR_ICON_BACK_RING);
-	y += text(c, PAD, y, INNER - RING - 12, &big,
+	/* the title starts in the band of the camera hole: it stays on its left */
+	y += text(c, PAD, y, SAFE_R - PAD, &big,
 		  ui->reinstall ? T("journal de l'installation") : T("journal de la remise à zéro")) + 6;
 	/* where the work is, in the same words as the follow-up screen */
 	snprintf(now_line, sizeof(now_line), "%s%s%s%s%s", what, now[0] ? " · " : "", now, detail[0] ? " · " : "", detail);
-	y += text(c, PAD, y, INNER, &sub, now_line) + 14;	/* below the ring: the whole width */
+	y += text(c, PAD, y, INNER, &sub, now_line) + 14;
 	if (ui->ops->worklog)
 		n = ui->ops->worklog(ui->ops->ctx, &lines);
-	log_box(ui, c, y, zr_height(c) - PAD - y, lines, n);
+	/* the bottom band is the ring's, where it was on the follow-up screen */
+	log_box(ui, c, y, zr_height(c) - PAD - BAND - 14 - y, lines, n);
 }
 
 /* ---- 6. device information ---- */
@@ -786,38 +812,67 @@ static void draw_device(struct zr_ui *ui, struct zr_canvas *c)
 		{ ZR_I_CPU, T("processeur") }, { ZR_I_GPU, T("puce graphique") }, { ZR_I_MEMORY_GB, T("mémoire vive") },
 		{ ZR_I_STORAGE, T("stockage") }, { ZR_I_PMIC, T("alimentation") },
 		{ ZR_I_CHARGER, T("charge, USB-C, vibreur") }, { ZR_I_WIFI, "Wi-Fi" }, { ZR_I_BT, "Bluetooth" },
-		{ ZR_I_MODEM, T("modem") }, { ZR_I_COUNT, T("batterie") }, { ZR_I_COUNT + 1, T("version de la recovery") },
+		{ ZR_I_MODEM, T("modem") },
+		/* recovery 1.3: the modem, read without starting it */
+		{ ZR_I_MODEM_FW, T("micrologiciel du modem") }, { ZR_I_BOARD_REV, T("révision de la carte") },
+		{ ZR_I_MODEM_PARTS, T("partitions du modem (Mio)") }, { ZR_I_NV, T("copie du NV") },
+		{ ZR_I_COUNT, T("batterie") }, { ZR_I_COUNT + 1, T("version de la recovery") },
 	};
-	const struct style lab = { ZR_REGULAR, 13, 0, 0, GREY_L }, val = { ZR_BOLD, 13, 0, 0, WHITE };
-	float y = header(ui, c, T("informations sur l'appareil"), 30, 1.15f) + 14;
+	enum { N = sizeof(rows) / sizeof(rows[0]) };
+	const char *note = T("Valeurs reconnues par la recovery à la lecture du système. Le numéro de série et l'IMEI ne sont jamais copiés dans les journaux.");
+	struct style lab = { ZR_REGULAR, 13, 0, 0, GREY_L }, val = { ZR_BOLD, 13, 0, 0, WHITE };
+	float y = header(ui, c, T("informations sur l'appareil"), 30, 1.15f) + 14, gap = 6, avail, total;
+	char v[N][96];
 
-	for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
-		const float lw = zr_text_width(lab.face, lab.size, 0, rows[i].label, strlen(rows[i].label));
-		char v[96];
-		float h;
-
+	for (size_t i = 0; i < N; i++) {
 		if (rows[i].what == ZR_I_COUNT + 1) {
-			snprintf(v, sizeof(v), "%s %s", ZR_RECOVERY_NAME, ZR_RECOVERY_VERSION);
+			snprintf(v[i], sizeof(v[i]), "%s %s", ZR_RECOVERY_NAME, ZR_RECOVERY_VERSION);
 		} else if (rows[i].what == ZR_I_COUNT) {
 			int percent, ma;
 
 			/* the current too: what the recovery itself draws is in plain sight */
 			if (!ui->ops->battery || !ui->ops->battery(ui->ops->ctx, &percent, &ma))
-				snprintf(v, sizeof(v), "%s", T("non lu"));
+				snprintf(v[i], sizeof(v[i]), "%s", T("non lu"));
 			else
-				snprintf(v, sizeof(v), "%d %% · %s%d mA", percent, ma > 0 ? "+" : ma < 0 ? "-" : "", ma < 0 ? -ma : ma);
-		} else if (!info(ui, rows[i].what, v, sizeof(v)))
-			snprintf(v, sizeof(v), "%s", T("non lu"));
+				snprintf(v[i], sizeof(v[i]), "%d %% · %s%d mA", percent, ma > 0 ? "+" : ma < 0 ? "-" : "", ma < 0 ? -ma : ma);
+		} else if (!info(ui, rows[i].what, v[i], sizeof(v[i])))
+			snprintf(v[i], sizeof(v[i]), "%s", T("non lu"));
 		else if (rows[i].what == ZR_I_MEMORY_GB)
-			snprintf(v + strlen(v), sizeof(v) - strlen(v), " %s", T("Go"));
-		text(c, PAD, y + 6, lw + 1, &lab, rows[i].label);
-		h = text_box(c, PAD + lw + 12, y + 6, INNER - lw - 12, &val, v, RIGHT, 0);
-		y += 6 + h + 6;
+			snprintf(v[i] + strlen(v[i]), sizeof(v[i]) - strlen(v[i]), " %s", T("Go"));
+	}
+	/*
+	 * recovery 1.3: four rows more (the modem). Measured first: the rows get
+	 * closer only when the language needs the room (gap 6 down to 2), then
+	 * the text gets smaller (13 to 12), so that the note and "retour" stay clear.
+	 */
+	avail = zr_height(c) - PAD - 48 - 14 - text(NULL, 0, 0, INNER, &S_NOTE, note) - 14 - y;
+	for (int pass = 0; pass < 3; pass++) {
+		total = 0;
+		for (size_t i = 0; i < N; i++) {
+			const float lw = zr_text_width(lab.face, lab.size, 0, rows[i].label, strlen(rows[i].label));
+
+			total += text_box(NULL, 0, 0, INNER - lw - 12, &val, v[i], RIGHT, 0) + 2 * gap + 1;
+		}
+		if (total <= avail)
+			break;
+		if (pass == 0) {
+			gap = 6 - (total - avail) / (2 * N);
+			if (gap < 2)
+				gap = 2;
+		} else {
+			lab.size = val.size = 12;
+		}
+	}
+	for (size_t i = 0; i < N; i++) {
+		const float lw = zr_text_width(lab.face, lab.size, 0, rows[i].label, strlen(rows[i].label));
+
+		text(c, PAD, y + gap, lw + 1, &lab, rows[i].label);
+		y += gap + text_box(c, PAD + lw + 12, y + gap, INNER - lw - 12, &val, v[i], RIGHT, 0) + gap;
 		zr_fill(c, PAD, y, INNER, 1, GREY_T);
 		y += 1;
 	}
 	y += 14;
-	text(c, PAD, y, INNER, &S_NOTE, T("Valeurs reconnues par la recovery à la lecture du système. Le numéro de série et l'IMEI ne sont jamais copiés dans les journaux."));
+	text(c, PAD, y, INNER, &S_NOTE, note);
 	button(ui, c, PAD, zr_height(c) - PAD - 48, INNER, 48, BLACK, WHITE, T("retour"), ID_BACK);
 }
 

@@ -8,7 +8,7 @@
 #   ZTOS_BOOT     le numéro du BOOT pour lequel l'image est construite (#N).
 # Une correction de l'image seule change ZTOS_VERSION ; un nouveau BOOT
 # change ZTOS_BOOT (et ZTOS_NOYAU s'il change de série).
-ZTOS_VERSION=0.5.2.4
+ZTOS_VERSION=0.5.3.3
 ZTOS_STAGE=alpha
-ZTOS_NOYAU=0.5.2
-ZTOS_BOOT=103
+ZTOS_NOYAU=0.5.3
+ZTOS_BOOT=114

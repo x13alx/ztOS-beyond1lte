@@ -1,0 +1,275 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0126 de ztMETRO (Bluetooth :
+état gardé dans les données, jamais visible d'office, échec dit).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0125.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13
+(branche 053-defauts, ztOS 0.5.3.1), décision de x13alx du 2026-12-13
+(docs/etudes/diagnostic-essais-053.md, point 5).
+- Essai de x13alx : Bluetooth coupé pendant une recherche, revenu allumé ;
+  « Pairing… » resté affiché sans suite. bt_refresh jetait toute demande
+  faite pendant une recherche (8 à 10 s) : la dernière attend maintenant
+  et passe ensuite ; le bouton agit tout de suite, recherche arrêtée.
+- État voulu dans les données : ~/.config/ztmetro/bluetooth (« on » ou
+  « off »), écrit par la tuile et par Paramètres ; au début de la session,
+  le shell l'allume seulement s'il dit « on » (bluetoothd ne l'allume plus
+  seul : /etc/bluetooth/main.conf, AutoEnable=false, dans l'image).
+- Plus de « bluetoothctl discoverable on » (bouton, ouverture de la page).
+- Appairer, connecter, déconnecter : la commande dit « @result ok|failed »
+  et la page affiche « connected to … », « could not pair with … » ou
+  « could not connect to … » (français, allemand).
+- La tuile et Paramètres lisent le même état (bluetoothctl, ztos-bt-state).
+
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -341,6 +341,13 @@
+ { "connected to %.40s", "verbunden mit %.40s" },
+ { "could not connect to %.40s: check the password", "keine Verbindung mit %.40s: Kennwort prüfen" },
+ { "connecting to %.40s...", "Verbindung mit %.40s wird hergestellt..." },
++{ "connected to %.60s", "mit %.60s verbunden" },
++{ "could not pair with %.60s", "Kopplung mit %.60s nicht möglich" },
++{ "could not connect to %.60s", "Verbindung mit %.60s nicht möglich" },
++{ "pairing with %.60s…", "Kopplung mit %.60s…" },
++{ "connecting to %.60s…", "Verbindung mit %.60s…" },
++{ "disconnecting %.60s…", "Trennen von %.60s…" },
++{ "forgot %.60s", "entfernt: %.60s" },
+ /* ztOS 0030: the band, the link speed, the random MAC address; the details' captions */
+ { "connected, %s", "verbunden, %s" },
+ { "2.4 GHz", "2,4 GHz" },
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -351,6 +351,13 @@
+ { "connected to %.40s", "connecté à %.40s" },
+ { "could not connect to %.40s: check the password", "connexion à %.40s impossible : vérifiez le mot de passe" },
+ { "connecting to %.40s...", "connexion à %.40s..." },
++{ "connected to %.60s", "connecté à %.60s" },
++{ "could not pair with %.60s", "appairage avec %.60s impossible" },
++{ "could not connect to %.60s", "connexion à %.60s impossible" },
++{ "pairing with %.60s…", "appairage avec %.60s…" },
++{ "connecting to %.60s…", "connexion à %.60s…" },
++{ "disconnecting %.60s…", "déconnexion de %.60s…" },
++{ "forgot %.60s", "oublié : %.60s" },
+ /* ztOS 0030: the band, the link speed, the random MAC address; the details' captions */
+ { "connected, %s", "connecté, %s" },
+ { "2.4 GHz", "2,4 GHz" },
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -4213,7 +4213,32 @@ static struct {
+ 	struct bt_device dev[MAX_BT];
+ 	int n;
+ 	char status[120];
++	/* ztOS (Galaxy S10) 0126: the device a pairing, connecting, disconnecting
++	 * or forgetting is for, and which: its "@result ok|failed" line says
++	 * what came of it */
++	char doing_name[64];
++	int doing;
+ } bt;
++enum { BT_DOING_NONE, BT_DOING_PAIR, BT_DOING_CONNECT, BT_DOING_OTHER };
++
++/* ztOS (Galaxy S10) 0126: whether Bluetooth is wanted on, kept in the
++ * person's data (~/.config/ztmetro/bluetooth, "on" or "off"; none: off). The
++ * shell (its tile) writes the same file, and turns it on at the start of a
++ * session only if it says "on" (bluetoothd itself no longer does:
++ * /etc/bluetooth/main.conf AutoEnable=false). */
++static void bt_save(bool on) {
++	char path[512];
++	const char *home = getenv("HOME");
++	if (!home) return;
++	snprintf(path, sizeof(path), "%s/.config/ztmetro", home);
++	mkdir(path, 0700);
++	snprintf(path, sizeof(path), "%s/.config/ztmetro/bluetooth", home);
++	FILE *f = fopen(path, "w");
++	if (f) {
++		fputs(on ? "on\n" : "off\n", f);
++		fclose(f);
++	}
++}
+ 
+ /* "yes|no", then "@devices" and one "MAC|name|paired|connected|icon" each */
+ #define BT_QUERY "p=$(bluetoothctl show 2>/dev/null | sed -n 's/.*Powered: //p'); echo \"${p:-no}\"; " \
+@@ -4224,12 +4249,29 @@ static struct {
+ static FILE *bt_pipe;
+ static char bt_buf[8192];
+ static size_t bt_len;
++/* ztOS (Galaxy S10) 0126: asked while a look (or an 8-10 s search) was
++ * running, it was dropped: Bluetooth turned off during a search came back
++ * on, a pairing tapped then never ran. Now it waits here and runs next. */
++static char bt_pending[2048];
++static bool bt_pending_set;
++static void bt_refresh(const char *first);
+ 
+ static void bt_parse(char *text) {
+ 	bool devices = false;
+ 	bt.n = 0;
+ 	for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
+-		if (strcmp(line, "@devices") == 0) {
++		if (strncmp(line, "@result ", 8) == 0) {
++			/* 0126: what came of the action, said instead of "pairing…" */
++			bool ok = strcmp(line + 8, "ok") == 0;
++			if (bt.doing == BT_DOING_PAIR || bt.doing == BT_DOING_CONNECT) {
++				snprintf(bt.status, sizeof(bt.status), ok ? ZT_("connected to %.60s") :
++					bt.doing == BT_DOING_PAIR ? ZT_("could not pair with %.60s") :
++					ZT_("could not connect to %.60s"), bt.doing_name);
++			} else if (bt.doing == BT_DOING_OTHER && ok) {
++				bt.status[0] = 0;
++			}
++			bt.doing = BT_DOING_NONE;
++		} else if (strcmp(line, "@devices") == 0) {
+ 			devices = true;
+ 		} else if (!devices) {
+ 			bt.on = strncmp(line, "yes", 3) == 0;
+@@ -4275,11 +4317,22 @@ static void bt_ready(int fd, void *data) {
+ 	bt.loading = false;
+ 	zmc_busy(false);
+ 	zmc_redraw();
++	if (bt_pending_set) {
++		char next[sizeof(bt_pending)];
++		snprintf(next, sizeof(next), "%s", bt_pending);
++		bt_pending_set = false;
++		bt_refresh(next[0] ? next : NULL);
++	}
+ }
+ 
+ /* Ask again, after running `first` (a shell command, or NULL). */
+ static void bt_refresh(const char *first) {
+-	if (bt_pipe) return;
++	if (bt_pipe) {
++		/* 0126: the last one asked runs after the one running */
++		snprintf(bt_pending, sizeof(bt_pending), "%s", first ? first : "");
++		bt_pending_set = true;
++		return;
++	}
+ 	char command[2048];
+ 	snprintf(command, sizeof(command), "%s%s" BT_QUERY, first ? first : "", first ? "; " : "");
+ 	bt_pipe = popen(command, "r");
+@@ -7411,11 +7464,16 @@ static void activate(int action, int arg) {
+ 		config_save();
+ 		break;
+ 	case ACT_BT_POWER:
++		/* ztOS (Galaxy S10) 0126: at once, not after a search that is running
++		 * (which is stopped first); kept in the person's data; never made
++		 * visible to everyone by itself (x13alx, 2026-12-13: privacy) */
+ 		bt.on = !bt.on;
+ 		bt.status[0] = 0;
+-		bt_refresh(bt.on ? "bluetoothctl power on >/dev/null 2>&1; bluetoothctl discoverable on >/dev/null 2>&1; "
+-			"bluetoothctl --timeout 8 scan on >/dev/null 2>&1" :
+-			"bluetoothctl power off >/dev/null 2>&1");
++		bt.doing = BT_DOING_NONE;
++		bt_save(bt.on);
++		if (system(bt.on ? "bluetoothctl power on >/dev/null 2>&1 &" :
++			"(pkill -f '^bluetoothctl --timeout'; bluetoothctl scan off; bluetoothctl power off) >/dev/null 2>&1 &") != 0) {}
++		bt_refresh(bt.on ? "sleep 1; bluetoothctl --timeout 8 scan on >/dev/null 2>&1" : "sleep 1");
+ 		break;
+ 	case ACT_BT_MENU_CLOSE:
+ 		bt_menu = -1;
+@@ -7438,21 +7496,29 @@ static void activate(int action, int arg) {
+ 		struct bt_device *d = &bt.dev[arg];
+ 		char cmd[400];
+ 		if (action == ACT_BT_FORGET) {
+-			snprintf(cmd, sizeof(cmd), "bluetoothctl remove %s >/dev/null 2>&1", d->mac);
++			snprintf(cmd, sizeof(cmd), "bluetoothctl remove %s >/dev/null 2>&1 && echo '@result ok' || echo '@result failed'", d->mac);
+ 			snprintf(bt.status, sizeof(bt.status), ZT_("forgot %.60s"), d->name);
++			bt.doing = BT_DOING_NONE;
+ 		} else if (d->connected) {
+-			snprintf(cmd, sizeof(cmd), "bluetoothctl disconnect %s >/dev/null 2>&1", d->mac);
++			snprintf(cmd, sizeof(cmd), "bluetoothctl disconnect %s >/dev/null 2>&1 && echo '@result ok' || echo '@result failed'", d->mac);
+ 			snprintf(bt.status, sizeof(bt.status), ZT_("disconnecting %.60s…"), d->name);
++			bt.doing = BT_DOING_OTHER;
+ 		} else if (d->paired) {
+-			snprintf(cmd, sizeof(cmd), "bluetoothctl connect %s >/dev/null 2>&1", d->mac);
++			snprintf(cmd, sizeof(cmd), "bluetoothctl connect %s >/dev/null 2>&1 && echo '@result ok' || echo '@result failed'", d->mac);
+ 			snprintf(bt.status, sizeof(bt.status), ZT_("connecting to %.60s…"), d->name);
++			bt.doing = BT_DOING_CONNECT;
+ 		} else {
+-			/* headsets pair with "just works": no code to compare */
+-			snprintf(cmd, sizeof(cmd), "bluetoothctl --agent NoInputNoOutput pair %s >/dev/null 2>&1 && "
+-				"bluetoothctl trust %s >/dev/null 2>&1 && bluetoothctl connect %s >/dev/null 2>&1",
++			/* headsets pair with "just works": no code to compare ; 0126:
++			 * the search stopped first, and the outcome said (@result) */
++			snprintf(cmd, sizeof(cmd), "pkill -f '^bluetoothctl --timeout' ; "
++				"if bluetoothctl --agent NoInputNoOutput pair %s >/dev/null 2>&1 && "
++				"bluetoothctl trust %s >/dev/null 2>&1 && bluetoothctl connect %s >/dev/null 2>&1; "
++				"then echo '@result ok'; else echo '@result failed'; fi",
+ 				d->mac, d->mac, d->mac);
+ 			snprintf(bt.status, sizeof(bt.status), ZT_("pairing with %.60s…"), d->name);
++			bt.doing = BT_DOING_PAIR;
+ 		}
++		snprintf(bt.doing_name, sizeof(bt.doing_name), "%s", d->name);
+ 		bt_refresh(cmd);
+ 		zmc_redraw();
+ 		break;
+@@ -8215,10 +8281,11 @@ static void arrived(int page) {
+ 		apn_load();
+ 	}
+ 	if (page == PAGE_BLUETOOTH) {
+-		/* found by others while it is open, and looking for them */
++		/* looking for others while it is open; ztOS (Galaxy S10) 0126: no
++		 * longer made visible to everyone by itself (x13alx: privacy) */
+ 		bt.status[0] = 0;
+ 		bt_menu = -1;
+-		bt_refresh("bluetoothctl discoverable on >/dev/null 2>&1; bluetoothctl --timeout 8 scan on >/dev/null 2>&1");
++		bt_refresh(bt.on ? "bluetoothctl --timeout 8 scan on >/dev/null 2>&1" : NULL);
+ 		zmc_every(15000, bt_tick);
+ 	} else if (page == PAGE_MAIN) {
+ 		bt_refresh(NULL);	/* the hub's line says whether it is on */
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -7868,6 +7868,23 @@ static void lock(struct zt_server *server) {
+ /* Once a second, and only while the screen is on: whether the network in use
+  * carried anything since the last look (its arrow shows for as long as it
+  * does), and the plug in the battery while it charges. */
++/* ztOS (Galaxy S10) 0126: whether Bluetooth is wanted on, in the person's
++ * data (~/.config/ztmetro/bluetooth, "on" or "off"; none: off), written here
++ * by the tile and by Settings; read at the start of the session. */
++static void bt_wanted_save(bool on) {
++	char path[512];
++	const char *home = getenv("HOME");
++	if (!home) return;
++	snprintf(path, sizeof(path), "%s/.config/ztmetro", home);
++	mkdir(path, 0700);
++	snprintf(path, sizeof(path), "%s/.config/ztmetro/bluetooth", home);
++	FILE *f = fopen(path, "w");
++	if (f) {
++		fputs(on ? "on\n" : "off\n", f);
++		fclose(f);
++	}
++}
++
+ /* $XDG_RUNTIME_DIR/ztos-bt (os/overlay/usr/local/bin/ztos-bt-state): true if
+  * anything the status bar or a tile shows of it changed. */
+ static bool bt_state_read(struct zt_server *server) {
+@@ -10680,7 +10697,14 @@ static void shade_activate(struct zt_server *server, int index) {
+ 		}
+ 		hap(server, HAP_TAP, HG_SYSTEM);
+ 		server->shade_bt = !server->shade_bt;
+-		run_detached("bluetoothctl", "power", server->shade_bt ? "on" : "off", NULL);
++		/* ztOS (Galaxy S10) 0126: kept in the person's data, as Settings
++		 * keeps it; a search running is stopped before turning it off */
++		bt_wanted_save(server->shade_bt);
++		if (server->shade_bt) {
++			run_detached("bluetoothctl", "power", "on", NULL);
++		} else {
++			run_detached("sh", "-c", "pkill -f '^bluetoothctl --timeout'; bluetoothctl scan off; bluetoothctl power off", NULL);
++		}
+ 		draw_shade(server);
+ 		damage(server);
+ 		break;
+@@ -21588,8 +21612,14 @@ int main(int argc, char *argv[]) {
+ 	 * knows again (the tile signals are in the old shell's memory) */
+ 	run_detached("sh", "-c", "if pgrep -x ztnotifyd >/dev/null; then pkill -USR1 -x ztnotifyd; else exec ztnotifyd; fi", NULL);
+ 	run_detached("sh", "-c", "pgrep -x ztos-bt-state >/dev/null || exec /usr/local/bin/ztos-bt-state", NULL);
+-	/* whether Bluetooth is on, for its quick action (bluetoothd keeps it
+-	 * across restarts) */
++	/* ztOS (Galaxy S10) 0126: bluetoothd no longer turns the adapter on by
++	 * itself (AutoEnable=false): on only if the person left it on
++	 * (~/.config/ztmetro/bluetooth says "on"), once the adapter is there
++	 * (30 s at most); otherwise it stays off (x13alx, 2026-12-13: privacy) */
++	run_detached("sh", "-c", "[ \"$(cat \"$HOME/.config/ztmetro/bluetooth\" 2>/dev/null)\" = on ] || exit 0; "
++		"for i in $(seq 30); do bluetoothctl show 2>/dev/null | grep -q Powered && break; sleep 1; done; "
++		"exec bluetoothctl power on", NULL);
++	/* whether Bluetooth is on, for its quick action */
+ 	FILE *bt = popen("timeout 2 bluetoothctl show 2>/dev/null", "r");
+ 	if (bt) {
+ 		char line[128];

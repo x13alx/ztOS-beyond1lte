@@ -1,0 +1,94 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0131 de ztMETRO (Messages : le
+compteur de caractères compte comme zmodemd envoie).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0130.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13
+(branche 053-appel-sortant), accord de x13alx.
+- sms_size passait en UTF-16 (70 caractères) dès un ^ { } [ ] ~ | \ et ne
+  connaissait pas le symbole euro. zmodemd (zmodem_sms.py, septets et
+  decoupe) les envoie en GSM-7, par la table d'extension (TS 23.038
+  6.2.1) : deux septets chacun (l'échappe et le caractère), le saut de
+  page aussi. Seuls l'accent grave, la tabulation et les autres
+  caractères de commande demandent l'UTF-16.
+- Les parties sont remplies comme zmodemd les remplit : 153 septets ou
+  67 unités UTF-16, jamais une échappe ni une paire UTF-16 coupée en deux
+  (l'amont divisait la longueur, ce qui se trompait d'une partie au bord).
+- Vérifié par scripts/test-compteur-sms.py : la fonction compilée contre
+  zmodem_sms.decoupe, sur 28 textes.
+
+--- a/messages/ztmessages.c
++++ b/messages/ztmessages.c
+@@ -543,18 +543,27 @@
+ }
+ 
+ /* What the network will charge, as the daemon will split it: seven-bit if
+- * every character is in the GSM alphabet, otherwise UTF-16. */
++ * every character is in the GSM alphabet, otherwise UTF-16.
++ * ztOS (Galaxy S10) 0131: as zmodemd sends it (zmodem_sms.py, septets and
++ * decoupe). The extension table of the GSM alphabet (TS 23.038 6.2.1) is
++ * seven-bit too: ^ { } [ ] ~ | \ the euro sign and the form feed take two
++ * septets each, the escape and the character; only the grave accent, the tab
++ * and the other control characters need UTF-16. Parts are filled as the
++ * daemon fills them: 153 septets or 67 UTF-16 units each, never an escape or
++ * a surrogate pair cut in two. */
+ static void sms_size(const char *text, int *used, int *of, int *parts) {
+ 	static const char gsm[] = "\xc2\xa3\xc2\xa5\xc3\xa8\xc3\xa9\xc3\xb9\xc3\xac\xc3\xb2\xc3\x87\xc3\x98\xc3\xb8"
+ 		"\xc3\x85\xc3\xa5\xce\x94\xce\xa6\xce\x93\xce\x9b\xce\xa9\xce\xa0\xce\xa8\xce\xa3\xce\x98\xce\x9e"
+ 		"\xc3\x86\xc3\xa6\xc3\x9f\xc3\x89\xc2\xa4\xc2\xa1\xc3\x84\xc3\x96\xc3\x91\xc3\x9c\xc2\xa7\xc2\xbf"
+ 		"\xc3\xa4\xc3\xb6\xc3\xb1\xc3\xbc\xc3\xa0";
+-	int seven = 0, wide = 0;
++	static const char euro[] = "\xe2\x82\xac";
+ 	bool is_gsm = true;
+ 	for (const unsigned char *c = (const unsigned char *)text; *c; ) {
+ 		int len = *c < 0x80 ? 1 : *c < 0xe0 ? 2 : *c < 0xf0 ? 3 : 4;
+ 		if (*c < 0x80) {
+-			if (strchr("^{}[]~|\\`\t", *c)) is_gsm = false;
++			if (*c == '`' || (*c < 0x20 && *c != '\n' && *c != '\r' && *c != '\f')) is_gsm = false;
++		} else if (len == 3 && !strncmp((const char *)c, euro, 3)) {
++			/* the euro sign: in the extension table */
+ 		} else if (len != 2) {
+ 			is_gsm = false;
+ 		} else {
+@@ -563,20 +572,31 @@
+ 			for (const char *g = gsm; *g; g += 2) found = found || !strncmp(g, one, 2);
+ 			is_gsm = is_gsm && found;
+ 		}
+-		seven++;
+-		wide += len == 4 ? 2 : 1;
+ 		for (int i = 0; i < len && *c; i++) c++;
+ 	}
+-	int length = is_gsm ? seven : wide, limit = is_gsm ? 160 : 70;
+-	if (length > limit) {
+-		limit = is_gsm ? 153 : 67;
+-		*parts = (length + limit - 1) / limit;
+-		*used = length - (*parts - 1) * limit;
++	int one_part = is_gsm ? 160 : 70, a_part = is_gsm ? 153 : 67;
++	int length = 0, in_part = 0, n = 1;
++	for (const unsigned char *c = (const unsigned char *)text; *c; ) {
++		int len = *c < 0x80 ? 1 : *c < 0xe0 ? 2 : *c < 0xf0 ? 3 : 4;
++		int step = is_gsm ? ((*c < 0x80 && strchr("^{}[]~|\\\f", *c)) || len == 3 ? 2 : 1)
++			: (len == 4 ? 2 : 1);
++		length += step;
++		if (in_part + step > a_part) {
++			n++;
++			in_part = 0;
++		}
++		in_part += step;
++		for (int i = 0; i < len && *c; i++) c++;
++	}
++	if (length > one_part) {
++		*parts = n;
++		*used = in_part;
++		*of = a_part;
+ 	} else {
+ 		*parts = 1;
+ 		*used = length;
++		*of = one_part;
+ 	}
+-	*of = limit;
+ }
+ 
+ static void draw_compose(cairo_t *cr, double y, int page) {

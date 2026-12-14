@@ -8,7 +8,11 @@
 #   bash scripts/verdict-052.sh archive          poste : archive Odin du BOOT #103 et copie de l'image 0.5.2
 #   bash scripts/verdict-052.sh paire            poste : les fichiers de la 0.5.2, et la paire BOOT/système
 #   bash scripts/verdict-052.sh recovery-avant   téléphone en recovery, AVANT le mot de confirmation
-#   bash scripts/verdict-052.sh recovery-apres   téléphone en recovery, APRÈS l'écriture du système
+#   bash scripts/verdict-052.sh recovery-apres IMAGE
+#                                                téléphone en recovery, APRÈS l'écriture du système ;
+#                                                IMAGE : l'image écrite (aucune par défaut : arrêt), son
+#                                                empreinte lue dans le SHA256SUMS.txt de son dossier
+#                                                (2026-12-13, accord de x13alx : plus de chemin en dur)
 #   bash scripts/verdict-052.sh recovery-retour  idem, après la réécriture du système 0.5.1 (retour)
 #
 # Chaque commande écrit UNE ligne : « VERDICT <commande> OK : … » (code 0) ou
@@ -125,7 +129,7 @@ echo "ioerr $(dmesg | grep -c -i "I/O error")"'
 commun() {
 	local r=$1 l
 	NOYAU=$(sed -n 's/^noyau //p' <<<"$r")
-	case $NOYAU in "#98 "*|"#102 "*|"#104 "*) ;; *) arret "noyau de la recovery « ${NOYAU%% SMP*} », attendu #98, #102 ou #104 : est-ce bien notre recovery ?" ;; esac
+	case $NOYAU in "#98 "*|"#102 "*|"#104 "*|"#115 "*) ;; *) arret "noyau de la recovery « ${NOYAU%% SMP*} », attendu #98, #102, #104 ou #115 : est-ce bien notre recovery ?" ;; esac	# #115 : recovery 1.3 (2026-12-14)
 	l=$(grep '^userdata ' <<<"$r")
 	[ "$(cut -d' ' -f2 <<<"$l")" = 1 ] && [ "$(cut -d' ' -f4 <<<"$l")" = "$USERDATA_OCTETS" ] ||
 		arret "partition userdata non conforme (« $l », attendu une seule, $USERDATA_OCTETS octets)"
@@ -219,10 +223,26 @@ exit"; r=$R
 	ok "recovery ${NOYAU%% SMP*}, userdata et system conformes ($PS), données de ztOS valides : elles seront gardées ; tout en lecture seule"
 	;;
 recovery-apres|recovery-retour)
-	if [ "$CMD" = recovery-apres ]; then SYSIMG=$NEUF_SYS NOM=systeme/ztos-0.5.2-formeb-system.img V=0.5.2
-	else SYSIMG=$RETOUR_SYS NOM=systeme/ztos-0.5.1-formeb-system.img V=0.5.1; fi
-	attendu "$NOM"; a=$A
-	[ -f "$SYSIMG" ] || arret "absent : $SYSIMG"
+	if [ "$CMD" = recovery-apres ]; then
+		# l'image écrite, donnée en argument (jamais de chemin en dur) ;
+		# l'empreinte attendue : sa ligne dans le SHA256SUMS.txt de son
+		# dossier (les sauvegardes), et le fichier doit la porter
+		SYSIMG=${2:-}
+		[ -n "$SYSIMG" ] || arret "image du système à donner : verdict-052.sh recovery-apres CHEMIN/ztos-<version>-<commit>-system.img (aucune par défaut)"
+		[ -f "$SYSIMG" ] || arret "absent : $SYSIMG"
+		NOM=$(basename "$SYSIMG")
+		l=$(grep -E "^[0-9a-f]{64} [ *]$NOM\$" "$(dirname "$SYSIMG")/SHA256SUMS.txt" 2>/dev/null | sort -u)
+		[ "$(grep -c . <<<"$l")" = 1 ] || arret "$NOM absente du SHA256SUMS.txt de son dossier, ou notée avec deux empreintes"
+		a=${l%% *}
+		s=$(sha "$SYSIMG")
+		echo "$NOM : $s ($SYSIMG)" >> "$LOG"
+		[ "$s" = "$a" ] || arret "$NOM : $(court "$s") au lieu de $(court "$a") (SHA256SUMS.txt)"
+		V=$(sed -n 's/^ztos-\([0-9][0-9.]*[0-9]\)-.*/\1/p' <<<"$NOM"); V=${V:-$NOM}
+	else
+		SYSIMG=$RETOUR_SYS NOM=systeme/ztos-0.5.1-formeb-system.img V=0.5.1
+		attendu "$NOM"; a=$A
+		[ -f "$SYSIMG" ] || arret "absent : $SYSIMG"
+	fi
 	len=$(stat -c %s "$SYSIMG")
 	telephone "$CMD" "$LECTURES
 echo \"etape \$(cat /run/zrecovery.etape 2>/dev/null)\"

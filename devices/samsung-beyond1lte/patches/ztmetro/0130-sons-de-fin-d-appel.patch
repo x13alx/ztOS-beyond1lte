@@ -1,0 +1,37 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0130 de ztMETRO (Téléphone : les
+sons de fin d'appel remis à l'endroit).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0127.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13
+(branche 053-appel-sortant), accord de x13alx (docs/etat-du-projet.md,
+« Messages et téléphonie », point 4).
+- call_over jouait Disconnct.wav pour « busy » et Busy.wav pour une fin
+  ordinaire. Fichiers mesurés (image 0.5.2, sounds/ztos/phone/) :
+  Busy.wav = 425 Hz, 0,5 s émis puis 0,5 s de silence (la tonalité
+  d'occupation européenne) ; Disconnct.wav = un son continu de 1,1 kHz,
+  1 s (fin d'appel). « busy » joue maintenant Busy.wav, une fin ordinaire
+  Disconnct.wav ; « drop » garde Calldrop.wav (425 Hz, trois bips).
+
+--- a/phone/ztphone.c
++++ b/phone/ztphone.c
+@@ -1039,11 +1039,15 @@
+ 	settle();
+ }
+ 
+-/* The call is over on this page, now: its sound, "call ended", and away. */
++/* The call is over on this page, now: its sound, "call ended", and away.
++ * ztOS (Galaxy S10) 0130: the two sounds were the wrong way round. Busy.wav
++ * is the busy tone (425 Hz, half a second on, half off), Disconnct.wav the
++ * end of a call (one steady 1.1 kHz tone): busy plays Busy.wav, an ordinary
++ * end Disconnct.wav; a call cut off (drop) keeps Calldrop.wav. */
+ static void call_over(const char *result) {
+ 	answered_at = 0;
+ 	sound_stop();
+-	sound_play(!strcmp(result, "busy") ? "Disconnct.wav" : !strcmp(result, "drop") ? "Calldrop.wav" : "Busy.wav", false);
++	sound_play(!strcmp(result, "busy") ? "Busy.wav" : !strcmp(result, "drop") ? "Calldrop.wav" : "Disconnct.wav", false);
+ 	ending = true;
+ 	ended_at = zmc_now_ms();
+ 	/* the modem keeps its mute: the next call must not start with it on */

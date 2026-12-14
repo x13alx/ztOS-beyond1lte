@@ -414,9 +414,245 @@ void zr_sys_init(struct zr_sys *s, const char *root, const char *system, const c
 	dt_board(s);
 }
 
+/* ---- the modem (recovery 1.3), never started ---- */
+
+/*
+ * The partitions of the modem, by PARTNAME, with the sizes ztOS checks
+ * (kernel/beyond1lte/zmodem-b1lte.sh, SIZES: copies of 2026-11-21, MANIFEST
+ * 9/9). Their contents are never read here, except radio's table and
+ * version block below.
+ */
+static const struct {
+	const char *name;
+	unsigned long long bytes;
+} modem_parts[] = {
+	{ "radio", 52428800ULL }, { "efs", 20971520ULL }, { "sec_efs", 20971520ULL }, { "cpefs", 6291456ULL },
+};
+
+/*
+ * THE partition of that name (rule 12: by its name, never a fixed sdXN, and
+ * its size): 1 found, dev = its node; 0 none; -1 more than one; -2 another
+ * size.
+ */
+static int part_find(const struct zr_sys *s, const char *name, unsigned long long want, char *dev, size_t size,
+		     unsigned long long *bytes)
+{
+	char dir[256], path[512], text[512], line[96], found[64] = "";
+	struct dirent *e;
+	int n = 0;
+	DIR *d;
+
+	*bytes = 0;
+	snprintf(dir, sizeof(dir), "%s/sys/class/block", s->root);
+	snprintf(line, sizeof(line), "\nPARTNAME=%s\n", name);
+	d = opendir(dir);
+	if (!d)
+		return 0;
+	while ((e = readdir(d))) {
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+		text[0] = '\n';
+		if (slurp(path, "/uevent", text + 1, sizeof(text) - 1) <= 0 || !strstr(text, line))
+			continue;
+		if (++n == 1)
+			put(found, sizeof(found), e->d_name);
+	}
+	closedir(d);
+	if (n != 1)
+		return n ? -1 : 0;
+	snprintf(path, sizeof(path), "%s/%s", dir, found);
+	if (slurp(path, "/size", text, sizeof(text)) <= 0)
+		return -2;
+	*bytes = strtoull(text, NULL, 10) * 512ULL;	/* 512-byte sectors */
+	if (*bytes != want)
+		return -2;
+	snprintf(dev, size, "%s/dev/%s", s->root, found);
+	return 1;
+}
+
+static uint32_t le32(const unsigned char *p)
+{
+	return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* a field of 16 bytes: printable from its start, NUL-padded to its end, at least min characters */
+static int field(const unsigned char *f, size_t min)
+{
+	size_t n = 0;
+
+	while (n < 16 && f[n] > 0x20 && f[n] < 0x7f)
+		n++;
+	if (n < min || n == 16)
+		return 0;
+	for (size_t i = n; i < 16; i++)
+		if (f[i])
+			return 0;
+	return 1;
+}
+
+#define TOC_HEAD	0x1000
+#define MAIN_SCAN	(4u << 20)	/* the version block is 1.5 MiB into MAIN (0x17aa00 in radio, copy of 2026-11-21) */
+
+/*
+ * radio, read only: its table (entries of 32 bytes: name[12], offset, load
+ * address, size, checksum, number; the same checks as lit_toc in
+ * zmodemd/zmodem_boot.py), then the version block of the firmware, in 16-byte
+ * fields near the start of MAIN:
+ *   "REV0.3" | "G973FXXSGHWC2" | "G973F.001" | "SM-G973F" | "S5000AP_S_2020..."
+ * The 5th field, "S5000AP_S_20200113_055234", is 25 characters: it runs over
+ * its 16 bytes, and only its start (the name of the modem) is checked.
+ * Only the firmware version and the name of the modem are kept.
+ */
+static void modem_read(struct zr_sys *s)
+{
+	static const char *const need[] = { "TOC", "BOOT", "MAIN", "VSS", "NV" };
+	uint32_t pos[5] = { 0 }, adr[5] = { 0 }, len[5] = { 0 }, scan;
+	unsigned char head[TOC_HEAD], *buf;
+	unsigned long long bytes;
+	char dev[256];
+	int fd, seen = 0;
+
+	s->modem_read = 1;
+	s->cp_model[0] = s->cp_fw[0] = 0;
+	if (part_find(s, "radio", modem_parts[0].bytes, dev, sizeof(dev), &bytes) != 1)
+		return;
+	fd = open(dev, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	if (pread(fd, head, sizeof(head), 0) != (ssize_t)sizeof(head)) {
+		close(fd);
+		return;
+	}
+	for (int k = 0; k < 16; k++) {
+		const unsigned char *e = head + 32 * k;
+		char name[13];
+
+		memcpy(name, e, 12);
+		name[12] = 0;
+		if (!name[0])
+			break;
+		for (int i = 0; i < 5; i++)
+			if (!strcmp(name, need[i])) {
+				pos[i] = le32(e + 12);
+				adr[i] = le32(e + 16);
+				len[i] = le32(e + 20);
+				seen |= 1 << i;
+			}
+	}
+	/* every entry there, loaded above BOOT, not empty, inside the partition (NV: its offset is not in radio) */
+	for (int i = 0; i < 5; i++)
+		if (!(seen & 1 << i) || adr[i] < adr[1] || !len[i] ||
+		    (i != 4 && (unsigned long long)pos[i] + len[i] > modem_parts[0].bytes)) {
+			close(fd);
+			return;
+		}
+	scan = len[2] < MAIN_SCAN ? len[2] : MAIN_SCAN;
+	buf = malloc(scan);
+	if (buf && pread(fd, buf, scan, pos[2]) == (ssize_t)scan) {
+		/* 16-byte fields, aligned in the partition */
+		for (uint32_t o = (16 - pos[2] % 16) % 16; o + 5 * 16 <= scan; o += 16) {
+			const unsigned char *f = buf + o;
+			size_t m = 0;
+
+			if (memcmp(f, "REV", 3) || !field(f, 4) || !field(f + 16, 6) || !field(f + 32, 3) ||
+			    !memchr(f + 32, '.', 16) || memcmp(f + 48, "SM-", 3) || !field(f + 48, 4))
+				continue;
+			while (m < sizeof(s->cp_model) - 1 && isalnum(f[64 + m]))
+				m++;
+			if (m < 4 || f[64 + m] != '_')
+				continue;
+			put(s->cp_fw, sizeof(s->cp_fw), (const char *)f + 16);
+			memcpy(s->cp_model, f + 64, m);
+			s->cp_model[m] = 0;
+			break;
+		}
+	}
+	free(buf);
+	close(fd);
+}
+
+/* "radio 50 · efs 20 · sec_efs 20 · cpefs 6" (MiB, said by the label), or what is wrong with one of them */
+static int modem_parts_text(const struct zr_sys *s, enum zr_lang lang, char *buf, size_t size)
+{
+	size_t used = 0;
+
+	buf[0] = 0;
+	for (size_t i = 0; i < sizeof(modem_parts) / sizeof(modem_parts[0]); i++) {
+		unsigned long long bytes;
+		char dev[256], one[96];
+		const int r = part_find(s, modem_parts[i].name, modem_parts[i].bytes, dev, sizeof(dev), &bytes);
+
+		if (r == 1)
+			snprintf(one, sizeof(one), "%s %llu", modem_parts[i].name, bytes >> 20);
+		else if (r == 0)
+			snprintf(one, sizeof(one), "%s %s", modem_parts[i].name, zr_tr(lang, "absente"));
+		else if (r == -1)
+			snprintf(one, sizeof(one), "%s %s", modem_parts[i].name, zr_tr(lang, "en double"));
+		else
+			snprintf(one, sizeof(one), "%s %s", modem_parts[i].name, zr_tr(lang, "taille inattendue"));
+		if (used >= size)
+			break;
+		used += snprintf(buf + used, size - used, "%s%s", i ? " · " : "", one);
+	}
+	return 1;
+}
+
+/*
+ * The board revision ztOS gives the modem: SYS_REV= in its launcher, read in
+ * the installed system (0xaa, read on the phone in sessions 1 and 4 of
+ * 2026-12-10 and 11 by revision.sh). The pins themselves are not read here.
+ */
+static int board_rev(const struct zr_sys *s, enum zr_lang lang, char *buf, size_t size)
+{
+	char text[16384];
+	const char *p;
+
+	if (!s->system[0] || slurp(s->system, "/usr/local/sbin/zmodemd-b1lte", text, sizeof(text)) <= 0)
+		return 0;
+	for (p = text; p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL)
+		if (!strncmp(p, "SYS_REV=0x", 10) && isxdigit((unsigned char)p[10]) && isxdigit((unsigned char)p[11]) &&
+		    p[12] == '\n') {
+			snprintf(buf, size, "0x%c%c (%s)", tolower((unsigned char)p[10]), tolower((unsigned char)p[11]),
+				 zr_tr(lang, "valeur de ztOS"));
+			return 1;
+		}
+	return 0;
+}
+
+static int zdata_code(const struct zr_sys *s, const char *word);
+
+/*
+ * The copy of NV (nv_data.bin, taken once from EFS by zmodemd copie-nv) is
+ * in the data, var/lib/zmodem/nv: "zdata nv-etat" mounts them read-only and
+ * looks only at the names and sizes, never at the bytes (they hold the IMEI).
+ * Read once; again after a reset or a reinstallation.
+ */
+static int nv_state(struct zr_sys *s, enum zr_lang lang, char *buf, size_t size)
+{
+	const char *t;
+
+	if (s->no_storage || s->job_state == ZR_JOB_RUNNING || s->console_pid > 0)
+		return 0;
+	if (!s->nv_read) {
+		s->nv_code = zdata_code(s, "nv-etat");
+		s->nv_read = s->nv_code != 2;	/* 2: another zdata at work: asked again at the next drawing */
+	}
+	switch (s->nv_code) {
+	case 0: t = zr_tr(lang, "faite"); break;
+	case 5: t = zr_tr(lang, "pas encore faite"); break;
+	case 7: t = zr_tr(lang, "présente mais pas conforme : à examiner"); break;
+	case 3: t = zr_tr(lang, "aucune donnée de ztOS"); break;
+	case 6: t = zr_tr(lang, "ztOS n'a pas encore démarré sur ces données"); break;
+	default: t = zr_tr(lang, "illisible"); break;
+	}
+	snprintf(buf, size, "%s", t);
+	return 1;
+}
+
 static int sys_info(void *ctx, enum zr_info what, enum zr_lang lang, char *buf, size_t size)
 {
-	const struct zr_sys *s = ctx;
+	struct zr_sys *s = ctx;
 
 	switch (what) {
 	case ZR_I_MEMORY_GB: return memory_gb(s, buf, size);
@@ -460,8 +696,31 @@ static int sys_info(void *ctx, enum zr_info what, enum zr_lang lang, char *buf, 
 		 */
 		if (strcmp(s->dt[ZR_I_CPU], "Samsung Exynos 9820"))
 			return 0;
-		snprintf(buf, size, "%s", zr_tr(lang, "intégré au processeur"));
+		/*
+		 * recovery 1.3: its name as radio's version block gives it. The
+		 * S5000AP of the Exynos 9820 is the LTE modem (the 5G of the
+		 * SM-G977 is the separate S5100, absent here).
+		 */
+		if (!s->modem_read)
+			modem_read(s);
+		if (!strcmp(s->cp_model, "S5000AP"))
+			snprintf(buf, size, "Samsung S5000AP · LTE");
+		else
+			snprintf(buf, size, "%s", zr_tr(lang, "intégré au processeur"));
 		return 1;
+	case ZR_I_MODEM_FW:
+		if (!s->modem_read)
+			modem_read(s);
+		if (!s->cp_fw[0])
+			return 0;
+		snprintf(buf, size, "%s", s->cp_fw);
+		return 1;
+	case ZR_I_BOARD_REV:
+		return board_rev(s, lang, buf, size);
+	case ZR_I_MODEM_PARTS:
+		return modem_parts_text(s, lang, buf, size);
+	case ZR_I_NV:
+		return nv_state(s, lang, buf, size);
 	default:
 		if (what >= ZR_I_COUNT || !s->dt[what][0])
 			return 0;
@@ -873,6 +1132,7 @@ static void job_start(struct zr_sys *s, enum zr_action action)
 	console_reap(s, 1);	/* a change of the console still at work ends first: one zdata at a time */
 	s->console_read = 0;	/* the data may change: the console is read again afterwards */
 	s->console_failed = 0;
+	s->nv_read = 0;		/* and the copy of NV */
 	s->job_kind = action != ZR_ACT_RESET;
 	s->job_pid = action == ZR_ACT_RESET ? hook_start(s, "reset", NULL) :
 		     hook_start(s, "reinstall", action == ZR_ACT_REINSTALL_FRESH ? "effacer-donnees" : "garder-donnees");

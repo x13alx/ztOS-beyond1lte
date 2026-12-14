@@ -1,0 +1,304 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0127 de ztMETRO (la carte demande
+son PIN : la saisie s'ouvre d'elle-même, en application ordinaire, jamais
+par-dessus le verrouillage ; toujours une issue).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0126.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13
+(branche 053-defauts, ztOS 0.5.3.1), demande de x13alx du 2026-12-13 (sans
+passer par Paramètres) ; revu le même jour après le défaut relevé par x13alx
+sur la 0.5.3.2 : par-dessus le verrouillage, la page n'avait ni clavier, ni
+retour, ni bords, ni bouton qui réponde (le mécanisme de l'appel lui donnait
+tous les contacts et la dessinait par-dessus le clavier) ; seul le menu
+d'extinction répondait, fermée par la console.
+- Le shell : quand le statut de zmodemd passe à « sim=pin » (au démarrage,
+  ou après un redémarrage du modem), sim_pin_screen lance
+  « ztsettings --sim-pin » (ou ramène sa fenêtre), une fois par demande,
+  comme une application ordinaire : clavier, retour et bords du shell.
+  Jamais par-dessus le verrouillage : demandé verrouillé, la page s'ouvre au
+  déverrouillage (lock_open), si la carte demande toujours. Jamais
+  par-dessus un appel. Le mécanisme de l'appel (call_over_lock) reste à
+  ztphone seul, inchangé.
+- Paramètres : page PAGE_SIM_PIN (« SIM PIN ») : « later » en premier sous
+  le titre (jamais caché par le clavier), puis le champ du code (0116, prêt
+  au clavier) et « unlock ». « later », le geste de retour et le retour du
+  titre ferment la page et effacent le code tapé ; la carte reste
+  verrouillée (« cellular + SIM » prend le code plus tard). Aucune autre
+  action dans ce mode. Le code va au tube de zmodemd (sim_pin_send, 0116),
+  jamais au journal. La page se ferme quand la carte ne demande plus son
+  PIN.
+- « ztsettings sim-pin » : la même page dans Paramètres (« later » et
+  retour : la page « cellular + SIM »).
+
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1802,6 +1802,9 @@
+ { "Card error", "Kartenfehler" },
+ { "Not read yet", "Noch nicht gelesen" },
+ { "PIN code", "PIN" },
++{ "SIM PIN", "SIM-PIN" },
++{ "later", "später" },
++{ "the card stays locked: its PIN can be typed in cellular + SIM", "Karte bleibt gesperrt; PIN unter Mobilfunk + SIM" },
+ { "unlock", "entsperren" },
+ { "4 to 8 digits", "4 bis 8 Ziffern" },
+ { "code sent, waiting for the answer…", "gesendet, warte auf die Antwort…" },
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1823,6 +1823,9 @@
+ { "Card error", "Carte en erreur" },
+ { "Not read yet", "Pas encore lue" },
+ { "PIN code", "Code PIN" },
++{ "SIM PIN", "PIN DE LA SIM" },
++{ "later", "plus tard" },
++{ "the card stays locked: its PIN can be typed in cellular + SIM", "la carte reste verrouillée ; code dans réseau cellulaire + SIM" },
+ { "unlock", "déverrouiller" },
+ { "4 to 8 digits", "4 à 8 chiffres" },
+ { "code sent, waiting for the answer…", "code envoyé, en attente de la réponse…" },
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -206,6 +206,7 @@ enum page {
+ 	PAGE_RINGTONES,	/* ztOS 0065: the ringtones, full screen */
+ 	PAGE_DEVOPTS,	/* ztOS 0076: the developer options, under "about" */
+ 	PAGE_MEASURES,	/* ztOS 0078: what zmesure-b1lte measures, live, read only */
++	PAGE_SIM_PIN,	/* ztOS (Galaxy S10) 0127: the card's PIN, alone (ztsettings --sim-pin) */
+ };
+ 
+ enum action {
+@@ -305,6 +306,7 @@ enum action {
+ 	ACT_APN_FIELD,		/* arg: which box */
+ 	ACT_SIM_PIN_FIELD,	/* ztOS 0116 */
+ 	ACT_SIM_PIN_SEND,
++	ACT_SIM_PIN_LATER,	/* ztOS 0127: the PIN page leaves, the card stays locked */
+ 	ACT_APN_AUTH,
+ 	ACT_APN_SAVE,
+ 	ACT_PW_FIELD,		/* arg: which box */
+@@ -1957,7 +1959,8 @@ static bool cell_manual(void) {
+  * moves, the seconds count), every three seconds otherwise. */
+ static void cell_pace(void) {
+ 	int ms = zmc.page == PAGE_MOBILE && (cell_scan == CELL_SCAN_RUNNING || cell_data_wish >= 0) ? 250 : 3000;
+-	if (zmc.page == PAGE_MOBILE && sim_pin_waiting) ms = 250;	/* ztOS 0116: while a PIN is checked */
++	if ((zmc.page == PAGE_MOBILE || zmc.page == PAGE_SIM_PIN) && sim_pin_waiting) ms = 250;	/* ztOS 0116: while a PIN is checked */
++	else if (zmc.page == PAGE_SIM_PIN) ms = 1000;	/* ztOS 0127: gone soon after the card opens */
+ 	if (ms != cell_tick_ms) {
+ 		cell_tick_ms = ms;
+ 		zmc_every(ms, cell_tick);
+@@ -4963,6 +4966,38 @@ static double draw_sim(cairo_t *cr, double y) {
+ 	return y;
+ }
+ 
++/* ztOS (Galaxy S10) 0127: the card asks for its PIN (at the start, or after
++ * the modem started again): the shell opens this page by itself, as an
++ * ordinary app (ztsettings --sim-pin, its own window, "ztsettings-pin"), never
++ * over the lock screen: once unlocked if it was locked. The code, and a way
++ * out that is always there: "later", first under the title so that the
++ * keyboard never hides it, and back (gesture or title). No other page can be
++ * reached from it. The code goes to zmodemd's pipe (sim_pin_send, 0116),
++ * never to a log; the page leaves once the card no longer asks. */
++static bool pin_only;
++
++/* the page goes, the code typed with it; the card stays locked (its status
++ * says so, and "cellular + SIM" takes the code later) */
++static void sim_pin_later(void) {
++	sim_pin_clear();
++	zmc_keyboard(false);
++	if (pin_only) zmc_quit();
++	else zmc_go(PAGE_MOBILE, -1);
++}
++
++static double draw_sim_pin(cairo_t *cr) {
++	cell_load();
++	double y = zmc_header(cr, "SIM PIN");
++	y = zmc_entry(cr, y, "later", "the card stays locked: its PIN can be typed in cellular + SIM",
++		ACT_SIM_PIN_LATER, 0);
++	if (!cell.known) {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		return y + zmc_text(cr, "The modem's daemon (ztoscorenetworkingd) is not running.", FONT_REGULAR, 13.5,
++			MARGIN, y, zmc.width - 2 * MARGIN) + 20;
++	}
++	return draw_sim(cr, y);
++}
++
+ static double draw_mobile(cairo_t *cr) {
+ 	cell_load();
+ 	double y = zmc_header(cr, "cellular + SIM");
+@@ -5242,7 +5277,7 @@ static void typed(const char *text) {
+ 		}
+ 		return;
+ 	}
+-	if (zmc.page == PAGE_MOBILE && sim_pin_focus) {	/* ztOS 0116: digits only, 8 at most */
++	if ((zmc.page == PAGE_MOBILE || zmc.page == PAGE_SIM_PIN) && sim_pin_focus) {	/* ztOS 0116: digits only, 8 at most */
+ 		size_t len = strlen(sim_pin_field);
+ 		if (text[0] == '\b') {
+ 			if (len) sim_pin_field[len - 1] = 0;
+@@ -7082,6 +7117,7 @@ static double render_page_content(cairo_t *cr, int p) {
+ 	case PAGE_WIFI: return draw_wifi(cr);
+ 	case PAGE_BLUETOOTH: return draw_bluetooth(cr);
+ 	case PAGE_MOBILE: return draw_mobile(cr);
++	case PAGE_SIM_PIN: return draw_sim_pin(cr);	/* ztOS 0127 */
+ 	case PAGE_AUDIO: return draw_audio(cr);
+ 	case PAGE_BATTERY: return draw_battery(cr);
+ 	case PAGE_CPU: return draw_cpu(cr);
+@@ -7141,6 +7177,8 @@ static void palette_apply(void) {
+ }
+ 
+ static void activate(int action, int arg) {
++	/* ztOS 0127: the PIN page alone: its field, its button and "later" only */
++	if (pin_only && action != ACT_SIM_PIN_FIELD && action != ACT_SIM_PIN_SEND && action != ACT_SIM_PIN_LATER) return;
+ 	/* a picker's box opens or closes it; one of its options is the choice */
+ 	if (is_picker(action) && arg < 0) {
+ 		open_picker = open_picker == action ? 0 : action;
+@@ -7173,6 +7211,9 @@ static void activate(int action, int arg) {
+ 	case ACT_SIM_PIN_SEND:
+ 		sim_pin_send();
+ 		break;
++	case ACT_SIM_PIN_LATER:	/* ztOS 0127 */
++		sim_pin_later();
++		break;
+ 	case ACT_PW_FIELD:
+ 		pw_focus = arg;
+ 		zmc_keyboard(true);
+@@ -8032,6 +8073,13 @@ static void slide(int action, int value, bool done) {
+ 
+ static void cell_tick(void) {
+ 	cell_load();
++	if (pin_only && cell.known && strcmp(cell.sim, "pin") != 0) {
++		/* ztOS 0127: the card opened (or asks for something else): done */
++		sim_pin_clear();
++		zmc_keyboard(false);
++		zmc_quit();
++		return;
++	}
+ 	cell_pace();	/* ztOS 0068: faster while the modem searches */
+ 	zmc_redraw();
+ }
+@@ -8172,6 +8220,10 @@ static void perf_tick(void) {
+ }
+ 
+ static bool back(void) {
++	if (pin_only || zmc.page == PAGE_SIM_PIN) {	/* ztOS 0127: as "later", from the gesture or the title */
++		sim_pin_later();	/* (leaves by itself: the title's back ignores what this returns) */
++		return true;
++	}
+ 	if (open_picker) {	/* back closes an open picker first, as on the phone */
+ 		open_picker = 0;
+ 		zmc_redraw();
+@@ -8268,6 +8320,13 @@ static void arrived(int page) {
+ 	/* ztOS 0076: opened from the developer options, or from elsewhere */
+ 	if (page == PAGE_DEVOPTS) devopts_in = true;
+ 	else if (page == PAGE_MAIN || page == PAGE_APPS || page == PAGE_ABOUT) devopts_in = false;
++	if (page == PAGE_SIM_PIN) {	/* ztOS 0127: the field ready, the card followed */
++		cell_load();
++		cell_tick_ms = 0;
++		cell_pace();
++		sim_pin_focus = true;
++		zmc_keyboard(true);
++	}
+ 	if (page == PAGE_MOBILE) {
+ 		cell_load();
+ 		apn_load();	/* ztOS 0069: the page's last line showed the built-in default until the access point's page was opened */
+@@ -8357,7 +8416,7 @@ static const struct zmc_app settings = {
+ /* Pages by name: --render PAGE, and `ztsettings PAGE` (Hyperscan opens one). */
+ static const struct { const char *name; enum page page; } pages[] = {
+ 	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "app", PAGE_APP_DETAIL }, { "app-logs", PAGE_APP_LOGS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "display", PAGE_DISPLAY },
+-	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
++	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "sim-pin", PAGE_SIM_PIN }, { "audio", PAGE_AUDIO },
+ 	{ "ringtones", PAGE_RINGTONES },	/* ztOS 0065 */
+ 	{ "wallpaper-preview", PAGE_WALL_PREVIEW }, { "lock-wallpaper-preview", PAGE_WALL_PREVIEW },	/* ztOS 0111 (render) */
+ 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
+@@ -8488,6 +8547,15 @@ int main(int argc, char **argv) {
+ 		}
+ 		return zmc_run(&settings, PAGE_INSTALLED_APPS);
+ 	}
++	/* ztOS 0127: opened by the shell when the card asks for its PIN */
++	if (argc == 2 && strcmp(argv[1], "--sim-pin") == 0) {
++		static struct zmc_app pin_app;
++		pin_app = settings;
++		pin_app.app_id = "ztsettings-pin";
++		pin_app.title = "SIM PIN";
++		pin_only = true;
++		return zmc_run(&pin_app, PAGE_SIM_PIN);
++	}
+ 	if (argc == 2 && page_named(argv[1]) >= 0) {
+ 		int page = page_named(argv[1]);
+ 		if (page == PAGE_APP_DETAIL || page == PAGE_APP_LOGS) page = PAGE_INSTALLED_APPS;	/* (without its id) */
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -860,6 +860,9 @@ struct zt_server {
+ 	cairo_surface_t *lock_wall;
+ 	bool locked;
+ 	bool call_over_lock;	/* only the phone call may cover the lock */
++	/* ztOS (Galaxy S10) 0127: the card's PIN */
++	bool sim_was_pin;	/* the last status read said sim=pin */
++	bool sim_pin_after_unlock;	/* asked while locked: its entry opens once unlocked */
+ 	bool prox_dark;	/* dark only for the ear in a call (zcell's "prox near") */
+ 	/* app switcher: the apps as a row of cards, newest on the right */
+ 	bool switcher;
+@@ -6469,6 +6472,40 @@ static void signal_sweep_kick(struct zt_server *server) {
+ /* What ztoscorenetworkingd last wrote about the modem (and the Wi-Fi link): a small
+  * file of key=value lines, read when it says so on the control pipe and with
+  * the clock. Nothing here waits on a program. */
++static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel);
++static void launch(struct zt_server *server, const char *command);
++
++/* ztOS (Galaxy S10) 0127: the card has just asked for its PIN (the status went
++ * to sim=pin: at the start, or after the modem started again): its entry opens
++ * by itself, without going through Settings. An ordinary app, never over the
++ * lock screen: there it had no keyboard, no back, no edge and no way out
++ * (x13alx, 2026-12-13). Asked while locked, it opens once the lock is let go
++ * (lock_open); the status bar says "PIN required" meanwhile. Not over a call
++ * either. The code goes from that page to zmodemd's pipe, never through here. */
++static void sim_pin_screen(struct zt_server *server) {
++	if (server->call_over_lock) {
++		return;	/* a call in front: the status bar says "PIN required" */
++	}
++	if (server->locked) {
++		server->sim_pin_after_unlock = true;
++		wlr_log(WLR_INFO, "sim: PIN asked while locked, its entry opens once unlocked");
++		return;
++	}
++	server->sim_pin_after_unlock = false;
++	wlr_log(WLR_INFO, "sim: PIN asked, its entry opened");
++	struct zt_toplevel *t;
++	wl_list_for_each(t, &server->toplevels, link) {
++		const char *id = t->xdg_toplevel->app_id;
++		if (t->mapped && id && !strcmp(id, "ztsettings-pin")) {
++			show_toplevel(server, t);
++			damage(server);
++			return;
++		}
++	}
++	launch(server, "ztsettings --sim-pin");
++	damage(server);
++}
++
+ static void modem_read(struct zt_server *server) {
+ 	/* (ztOS 0070: ZT_CELL_STATUS names another report, for --render) */
+ 	const char *named = getenv("ZT_CELL_STATUS");
+@@ -6526,6 +6563,15 @@ static void modem_read(struct zt_server *server) {
+ 	}
+ 	if (server->cell_call && !was_call)
+ 		server->call_volume = CALL_VOLUME_START;	/* zcell starts each call there */
++	/* ztOS 0127: the PIN asked (again): its entry, once per asking */
++	/* (read before the screen is there: noted only once it is, so that a
++	 * PIN asked at the start still opens its entry) */
++	bool pin = !strcmp(server->cell_sim, "pin");
++	if (server->width > 0) {
++		if (pin && !server->sim_was_pin) sim_pin_screen(server);
++		if (!pin) server->sim_pin_after_unlock = false;	/* opened meanwhile: nothing to show */
++		server->sim_was_pin = pin;
++	}
+ 	if (wifi > -2) {
+ 		if (wifi >= 0) {
+ 			server->wifi_bars = wifi;
+@@ -15058,6 +15104,9 @@ static void lock_open(struct zt_server *server) {
+ 		waydroid_power_request("active");
+ 	}
+ 	wlr_log(WLR_INFO, "unlocked");
++	/* ztOS 0127: the card asked for its PIN while locked: its entry now */
++	if (server->sim_pin_after_unlock && !strcmp(server->cell_sim, "pin")) sim_pin_screen(server);
++	server->sim_pin_after_unlock = false;
+ }
+ 
+ /* ---- ztOS 0021: the passcode over the lock (zrn-passcoded) ----

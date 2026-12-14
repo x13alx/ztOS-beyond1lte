@@ -23,7 +23,17 @@
 #                 (pas de .ztos-initialise), 1 illisible ou anormal (un lien
 #                 ou autre chose qu'un dossier sur le chemin, un témoin qui
 #                 n'est pas un fichier ordinaire).
-#   zdata console-on        pose le témoin (fichier ordinaire vide, 0644 ; le
+#   zdata nv-etat           LECTURE SEULE (recovery 1.3, 2026-12-13). La copie
+#                 de NV faite une fois par « zmodemd copie-nv » :
+#                 var/lib/zmodem/nv/origine.bin et son origine.bin.md5 dans
+#                 les données. Même montage que console-etat ; ne regarde que
+#                 les noms, les types et les tailles (ls), JAMAIS le contenu
+#                 (il porte l'IMEI). Codes : 0 « NV copiee » (origine.bin,
+#                 fichier ordinaire de 1 048 576 octets, et un .md5 ordinaire
+#                 non vide), 5 « NV pas copiee », 7 « NV pas conforme »
+#                 (présente, mais lien, autre taille ou .md5 absent ou vide),
+#                 3, 6 et 1 comme console-etat.
+#   zdata console-on       pose le témoin (fichier ordinaire vide, 0644 ; le
 #   zdata console-off       dossier var/lib/ztos, 0755, s'il manque) ou le
 #                 retire, et RIEN d'autre. Mêmes refus que console-etat
 #                 (codes 3, 6, 1), avant toute écriture : sur des données
@@ -62,8 +72,8 @@
 # ZDATA_MOUNTS. Messages en ASCII.
 set -uf
 case "${1:-}:$#" in
-etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|console-on:1|console-off:1) MODE=$1 ;;
-*) echo "usage : zdata etat | zdata creer-userdata | zdata effacer-userdata | zdata console-etat | zdata console-on | zdata console-off" >&2; exit 2 ;;
+etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1) MODE=$1 ;;
+*) echo "usage : zdata etat | zdata creer-userdata | zdata effacer-userdata | zdata console-etat | zdata nv-etat | zdata console-on | zdata console-off" >&2; exit 2 ;;
 esac
 ZUFS=${ZDATA_ZUFS:-/bin/zufs}
 RUN=${ZDATA_RUN:-/run}
@@ -146,6 +156,39 @@ console_lire() {
 	[ -f "$r/$TEMOIN" ] && { RAISON="temoin present"; return 0; }
 	RAISON="pas de temoin"; return 5
 }
+# nv_lire RACINE : la copie de NV de zmodemd (zmodem_nv.py, copie_nv :
+# var/lib/zmodem/nv/origine.bin puis origine.bin.md5). Code 0 faite, 5 pas
+# faite, 7 pas conforme, 6 données jamais démarrées, 1 anormal. Noms, types
+# et tailles seulement (ls -lnd), jamais le contenu : il porte l'IMEI.
+NV_DIR=var/lib/zmodem/nv
+NV_TAILLE=1048576	# entrée NV de la TOC de radio (0x100000, etude-modem.md 1.3 ; TAILLE_NV de zmodem_boot.py)
+taille() { ls -lnd "$1" 2>/dev/null | awk '{ print $5 }'; }
+nv_lire() {
+	r=$1
+	if [ -L "$r/.ztos-initialise" ] || [ ! -f "$r/.ztos-initialise" ]; then
+		RAISON="pas de .ztos-initialise : ztOS n'a jamais demarre sur ces donnees"; return 6
+	fi
+	for c in var var/lib; do
+		dossier_sur "$r/$c" || { RAISON="$c n'est pas un dossier ordinaire (lien, fichier ou absent)"; return 1; }
+	done
+	for c in var/lib/zmodem $NV_DIR; do
+		if [ -L "$r/$c" ] || { [ -e "$r/$c" ] && [ ! -d "$r/$c" ]; }; then
+			RAISON="$c n'est pas un dossier ordinaire"; return 1
+		fi
+		[ -e "$r/$c" ] || { RAISON="pas de $c"; return 5; }
+	done
+	o=$r/$NV_DIR/origine.bin
+	if [ ! -e "$o" ] && [ ! -L "$o" ]; then
+		[ ! -e "$o.md5" ] || { RAISON="origine.bin.md5 sans origine.bin"; return 7; }
+		RAISON="pas de origine.bin"; return 5
+	fi
+	[ ! -L "$o" ] && [ -f "$o" ] || { RAISON="origine.bin n'est pas un fichier ordinaire"; return 7; }
+	t=$(taille "$o")
+	[ "$t" = "$NV_TAILLE" ] || { RAISON="origine.bin : $t octets, $NV_TAILLE attendus"; return 7; }
+	[ ! -L "$o.md5" ] && [ -f "$o.md5" ] && [ "$(taille "$o.md5")" != 0 ] ||
+		{ RAISON="origine.bin.md5 absent, vide ou pas un fichier ordinaire"; return 7; }
+	RAISON="origine.bin de $NV_TAILLE octets et son empreinte"; return 0
+}
 # monte DOSSIER : quelque chose est monté sur DOSSIER (champ 2 de /proc/mounts)
 monte() { awk -v d="$1" '$2 == d { f = 1 } END { exit !f }' "$MOUNTS" 2>/dev/null; }
 
@@ -161,7 +204,7 @@ die() { log "ARRET : $*"; exit 1; }
 demonter() {
 	sync
 	if umount "$M" 2> "$W/umount.err"; then
-		[ "$MODE" = console-etat ] || log "donnees demontees"
+		case $MODE in console-etat|nv-etat) ;; *) log "donnees demontees" ;; esac
 	else
 		log "ALERTE : demontage refuse ($(tail -n 1 "$W/umount.err")) : remontage en lecture seule"
 		mount -o remount,ro "$M" 2>/dev/null || log "ALERTE : remontage en lecture seule refuse"
@@ -172,10 +215,10 @@ demonter() {
 }
 fin() {
 	[ -z "$MONTE" ] || demonter
-	if [ "$MODE" != console-etat ]; then	# console-etat n'a ouvert aucun verrou
+	case $MODE in console-etat|nv-etat) ;; *)	# les lectures n'ont ouvert aucun verrou
 		$ZUFS ro >> "$W/zufs.log" 2>&1 && log "verrou remis (zufs ro)" || log "ALERTE : zufs ro a echoue"
-		tail -n 3 "$W/zufs.log" 2>/dev/null
-	fi
+		tail -n 3 "$W/zufs.log" 2>/dev/null ;;
+	esac
 	if monte "$M"; then
 		log "ALERTE : $M encore monte : $W garde, aucun zdata ne demarrera avant un redemarrage"
 	else
@@ -186,14 +229,28 @@ mkdir -p "$W" || exit 2
 trap fin EXIT
 trap 'exit 1' INT TERM HUP
 
-# --- console-etat : lecture seule, aucun verrou changé -------------------
-if [ "$MODE" = console-etat ]; then
+# --- console-etat et nv-etat : lecture seule, aucun verrou changé ---------
+case $MODE in console-etat|nv-etat)
 	userdata_lecture || exit 1
 	valide "$DEV/$P" || { echo "ZDATA absente"; exit 3; }
 	mkdir -p "$M" || exit 1
 	mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$DEV/$P" "$M" 2> "$W/mount.err" ||
 		{ echo "zdata: montage en lecture seule refuse : $(tail -n 1 "$W/mount.err")" >&2; exit 1; }
 	MONTE=1
+	;;
+esac
+if [ "$MODE" = nv-etat ]; then
+	nv_lire "$M"; e=$?
+	case $e in
+	0) echo "NV copiee" ;;
+	5) echo "NV pas copiee : $RAISON" ;;
+	6) echo "ZDATA jamais demarree : $RAISON" ;;
+	7) echo "NV pas conforme : $RAISON" ;;
+	*) echo "NV illisible : $RAISON" ;;
+	esac
+	exit $e
+fi
+if [ "$MODE" = console-etat ]; then
 	console_lire "$M"; e=$?
 	case $e in
 	0) echo "CONSOLE allumee" ;;

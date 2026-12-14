@@ -5,6 +5,8 @@
 #     ni modem_ctrl_s5100, ni zrn_s5100_gpio, ni zrn_spi_boot (le S10 n'a pas
 #     de S5100 ; zrn_board.c ne les appelle plus, correctif 0001) ;
 #   - zrn_sim.o : mode simulation, paramètre sim=1 par défaut (zrn_sim.c) ;
+#   - zrn_pktproc.o (2026-12-13, correctif 0004) : la file pktproc du modem,
+#     que le noyau d'origine du S10 active (CONFIG_CP_PKTPROC=y) ;
 #   - CONFIG_OPTION_REGION="EUR" (G973F européen) au lieu de "KOR" : seuls
 #     smd4 (« kor_skt ») et umts_ciq0 (« usa_spr ») portent une région, et
 #     ni « KOR » ni « EUR » ne les égalent ; le choix ne change donc rien aux
@@ -18,7 +20,7 @@ zrn-modem-b1lte-y := mcu_ipc.o shm_ipc.o \
 	modem_main.o modem_variation.o modem_io_device.o modem_utils.o modem_dump.o \
 	link_device_shmem.o link_device_memory_snapshot.o link_device_memory_flow_control.o \
 	link_device_memory_debug.o link_device_memory_sbd.o link_rx_zerocopy.o modem_notifier.o \
-	modem_ctrl_s5000ap.o zrn_cp_pmu.o zrn_board.o zrn_overlay_blob.o zrn_sim.o
+	modem_ctrl_s5000ap.o zrn_cp_pmu.o zrn_board.o zrn_overlay_blob.o zrn_sim.o zrn_pktproc.o
 ccflags-y += -I$(src) -I$(src)/include -I$(src)/zinc -include $(src)/zrn_compat.h \
 	-DCONFIG_OPTION_REGION=\"EUR\" \
 	-Wno-unused-function -Wno-unused-variable -Wno-missing-prototypes \

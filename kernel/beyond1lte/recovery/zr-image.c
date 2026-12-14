@@ -56,7 +56,12 @@ static int sample_info(void *ctx, enum zr_info what, enum zr_lang lang, char *bu
 	case ZR_I_CHARGER: snprintf(buf, size, "Maxim MAX77705"); break;
 	case ZR_I_WIFI:
 	case ZR_I_BT: snprintf(buf, size, "Broadcom BCM4375"); break;
-	case ZR_I_MODEM: snprintf(buf, size, "%s", zr_tr(lang, "Samsung Shannon · [modèle lu]")); break;
+	case ZR_I_MODEM: snprintf(buf, size, "Samsung S5000AP · LTE"); break;
+	/* recovery 1.3: the values of the copy of radio of 2026-11-21 and of sessions 1 and 4 (revision) */
+	case ZR_I_MODEM_FW: snprintf(buf, size, "G973FXXSGHWC2"); break;
+	case ZR_I_BOARD_REV: snprintf(buf, size, "0xaa (%s)", zr_tr(lang, "valeur de ztOS")); break;
+	case ZR_I_MODEM_PARTS: snprintf(buf, size, "radio 50 · efs 20 · sec_efs 20 · cpefs 6"); break;
+	case ZR_I_NV: snprintf(buf, size, "%s", zr_tr(lang, "pas encore faite")); break;
 	default: return 0;
 	}
 	return 1;
@@ -888,7 +893,7 @@ static int sys(const char *root, const char *system, const char *state, const ch
 {
 	static const char *const names[ZR_I_COUNT] = {
 		"brand", "model", "variant", "codename", "serial", "imei", "cpu", "gpu", "memory_gb",
-		"storage", "pmic", "charger", "wifi", "bt", "modem",
+		"storage", "pmic", "charger", "wifi", "bt", "modem", "modem_fw", "board_rev", "modem_parts", "nv",
 	};
 	static const char *const tabs[ZR_LOG_TABS] = { "kernel", "system", "crash" };
 	const struct zr_log_line *lines;

@@ -182,7 +182,7 @@ module_image() {	# le module de l'image, construit pour ce noyau
 pieces_image() {
 	[ -r "$DEMON" ] || [ -n "${PARTIES_ZMODEMD:-}" ] || arret "zmodemd absent de l'image ($DEMON)"
 	vrai zmodemd-b1lte > /dev/null || arret "lanceur zmodemd-b1lte absent de l'image"
-	dit "zmodemd de l'image : $(cd "${DEMON%/*}" 2>/dev/null && sha256sum zmodemd.py zmodem_ipc.py zmodem_boot.py zmodem_nv.py 2>/dev/null | awk '{ printf "%s %s ; ", substr($1, 1, 12), $2 }')"
+	dit "zmodemd de l'image : $(cd "${DEMON%/*}" 2>/dev/null && sha256sum zmodemd.py zmodem_ipc.py zmodem_boot.py zmodem_nv.py zmodem_sms.py 2>/dev/null | awk '{ printf "%s %s ; ", substr($1, 1, 12), $2 }')"
 	dit "état du lanceur :"
 	zmodemd-b1lte etat 2>&1 | sed 's/^/   /'
 }

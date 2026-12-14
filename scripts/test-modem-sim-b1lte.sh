@@ -17,6 +17,9 @@
 #      link_device_memory.h, include/circ_queue.h)
 #   e  exynos_smc et mcu_ipc_writel passent par zrn_sim.c ; les attentes du
 #      PMU ne sont pas faites en simulation
+#   i  pktproc (correctif 0004, 2026-12-13) : 6 écritures dans modem_spare
+#      seulement, constantes de Samsung, zéro-copie à +0x1100000, 0x5f00000,
+#      en-tête avant PIF_INIT_DONE, lecture dans la boucle NAPI
 #   f  overlay : ni gpios, ni pinctrl, ni mif2_pdata, ni s5100 ; régénéré
 #      depuis releves/06-live.dts (s'il est là ; LIVE_DTS pour en lire un
 #      autre, en lecture seule, par exemple celui du dépôt principal) :
@@ -45,7 +48,7 @@ for p in "$M"/patches/*.patch; do
 done
 [ -z "$(find "$S" -name '*.rej' -o -name '*.orig')" ] || { a=1; ko "a restes de patch"; }
 [ $a = 0 ] && ok "a correctifs appliques ($(ls "$M"/patches/*.patch | wc -l))"
-cp "$M/Kbuild" "$M/zrn_sim.c" "$M/zrn_sim.h" "$S/"
+cp "$M/Kbuild" "$M/zrn_sim.c" "$M/zrn_sim.h" "$M/zrn_pktproc.c" "$M/zrn_pktproc.h" "$S/"
 
 # b
 OBJS=$(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' "$S/Kbuild" | sed -n 's/^zrn-modem-b1lte-y := //p')
@@ -64,7 +67,27 @@ grep -nE '\b(writel|writel_relaxed|__raw_writel|iowrite32|writeb|writew|arm_smcc
 # exceptions admises, une par une
 grep -vE '^modem_ctrl_s5000ap\.c:[0-9]+:[[:space:]]+__raw_writel\(1, mc->ap2cp_cfg_ioaddr\);$' "$T/ecritures" |
 	grep -vE '^link_device_memory\.h:[0-9]+:[[:space:]]+iowrite32\(val, mld->(magic|access)\);$' |
-	grep -vE '^include/circ_queue\.h:[0-9]+:[[:space:]]+iowrite32\((in, q->head|out, q->tail)\);$' > "$T/reste"
+	grep -vE '^include/circ_queue\.h:[0-9]+:[[:space:]]+iowrite32\((in, q->head|out, q->tail)\);$' |
+	# pktproc (correctif 0004, 2026-12-13) : l'en-tête et rear_ptr, dans
+	# modem_spare (DRAM réservée au CP, pas un registre) ; rien d'autre
+	grep -vE '^zrn_pktproc\.c:[0-9]+:[[:space:]]+writel\((ZRN_PP_CP_BASE \| ZRN_PP_(DESC|DATA)_OFF|ZRN_PP_NUM|0|rear), pp \+ GD_(DESC_BASE|NUM|DATA_BASE|FORE|REAR)\);$' > "$T/reste"
+n_pp=$(grep -c '^zrn_pktproc\.c:' "$T/ecritures")
+# i  pktproc : constantes de Samsung (k9820 link_rx_pktproc.h l.20-25) et du
+#    relevé (06-live.dts : ipc 0x500000), branchements du correctif 0004
+H=$S/zrn_pktproc.h
+if [ "$n_pp" = 6 ] && grep -q 'ZRN_PP_CP_BASE[[:space:]]*0x50000000u' "$H" && grep -q 'ZRN_PP_DESC_OFF[[:space:]]*0x100u' "$H" &&
+	grep -q 'ZRN_PP_NUM[[:space:]]*8192u' "$H" && grep -q 'ZRN_PP_DATA_OFF[[:space:]]*0x100000u' "$H" &&
+	grep -q 'ZRN_PP_MAX_LEN[[:space:]]*2048u' "$H" && grep -q 'ZRN_ZMB_OFF[[:space:]]*0x1100000u' "$H" &&
+	grep -q 'ZRN_ZMB_SIZE[[:space:]]*0x500000u' "$H" && grep -q 'ZRN_PP_SHMEM_EXTRA[[:space:]]*0x1100000u' "$H" &&
+	[ $((0x500000 + 0x4900000 + 0x1100000)) = $((0x5f00000)) ] &&
+	grep -q 'sl->shmem_size = shmem_size + 0x4900000 + ZRN_PP_SHMEM_EXTRA;' "$S/link_device_memory_sbd.c" &&
+	grep -q 'pdata.v_zmb = shm_get_databuf_region() + ZRN_ZMB_OFF;' "$S/shm_ipc.c" &&
+	grep -q 'return ZRN_ZMB_SIZE;' "$S/shm_ipc.c" &&
+	[ "$(sed -n '/^static void cmd_init_start_handler(/,/^}/p' "$S/link_device_shmem.c" | grep -n -E 'zrn_pktproc_setup\(\);|init_sbd_link\(|CMD_PIF_INIT_DONE' | cut -d: -f2 | tr -d '\t' | cut -c1-12 | tr '\n' ' ')" = 'zrn_pktproc_ err = init_s send_ipc_irq ' ] &&
+	sed -n '/^static int mld_rx_int_poll(/,/^}/p' "$S/link_device_shmem.c" | grep -q 'ps_rcvd = zrn_pktproc_rx(mld, budget, pass_skb_to_net);'; then
+	ok "i pktproc : 6 ecritures (en-tete, rear), constantes, zero-copie a +0x1100000, 0x5f00000, en-tete avant PIF_INIT_DONE, lecture NAPI"
+else ko "i pktproc : $n_pp ecritures, constantes ou branchements absents"; fi
+
 n_ap=$(grep -c 'ap2cp_cfg_ioaddr' "$T/ecritures")
 n_hw=$(grep -B1 -E '^[[:space:]]+__raw_writel\(1, mc->ap2cp_cfg_ioaddr\);$' "$S/modem_ctrl_s5000ap.c" | grep -c 'zrn-modem: hw: AP2CP_CFG')
 n_sim=$(grep -c 'if (mc->ap2cp_cfg_ioaddr && zrn_sim) {' "$S/modem_ctrl_s5000ap.c")

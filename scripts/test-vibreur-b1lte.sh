@@ -17,19 +17,40 @@
 #     controle_dtb_peric (VO), extraits tels quels de build-boot, sur des DTB
 #     compilés (cpp, dtc) depuis nos fichiers, et sur des pièges.
 # C : le bloc de configuration VIBREUR=1 de build-boot, rejoué sur une copie
-#     de la .config du BOOT (CONFIG_BOOT) dans l'arbre KTREE ; sauté s'ils
-#     manquent. Câblage de VIBREUR dans build-boot (grep).
+#     de la configuration ENREGISTRÉE du BOOT visé (CONFIG_BOOT), dans
+#     l'arbre KTREE ; sauté s'ils manquent. Câblage de VIBREUR dans
+#     build-boot (grep). Le BOOT visé est ZTOS_BOOT et ZTOS_NOYAU de
+#     VERSION ; sa configuration est le b1lte-sysdata.config dont le dossier
+#     b1lte-sysdata.modules voisin dit ce numéro et cette série de noyau
+#     (releves/phase2d de ce dépôt, puis de ~/src/*/). Jamais la .config de
+#     l'arbre partagé, que chaque construction remplace (0.5.3.1 : C8 et C10
+#     KO sur la .config d'un autre BOOT ; demande de x13alx du 2026-12-13).
+#     C8 et C10 ne supposent rien de PWM_SAMSUNG au départ : le .config est
+#     gardé d'une construction à l'autre, avec ou sans vibreur.
 # Z : zvib-b1lte (overlay) avec de faux modprobe, devmem, i2ctransfer et
 #     sysfs : off, dry (défaut), on, garde, refus ; lire en lecture seule.
 # L : controle_vibreur de layer.sh, sur une racine faite de la surcouche, et
 #     ses pièges.
 # Variables : LINUX (~/src/linux-7.3.7), KTREE (~/src/b1-build/linux-7.3.7),
-# CONFIG_BOOT ($KTREE/out-b1/.config), VIB_PWM.
+# CONFIG_BOOT (configuration enregistrée du BOOT visé, voir C), VIB_PWM.
 set -uo pipefail
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LINUX=${LINUX:-$HOME/src/linux-7.3.7}
 KTREE=${KTREE:-$HOME/src/b1-build/linux-7.3.7}
-CONFIG_BOOT=${CONFIG_BOOT:-$KTREE/out-b1/.config}
+BOOT_VISE=$(sed -n 's/^ZTOS_BOOT=//p' "$SRC/VERSION")
+NOYAU_VISE=$(sed -n 's/^ZTOS_NOYAU=//p' "$SRC/VERSION")
+config_boot_vise() {	# la configuration enregistrée du BOOT #BOOT_VISE, ou rien
+	local c d
+	[ -n "$BOOT_VISE" ] && [ -n "$NOYAU_VISE" ] || return 0
+	for c in "$SRC/releves/phase2d/b1lte-sysdata.config" "$HOME"/src/*/releves/phase2d/b1lte-sysdata.config; do
+		d=${c%.config}.modules
+		if [ -f "$c" ] && [ "$(cat "$d/kernel.build" 2>/dev/null)" = "$BOOT_VISE" ] &&
+			[ "$(cat "$d/kernel.release" 2>/dev/null)" = "7.3.7-ztos$NOYAU_VISE-beyond1lte" ]; then
+			echo "$c"; return 0
+		fi
+	done
+}
+CONFIG_BOOT=${CONFIG_BOOT:-$(config_boot_vise)}
 BB=$SRC/scripts/build-boot-b1lte.sh
 L=$SRC/devices/samsung-beyond1lte/layer.sh
 O=$SRC/devices/samsung-beyond1lte/overlay
@@ -201,7 +222,8 @@ vrai "C6 contrôles du DTB appelés avec VO" bash -c '
 sed -n '/^# VIBREUR=1 (0.5.2, marche 3) : INPUT_MISC/,/^fi$/p' "$BB" > "$T/vib-cfg.sh"
 egal "C7 bloc de configuration extrait (VO=1 et sinon)" "1 1" \
 	"$(grep -c '^if \[ "\$VO" = 1 \]; then$' "$T/vib-cfg.sh") $(grep -c '^else$' "$T/vib-cfg.sh")"
-if [ -f "$CONFIG_BOOT" ] && [ -f "$KTREE/Makefile" ] && [ ! -e "$KTREE/.config" ]; then
+if [ -n "$CONFIG_BOOT" ] && [ -f "$CONFIG_BOOT" ] && [ -f "$KTREE/Makefile" ] && [ ! -e "$KTREE/.config" ]; then
+	echo "    configuration du BOOT : $CONFIG_BOOT (BOOT visé #$BOOT_VISE, noyau $NOYAU_VISE)"
 	cfg_essai() {	# cfg_essai SORTIE VO [MODIF] : le bloc sur une copie de la .config du BOOT
 		local o=$1 w=$T/w-${1##*/}
 		mkdir -p "$o" "$w"; cp "$CONFIG_BOOT" "$o/.config"
@@ -219,20 +241,29 @@ if [ -f "$CONFIG_BOOT" ] && [ -f "$KTREE/Makefile" ] && [ ! -e "$KTREE/.config" 
 		) > "$o/sortie.txt" 2>&1
 	}
 	if cfg_essai "$T/k1" 1; then
-		egal "C8 VIBREUR=1 : ce qui change" \
-			"CONFIG_INPUT_MAX77693_HAPTIC=m CONFIG_INPUT_MISC=y CONFIG_PWM_SAMSUNG=m CONFIG_PWM_SAMSUNG=y" \
-			"$(diff "$T/k1/avant" <(grep '^CONFIG_' "$T/k1/.config" | sort) | grep '^[<>]' | sed 's/^[<>] //' | LC_ALL=C sort | paste -sd' ')"
+		# hors PWM_SAMSUNG (=y ou =m au départ selon la construction
+		# précédente), ce qui change ; puis PWM_SAMSUNG à l'arrivée
+		egal "C8 VIBREUR=1 : ce qui change (hors PWM_SAMSUNG), et PWM_SAMSUNG=m à l'arrivée" \
+			"CONFIG_INPUT_MAX77693_HAPTIC=m CONFIG_INPUT_MISC=y | CONFIG_PWM_SAMSUNG=m" \
+			"$(diff "$T/k1/avant" <(grep '^CONFIG_' "$T/k1/.config" | sort) | grep '^[<>]' | sed 's/^[<>] //' |
+				grep -v '^CONFIG_PWM_SAMSUNG=' | LC_ALL=C sort | paste -sd' ') | $(grep '^CONFIG_PWM_SAMSUNG=' "$T/k1/.config")"
+		# le BOOT visé est construit avec VIBREUR=1 : le bloc rejoué
+		# retrouve ses valeurs
+		egal "C8b VIBREUR=1 : mêmes valeurs que le BOOT #$BOOT_VISE (INPUT_MISC, max77693-haptic, PWM_SAMSUNG, ff-memless)" \
+			"$(grep -E '^CONFIG_(INPUT_MISC|INPUT_MAX77693_HAPTIC|PWM_SAMSUNG|INPUT_FF_MEMLESS)=' "$CONFIG_BOOT" | sort | paste -sd' ')" \
+			"$(grep -E '^CONFIG_(INPUT_MISC|INPUT_MAX77693_HAPTIC|PWM_SAMSUNG|INPUT_FF_MEMLESS)=' "$T/k1/.config" | sort | paste -sd' ')"
 		vrai "C9 ff-memless et le cœur MAX77705 déjà là (=m, =y)" bash -c 'grep -qx CONFIG_INPUT_FF_MEMLESS=m "$1" && grep -qx CONFIG_MFD_MAX77705=y "$1"' _ "$T/k1/.config"
 	else KO "C8 VIBREUR=1 : bloc refusé"; sed 's/^/    /' "$T/k1/sortie.txt" | head; fi
 	if cfg_essai "$T/k0" 0; then
-		egal "C10 VIBREUR=0 : rien ne change (PWM_SAMSUNG reste intégré)" "" \
-			"$(diff "$T/k0/avant" <(grep '^CONFIG_' "$T/k0/.config" | sort) | grep '^[<>]' | paste -sd' ')"
+		egal "C10 VIBREUR=0 : rien ne change hors PWM_SAMSUNG, remis intégré (=y)" " | CONFIG_PWM_SAMSUNG=y" \
+			"$(diff "$T/k0/avant" <(grep '^CONFIG_' "$T/k0/.config" | sort) | grep '^[<>]' |
+				grep -v '^[<>] CONFIG_PWM_SAMSUNG=' | paste -sd' ') | $(grep '^CONFIG_PWM_SAMSUNG=' "$T/k0/.config")"
 	else KO "C10 VIBREUR=0 : bloc en erreur"; fi
 	if cfg_essai "$T/k2" 1 'cfg --enable CLKSRC_SAMSUNG_PWM --enable COMPILE_TEST'; then
 		KO "C11 CLKSRC_SAMSUNG_PWM intégré : accepté"
 	else vrai "C11 CLKSRC_SAMSUNG_PWM intégré (COMPILE_TEST) : refusé" grep -q 'CLKSRC_SAMSUNG_PWM intégré\|options intégrées hors' "$T/k2/sortie.txt"; fi
 	vrai "C12 arbre du noyau resté propre (aucune .config dedans)" test ! -e "$KTREE/.config"
-else SAUTE "C8-C12 configuration du BOOT ($CONFIG_BOOT) ou arbre propre ($KTREE) absent"; fi
+else SAUTE "C8-C12 configuration enregistrée du BOOT #$BOOT_VISE (${CONFIG_BOOT:-introuvable}) ou arbre propre ($KTREE) absent"; fi
 
 # ---------------------------------------------------------------- Z
 echo

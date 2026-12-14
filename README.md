@@ -2,9 +2,9 @@
 
 **In English.** An unofficial, community port of [ztOS](https://github.com/Zerone-Laboratories/ztOS), Zerone Laboratories' phone OS (the ztMETRO shell, with the look and motion of Windows Phone 8.1, on Arch Linux ARM and mainline Linux), to the **Samsung Galaxy S10 SM-G973F** (`beyond1lte`, Exynos 9820). It builds on the Galaxy S10 5G port [omonullOS](https://github.com/urinbayevoff/omonullos-beyondx), which runs on the same SoC.
 
-Current version: **0.5.2.4 alpha** (Linux 7.3.7), installed on the test phone on 13 December 2026. Working: display (60 fps), touch, buttons, GPU (Panfrost), loudspeakers and earpiece, Wi-Fi, Bluetooth, torch, charging (5 V), battery, RTC, CPU frequency scaling, reboot and power-off, vibration. Partial: microphone; modem (registers on the 4G network and takes the SIM PIN code; data, SMS and calls not yet). New: a battery heat guard (alert at 45 °C, clean power-off at 55 °C). Not yet: camera, sensors, deep sleep, GPS. No images are distributed: you build your own. The documentation is in French: [state of the port](docs/etat.md), [changelog](CHANGELOG.md), [installation](docs/installation.md).
+Current version: **0.5.3.3 alpha** (Linux 7.3.7), installed on the test phone on 14 December 2026. Working: display (60 fps), touch, buttons, GPU (Panfrost), loudspeakers and earpiece, Wi-Fi, torch, charging (5 V), battery, RTC, CPU frequency scaling, reboot and power-off, vibration, 4G mobile data (IPv4), SMS (send and receive), SIM PIN code at unlock, `*#06#`. Partial: phone calls (incoming and outgoing calls ring, connect and hang up, but there is **no call audio yet**, and no VoLTE); Bluetooth (finds devices; speakers and removing a paired device not yet); microphone (very weak). Not yet: sleep (the phone runs warm at night; a battery heat guard protects it), camera, sensors, GPS. No images are distributed: you build your own. The documentation is in French: [state of the port](docs/etat.md), [changelog](CHANGELOG.md), [installation](docs/installation.md).
 
-New in 0.5.2: **[ztOS Recovery 1.2](docs/recovery.md)**, the port's own recovery (touch, six languages, battery level, installs ztOS from a PC over USB with every piece verified, "keep my data" switch), and a **[new partition layout](docs/partitions.md)**: a read-only system in `system`, user data in `userdata`, installed on top of Samsung's stock firmware with our own `vbmeta`.
+Since 0.5.2: **[ztOS Recovery](docs/recovery.md)** (now 1.3), the port's own recovery (touch, six languages, battery level, installs ztOS from a PC over USB with every piece verified, "keep my data" switch, modem details read without starting the modem), and a **[new partition layout](docs/partitions.md)**: a read-only system in `system`, user data in `userdata`, installed on top of Samsung's stock firmware with our own `vbmeta`.
 
 > ⚠️ Experimental, alpha. Installing wipes the phone's user data, needs an unlocked bootloader, and can brick the device if done wrong. No warranty ([LICENSE](LICENSE)).
 
@@ -20,14 +20,16 @@ ztOS est un système pour téléphone créé par [Zerone Laboratories](https://g
 
 ## État en bref
 
-Version installée sur le téléphone de test : **0.5.2.4 alpha** (noyau Linux 7.3.7), depuis le 13 décembre 2026.
+Version installée sur le téléphone de test : **0.5.3.3 alpha** (noyau Linux 7.3.7), depuis le 14 décembre 2026.
 
 | Marche | Partiel | Pas encore |
 |---|---|---|
-| Écran (60 images/s), luminosité, tactile, boutons | Modem : inscription au réseau 4G et saisie du code PIN ; données, SMS et appels pas encore | Appareil photo, capteurs |
-| GPU Mali-G76 (Panfrost) | Micro (très faible) | Veille profonde |
-| Son : les deux haut-parleurs, l'écouteur | Charge rapide 9 V (simulation) | GPS, empreinte, NFC |
-| Wi-Fi, Bluetooth, lampe, vibreur | Équilibre des haut-parleurs (l'écouteur plus fort que celui du bas) | |
+| Écran (60 images/s), luminosité, tactile, boutons | Appels entrants et sortants : sonnerie, prise d'appel, raccroché, historique ; **pas encore de son pendant l'appel**, pas de VoLTE | Veille (le téléphone chauffe la nuit) |
+| GPU Mali-G76 (Panfrost) | Bluetooth : trouve les appareils ; enceintes et suppression d'un appareil pas encore | Appareil photo, capteurs |
+| Son : les deux haut-parleurs, l'écouteur | Micro (très faible) | GPS, empreinte, NFC |
+| Wi-Fi, lampe, vibreur | Charge rapide 9 V (simulation) | IPv6 sur les données mobiles |
+| Données mobiles 4G (IPv4), SMS envoyés et reçus | Équilibre des haut-parleurs (l'écouteur plus fort que celui du bas) | |
+| Code PIN de la SIM au déverrouillage, IMEI par `*#06#` | | |
 | Charge 5 V, batterie, horloge | | |
 | Fréquence du processeur, redémarrage, extinction | | |
 
@@ -45,12 +47,17 @@ Le détail, fonction par fonction : **[docs/etat.md](docs/etat.md)**. Les change
   - Enregistreur, contrôle de la lecture, réglages du réseau mobile.
 - Une **installation avec Odin seul**, sans jamais toucher aux partitions de démarrage protégées ([docs/installation.md](docs/installation.md)).
 - Depuis la 0.5.2, installée sur le téléphone de test le 13 décembre 2026 :
-  - **ztOS Recovery 1.2**, notre propre recovery : tactile, six langues, niveau de batterie, écran au repos après une minute, installation de ztOS depuis le PC par USB, vérifiée tranche par tranche, interrupteur « garder mes données » ([docs/recovery.md](docs/recovery.md)) ;
+  - **ztOS Recovery** (1.2, puis 1.3 le 14 décembre), notre propre recovery : tactile, six langues, niveau de batterie, écran au repos après une minute, installation de ztOS depuis le PC par USB, vérifiée tranche par tranche, interrupteur « garder mes données » ([docs/recovery.md](docs/recovery.md)) ;
   - un **nouveau partitionnement** : système en lecture seule dans `system`, données dans `userdata`, installation depuis la ROM d'origine de Samsung, avec notre propre `vbmeta` ([docs/partitions.md](docs/partitions.md)).
 - Depuis la 0.5.2.4, du même jour :
   - **Bluetooth** qui marche ;
   - **modem** inscrit au réseau 4G, avec la saisie du code PIN de la SIM dans les Paramètres ;
   - **garde de chaleur de la batterie** : alerte (notification et vibration) à 45 °C, arrêt propre à 55 °C.
+- Depuis la 0.5.3.3, installée sur le téléphone de test le 14 décembre 2026 :
+  - **données mobiles 4G** (IPv4) et **SMS** envoyés et reçus, par notre démon du modem `zmodemd` ;
+  - **appels entrants et sortants** (sonnerie, prise d'appel, raccroché, historique), mais **sans son pendant l'appel** pour l'instant ;
+  - **code PIN de la SIM** demandé au déverrouillage, avec clavier et « plus tard » ; IMEI affiché par `*#06#`, lu sur le modem ;
+  - **ztOS Recovery 1.3** : titre dégagé du trou de la caméra, journal derrière un cercle en bas à droite, saisie de confirmation calée en bas, à portée du pouce, informations du modem lues sans le démarrer.
 
 ## Organisation
 
@@ -69,7 +76,7 @@ Ce dépôt est un export, à chaque version, de l'atelier de travail privé. Les
 - [Changelog](CHANGELOG.md)
 - [Installation](docs/installation.md)
 - [L'appareil, et ses différences avec le S10 5G](docs/appareil.md)
-- [ztOS recovery](docs/recovery.md) : la recovery du portage, éprouvée sur le téléphone de test (0.5.2)
+- [ztOS recovery](docs/recovery.md) : la recovery du portage, éprouvée sur le téléphone de test (1.3 depuis le 14 décembre 2026)
 - [Le nouveau partitionnement](docs/partitions.md) : système en lecture seule, données à part (0.5.2)
 - Études matérielles : [son](docs/materiel/son.md), [GPU](docs/materiel/gpu.md), [modem](docs/materiel/modem.md), [noyau](docs/materiel/noyau.md)
 

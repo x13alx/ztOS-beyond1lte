@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte) : le TMU de l'Exynos 9820 lu par le noyau, et ses
+ * zones thermiques (lot « BOOT de sécurité » du 2026-12-13,
+ * docs/etudes/etude-surchauffe.md point 4). Inclus par
+ * scripts/build-boot-b1lte.sh avec TMU=1 seulement ; pilote :
+ * kernel/beyond1lte/tmu/zt_tmu_exynos9820.c (lecture seule, aucune écriture
+ * au TMU), intégré au noyau (ZTOS_EXYNOS9820_TMU=y).
+ *
+ * Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13.
+ *
+ * Valeurs de l'arbre d'origine (releves/06-live.dts, hors de Git) :
+ * - blocs : BIG, MID, LITTLE à 0x10090000 (l.13505-13575), G3D et ISP à
+ *   0x100a0000 (l.13577-13621), « reg » de 0x800 ; les numéros de zone
+ *   (cellule de thermal-sensors) sont les « id » 0 à 4 de ces nœuds ;
+ * - portes d'horloge de CMU_PERIS : 0x10022048 (SUB) et 0x1002204c (TOP),
+ *   lues seulement (docs/etudes/gpu-etude.md 3.4, la règle de zthermal) ;
+ * - seuils (thermal-zones, l.13627 et suivantes, en m°C) : passif à 83 °C
+ *   pour BIG et MID (big-control-temp, mid-control-temp, 0x14438), à 88 °C
+ *   pour le G3D (gpu-control-temp, 0x157c0) ; 115 °C partout (« hot »,
+ *   0x1c138), pris ici comme point CRITIQUE (décision de x13alx du 2026-12-13 :
+ *   arrêt par le noyau). Hystérésis 5 °C (0x1388) comme l'origine.
+ *   LITTLE et ISP n'ont pas de point passif dans l'origine : critique seul.
+ * - relevé : BIG et MID 50 ms en passif, 1 s sinon (l.13630-13631, gardé) ;
+ *   l'origine laisse LITTLE, G3D et ISP aux interruptions du TMU, que nous
+ *   n'armons pas (ce serait écrire au TMU, règle 11) : relevé à 1 s, et
+ *   100 ms en passif pour le G3D (comme l'origine).
+ *
+ * Aucun refroidissement relié : pas de cpufreq (CPU_FREQ retiré), donc les
+ * points passifs ne font rien de plus que d'être vus ; la baisse de
+ * fréquence reste à zgov-b1lte et zthermal. Le point critique fait
+ * l'arrêt propre du noyau (orderly_poweroff), puis l'arrêt forcé après
+ * CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS si l'arrêt propre n'aboutit pas.
+ * Coupure sans reconstruire : « disabled » dans
+ * /sys/class/thermal/thermal_zoneN/mode ; BOOT de secours construit sans TMU=1.
+ */
+
+&soc {
+	zt_tmu: tmu@10090000 {
+		compatible = "ztos,exynos9820-tmu-lecture";
+		reg = <0x10090000 0x800>, <0x100a0000 0x800>, <0x10022048 0x8>;
+		reg-names = "top", "sub", "portes";
+		#thermal-sensor-cells = <1>;
+	};
+};
+
+/ {
+	thermal-zones {
+		big-thermal {
+			polling-delay-passive = <50>;
+			polling-delay = <1000>;
+			thermal-sensors = <&zt_tmu 0>;
+			trips {
+				big-passif {
+					temperature = <83000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+				big-critique {
+					temperature = <115000>;
+					hysteresis = <5000>;
+					type = "critical";
+				};
+			};
+		};
+
+		mid-thermal {
+			polling-delay-passive = <50>;
+			polling-delay = <1000>;
+			thermal-sensors = <&zt_tmu 1>;
+			trips {
+				mid-passif {
+					temperature = <83000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+				mid-critique {
+					temperature = <115000>;
+					hysteresis = <5000>;
+					type = "critical";
+				};
+			};
+		};
+
+		little-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <1000>;
+			thermal-sensors = <&zt_tmu 2>;
+			trips {
+				little-critique {
+					temperature = <115000>;
+					hysteresis = <5000>;
+					type = "critical";
+				};
+			};
+		};
+
+		g3d-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <1000>;
+			thermal-sensors = <&zt_tmu 3>;
+			trips {
+				g3d-passif {
+					temperature = <88000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+				g3d-critique {
+					temperature = <115000>;
+					hysteresis = <5000>;
+					type = "critical";
+				};
+			};
+		};
+
+		isp-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <1000>;
+			thermal-sensors = <&zt_tmu 4>;
+			trips {
+				isp-critique {
+					temperature = <115000>;
+					hysteresis = <5000>;
+					type = "critical";
+				};
+			};
+		};
+	};
+};

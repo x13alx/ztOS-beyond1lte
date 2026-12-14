@@ -57,10 +57,18 @@
 	 * Sans elle, le pilote écrirait CGAIN, MiscCFG et LearnCFG
 	 * (max17042_battery.c l.1489-1493).
 	 */
-	fuel-gauge@36 {
+	/*
+	 * #thermal-sensor-cells (lot « BOOT de sécurité » du 2026-12-13,
+	 * docs/etudes/etude-surchauffe.md point 3) : la jauge est aussi le
+	 * capteur de la zone « batterie-thermal » (fin de ce fichier), par notre
+	 * correctif scripts/patch-max17042-thermal.py : lecture du registre
+	 * TEMP, la même que power_supply, rien d'écrit.
+	 */
+	zt_jauge: fuel-gauge@36 {
 		compatible = "maxim,max77705-battery";
 		reg = <0x36>;
 		maxim,rsns-microohm = <5000>;
+		#thermal-sensor-cells = <0>;
 	};
 
 	/*
@@ -81,5 +89,31 @@
 		pinctrl-0 = <&max77705_irq>;
 		interrupt-controller;
 		#interrupt-cells = <1>;
+	};
+};
+
+/*
+ * Zone de la batterie, point critique à 60 °C : arrêt par le noyau même si
+ * l'espace utilisateur est figé (lot « BOOT de sécurité » du 2026-12-13,
+ * docs/etudes/etude-surchauffe.md point 3, décision de x13alx). Au-dessus de
+ * zchaleur-b1lte (alerte 45 °C, arrêt propre à 55 °C) et des seuils de
+ * Samsung en charge (50 °C, releves/06-live.dts l.15786-15864). Relevé
+ * toutes les 5 s : la batterie chauffe lentement (masse thermique), et
+ * chaque relevé est une lecture I2C de la jauge.
+ */
+/ {
+	thermal-zones {
+		batterie-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <5000>;
+			thermal-sensors = <&zt_jauge>;
+			trips {
+				batterie-critique {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
 	};
 };

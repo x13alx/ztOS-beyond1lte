@@ -140,8 +140,12 @@ check "rild-lite corrigé : pas plus d'avertissements que b05e159 ($(grep -c 'wa
 check "zcell.py et zsms.py : syntaxe" python3 -c \
 	'import sys; [compile(open(f).read(), f, "exec") for f in sys.argv[1:]]' "$R/zcell.py" "$R/zsms.py"
 # 0026 : la lecture de ztphone, extraite de ztphone.c (correctifs ztMETRO 0001 à 0026)
+# (2026-12-13 : 0121 remplace cette lecture par l'état de zmodemd, essayé par
+# test-appel-imei.sh ; la chaîne de zcell, celle de la 0.5.1, reste essayée
+# ici avec les correctifs 0001 à 0120)
 git -C "$BX" archive $BX_COMMIT ztmetro | tar -x -C "$T"
 for p in "$ZT_PATCHES"/[0-9][0-9][0-9][0-9]-*.patch; do
+	[ "${p##*/}" \> 0121 ] && continue
 	patch -d "$T/ztmetro" -p1 --forward --fuzz=0 --no-backup-if-mismatch --reject-file=- -s < "$p" ||
 		die "ztMETRO : ${p##*/} ne s'applique pas"
 done

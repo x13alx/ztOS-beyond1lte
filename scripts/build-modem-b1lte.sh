@@ -60,7 +60,7 @@ for f in link_device_pcie.c s5100_pcie.c s5100_pcie.h modem_ctrl_s5100.c zrn_s51
 	zrn_overlay_blob.c Kbuild; do
 	rm -f "${S:?}/$f"
 done
-cp "$M/Kbuild" "$M/zrn_sim.c" "$M/zrn_sim.h" "$S/"
+cp "$M/Kbuild" "$M/zrn_sim.c" "$M/zrn_sim.h" "$M/zrn_pktproc.c" "$M/zrn_pktproc.h" "$S/"
 "$DTC" -q -I dts -O dtb -o "$T/overlay.dtbo" "$M/zrn-modem-overlay-b1lte.dts"
 {
 	echo '/* produit par scripts/build-modem-b1lte.sh depuis zrn-modem-overlay-b1lte.dts : ne pas modifier */'

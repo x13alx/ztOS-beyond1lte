@@ -323,7 +323,19 @@
 #                                            sysdata seulement). Rien dans
 #                                            l'initramfs ; jamais chargé
 #                                            d'office (controle_modem)
-#   REPOS     0                            1 : BOOT d'essai des états de repos
+#   TMU       0                              1 : notre pilote du TMU du 9820,
+#                                            lecture seule, intégré, et les
+#                                            cinq zones du SoC de l'arbre
+#                                            d'origine (critique 115 °C)
+#                                            (exynos9820-beyond1lte-tmu.dtsi ;
+#                                            lot « BOOT de sécurité » du
+#                                            2026-12-13 ; profil root ou
+#                                            sysdata seulement) ; 0 (défaut,
+#                                            et le BOOT de secours) : rien.
+#                                            Avec MAX77705=1, la zone de la
+#                                            batterie (critique 60 °C) vient
+#                                            du dtsi de la MAX77705
+#   REPOS     0                          1 : BOOT d'essai des états de repos
 #                                            (C2, branche repos-051,
 #                                            docs/etudes/etude-repos.md section 5 ;
 #                                            profil root seulement) : le module
@@ -379,7 +391,8 @@
 # contrôleur CMGP (lectures seulement ; une ligne du GIC par banc). La puce,
 # elle, n'est allumée que par hci_bcm, quand zbt-b1lte charge hci_uart (mode
 # réel). BT, BT_HCIUART et BT_BCM en modules, BT_HCIUART_BCM ; refus si une
-# option intégrée (=y) hors BT_ change. Les modules (avec ecdh_generic, ecc,
+# option intégrée (=y) hors BT_ change ; 0.5.3 (BOOT #112) : RFCOMM, son tty,
+# BNEP et uinput en plus, pour bluetoothd. Les modules (avec ecdh_generic, ecc,
 # kpp) sortent dans OUT/NOM.modules ; seul zbt-b1lte les charge. Sans BT=1 :
 # CONFIG_BT absent, dtsi non inclus, CMGP désactivé (le défaut).
 #
@@ -1390,10 +1403,13 @@ choix_max77705() {
 # controle_dtb_max77705 DTB MO : relit le DTB construit (fdtget, et dtc pour
 # MO=0). Le bus /soc@0/i2c@15d60000 (USI_CMGP3) doit être « okay » (muic).
 # MO=0 : aucun enfant sur le bus, aucun nœud « maxim,max77705* », pas de
-# max77705-irq-pins. MO=1 : sur le bus, exactement fuel-gauge@36 et
+# max77705-irq-pins, pas de zone batterie-thermal. MO=1 : sur le bus,
+# exactement fuel-gauge@36 et
 # pmic@66 (jamais charger@69, typec@25, ni leds ou haptic sous le cœur) ;
 # jauge : maxim,max77705-battery, reg 0x36, rsns 5000 µΩ, sans interruption
-# (pas d'alerte, Q3), rien d'autre ; cœur : maxim,max77705, reg 0x66,
+# (pas d'alerte, Q3), capteur thermique à 0 cellule, rien d'autre ; zone
+# batterie-thermal : la jauge, 5 s, un seul point, critique à 60 °C (lot
+# « BOOT de sécurité » du 2026-12-13) ; cœur : maxim,max77705, reg 0x66,
 # gpa1-6 niveau bas, état « default » = max77705-irq-pins, contrôleur
 # d'interruption à 1 cellule, aucun enfant, rien d'autre ;
 # max77705-irq-pins : gpa1-6, fonction 0xf, tirage 0, force 0
@@ -1401,7 +1417,7 @@ choix_max77705() {
 # VO (3e argument, 0 par défaut ; marche 3) : avec VO=1, le cœur a un seul
 # enfant, « haptic », que controle_dtb_vibreur relit ; jamais de voyants.
 controle_dtb_max77705() {
-	local b=$1 mo=$2 vo=${3:-0} i=/soc@0/i2c@15d60000 q=/soc@0/pinctrl@15850000 g c f
+	local b=$1 mo=$2 vo=${3:-0} i=/soc@0/i2c@15d60000 q=/soc@0/pinctrl@15850000 g c f z
 	command -v fdtget >/dev/null || { echo "max77705 : fdtget introuvable (paquet device-tree-compiler)" >&2; return 1; }
 	[ "$(fdtget -t s "$b" $i status 2>/dev/null)" = okay ] || { echo "max77705 : $i n'est pas « okay » (muic ?)" >&2; return 1; }
 	g=$q/max77705-irq-pins
@@ -1412,6 +1428,8 @@ controle_dtb_max77705() {
 		"${DTC:-dtc}" -q -I dtb -O dts "$b" > /dev/null 2>&1 || { echo "max77705 : ${DTC:-dtc} ne relit pas $b" >&2; return 1; }
 		"${DTC:-dtc}" -q -I dtb -O dts "$b" 2>/dev/null | grep -q '"maxim,max77705' &&
 			{ echo "max77705 : un nœud maxim,max77705* sans MAX77705=1" >&2; return 1; }
+		fdtget -l "$b" /thermal-zones 2>/dev/null | grep -qx batterie-thermal &&
+			{ echo "max77705 : zone batterie-thermal sans MAX77705=1 (pas de jauge)" >&2; return 1; }
 		return 0
 	fi
 	[ "$mo" = 1 ] || { echo "max77705 : MO=$mo (0 ou 1)" >&2; return 1; }
@@ -1428,9 +1446,22 @@ controle_dtb_max77705() {
 	[ "$(fdtget -t s "$b" $f compatible 2>/dev/null)" = maxim,max77705-battery ] &&
 		[ "$(fdtget -t u "$b" $f reg 2>/dev/null)" = $((0x36)) ] &&
 		[ "$(fdtget -t u "$b" $f maxim,rsns-microohm 2>/dev/null)" = 5000 ] &&
-		[ "$(fdtget -p "$b" $f 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "compatible maxim,rsns-microohm reg" ] &&
+		[ "$(fdtget -t u "$b" $f '#thermal-sensor-cells' 2>/dev/null)" = 0 ] &&
+		[ "$(fdtget -p "$b" $f 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "#thermal-sensor-cells compatible maxim,rsns-microohm phandle reg" ] &&
 		[ -z "$(fdtget -l "$b" $f 2>/dev/null)" ] ||
-		{ echo "max77705 : $f absent ou différent (compatible, reg, rsns 5000, ou une propriété de plus : interruption ?)" >&2; return 1; }
+		{ echo "max77705 : $f absent ou différent (compatible, reg, rsns 5000, capteur thermique, ou une propriété de plus : interruption ?)" >&2; return 1; }
+	# zone de la batterie (lot « BOOT de sécurité » du 2026-12-13) : la
+	# jauge, relevé 5 s, un seul point, critique à 60 °C
+	z=/thermal-zones/batterie-thermal
+	[ "$(fdtget -t u "$b" $z thermal-sensors 2>/dev/null)" = "$(fdtget -t u "$b" $f phandle 2>/dev/null)" ] &&
+		[ "$(fdtget -t u "$b" $z polling-delay 2>/dev/null)" = 5000 ] &&
+		[ "$(fdtget -t u "$b" $z polling-delay-passive 2>/dev/null)" = 0 ] &&
+		[ "$(fdtget -l "$b" $z/trips 2>/dev/null | paste -sd' ')" = batterie-critique ] &&
+		[ "$(fdtget -t s "$b" $z/trips/batterie-critique type 2>/dev/null)" = critical ] &&
+		[ "$(fdtget -t u "$b" $z/trips/batterie-critique temperature 2>/dev/null)" = 60000 ] &&
+		[ "$(fdtget -t u "$b" $z/trips/batterie-critique hysteresis 2>/dev/null)" = 2000 ] &&
+		[ "$(fdtget -l "$b" $z 2>/dev/null)" = trips ] ||
+		{ echo "max77705 : $z absente ou différente (capteur = la jauge, relevé 5 s, un seul point : critique à 60 °C)" >&2; return 1; }
 	c=$i/pmic@66
 	[ "$(fdtget -t s "$b" $c compatible 2>/dev/null)" = maxim,max77705 ] &&
 		[ "$(fdtget -t u "$b" $c reg 2>/dev/null)" = $((0x66)) ] &&
@@ -1526,6 +1557,88 @@ controle_dtb_vibreur() {
 	return 0
 }
 # <<< max77705
+# Fonctions rejouées telles quelles par scripts/test-tmu-b1lte.sh.
+# >>> tmu
+# choix_tmu VALEUR PROFIL : affiche 0 (vide ou 0 : pas de pilote du TMU, pas
+# de zone du SoC ; c'est aussi la coupure par reconstruction, et le BOOT de
+# secours) ou 1 (lot « BOOT de sécurité » du 2026-12-13,
+# docs/etudes/etude-surchauffe.md point 4 : notre pilote du TMU, lecture
+# seule, et les zones de exynos9820-beyond1lte-tmu.dtsi ; profil root
+# seulement, sysdata l'étant à ce point) ; code 1 sinon.
+choix_tmu() {
+	local v=${1:-0} p=${2-}
+	case $v:$p in
+	0:*) echo 0 ;;
+	1:root) echo 1 ;;
+	1:*) echo "TMU=1 : profils root et sysdata seulement, pas « ${p:0:20} »" >&2; return 1 ;;
+	*) echo "TMU=${v:0:20} refusé (0 ou 1)" >&2; return 1 ;;
+	esac
+}
+# controle_dtb_tmu DTB TM : relit le DTB construit (fdtget, et dtc pour
+# TM=0). TM=0 : aucun nœud « ztos,exynos9820-tmu-lecture », aucune des cinq
+# zones du SoC. TM=1 : /soc@0/tmu@10090000 tel que le dtsi le pose (blocs
+# TOP et SUB de 0x800, portes de CMU_PERIS sur 8 octets, une cellule, rien
+# d'autre), et les cinq zones de l'arbre d'origine (releves/06-live.dts
+# l.13505-13621 et 13627 et suivantes) : capteur = id de l'origine, relevé
+# 1 s, point critique 115 °C, passif 83 °C (BIG, MID), 88 °C (G3D), aucun
+# pour LITTLE et ISP ; aucune autre zone que celles-là et batterie-thermal.
+controle_dtb_tmu() {
+	local b=$1 tm=$2 n=/soc@0/tmu@10090000 z ph id pa pp t zone
+	command -v fdtget >/dev/null || { echo "tmu : fdtget introuvable (paquet device-tree-compiler)" >&2; return 1; }
+	if [ "$tm" = 0 ]; then
+		"${DTC:-dtc}" -q -I dtb -O dts "$b" > /dev/null 2>&1 || { echo "tmu : ${DTC:-dtc} ne relit pas $b" >&2; return 1; }
+		"${DTC:-dtc}" -q -I dtb -O dts "$b" 2>/dev/null | grep -q '"ztos,exynos9820-tmu-lecture"' &&
+			{ echo "tmu : un nœud ztos,exynos9820-tmu-lecture sans TMU=1" >&2; return 1; }
+		for z in big mid little g3d isp; do
+			fdtget -l "$b" /thermal-zones 2>/dev/null | grep -qx "$z-thermal" &&
+				{ echo "tmu : zone $z-thermal sans TMU=1" >&2; return 1; }
+		done
+		return 0
+	fi
+	[ "$tm" = 1 ] || { echo "tmu : TM=$tm (0 ou 1)" >&2; return 1; }
+	[ "$(fdtget -t s "$b" $n compatible 2>/dev/null)" = ztos,exynos9820-tmu-lecture ] &&
+		[ "$(fdtget -t u "$b" $n reg 2>/dev/null)" = "$((0x10090000)) $((0x800)) $((0x100a0000)) $((0x800)) $((0x10022048)) 8" ] &&
+		[ "$(fdtget -t s "$b" $n reg-names 2>/dev/null | paste -sd' ')" = "top sub portes" ] &&
+		[ "$(fdtget -t u "$b" $n '#thermal-sensor-cells' 2>/dev/null)" = 1 ] &&
+		[ "$(fdtget -p "$b" $n 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "#thermal-sensor-cells compatible phandle reg reg-names" ] &&
+		[ -z "$(fdtget -l "$b" $n 2>/dev/null)" ] ||
+		{ echo "tmu : $n absent ou différent (compatible, blocs, portes, cellules, ou une propriété de plus : interruption ?)" >&2; return 1; }
+	ph=$(fdtget -t u "$b" $n phandle 2>/dev/null)
+	# nom id passif(m°C, 0 = aucun) relevé-passif(ms)
+	while read -r zone id pa pp; do
+		z=/thermal-zones/$zone-thermal
+		[ "$(fdtget -t u "$b" $z thermal-sensors 2>/dev/null)" = "$ph $id" ] &&
+			[ "$(fdtget -t u "$b" $z polling-delay 2>/dev/null)" = 1000 ] &&
+			[ "$(fdtget -t u "$b" $z polling-delay-passive 2>/dev/null)" = "$pp" ] &&
+			[ "$(fdtget -t s "$b" $z/trips/$zone-critique type 2>/dev/null)" = critical ] &&
+			[ "$(fdtget -t u "$b" $z/trips/$zone-critique temperature 2>/dev/null)" = 115000 ] &&
+			[ "$(fdtget -t u "$b" $z/trips/$zone-critique hysteresis 2>/dev/null)" = 5000 ] ||
+			{ echo "tmu : $z absent ou différent (capteur $id, relevé 1 s, critique 115 °C)" >&2; return 1; }
+		if [ "$pa" = 0 ]; then
+			t="$zone-critique"
+		else
+			t="$zone-critique $zone-passif"
+			[ "$(fdtget -t s "$b" $z/trips/$zone-passif type 2>/dev/null)" = passive ] &&
+				[ "$(fdtget -t u "$b" $z/trips/$zone-passif temperature 2>/dev/null)" = "$pa" ] &&
+				[ "$(fdtget -t u "$b" $z/trips/$zone-passif hysteresis 2>/dev/null)" = 5000 ] ||
+				{ echo "tmu : $z, point passif absent ou autre que $pa m°C" >&2; return 1; }
+		fi
+		[ "$(fdtget -l "$b" $z/trips 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "$(printf '%s\n' $t | LC_ALL=C sort | paste -sd' ')" ] &&
+			[ -z "$(fdtget -l "$b" $z/trips/$zone-critique 2>/dev/null)" ] &&
+			[ "$(fdtget -l "$b" $z 2>/dev/null)" = trips ] ||
+			{ echo "tmu : $z, d'autres points que « $t », ou un refroidissement" >&2; return 1; }
+	done <<'ZONES'
+big 0 83000 50
+mid 1 83000 50
+little 2 0 0
+g3d 3 88000 100
+isp 4 0 0
+ZONES
+	[ "$(fdtget -l "$b" /thermal-zones 2>/dev/null | grep -vx batterie-thermal | LC_ALL=C sort | paste -sd' ')" = "big-thermal g3d-thermal isp-thermal little-thermal mid-thermal" ] ||
+		{ echo "tmu : d'autres zones que les cinq du SoC et batterie-thermal" >&2; return 1; }
+	return 0
+}
+# <<< tmu
 # Fonction rejouée telle quelle par scripts/test-zmodemd-lanceur-b1lte.sh.
 # >>> modem
 # choix_modem VALEUR PROFIL : affiche 0 (vide ou 0 : pas de module du modem)
@@ -1621,6 +1734,9 @@ else echo "vibreur absent (VIBREUR=0)"; fi
 MD=$(choix_modem "${MODEM:-0}" "$PROFILE") || exit 1
 if [ "$MD" = 1 ]; then echo "MODEM=1 : zrn-modem-b1lte.ko (sim=1 par défaut) dans OUT/NOM.modules, pour zmodemd (arrêté par défaut)"
 else echo "modem : pas de module (MODEM=0)"; fi
+TM=$(choix_tmu "${TMU:-0}" "$PROFILE") || exit 1
+if [ "$TM" = 1 ]; then echo "TMU=1 : notre pilote du TMU (lecture seule) et les cinq zones du SoC, critique 115 °C"
+else echo "TMU du SoC sans pilote (TMU=0) : zthermal seul"; fi
 VE=$(choix_veille "${VEILLE:-}" "$PROFILE" "$NAME") || exit 1
 if [ "$VE" = essai ]; then echo "VEILLE=essai : BOOT d'essai de la veille (V2, V3), zboot.veille=essai : le crochet zveille-b1lte écrit vraiment"
 else echo "veille : simulation seulement (VEILLE vide, zboot.veille refusé)"; fi
@@ -1683,6 +1799,14 @@ python3 -I "$ROOT/scripts/patch-max77693-haptic-plafond.py" "$SRC"
 # docs/versions/052-bluetooth.md 3.11) : tous les profils ; seul un nœud
 # « samsung,clkreq-on » le fait jouer, et seul le dtsi du Bluetooth (BT=1) en a
 python3 -I "$ROOT/scripts/patch-exynos-usi-option.py" "$SRC"
+# lot « BOOT de sécurité » (2026-12-13) : tous les profils, comme les autres ;
+# sans leur symbole (BT, ZTOS_EXYNOS9820_TMU) ou sans « #thermal-sensor-cells »
+# sur la jauge (MAX77705=0), rien ne change. btbcm : l adresse par défaut du
+# BCM4375 (etude-bt-adresse.md 6.B) ; la jauge, capteur d une zone de l arbre
+# (etude-surchauffe.md point 3) ; notre pilote du TMU, lecture seule (point 4)
+python3 -I "$ROOT/scripts/patch-btbcm-bcm4375.py" "$SRC"
+python3 -I "$ROOT/scripts/patch-max17042-thermal.py" "$SRC"
+python3 -I "$ROOT/scripts/patch-tmu-exynos9820.py" "$SRC"
 # panfrost (ztOS 0.4) : tous les profils, une seule fois ; sans DRM_PANFROST,
 # rien n'est compilé
 corrige_panfrost "$SRC" "$PANFROST" "$WORK" || exit 1
@@ -1709,6 +1833,7 @@ controle_dts_cam "$E" "$DTS" "$CA" || exit 1
 [ "$RO" = 0 ] || printf '#include "exynos9820-beyond1lte-rtc.dtsi"\n' >> "$E/$DTS"
 [ "$MO" = 0 ] || printf '#include "exynos9820-beyond1lte-max77705.dtsi"\n' >> "$E/$DTS"
 [ "$VO" = 0 ] || printf '#include "exynos9820-beyond1lte-vibreur.dtsi"\n' >> "$E/$DTS"
+[ "$TM" = 0 ] || printf '#include "exynos9820-beyond1lte-tmu.dtsi"\n' >> "$E/$DTS"
 grep -q 'exynos9820-beyond1lte.dtb' "$E/Makefile" ||
 	echo 'dtb-$(CONFIG_ARCH_EXYNOS) += exynos9820-beyond1lte.dtb' >> "$E/Makefile"
 
@@ -2022,6 +2147,14 @@ off) [ "$PROFILE" = root ] || { echo "USI10=off : profil root seulement" >&2; ex
 esac
 controle_essai051 "$CMDLINE" "$E51" || exit 1
 cfg --set-str CMDLINE "$CMDLINE"
+# TMU=1 (lot « BOOT de sécurité » du 2026-12-13, etude-surchauffe.md point 4) :
+# notre pilote du TMU, intégré (les zones existent avant tout module) ;
+# sinon retiré (le .config est gardé d une construction à l autre). Délai de
+# l arrêt forcé après un point critique : 30 s, tous les profils (0 avant :
+# pas d arrêt forcé si l arrêt propre n aboutit pas ; décision de x13alx :
+# « non nul »).
+if [ "$TM" = 1 ]; then cfg --enable ZTOS_EXYNOS9820_TMU; else cfg --disable ZTOS_EXYNOS9820_TMU; fi
+cfg --set-val THERMAL_EMERGENCY_POWEROFF_DELAY_MS 30000
 # rescue2* : le noyau ignore le ramdisk vide d'uniLoader (plus de message
 # « Initramfs unpacking failed »)
 if [ "$PROFILE" = rescue1 ]; then cfg --disable INITRAMFS_FORCE; else cfg --enable INITRAMFS_FORCE; fi
@@ -2080,15 +2213,21 @@ if [ "$PROFILE" = root ]; then
 fi
 # BT=1 (ztOS 0.5) : le Bluetooth en modules, ajouté après le son, de la même
 # façon : BT (retiré au début) remis en module, hci_uart avec le protocole bcm
-# (btbcm suit). Ni USB, ni SDIO, ni autre protocole, ni RFCOMM, BNEP, HIDP.
+# (btbcm suit). Ni USB, ni SDIO, ni autre protocole, ni HIDP.
+# 0.5.3 (BOOT #112, décision de x13alx) : RFCOMM (avec son tty) et BNEP en
+# modules, pour bluetoothd (HFP par RFCOMM ; « socket(STREAM, RFCOMM):
+# Protocol not supported », « kernel lacks bnep-protocol support ») ; SCO
+# (HFP) et L2CAP (A2DP, AVRCP) sont dans le cœur. uinput (AVRCP) : après le
+# vibreur, plus bas.
 # Refus si une option intégrée (=y) hors BT_ change.
 if [ "$BO" = 1 ]; then
 	grep '=y$' $KOUT/.config | sort > "$WORK/config-sans-bt.y"
-	cfg --module BT --module BT_HCIUART --enable BT_HCIUART_BCM --module BT_BCM
+	cfg --module BT --module BT_HCIUART --enable BT_HCIUART_BCM --module BT_BCM \
+		--module BT_RFCOMM --enable BT_RFCOMM_TTY --module BT_BNEP
 	for sym in BT_HCIBTUSB BT_HCIBTSDIO BT_HCIUART_NOKIA BT_HCIUART_LL BT_HCIUART_3WIRE BT_HCIUART_INTEL \
 		BT_HCIUART_RTL BT_HCIUART_QCA BT_HCIUART_AG6XX BT_HCIUART_MRVL BT_HCIUART_AML BT_HCIBCM203X \
 		BT_HCIBPA10X BT_HCIBFUSB BT_HCIVHCI BT_MRVL BT_MTKSDIO BT_MTKUART BT_QCOMSMD BT_VIRTIO BT_NXPUART \
-		BT_RFCOMM BT_BNEP BT_HIDP BT_6LOWPAN BT_LEDS BT_DEBUGFS BT_SELFTEST BT_FEATURE_DEBUG; do
+		BT_HIDP BT_6LOWPAN BT_LEDS BT_DEBUGFS BT_SELFTEST BT_FEATURE_DEBUG; do
 		cfg --disable "$sym"
 	done
 	make -s O=$KOUT olddefconfig
@@ -2127,6 +2266,22 @@ if [ "$VO" = 1 ]; then
 else
 	cfg --enable PWM_SAMSUNG
 	make -s O=$KOUT olddefconfig
+fi
+# BT=1, 0.5.3 (BOOT #112) : uinput en module, pour AVRCP (bluetoothd :
+# « failed to create uinput »). Il est dans le menu INPUT_MISC, que le
+# vibreur vide : d'où sa place ici, et VIBREUR=1 demandé. Refus si une option
+# intégrée change, ou si un autre module qu'uinput apparaît.
+if [ "$BO" = 1 ]; then
+	grep -qx 'CONFIG_INPUT_MISC=y' $KOUT/.config || { echo "BT=1 : uinput demande INPUT_MISC (VIBREUR=1)" >&2; exit 1; }
+	grep '=y$' $KOUT/.config | sort > "$WORK/config-sans-uinput.y"
+	grep '=m$' $KOUT/.config | sort > "$WORK/config-sans-uinput.m"
+	cfg --module INPUT_UINPUT
+	make -s O=$KOUT olddefconfig
+	bad=$(diff "$WORK/config-sans-uinput.y" <(grep '=y$' $KOUT/.config | sort) | grep '^[<>]' || true)
+	[ -z "$bad" ] || { echo "BT=1 : uinput change des options intégrées :" >&2; echo "$bad" >&2; exit 1; }
+	bad=$(diff "$WORK/config-sans-uinput.m" <(grep '=m$' $KOUT/.config | sort) | grep '^[<>]' |
+		grep -vx '> CONFIG_INPUT_UINPUT=m' || true)
+	[ -z "$bad" ] || { echo "BT=1 : uinput change des modules hors uinput :" >&2; echo "$bad" >&2; exit 1; }
 fi
 # BINDER=1 (décision de x13alx, 2026-12-07, docs/etudes/etude-modem.md 16) : binder
 # d'Android dans le noyau, pour le servicemanager dont la RIL de Samsung a
@@ -2392,6 +2547,12 @@ if [ -n "$SON" ]; then
 	grep -qx 'static int mic_mode = MIC_SIM;' "$B1LTE/son/snd-zrn-abox-b1lte.c" &&
 		grep -qx 'module_param(mic_mode, int, 0444);' "$B1LTE/son/snd-zrn-abox-b1lte.c" ||
 		{ echo "root : snd-zrn-abox-b1lte.c sans mic_mode = MIC_SIM (0444) (0.5)" >&2; exit 1; }
+	# 0.5.3 (053-son) : le chemin d'appel réel, vss_cp et ipc fermés par défaut
+	grep -qx 'static bool seance_son;' "$B1LTE/son/snd-zrn-abox-b1lte.c" &&
+		grep -qx 'module_param(seance_son, bool, 0600);' "$B1LTE/son/snd-zrn-abox-b1lte.c" &&
+		grep -qx 'static int vss_cp;' "$B1LTE/son/snd-zrn-abox-b1lte.c" &&
+		grep -qx 'static int call_mode;' "$B1LTE/son/snd-zrn-abox-b1lte.c" ||
+		{ echo "root : snd-zrn-abox-b1lte.c : seance_son, vss_cp ou call_mode pas à 0 par défaut (0.5.3)" >&2; exit 1; }
 else
 	bad=$(grep -E '^CONFIG_(SOUND|SND)=' $KOUT/.config || true)
 	[ -z "$bad" ] || { echo "$PROFILE : son présent : $bad" >&2; exit 1; }
@@ -2473,7 +2634,11 @@ if [ "$BO" = 1 ]; then
 		SERIAL_DEV_CTRL_TTYPORT=y EXYNOS_USI=y MFD_SYSCON=y PINCTRL_EXYNOS_ARM64=y; do
 		grep -qx "CONFIG_$s" $KOUT/.config || { echo "root : CONFIG_$s absent" >&2; exit 1; }
 	done
-	bad=$(grep -E '^CONFIG_BT_(HCIBTUSB|HCIBTSDIO|RFCOMM|BNEP|HIDP|HCIVHCI)=' $KOUT/.config || true)
+	# 0.5.3 (BOOT #112) : RFCOMM, son tty, BNEP et uinput pour bluetoothd
+	for s in BT_RFCOMM=m BT_RFCOMM_TTY=y BT_BNEP=m INPUT_UINPUT=m; do
+		grep -qx "CONFIG_$s" $KOUT/.config || { echo "root : CONFIG_$s absent (bluetoothd)" >&2; exit 1; }
+	done
+	bad=$(grep -E '^CONFIG_BT_(HCIBTUSB|HCIBTSDIO|HIDP|HCIVHCI)=' $KOUT/.config || true)
 	[ -z "$bad" ] || { echo "root : Bluetooth : $bad" >&2; exit 1; }
 	grep -qx '#include "exynos9820-beyond1lte-bt.dtsi"' "$E/$DTS" && grep -qx "#define BT_UART_HZ $BT_UART_HZ" "$E/$DTS" &&
 		grep -qx "#define BT_MAX_SPEED $BV" "$E/$DTS" ||
@@ -2500,6 +2665,24 @@ else
 fi
 grep -qE 'zrtc' "$B1LTE/initramfs/init" "$B1LTE"/pre-*.sh "$B1LTE/wdt-pet.sh" &&
 	{ echo "un script de l'initramfs parle de zrtc" >&2; exit 1; }
+# TMU (lot « BOOT de sécurité » du 2026-12-13) : notre pilote intégré avec
+# TMU=1 seulement, et dans aucun autre cas ; délai de l arrêt forcé après un
+# point critique, 30 s, partout ; les trois correctifs dans les sources.
+grep -q "ZTOS_EXYNOS9820_TMU" "$SRC/drivers/thermal/samsung/Kconfig" &&
+	grep -q "ztos beyond1lte: DT thermal zone" "$SRC/drivers/power/supply/max17042_battery.c" &&
+	grep -q "BDADDR_BCM4375B1" "$SRC/drivers/bluetooth/btbcm.c" ||
+	{ echo "tmu, jauge, btbcm : un correctif absent de $SRC" >&2; exit 1; }
+grep -qx "CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=30000" $KOUT/.config &&
+	grep -qx "CONFIG_THERMAL_OF=y" $KOUT/.config ||
+	{ echo "$PROFILE : THERMAL_OF ou le délai de l arrêt forcé (30000) absent" >&2; exit 1; }
+if [ "$TM" = 1 ]; then
+	grep -qx "CONFIG_ZTOS_EXYNOS9820_TMU=y" $KOUT/.config || { echo "root : CONFIG_ZTOS_EXYNOS9820_TMU=y absent" >&2; exit 1; }
+	grep -qx "#include \"exynos9820-beyond1lte-tmu.dtsi\"" "$E/$DTS" ||
+		{ echo "root : exynos9820-beyond1lte-tmu.dtsi non inclus" >&2; exit 1; }
+else
+	grep -q "^CONFIG_ZTOS_EXYNOS9820_TMU=" $KOUT/.config && { echo "$PROFILE : pilote du TMU sans TMU=1" >&2; exit 1; }
+	grep -q "exynos9820-beyond1lte-tmu.dtsi" "$E/$DTS" && { echo "$PROFILE : dtsi du TMU inclus sans TMU=1" >&2; exit 1; }
+fi
 # MAX77705 (marche 2 de la 0.5.2) : MAX77705=1, profil root seulement
 # (choix_max77705). Pilotes du cœur et de la jauge intégrés, correctif de
 # révision dans les sources ; dans aucun autre profil (recovery : Q6).
@@ -2680,8 +2863,8 @@ if grep -qE '/bin/zdata |/bin/mke2fs |/bin/zsha256 |/etc/zrecovery' "$LIST"; the
 		[ "$(grep -cxF "file $f 0755 0 0" "$LIST")" = 1 ] || { echo "recovery : « $f » absent ou en double" >&2; exit 1; }
 	done
 	zd=$B1LTE/zdata-b1lte.sh
-	grep -qxF 'etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|console-on:1|console-off:1) MODE=$1 ;;' "$zd" &&
-		grep -qxF '*) echo "usage : zdata etat | zdata creer-userdata | zdata effacer-userdata | zdata console-etat | zdata console-on | zdata console-off" >&2; exit 2 ;;' "$zd" &&
+	grep -qxF 'etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1) MODE=$1 ;;' "$zd" &&
+		grep -qxF '*) echo "usage : zdata etat | zdata creer-userdata | zdata effacer-userdata | zdata console-etat | zdata nv-etat | zdata console-on | zdata console-off" >&2; exit 2 ;;' "$zd" &&
 		[ "$(grep -c 'MODE=' "$zd")" = 1 ] ||
 		{ echo "zdata-b1lte.sh : modes ou usage (code 2) non conformes" >&2; exit 1; }
 	grep -qxF 'PSIZE=119126622208	# PARTNAME=userdata, relevé du 2026-11-22 (règle 12)' "$zd" &&
@@ -3036,11 +3219,16 @@ fi
 BT_MODS=
 if [ "$BO" = 1 ]; then
 	make -j"$(nproc)" O=$KOUT crypto/kpp.ko crypto/ecc.ko crypto/ecdh_generic.ko net/bluetooth/bluetooth.ko \
-		drivers/bluetooth/btbcm.ko drivers/bluetooth/hci_uart.ko >> "$LOG" 2>&1 ||
+		drivers/bluetooth/btbcm.ko drivers/bluetooth/hci_uart.ko \
+		net/bluetooth/rfcomm/rfcomm.ko net/bluetooth/bnep/bnep.ko drivers/input/misc/uinput.ko >> "$LOG" 2>&1 ||
 		{ grep -nE '\*\*\*|error:|Error [0-9]|undefined|warning:' "$LOG" | head -40; exit 1; }
+	# 0.5.3 (BOOT #112) : rfcomm, bnep et uinput pour bluetoothd (chargés à
+	# la demande : bt-proto-3, bt-proto-4, /dev/uinput ; aucun n'est en liste noire)
 	cp $KOUT/crypto/kpp.ko $KOUT/crypto/ecc.ko $KOUT/crypto/ecdh_generic.ko $KOUT/net/bluetooth/bluetooth.ko \
-		$KOUT/drivers/bluetooth/btbcm.ko $KOUT/drivers/bluetooth/hci_uart.ko "$WORK/root-modules/"
-	BT_MODS="bluetooth.ko btbcm.ko ecc.ko ecdh_generic.ko hci_uart.ko kpp.ko"
+		$KOUT/drivers/bluetooth/btbcm.ko $KOUT/drivers/bluetooth/hci_uart.ko \
+		$KOUT/net/bluetooth/rfcomm/rfcomm.ko $KOUT/net/bluetooth/bnep/bnep.ko $KOUT/drivers/input/misc/uinput.ko \
+		"$WORK/root-modules/"
+	BT_MODS="bluetooth.ko bnep.ko btbcm.ko ecc.ko ecdh_generic.ko hci_uart.ko kpp.ko rfcomm.ko uinput.ko"
 fi
 # Vibreur (0.5.2, marche 3, VIBREUR=1) : le PWM du SoC, ff-memless et
 # max77693-haptic, en modules ; seul zvib-b1lte les charge (liste noire
@@ -3117,6 +3305,8 @@ DTC=$SRC/$KOUT/scripts/dtc/dtc controle_dtb_rtc "$DTB" "$RO" || exit 1
 DTC=$SRC/$KOUT/scripts/dtc/dtc controle_dtb_max77705 "$DTB" "$MO" "$VO" || exit 1
 # vibreur : rien, ou (VIBREUR=1) tel que exynos9820-beyond1lte-vibreur.dtsi le pose
 controle_dtb_vibreur "$DTB" "$VO" || exit 1
+# TMU du SoC : absent, ou (TMU=1) tel que exynos9820-beyond1lte-tmu.dtsi le pose
+DTC=$SRC/$KOUT/scripts/dtc/dtc controle_dtb_tmu "$DTB" "$TM" || exit 1
 
 echo "=== uniLoader ==="
 [ "$(git -C "$UNILOADER" rev-parse HEAD)" = "$UNILOADER_COMMIT" ] ||

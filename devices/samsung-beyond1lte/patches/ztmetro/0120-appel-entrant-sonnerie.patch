@@ -1,0 +1,128 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0120 de ztMETRO (appel entrant :
+la sonnerie trouvée comme les Paramètres la trouvent, « ignorer » traduit,
+rendu d'un appel entrant).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0119.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13
+(branche 053-appel, lot « appel entrant », marche A2, accord de x13alx du
+2026-12-13 ; docs/etudes/etude-appel-entrant.md, section 4).
+- Sur le S10, c'est ztphone qui sonne (zcell_rings ne vaut vrai que pour
+  beyondx). Il cherchait la sonnerie dans sounds/ztos/phone/ seulement (puis
+  dans les données, 0079), alors que la sonnerie par défaut,
+  omonullos-ring.wav, est dans sounds/ztos/ring/ (image relue : elle y est).
+  Sans choix fait dans les Paramètres, un appel entrant ne sonnait donc pas ;
+  le vibreur, lui, la trouvait (zt_ringtone_file de core/zrnvibe.h).
+  sound_play passe par zt_ringtone_file : phone/, ring/, puis les données,
+  l'ordre des Paramètres et du vibreur. Les sons de fin d'appel (phone/)
+  sont trouvés comme avant.
+- Une sonnerie choisie qui n'existe plus sonne comme celle par défaut, ce
+  que les Paramètres affichent déjà (ringtone_selected).
+- « ignore » (bouton de l'appel entrant) traduit : « ignorer » (glossaire,
+  « dismiss »), « ignorieren ».
+- ztphone --render call-incoming : la page d'un appel entrant (répondre,
+  ignorer, réponse par SMS), pour les rendus ; « call » reste l'appel en
+  cours.
+
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -820,6 +820,8 @@
+ { "Missed call", "Verpasster Anruf" },
+ { "Unknown number", "Unbekannte Nummer" },
+ { "answer", "annehmen" },
++/* ztOS (Galaxy S10), 2026-12-13 (0120): an incoming call's other button */
++{ "ignore", "ignorieren" },
+ { "end call", "auflegen" },
+ { "mute", "stumm" },
+ { "speaker", "Lautsprecher" },
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -843,6 +843,8 @@
+ { "Missed call", "Appel manqué" },
+ { "Unknown number", "Numéro inconnu" },
+ { "answer", "répondre" },
++/* ztOS (Galaxy S10), 2026-12-13 (0120): an incoming call's other button */
++{ "ignore", "ignorer" },
+ { "end call", "raccrocher" },
+ { "mute", "muet" },
+ { "speaker", "haut-parleur" },
+--- a/phone/ztphone.c
++++ b/phone/ztphone.c
+@@ -18,7 +18,7 @@
+  *	ztphone				history
+  *	ztphone NUMBER			the keypad with that number on it
+  *	ztphone --call NUMBER		dial it now
+- *	ztphone --render PAGE FILE	draw a page into a PNG (history, keypad, call, entry)
++ *	ztphone --render PAGE FILE	draw a page into a PNG (history, keypad, call, call-incoming, entry)
+  *
+  * Modified for OmonullOS, October 2026: the call history's words in the language.
+  * Modified for ztOS (Galaxy S10), 2026-12-03 (0015): --call NUMBER that cannot be dialled (no
+@@ -30,6 +30,10 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-04 (0026): the IMEI the modem daemon gives for *#06#
+  *   ($XDG_RUNTIME_DIR/ztphone-imei) is shown on the keypad, the file removed as soon as it is
+  *   read; the IMEI is forgotten at the next key, and on leaving.
++ * Modified for ztOS (Galaxy S10), 2026-12-13 (0120): on the S10 this app rings (zcell_rings is
++ *   false), so a tune is found as Settings and the vibration find it (zt_ringtone_file: phone/,
++ *   ring/, then the data): the default omonullos-ring.wav, in ring/, rang nothing before; a chosen
++ *   tune that is gone rings as the default; --render call-incoming draws a call coming in.
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
+@@ -129,8 +133,6 @@
+ #define ANSWER_GRACE_MS	6000	/* after this an answer that did nothing rings again */
+ static pid_t loop_pid;
+ static char loop_sound[64];
+-#define PHONE_SOUNDS "/usr/local/share/sounds/ztos/phone/"
+-#define PHONE_SOUNDS_DL "/var/local/share/sounds/ztos/phone/"
+ 
+ static pid_t vibe_pid;
+ static char vibe_playing[80];	/* "pattern ringtone" being played */
+@@ -186,11 +188,11 @@
+ 	if (loop) sound_stop();
+ 	char path[512], volume[24];
+ 	snprintf(volume, sizeof(volume), "%.2f", ring_volume() / 100.0);
+-	snprintf(path, sizeof(path), "%s%s", PHONE_SOUNDS, file);
+-	/* ztOS (Galaxy S10), 2026-12-12 (0079): or downloaded into the data
+-	 * (read-only system, form B), the same folder under /var/local/share */
+-	if (access(path, R_OK)) snprintf(path, sizeof(path), "%s%s", PHONE_SOUNDS_DL, file);
+-	if (access(path, R_OK)) return;
++	/* ztOS (Galaxy S10), 2026-12-13 (0120): where Settings and the vibration
++	 * look (core/zrnvibe.h): phone/, ring/ (the default tune), then the data
++	 * (0079, read-only system); phone/ alone missed the default */
++	zt_ringtone_file(file, path, sizeof(path));
++	if (!path[0]) return;
+ 	pid_t pid = fork();
+ 	if (pid == 0) {
+ 		prctl(PR_SET_PDEATHSIG, SIGTERM);
+@@ -243,6 +245,11 @@
+ 			snprintf(out, size, "%s", line);
+ 	}
+ 	if (f) fclose(f);
++	/* ztOS (Galaxy S10) 0120: a tune that is gone rings as the default, as
++	 * Settings shows it (ringtone_selected) */
++	char found[512];
++	zt_ringtone_file(out, found, sizeof(found));
++	if (!found[0]) snprintf(out, size, "%s", ZT_RING_DEFAULT);
+ }
+ 
+ /* the ring vibration, from Settings > ringtones + sounds: the ringer switches
+@@ -1402,12 +1409,14 @@
+ 		n_calls = 4;
+ 		snprintf(digits, sizeof(digits), "0771");
+ 		snprintf(entry, sizeof(entry), "0771234567");
+-		int page = !strcmp(argv[2], "keypad") ? P_KEYPAD : !strcmp(argv[2], "call") ? P_CALL :
++		/* ztOS (Galaxy S10) 0120: "call-incoming", the call page of a call coming in */
++		bool coming_in = !strcmp(argv[2], "call-incoming");
++		int page = !strcmp(argv[2], "keypad") ? P_KEYPAD : !strcmp(argv[2], "call") || coming_in ? P_CALL :
+ 			!strcmp(argv[2], "entry") ? P_ENTRY : !strcmp(argv[2], "speed") ? P_SPEED : !strcmp(argv[2], "contacts") ? P_CONTACTS : P_HISTORY;
+ 		if (page == P_CALL) {
+-			snprintf(state, sizeof(state), "active");
++			snprintf(state, sizeof(state), coming_in ? "incoming" : "active");
+ 			snprintf(number, sizeof(number), "0771234567");
+-			answered_at = time(NULL) - 83;
++			answered_at = coming_in ? 0 : time(NULL) - 83;
+ 		}
+ 		return zmc_render_png(&phone, page, 664, argv[3]);
+ 	}

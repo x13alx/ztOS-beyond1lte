@@ -162,13 +162,13 @@ dans_R "$R/usr/local/sbin/zvib-b1lte"
 chmod 755 "$R/usr/local/sbin/zvib-b1lte"
 # modem (ztOS 0.5.2, décision de x13alx du 2026-12-12 : zmodemd dans l'image) :
 # zmodemd-b1lte (le lanceur) et zmodemd@.service, posés par la surcouche ;
-# zmodemd (kernel/beyond1lte/modem/zmodemd, quatre fichiers) dans
+# zmodemd (kernel/beyond1lte/modem/zmodemd, cinq fichiers, zmodem_sms.py depuis 053-sms) dans
 # /usr/local/lib/zmodemd. ARRÊTÉ par défaut : l'unité n'a pas de [Install],
 # rien ne la lie (controle_modem) ; elle se démarre à la main pour une séance.
 dans_R "$R/usr/local/sbin/zmodemd-b1lte" "$R/usr/local/lib/zmodemd"
 chmod 755 "$R/usr/local/sbin/zmodemd-b1lte"
 install -d -m755 "$R/usr/local/lib/zmodemd"
-for f in zmodemd.py zmodem_boot.py zmodem_ipc.py zmodem_nv.py; do
+for f in zmodemd.py zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py; do
 	install -m644 "$K/modem/zmodemd/$f" "$R/usr/local/lib/zmodemd/$f"
 done
 # l'heure (ztOS 0.4.1, décision de x13alx, 2026-11-26) : 50-zb1lte-heure, posé
@@ -1719,7 +1719,10 @@ controle_vibreur() {
 # - /etc/ztos/bt.on : vrai fichier, vide, 644, seul bt.* de l'image ; aucun bt.* dans
 #   /var/lib/ztos de l'image ; bt.off lu avant bt.on ; aucun .hcd dans
 #   /usr/lib/firmware (ils viennent de VENDOR, par zvendor-firmware, sur le
-#   téléphone).
+#   téléphone) ;
+# - /etc/bluetooth/main.conf (0.5.3.1, décision de x13alx du 2026-12-13) : une
+#   seule ligne active AutoEnable, à false, dans [Policy] ; jamais allumé ni
+#   rendu visible par bluetoothd seul.
 controle_bt() {
 	local c=$1/etc/modprobe.d/zb1lte-premier-demarrage.conf code m f a b
 	local s=$1/usr/local/sbin/zbt-b1lte d=$1/etc/systemd/system
@@ -1760,7 +1763,10 @@ controle_bt() {
 	for f in "$1"/etc/ztos/bt.* "$1"/var/lib/ztos/bt.*; do
 		[ "$f" = "$1/etc/ztos/bt.on" ] || { [ ! -e "$f" ] && [ ! -L "$f" ]; } || return 1
 	done
-	[ -z "$(find "$1/usr/lib/firmware" -name '*.hcd' 2>/dev/null | head -n 1)" ]
+	[ -z "$(find "$1/usr/lib/firmware" -name '*.hcd' 2>/dev/null | head -n 1)" ] || return 1
+	code=$(grep -vE '^[[:space:]]*(#|;|$)' "$1/etc/bluetooth/main.conf" 2>/dev/null) || return 1
+	grep -qxF '[Policy]' <<<"$code" && [ "$(grep -c '^[[:space:]]*AutoEnable' <<<"$code")" = 1 ] && grep -qx 'AutoEnable=false' <<<"$code" &&
+		! grep -qiE '^[[:space:]]*(AlwaysPairable|Discoverable)[[:space:]]*=[[:space:]]*true' <<<"$code"
 }
 # controle_modem RACINE K (ztOS 0.5.2, 2026-12-12, décision de x13alx : zmodemd
 # dans l'image ; docs/versions/052-modem.md) ; depuis 053-defauts (décision
@@ -1825,8 +1831,8 @@ controle_modem() {
 		[ "$l" -lt "$n" ] && [ "$n" -lt "$w" ] && [ "$w" -lt "$c" ] && [ "$c" -lt "$m" ] || return 1
 	! grep -qE '(^|[;&|[:space:]])(rmmod|dd|mkfs[.a-z0-9]*)[[:space:]]+[[:alnum:]_$"/-]|--setrw' <<<"$code" || return 1
 	l=$(cd "$z" 2>/dev/null && LC_ALL=C ls -A | paste -sd' ') || return 1
-	[ "$l" = "zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodemd.py" ] || return 1
-	for f in zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodemd.py; do
+	[ "$l" = "zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py zmodemd.py" ] || return 1
+	for f in zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py zmodemd.py; do
 		cmp -s "$z/$f" "$2/modem/zmodemd/$f" || return 1
 	done
 	n=0
@@ -2247,7 +2253,7 @@ controle_passcoded "$R" ||
 	die "code : zrn-passcoded ou zrn-passcode absents (ou pas en 0755 à root, ou pas ELF), unité absente, modifiée (confinement, root, StateDirectory) ou non activée, /var/lib/zrn-passcode dans l'image, ou doc de secours absente"
 # le Bluetooth (ztOS 0.5, 2026-12-06) : zbt-b1lte seulement, réel par défaut (bt.on, 053-defauts), bt.off l'emporte
 controle_bt "$R" ||
-	die "Bluetooth : liste noire sans hci_uart ou btbcm, chargement hors zbt-b1lte, zbt-b1lte ou sa garde non activés, zbt-b1lte-attach présent, zbt-b1lte qui écrit dans le matériel, /efs autrement qu'en lecture seule, /etc/ztos/bt.on absent (ou lien, non vide, pas en 644), un autre bt.* dans l'image, bt.off plus lu avant bt.on, ou un .hcd dans l'image"
+	die "Bluetooth : liste noire sans hci_uart ou btbcm, chargement hors zbt-b1lte, zbt-b1lte ou sa garde non activés, zbt-b1lte-attach présent, zbt-b1lte qui écrit dans le matériel, /efs autrement qu'en lecture seule, /etc/ztos/bt.on absent (ou lien, non vide, pas en 644), un autre bt.* dans l'image, bt.off plus lu avant bt.on, ou un .hcd dans l'image, ou main.conf de bluez sans AutoEnable=false"
 # le vibreur (ztOS 0.5.2, marche 3) : zvib-b1lte seulement, réel par défaut (vibreur.on, 053-defauts), vibreur.off l'emporte
 controle_vibreur "$R" ||
 	die "vibreur : liste noire sans pwm_samsung ou max77693_haptic, chargement hors zvib-b1lte, zvib-b1lte non activé, zvib-b1lte qui écrit dans le matériel, /etc/ztos/vibreur.on absent (ou lien, non vide, pas en 644), un autre vibreur.* dans l'image, ou vibreur.off plus lu avant vibreur.on"

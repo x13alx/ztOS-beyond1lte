@@ -68,6 +68,7 @@ PRIVE = {
     (0x08, 0x03), (0x08, 0x05),   # réseau servant (LAC), inscription (LAC, cellule, PCI) : le lieu
     (0x08, 0x06),   # numéro de l'abonné
     (0x02, 0x01), (0x02, 0x06), (0x04, 0x01), (0x04, 0x02),   # appels et SMS
+    (0x02, 0x07), (0x02, 0x08),   # touches pendant l'appel : un code de messagerie, de banque
     (0x0c, 0x06),
     (0x10, 0x01), (0x10, 0x02),   # groupe IMEI
     (0x16, 0x06), (0x16, 0x20),   # adresse de la liaison IMS, infos SIM de l'IMS
@@ -172,7 +173,8 @@ def radio_basse():
 
 # Ouverture après un démarrage du modem : celle de rild (cpd.py l.980-993),
 # sans les trois questions qui rendent une identité (IMSI 0a:02, IMEI 0a:03,
-# centre SMS 04:0a) : ce lot n'en a pas besoin.
+# centre SMS 04:0a). Depuis le 2026-12-13, l'IMEI est demandé à part, par le
+# service Identite de zmodemd.py (accord de x13alx) ; l'IMSI, jamais.
 OUVERTURE = [
     (0x0f, 0x3b, GET, b'{"jver":"1.0"}'),
     radio_normale(),
@@ -270,6 +272,110 @@ def apn_d_attache(apn, proto=PROTO_IPV4V6):
     d += bytes([1, proto, 0])
     assert len(d) == 194
     return (0x0d, 0x14, SET, d)
+
+
+# --- IMEI (2026-12-13, accord de x13alx) ---------------------------------------
+
+ME_SN_SERIAL_NUM = 0x01           # misc.h l.41 : IPC_MISC_ME_SN_SERIAL_NUM
+
+
+def demande_imei():
+    """IPC_MISC_ME_SN (misc.h l.33), GET, ipc_misc_me_sn_request_data : le
+    type SERIAL_NUM seul (misc.h l.66-68 ; samsung-ril misc.c l.200-202 ;
+    cpd.py l.991). Lecture seule."""
+    return (0x0a, 0x03, GET, bytes([ME_SN_SERIAL_NUM]))
+
+
+def luhn(chiffres):
+    t = 0
+    for k, c in enumerate(reversed(chiffres)):
+        n = int(c) * (2 if k % 2 else 1)
+        t += n - 9 if n > 9 else n
+    return t % 10 == 0
+
+
+def lit_imei(d):
+    """ipc_misc_me_sn_response_data (misc.h l.70-74) : type, longueur,
+    data[32]. -> (IMEI de 15 chiffres, SV de 2 chiffres ou ''), ou None.
+    Les 15 premiers caractères, comme cpd.py l.483 sur ce modem ; samsung-ril
+    (misc.c l.159-162) prend les deux derniers pour le SV. Publié seulement
+    si les 15 chiffres passent la clé de Luhn (3GPP TS 23.003, 6.2.1)."""
+    if len(d) < 2 or d[0] != ME_SN_SERIAL_NUM or d[1] > 32 or len(d) < 2 + d[1]:
+        return None
+    s = d[2:2 + d[1]].split(b'\0')[0]
+    try:
+        s = s.decode('ascii')
+    except UnicodeDecodeError:
+        return None
+    if len(s) < 15 or not s[:15].isdigit() or not luhn(s[:15]):
+        return None
+    sv = s[-2:] if len(s) >= 17 and s[-2:].isdigit() else ''
+    return s[:15], sv
+
+
+# --- données mobiles (2026-12-13, lot D1 ; disposition revue le même jour) ---
+# Dispositions de libsec-ril (IpcProtocol41::IpcTxDefinePdpContext et
+# IpcTxSetPdpContext), lues par beyondx b05e159 : ztmetro/modemd/
+# ztoscorenetworkingd.c l.1269-1283 et l.1387-1427, avec lesquelles TCP et
+# UDP passaient (modem/README.md, « Mobile data works »). libsamsung-ipc
+# gprs.h l.93-114 a le même ordre (enable, puis cid). L'ancienne disposition,
+# tirée de cpd.py (S10e), mettait le cid d'abord et demandait IPv4v6 avec
+# PAP : seul l'ICMP revenait (capture du 2026-12-13, docs/etudes/
+# diagnostic-essais-053.md section 7), et l'arrêt demandait le cid 0.
+# Noms : gprs.h l.33-48 ; ordre de samsung-ril data.c l.410-440 : 0d:04 à la
+# réponse de 0d:01. Le modem ne connaît que le cid 1 (rmnet0, canal SIPC 10 ;
+# les autres : 0x8001, cpd.py l.790).
+
+GPRS_DEFINE_PDP_CONTEXT = 0x0d01
+GPRS_PDP_CONTEXT = 0x0d04
+GPRS_IP_CONFIGURATION = 0x0d09
+GPRS_CALL_STATUS = 0x0d10
+PRIVE.add((0x0d, 0x09))     # l'adresse donnée au téléphone
+
+
+def contexte_pdp(cid, apn, proto=PROTO_IPV4):
+    """0d:01 SET, 127 octets : 1 (enable), cid, type (2 : IPv4 seul), APN sur
+    101 octets (100 utiles), adresse IPv6[16] et IPv4[4] à zéro, u16 0, u8 0
+    (ztoscorenetworkingd.c l.1274-1275 et l.1387-1400)."""
+    nom = apn.encode('ascii')
+    if not nom or len(nom) > 100 or not all(0x21 <= c < 0x7f for c in nom):
+        raise ValueError('APN invalide')
+    d = bytes([1, cid, proto]) + nom.ljust(101, b'\0') + bytes(16 + 4 + 2 + 1)
+    assert len(d) == 127
+    return (0x0d, 0x01, SET, d)
+
+
+def activation_pdp(cid, marche):
+    """0d:04 SET, 105 octets : état (1 activer, 0 arrêter), cid, drapeaux u32
+    (1 user, 2 password, 0x10 auth : ici 0), user[32], password[32], 32 x 0,
+    auth (0 : aucune), 0, raison de l'arrêt (0) ; tout à zéro après le cid,
+    sans PAP (APN sans identifiant ; ztoscorenetworkingd.c l.1276-1278,
+    l.1403-1427)."""
+    d = bytes([1 if marche else 0, cid]) + bytes(103)
+    assert len(d) == 105
+    return (0x0d, 0x04, SET, d)
+
+
+def _ipv4(b):
+    return '.'.join(str(x) for x in b)
+
+
+def lit_config_ip(d):
+    """0d:09 : cid @0, IPv4 @3, DNS @7 et @11, (IPv6 @35, DNS IPv6 @99 et
+    @115 : D4), MTU le16 @152 (cpd.py pdp_cfg l.837-845). -> dict ou None."""
+    if len(d) < 15:
+        return None
+    mtu = struct.unpack_from('<H', d, 152)[0] if len(d) >= 154 else 0
+    dns = [x for x in (_ipv4(d[7:11]), _ipv4(d[11:15])) if x != '0.0.0.0']
+    return {'cid': d[0], 'ip': _ipv4(d[3:7]), 'dns': dns, 'mtu': mtu or 1500}
+
+
+def lit_etat_pdp(d):
+    """0d:10 : cid, état (1 = actif), cause (cpd.py pdp_state l.868-880). Un
+    arrêt peut être rendu avec le cid 0, état 3."""
+    if len(d) < 3:
+        return None
+    return d[0], d[1], d[2]
 
 
 # --- messages reçus ----------------------------------------------------------
@@ -439,3 +545,144 @@ def longueur_mnc(fichier_6fad):
     if len(fichier_6fad) >= 4 and (fichier_6fad[3] & 0x0f) in (2, 3):
         return fichier_6fad[3] & 0x0f
     return 2
+
+
+# --- appels (2026-12-13, lot « appel entrant », A1) ---------------------------
+# libsamsung-ipc 81a412c include/call.h (l.29-35 commandes, l.53-73 valeurs,
+# l.98-122 structures) et samsung-ipc/call.c (ipc_call_list_*_extract) ;
+# samsung-ril 73cde24 call.c (ipc_call_incoming, ril_request_answer : 02:04
+# EXEC sans données, ril_request_hangup : 02:03 EXEC sans données,
+# ipc_call_status, ipc_call_list : 02:06 GET sans données). Sur ce modem,
+# l'octet 3 de 02:05 vu en appel réel : 1 en cours, 3 connecté, 4 libéré
+# (beyondx b05e159, ztoscorenetworkingd.c l.1850-1861).
+
+CALL_INCOMING = 0x0202
+CALL_RELEASE = 0x0203
+CALL_ANSWER = 0x0204
+CALL_STATUS = 0x0205
+CALL_LIST = 0x0206
+APPEL_CONNECTE = 0x03             # IPC_CALL_STATUS_CONNECTED
+APPEL_LIBERE = 0x04               # IPC_CALL_STATUS_RELEASED
+FIN_NORMALE = 0x05                # IPC_CALL_END_CAUSE_NORMAL
+FIN_REFUSEE = 0x2f                # IPC_CALL_END_CAUSE_REJECTED
+# IPC_CALL_LIST_ENTRY_STATUS_* -> l'état publié (APPELS de zmodemd) ; un
+# appel en attente (6) est un appel qui sonne pendant un autre
+ETATS_DE_LA_LISTE = {1: 'active', 2: 'active', 3: 'dialing', 4: 'ringing',
+                     5: 'incoming', 6: 'incoming'}
+ENTREE_LISTE = struct.Struct('<BBBBBBBB')   # ipc_call_list_entry, puis le numéro
+
+
+def demande_liste_appels():
+    return (0x02, 0x06, GET, b'')
+
+
+def decroche():
+    return (0x02, 0x04, EXEC, b'')
+
+
+# --- appel sortant et touches (2026-12-13, lot 053-appel-sortant) -------------
+# libsamsung-ipc 81a412c include/call.h l.30, l.45-53, l.75-76, l.82-89,
+# l.122-133 et samsung-ipc/call.c l.26-48, l.113-154 ; samsung-ril 73cde24
+# call.c l.74-125 (ril_request_dial) et l.419-470 (une touche :
+# ril_request_dtmf -> ril_request_dtmf_complete). 02:08 (IPC_CALL_CONT_DTMF,
+# début et fin d'une touche tenue, l.537-649) n'est pas pris : Téléphone
+# écrit une touche par appui, sans durée.
+CALL_OUTGOING = 0x0201
+CALL_BURST_DTMF = 0x0207
+APPEL_VOIX = 0x01                  # IPC_CALL_TYPE_VOICE
+IDENTITE_PAR_DEFAUT = 0x00         # IPC_CALL_IDENTITY_DEFAULT (clir 0 chez samsung-ril)
+PREFIXE_AUCUN, PREFIXE_INTL = 0x00, 0x11   # IPC_CALL_PREFIX_* : 0x11 si le numéro commence par « + »
+TAILLE_NUMERO_APPEL = 86           # ipc_call_outgoing_data.number[86]
+TOUCHE_DEBUT = 0x01                # IPC_CALL_DTMF_STATUS_START
+TOUCHES_DTMF = frozenset('0123456789*#')
+
+
+def appel_sortant(numero):
+    """ipc_call_outgoing_data, 91 octets (envoyée entière, comme
+    samsung-ril) : unknown 0, type voix, identité par défaut, longueur,
+    préfixe, numéro (« + » compris, comme ipc_call_outgoing_setup le
+    copie) complété de zéros. 02:01 est dans PRIVE : le numéro n'est
+    jamais au journal."""
+    n = numero.encode('ascii')
+    if not 1 <= len(n) <= TAILLE_NUMERO_APPEL:
+        raise ValueError('longueur du numero')
+    prefixe = PREFIXE_INTL if numero.startswith('+') else PREFIXE_AUCUN
+    d = struct.pack('<BBBBB', 0, APPEL_VOIX, IDENTITE_PAR_DEFAUT, len(n), prefixe)
+    return (0x02, 0x01, EXEC, d + n.ljust(TAILLE_NUMERO_APPEL, b'\0'))
+
+
+def touche_dtmf(touche):
+    """02:07 EXEC : ipc_call_burst_dtmf_request_header (count 1), puis une
+    entrée (status START, tone), comme ril_request_dtmf_complete."""
+    if len(touche) != 1 or touche not in TOUCHES_DTMF:
+        raise ValueError('touche')
+    return (0x02, 0x07, EXEC, bytes([1, TOUCHE_DEBUT, ord(touche)]))
+
+
+def raccroche():
+    return (0x02, 0x03, EXEC, b'')
+
+
+def lit_etat_appel(d):
+    """ipc_call_status_data : unknown, type, id, status, reason, end_cause.
+    -> (status, end_cause ou None), ou None. 4 octets au moins, comme
+    beyondx ; la cause seulement si elle y est."""
+    if len(d) < 4:
+        return None
+    return d[3], (d[5] if len(d) >= 6 else None)
+
+
+def lit_liste_appels(d):
+    """ipc_call_list_header (count), puis count fois ipc_call_list_entry et
+    son numéro (number_length octets, sans zéro final). -> liste de
+    (état publié, numéro brut en texte), ou None si une borne est
+    dépassée (libsamsung-ipc rend NULL : offset > size). Le numéro n'est
+    rendu qu'à l'appelant : jamais au journal (PRIVE, 02:06)."""
+    if len(d) < 1:
+        return None
+    n, k, sortie = d[0], 1, []
+    for _ in range(n):
+        if k + ENTREE_LISTE.size > len(d):
+            return None
+        _, _, _, _, statut, _, lg, _ = ENTREE_LISTE.unpack_from(d, k)
+        k += ENTREE_LISTE.size
+        if k + lg > len(d):
+            return None
+        numero = d[k:k + lg].split(b'\0')[0].decode('ascii', 'replace')
+        k += lg
+        sortie.append((ETATS_DE_LA_LISTE.get(statut, 'active'), numero))
+    return sortie
+
+
+# --- son de l'appel, côté modem (2026-12-13, A3, en simulation) ---------------
+# libsamsung-ipc include/snd.h (l.29-38, l.44-54) ; samsung-ril sound.c ; et
+# l'ordre, les longueurs et les valeurs de la RIL de Samsung sur ce modem,
+# relevés par beyondx (ztoscorenetworkingd.c l.716-762, IpcProtocol41) :
+#   09:09 EXEC [1]            horloge du son (IpcTxSndSetClockCtrl)
+#   09:02 SET  [0]            micro ouvert : le modem garde la coupure d'un
+#                             appel à l'autre
+#   09:03 SET  [chemin, 0]    1 écouteur, 6 haut-parleur ; deux octets chez
+#                             Samsung, un seul chez samsung-ril
+#   09:01 SET  [type, niveau] 0x01 voix (écouteur), 0x11 haut-parleur ;
+#                             niveau 4 chez beyondx
+# Fin : 09:09 EXEC [0]. Aucun de ces messages n'est envoyé par zmodemd tant
+# que x13alx n'a pas donné son accord (règle 11) : SonDAppel les journalise.
+
+CHEMIN_ECOUTEUR, CHEMIN_HAUT_PARLEUR = 0x01, 0x06
+VOLUME_VOIX, VOLUME_HAUT_PARLEUR = 0x01, 0x11
+
+
+def horloge_son(marche):
+    return (0x09, 0x09, EXEC, bytes([1 if marche else 0]))
+
+
+def micro_coupe(coupe):
+    return (0x09, 0x02, SET, bytes([1 if coupe else 0]))
+
+
+def chemin_son(haut_parleur):
+    return (0x09, 0x03, SET, bytes([CHEMIN_HAUT_PARLEUR if haut_parleur else CHEMIN_ECOUTEUR, 0]))
+
+
+def volume_son(haut_parleur, niveau):
+    return (0x09, 0x01, SET, bytes([VOLUME_HAUT_PARLEUR if haut_parleur else VOLUME_VOIX, niveau]))

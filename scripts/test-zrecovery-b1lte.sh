@@ -158,9 +158,9 @@ else
 	bad "jauge : le code fait autre chose que lire 0x06 et 0x0b à l'adresse 0x36"
 fi
 # version de la recovery : définie une seule fois, affichée par l'écran « Appareil »
-if [ "$(grep -c '#define ZR_RECOVERY_VERSION "1.2"' "$R/zr.h")" = 1 ] && [ "$(cat "$R"/zr-*.c "$R/zr.h" | grep -c '"1\.2"')" = 1 ] &&
-	grep -q 'snprintf(v, sizeof(v), "%s %s", ZR_RECOVERY_NAME, ZR_RECOVERY_VERSION);' "$R/zr-ui.c"; then
-	ok "version de la recovery : 1.2, définie une seule fois (zr.h), affichée en dernière ligne de « Appareil »"
+if [ "$(grep -c '#define ZR_RECOVERY_VERSION "1.3"' "$R/zr.h")" = 1 ] && [ "$(cat "$R"/zr-*.c "$R/zr.h" | grep -c '"1\.3"')" = 1 ] &&
+	grep -qF 'snprintf(v[i], sizeof(v[i]), "%s %s", ZR_RECOVERY_NAME, ZR_RECOVERY_VERSION);' "$R/zr-ui.c"; then
+	ok "version de la recovery : 1.3, définie une seule fois (zr.h), affichée en dernière ligne de « Appareil »"
 else
 	bad "version de la recovery : définition ou affichage absent"
 fi
@@ -189,6 +189,68 @@ attendu "rien de lisible : rien d'inventé" "$s" "version=" "brand=" "cpu=" "mem
 attendu "autre carte, même processeur : modem intégré" "$(lire "$C" "" "")" "modem=intégré au processeur"
 printf 'samsung,beyond1lte\0samsung,exynos9825\0' > "$C/proc/device-tree/compatible"
 attendu "processeur non reconnu : pas de modem nommé" "$(lire "$C" "" "")" "cpu=" "modem="
+
+# 5 bis. recovery 1.3 : le modem, jamais démarré. Fausse partition radio : la
+# TOC et le bloc de version de la copie du 2026-11-21 (positions, adresses,
+# tailles, et les champs de 16 octets à 0x17aa00), le reste à zéro ; efs,
+# sec_efs et cpefs aux tailles de zmodem-b1lte.sh, sans contenu.
+M=$T/arbre-modem; mkdir -p "$M/sys/class/block" "$M/dev" "$M/systeme/usr/local/sbin"; cp -r "$A/proc" "$M/"
+part() {	# DOSSIER NOM PARTNAME SECTEURS
+	mkdir -p "$1/sys/class/block/$2"
+	printf 'MAJOR=8\nDEVNAME=%s\nDEVTYPE=partition\nPARTNAME=%s\n' "$2" "$3" > "$1/sys/class/block/$2/uevent"
+	echo "$4" > "$1/sys/class/block/$2/size"
+}
+fausse_radio() {	# FICHIER [sans-bloc|sans-nv] : la tête de radio, et 4 Mio de MAIN
+	python3 -I - "$@" <<'PY'
+import struct, sys
+f, mode = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else '')
+toc = [(b'TOC', 0, 0x40008000, 0x410, 0, 5), (b'BOOT', 0x420, 0x40000000, 0x1ff0, 0xaa9b4405, 1),
+       (b'MAIN', 0x2420, 0x40010000, 0x262d250, 0x68ee790, 2), (b'VSS', 0x262f680, 0x47800000, 0x5dfbc0, 0x40e003fb, 3),
+       (b'NV', 0, 0x45600000, 0x100000, 0, 4), (b'OFFSET', 0x7aa00, 0, 0x85600, 0, 5)]
+d = bytearray(0x2420 + (4 << 20))
+for k, (n, *v) in enumerate(e for e in toc if not (mode == 'sans-nv' and e[0] == b'NV')):
+    d[32 * k:32 * k + 32] = n.ljust(12, b'\0') + struct.pack('<5I', *v)
+if mode != 'sans-bloc':
+    champs = [b'REV0.3', b'G973FXXSGHWC2', b'G973F.001', b'SM-G973F']
+    bloc = b''.join(c.ljust(16, b'\0') for c in champs) + b'S5000AP_S_20200113_055234\0\0\0S5000AP_BEYOND1\0'
+    d[0x17aa00:0x17aa00 + len(bloc)] = bloc
+    d[0x17aa10 - 0x100:0x17aa10 - 0x100 + 13] = b'G973FPIEGE001'	# une chaine seule, hors d'un bloc : ignoree
+open(f, 'wb').write(d)
+PY
+}
+part "$M" sda16 radio 102400; part "$M" sda3 efs 40960; part "$M" sda7 sec_efs 40960; part "$M" sdd1 cpefs 12288
+part "$M" sda31 userdata 232669184
+fausse_radio "$M/dev/sda16"; : > "$M/dev/sda3"; : > "$M/dev/sda7"; : > "$M/dev/sdd1"
+printf '#!/bin/sh\nSYS_REV=0xaa\n# SYS_REV=0xbb (commentaire)\n' > "$M/systeme/usr/local/sbin/zmodemd-b1lte"
+s=$(lire "$M" "$M/systeme" "")
+attendu "modem : S5000AP et sa version lus dans radio (TOC, bloc de version), révision de ztOS, partitions" "$s" \
+	"modem=Samsung S5000AP · LTE" "modem_fw=G973FXXSGHWC2" "board_rev=0xaa (valeur de ztOS)" \
+	"modem_parts=radio 50 · efs 20 · sec_efs 20 · cpefs 6" "imei=non disponible"
+! grep -q 'G973FPIEGE' <<<"$s" && ok "modem : une chaîne hors du bloc de version n'est pas prise" || bad "modem : chaîne hors bloc prise"
+attendu "modem : sans système installé, révision non lue (rien d'inventé)" "$(lire "$M" "" "")" "board_rev=" "modem_fw=G973FXXSGHWC2"
+printf 'SYS_REV=0xaa; reboot\nSYS_REV=0xa\n' > "$M/systeme/usr/local/sbin/zmodemd-b1lte"
+attendu "modem : SYS_REV mal formé refusé" "$(lire "$M" "$M/systeme" "")" "board_rev="
+fausse_radio "$M/dev/sda16" sans-bloc
+attendu "modem : pas de bloc de version : ni version ni nom inventés" "$(lire "$M" "" "")" "modem_fw=" "modem=intégré au processeur"
+fausse_radio "$M/dev/sda16" sans-nv
+attendu "modem : TOC sans NV : refusée comme par zmodemd" "$(lire "$M" "" "")" "modem_fw=" "modem=intégré au processeur"
+fausse_radio "$M/dev/sda16"; echo 102399 > "$M/sys/class/block/sda16/size"
+attendu "modem : radio d'une autre taille : rien lu dedans (règle 12)" "$(lire "$M" "" "")" "modem_fw=" \
+	"modem_parts=radio taille inattendue · efs 20 · sec_efs 20 · cpefs 6"
+echo 102400 > "$M/sys/class/block/sda16/size"; part "$M" sdb9 radio 102400; rm -rf "${M:?}/sys/class/block/sdd1"
+attendu "modem : deux radio, pas de cpefs : rien lu, dit tel quel" "$(lire "$M" "" "")" "modem_fw=" \
+	"modem_parts=radio en double · efs 20 · sec_efs 20 · cpefs absente"
+grep -q 'O_RDONLY | O_CLOEXEC' <(awk '/^static void modem_read/,/^}/' "$R/zr-sys.c") &&
+	! awk '/^static void modem_read/,/^}/' "$R/zr-sys.c" | grep -qE 'O_RDWR|O_WRONLY|pwrite|write\(' &&
+	ok "modem : radio ouverte en lecture seule, aucune écriture dans modem_read" || bad "modem : modem_read ouvre ou écrit autrement qu'en lecture"
+# la copie de NV : « zdata nv-etat » (zdata factice), son code dit en mots
+NVT=$T/nv; mkdir -p "$NVT/bin"; cp -r "$A/proc" "$NVT/"
+for e in "0:faite" "5:pas encore faite" "7:présente mais pas conforme : à examiner" "3:aucune donnée de ztOS" \
+	"6:ztOS n'a pas encore démarré sur ces données" "1:illisible"; do
+	printf '#!/bin/sh\n[ "$*" = nv-etat ] || exit 9\nexit %s\n' "${e%%:*}" > "$NVT/bin/zdata"; chmod +x "$NVT/bin/zdata"
+	attendu "copie du NV : code ${e%%:*}" "$(lire "$NVT" "" "")" "nv=${e#*:}"
+done
+attendu "copie du NV : pas de zdata, illisible" "$(lire "$A/vide" "" "")" "nv=illisible"
 
 # 6. journaux et actions (numéro de série et IMEI inventés pour l'essai)
 mkdir -p "$A/sys/fs/pstore"

@@ -21,6 +21,7 @@
 #   test-ztrecorder-b1lte.sh --rapide    l'Enregistreur (0047) : correctifs,
 #                                        texte, tuile, installation (ajouté le
 #                                        2026-12-06, branche enregistreur-05)
+#   test-son-appel-b1lte.sh              le chemin d appel du pilote du son (call_mode=1, simulation), natif
 #   test-micro-b1lte.sh                  la section du codec du pilote du son,
 #                                        par le gcc du PC, contre un CS47L93
 #                                        émulé (ajouté le 2026-12-06, micro-05)
@@ -78,6 +79,10 @@
 #   test-zmodemd-b1lte.sh                zmodemd contre un faux modem : démarrage,
 #                                        carte, inscription, signal, reprises, NV,
 #                                        aucune identité (2026-12-12, 052-modem)
+#   test-appel-sonnerie.sh               sonnerie et vibreur d'un appel entrant par
+#                                        ztphone (0120, 2026-12-13, 053-appel)
+#   test-appel-imei.sh                   *#06# et état du modem dans Téléphone,
+#                                        lus dans l'état de zmodemd (0121)
 #   test-parties-052-micro.sh            parties « micro » de la séance groupée
 #                                        de la 0.5.2 (micro-gain, micro-veille), à
 #                                        vide (2026-12-12, 052-micro-modem-seances)
@@ -92,6 +97,13 @@
 #                                        de 0114 (2026-12-12)
 #   test-verdict-052.sh                  contrôles de l'installation de la 0.5.2
 #                                        (installation-052.md, 2026-12-12)
+#   test-controles-couche-b1lte.sh       les contrôles de layer.sh, CHAQUE FOIS QUE
+#                                        layer.sh CHANGE (décision de x13alx du
+#                                        2026-12-13 : oublié de la 0.5.2.3 à la
+#                                        0.5.3) ; l'empreinte de layer.sh au dernier
+#                                        passage réussi est gardée dans
+#                                        $OUT/controles-couche.layer.sha256 ;
+#                                        inchangé depuis : sauté, et dit
 # La sortie complète de chacun va dans releves/tests-rapides/<essai>.log
 # (ignoré par Git). Ici : ses lignes KO et AV, sa dernière ligne, son code et sa
 # durée, puis le total. Code de sortie : 0 seulement si tous réussissent.
@@ -116,6 +128,7 @@ ESSAIS=(
 	"modem|test-modem-b1lte.sh|"
 	"ztrecorder|test-ztrecorder-b1lte.sh|--rapide"
 	"micro|test-micro-b1lte.sh|"
+	"son-appel|test-son-appel-b1lte.sh|"
 	"correctif-hub|test-correctif-hub.sh|"
 	"hub|test-hub-b1lte.sh|"
 	"flash|test-flash-b1lte.sh|"
@@ -139,6 +152,8 @@ ESSAIS=(
 	"interrompu|test-interrompu-b1lte.sh|"
 	"ssh|test-ssh-b1lte.sh|"
 	"zmodemd|test-zmodemd-b1lte.sh|"
+	"appel-sonnerie|test-appel-sonnerie.sh|"
+	"appel-imei|test-appel-imei.sh|"
 	"parties-micro|test-parties-052-micro.sh|"
 	"parties-modem|test-parties-052-modem.sh|"
 	"etat-charge|test-etat-charge-zbatt.sh|"
@@ -152,6 +167,14 @@ ESSAIS=(
 	"verdict-052|test-verdict-052.sh|"
 )
 mkdir -p "$OUT"
+# test-controles-couche-b1lte : chaque fois que layer.sh change (en-tête)
+COUCHE_SHA=$(sha256sum < "$SRC/devices/samsung-beyond1lte/layer.sh" | cut -d' ' -f1)
+COUCHE_REF=$OUT/controles-couche.layer.sha256
+if [ "$(cat "$COUCHE_REF" 2>/dev/null)" = "$COUCHE_SHA" ]; then
+	echo "== controles-couche : layer.sh inchangé depuis son dernier passage réussi ($(cut -c1-16 "$COUCHE_REF")), sauté"
+else
+	ESSAIS+=("controles-couche|test-controles-couche-b1lte.sh|")
+fi
 T=$(mktemp -d "${TMPDIR:-/tmp}/zt-rapides.XXXXXX")
 trap 'rm -rf --one-file-system "${T:?}"' EXIT
 
@@ -184,6 +207,10 @@ for e in "${ESSAIS[@]}"; do
 		echec=1
 	fi
 	[ "$rc" = 0 ] || echec=1
+	# controles-couche réussi : l'empreinte de layer.sh est gardée
+	if [ "$n" = controles-couche ] && [ "$rc" = 0 ] && [[ $der =~ ^==\ [0-9]+\ OK,\ 0\ KO ]]; then
+		echo "$COUCHE_SHA" > "$COUCHE_REF"
+	fi
 done
 echo "== total : $tok OK, $tko KO, $tav AV en $((SECONDS - debut)) s ; journaux : $OUT"
 if [ "$echec" = 0 ] && [ "$tko" = 0 ]; then echo "== TOUT OK"; else echo "== ÉCHEC"; exit 1; fi

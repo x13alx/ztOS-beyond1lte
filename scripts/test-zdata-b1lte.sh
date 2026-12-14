@@ -31,7 +31,13 @@
 #     refusé, partition montée, zflash en cours, verrou remis après chaque
 #     échec ; c17 le crochet console ; c18 la chaîne crochet + VRAI zdata.
 #
-#   SEUL=console sh scripts/test-zdata-b1lte.sh : la console seule (rapide)
+#   n1 à n9 recovery 1.3, copie de NV (nv-etat) : faite, pas faite (dossier
+#     ou fichier absent), pas conforme (taille, .md5 absent ou vide, lien,
+#     .md5 sans origine), lien sur le chemin, données jamais démarrées ou
+#     absentes ; montage ro,noload seul, aucun verrou ouvert, rien écrit.
+#
+#   SEUL=console sh scripts/test-zdata-b1lte.sh : la console seule (rapide) ;
+#   SEUL=nv : la copie de NV seule (rapide)
 set -u
 SH=${1:-dash}
 cd "$(dirname "$0")/.."
@@ -172,7 +178,7 @@ label() { dumpe2fs -h "$T/dev/sda31" 2>/dev/null | sed -n 's/^Filesystem volume 
 uuid() { dumpe2fs -h "$T/dev/sda31" 2>/dev/null | sed -n 's/^Filesystem UUID: *//p'; }
 usha() { head -c 2097152 "$T/dev/sda31" | sha256sum; }
 
-if [ "${SEUL:-}" != console ]; then
+if [ -z "${SEUL:-}" ]; then
 echo "etat, creation"
 mk; U0=$(usha); run etat
 [ $CODE = 3 ] && [ "$OUT" = "ZDATA absente" ] && [ "$(usha)" = "$U0" ] && ok "a etat : absente (code 3), rien change" || ko "a code $CODE : $OUT"
@@ -312,6 +318,7 @@ propre() {	# NOM : verrou remis, rien de monté, aucune écriture par un montage
 }
 temoin() { if [ -L "$FS/$TM" ]; then echo lien; elif [ -f "$FS/$TM" ]; then echo fichier; elif [ -e "$FS/$TM" ]; then echo autre; else echo absent; fi; }
 
+if [ "${SEUL:-}" != nv ]; then
 mkc; rm -f "$FS/.ztos-initialise"; F0=$(fsl)
 run console-etat; [ $CODE = 6 ] && ok "c1 console-etat, donnees jamais demarrees : code 6" || ko "c1 code $CODE : $OUT"
 run console-on
@@ -419,6 +426,50 @@ co off
 [ $CODE = 0 ] && [ "$(temoin)" = absent ] && grep -q "console eteinte : temoin $TM retire" "$H2/run/zrecovery-travail.log" &&
 	ok "c18 crochet + vrai zdata : console eteinte" || ko "c18 off code $CODE"
 propre "c18 off"
+fi	# SEUL=nv
+
+if [ "${SEUL:-}" != console ]; then
+echo "recovery 1.3 : copie de NV (nv-etat)"
+ND=var/lib/zmodem/nv
+# mkn : données démarrées, avec la copie de NV comme zmodemd copie-nv la laisse
+mkn() {
+	mkc
+	mkdir -p "$FS/$ND"; chmod 700 "$FS/var/lib/zmodem" "$FS/$ND"
+	head -c 1048576 /dev/urandom > "$FS/$ND/origine.bin"; echo 0123456789abcdef0123456789abcdef > "$FS/$ND/origine.bin.md5"
+	cp "$FS/$ND/origine.bin" "$FS/$ND/nv_data.bin"; cp "$FS/$ND/origine.bin.md5" "$FS/$ND/nv_data.bin.md5"
+	FA=$( (cd "$FS" && find . -printf '%p %y %m %s %l\n' | sort; find . -type f -exec sha256sum {} + | sort) | sha256sum)
+}
+nvp() {	# NOM CODE DÉBUT_DE_SORTIE : le code, la sortie, montage ro seul, rien changé, verrou jamais ouvert
+	[ $CODE = "$2" ] && case $OUT in "$3"*) true ;; *) false ;; esac &&
+		grep -q "mount -t ext4 -o ro,noload,nosuid,nodev,noexec $T/dev/sda31 $T/run/zdata/m" "$T/st/mount.log" &&
+		! grep -q 'rw,' "$T/st/mount.log" && ! grep -q zufs "$T/run/zdata.journal" 2>/dev/null &&
+		ok "$1 : code $2, « $3 », montage ro,noload seul, aucun verrou ouvert" || ko "$1 code $CODE : $OUT"
+	propre "$1"
+}
+mkn; run nv-etat; nvp "n1 copie faite" 0 "NV copiee"
+[ "$( (cd "$FS" && find . -printf '%p %y %m %s %l\n' | sort; find . -type f -exec sha256sum {} + | sort) | sha256sum)" = "$FA" ] &&
+	ok "n1 rien n'a change dans les donnees" || ko "n1 les donnees ont change"
+mkn; rm -f "$FS/$ND/"*; run nv-etat; nvp "n2 dossier sans origine.bin" 5 "NV pas copiee"
+mkn; rm -rf "${FS:?}/var/lib/zmodem"; run nv-etat; nvp "n2 pas de var/lib/zmodem (0.5.2 jamais demarre avec le modem)" 5 "NV pas copiee"
+mkn; truncate -s 1048575 "$FS/$ND/origine.bin"; run nv-etat; nvp "n3 origine.bin d'une autre taille" 7 "NV pas conforme"
+mkn; rm -f "$FS/$ND/origine.bin.md5"; run nv-etat; nvp "n4 empreinte absente" 7 "NV pas conforme"
+mkn; : > "$FS/$ND/origine.bin.md5"; run nv-etat; nvp "n4 empreinte vide (copie interrompue)" 7 "NV pas conforme"
+mkn; mv "$FS/$ND/origine.bin" "$FS/$ND/o2"; ln -s o2 "$FS/$ND/origine.bin"; run nv-etat; nvp "n5 origine.bin en lien" 7 "NV pas conforme"
+mkn; rm -f "$FS/$ND/origine.bin"; run nv-etat; nvp "n5 empreinte sans origine.bin" 7 "NV pas conforme"
+mkn; mv "$FS/var/lib/zmodem" "$T/dehors/zm"; ln -s "$T/dehors/zm" "$FS/var/lib/zmodem"; run nv-etat; nvp "n6 var/lib/zmodem en lien" 1 "NV illisible"
+mkn; rm -f "$FS/.ztos-initialise"; run nv-etat; nvp "n7 donnees jamais demarrees" 6 "ZDATA jamais demarree"
+mk; U0=$(usha); run nv-etat
+[ $CODE = 3 ] && [ ! -s "$T/st/mount.log" ] && [ "$(usha)" = "$U0" ] && ok "n8 donnees absentes : code 3, rien monte" || ko "n8 code $CODE : $OUT"
+propre n8
+mkn; mkdir "$T/run/zflash"; run nv-etat
+[ $CODE = 2 ] && [ ! -s "$T/st/mount.log" ] && ok "n8 zflash en cours : code 2, rien monte" || ko "n8 zflash code $CODE"
+rmdir "$T/run/zflash"
+# le contenu n'est jamais lu : dans nv_lire, rien d'autre que des tests de type et ls -lnd
+awk '/^nv_lire\(\) \{/,/^\}/' "$ZD" > "$T/nv_lire.sh"; awk '/^taille\(\) \{/' "$ZD" >> "$T/nv_lire.sh"
+[ -s "$T/nv_lire.sh" ] && ! grep -E '\b(cat|od|head|tail|dd|cmp|md5sum|sha256sum|sha1sum|hexdump|xxd|strings|grep|sed|read)\b|<' "$T/nv_lire.sh" &&
+	[ "$(grep -c 'ls -lnd' "$T/nv_lire.sh")" = 1 ] && ok "n9 nv_lire : noms, types et tailles (ls -lnd) seulement, jamais le contenu (il porte l'IMEI)" ||
+	ko "n9 nv_lire lit autre chose : $(grep -nE '\b(cat|od|head|tail|dd|cmp|md5sum|sha256sum|grep|sed|read)\b|<' "$T/nv_lire.sh")"
+fi	# SEUL=console
 
 echo
 if [ $FAIL = 0 ]; then echo "ZDATA_OK"; else echo "ZDATA_KO"; exit 1; fi

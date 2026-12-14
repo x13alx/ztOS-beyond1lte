@@ -240,7 +240,7 @@
 # suivent (notés). L'arbre sans0009 saute 0062 à 0066 (006x, déjà).
 # Complété le 2026-12-07 (branche demarrage-051, correctif 0067, version
 # corrective 0.5.1, décision de x13alx) : les textes de l'écran de démarrage
-# (« ZT Metro OS » et le numéro de VERSION, « Based on Arch Linux ARM ») ;
+# (« ztOS » et le numéro de VERSION, « based on arch linux arm » : 0119) ;
 # contrôles du texte, et core/ztosver.h compilé par le gcc du PC contre de
 # faux os-release (aussi en --no-render). Le contrôle « built on ztOS » de la
 # table allemande (0045) est remplacé. Rendus : splash-en, splash-de,
@@ -374,8 +374,8 @@ absent "ztos-splash : plus d'« omonullOS » dessiné" 'set_text(layout, "omonul
 check "0067 : ligne principale par zt_os_title, blanche, 22 points" bash -c \
 	'grep -B1 -F "draw_text(cr, zt_os_title(title, sizeof(title)), FONT_SEMILIGHT, 22.0, 0, server->height - 98, server->width, 36, true);" "$1" |
 	 grep -qF "cairo_set_source_rgb(cr, 1, 1, 1);"' _ "$Z/ztmetro.c"
-check "0067 : ligne secondaire « Based on Arch Linux ARM », grise, 12 points" bash -c \
-	'grep -B1 -F "draw_text(cr, \"Based on Arch Linux ARM\", FONT_REGULAR, 12.0, 0, server->height - 58, server->width, 24, true);" "$1" |
+check "0067, 0119 : ligne secondaire « based on arch linux arm », grise, 12 points" bash -c \
+	'grep -B1 -F "draw_text(cr, \"based on arch linux arm\", FONT_REGULAR, 12.0, 0, server->height - 58, server->width, 24, true);" "$1" |
 	 grep -qF "cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);"' _ "$Z/ztmetro.c"
 absent "0067 : ztmetro.c ne dessine plus « Powered by Linux »" 'draw_text(cr, "Powered by Linux"' "$Z/ztmetro.c"
 absent "0067 : ztmetro.c ne dessine plus « built on ztOS »" 'draw_text(cr, "built on ztOS"' "$Z/ztmetro.c"
@@ -383,14 +383,15 @@ absent "0067 : ztos-splash ne dessine plus « Powered by Linux »" 'Powered by L
 absent "0067 : ztos-splash ne dessine plus « ztOS » seul" 'set_text(layout, "ztOS"' "$Z/splash/ztos-splash.c"
 check "0067 : ztos-splash : même nom, même pied" bash -c \
 	'grep -qF "pango_layout_set_text(layout, zt_os_title(title, sizeof(title)), -1);" "$1" &&
-	 grep -qF "pango_layout_set_text(layout, ZT_(\"Based on Arch Linux ARM\"), -1);" "$1"' _ "$Z/splash/ztos-splash.c"
-check "0067 : core/ztosver.h créé, nom « ZT Metro OS »" grep -qx '#define ZT_OS_NAME	"ZT Metro OS"' "$Z/core/ztosver.h"
+	 grep -qF "pango_layout_set_text(layout, \"based on arch linux arm\", -1);" "$1"' _ "$Z/splash/ztos-splash.c"
+check "0067, 0119 : core/ztosver.h, nom « ztOS »" grep -qP '^#define ZT_OS_NAME\t"ztOS"\t' "$Z/core/ztosver.h"
 check "0067 : le numéro vient de VERSION_ID d'os-release, lu seulement" bash -c \
 	'grep -qF "strncmp(line, \"VERSION_ID=\", 11)" "$1" && [ "$(grep -c "fopen(" "$1")" = 1 ] &&
 	 grep -qF "fopen(files[i], \"r\")" "$1"' _ "$Z/core/ztosver.h"
 absent "0067 : ni noyau ni numéro de BOOT dans la ligne" 'ZTOS_KERNEL' "$Z/core/ztosver.h"
-check "0067 : table française" grep -qx '{ "Based on Arch Linux ARM", "Basé sur Arch Linux ARM" },' "$Z/core/ztlang-fr.h"
-check "0067 : table allemande" grep -qx '{ "Based on Arch Linux ARM", "Basiert auf Arch Linux ARM" },' "$Z/core/ztlang-de.h"
+absent "0119 : « Based on Arch Linux ARM » retiré de la table française" '"Based on Arch Linux ARM"' "$Z/core/ztlang-fr.h"
+absent "0119 : « Based on Arch Linux ARM » retiré de la table allemande" '"Based on Arch Linux ARM"' "$Z/core/ztlang-de.h"
+check "0119 : plus aucun « ZT Metro » dans ztMETRO (décision de x13alx du 2026-12-13)" bash -c '! grep -rqiI "zt metro" "$1"' _ "$Z"
 check "0067 : « Powered by Linux » et « built on ztOS » retirés des deux tables" bash -c \
 	'! grep -qE "^\{ \"(Powered by Linux|built on ztOS)\"," "$1/core/ztlang-fr.h" "$1/core/ztlang-de.h" &&
 	 grep -q "^{ \"built on ztOS, a project by\"," "$1/core/ztlang-fr.h" && grep -q "^{ \"built on ztOS, a project by\"," "$1/core/ztlang-de.h"' _ "$Z"
@@ -410,19 +411,19 @@ if gcc -Wall -Wextra -Werror -I"$Z/core" -DZT_OS_RELEASE="\"$T/ver/etc\"" -DZT_O
 		[ -z "${4:-}" ] || printf '%s\n' "$4" > "$T/ver/lib"
 		check "0067 : $1 -> « $2 »" test "$("$T/ver/t")" = "$2"
 	}
-	ver "le VERSION du dépôt ($ZTOS_VERSION_ID), sans l'étape" "ZT Metro OS $ZTOS_VERSION" "VERSION_ID=\"$ZTOS_VERSION_ID\""
-	ver "0.5.1-alpha" "ZT Metro OS 0.5.1" 'VERSION_ID="0.5.1-alpha"'
-	ver "0.6 sans étape" "ZT Metro OS 0.6" 'VERSION_ID="0.6"'
-	ver "0.6-rc1 sans guillemets" "ZT Metro OS 0.6" 'VERSION_ID=0.6-rc1'
-	ver "sans os-release" "ZT Metro OS"
-	ver "os-release sans VERSION_ID" "ZT Metro OS" 'NAME="ztOS"'
-	ver "VERSION_ID qui n'est pas un nombre" "ZT Metro OS" 'VERSION_ID="alpha"'
-	ver "nombre suivi d'autre chose" "ZT Metro OS" 'VERSION_ID="0.5.1x"'
-	ver "quatre nombres (0118 : correction de l'image seule)" "ZT Metro OS 0.5.2.3" 'VERSION_ID="0.5.2.3-alpha"'
-	ver "cinq nombres" "ZT Metro OS" 'VERSION_ID="1.2.3.4.5"'
-	ver "balise non remplacée" "ZT Metro OS" 'VERSION_ID="@ZTOS_VERSION_ID@"'
-	ver "/usr/lib/os-release quand /etc/os-release manque" "ZT Metro OS 0.7" "" 'VERSION_ID="0.7"'
-	ver "/etc/os-release d'abord" "ZT Metro OS 0.5.1" 'VERSION_ID="0.5.1-alpha"' 'VERSION_ID="0.7"'
+	ver "le VERSION du dépôt ($ZTOS_VERSION_ID), sans l'étape" "ztOS $ZTOS_VERSION" "VERSION_ID=\"$ZTOS_VERSION_ID\""
+	ver "0.5.1-alpha" "ztOS 0.5.1" 'VERSION_ID="0.5.1-alpha"'
+	ver "0.6 sans étape" "ztOS 0.6" 'VERSION_ID="0.6"'
+	ver "0.6-rc1 sans guillemets" "ztOS 0.6" 'VERSION_ID=0.6-rc1'
+	ver "sans os-release" "ztOS"
+	ver "os-release sans VERSION_ID" "ztOS" 'NAME="ztOS"'
+	ver "VERSION_ID qui n'est pas un nombre" "ztOS" 'VERSION_ID="alpha"'
+	ver "nombre suivi d'autre chose" "ztOS" 'VERSION_ID="0.5.1x"'
+	ver "quatre nombres (0118 : correction de l'image seule)" "ztOS 0.5.2.3" 'VERSION_ID="0.5.2.3-alpha"'
+	ver "cinq nombres" "ztOS" 'VERSION_ID="1.2.3.4.5"'
+	ver "balise non remplacée" "ztOS" 'VERSION_ID="@ZTOS_VERSION_ID@"'
+	ver "/usr/lib/os-release quand /etc/os-release manque" "ztOS 0.7" "" 'VERSION_ID="0.7"'
+	ver "/etc/os-release d'abord" "ztOS 0.5.1" 'VERSION_ID="0.5.1-alpha"' 'VERSION_ID="0.7"'
 else
 	fail "0067 : ztosver.h ne compile pas sans avertissement"; sed 's/^/      /' "$T/ver/gcc.log"
 fi
@@ -1064,10 +1065,12 @@ check "0025 : --call, le code reste sur le clavier" bash -c \
 	'grep -A3 -F "if (call_now && service_code(call_now)) {" "$1" | grep -qF "snprintf(digits, sizeof(digits), \"%s\", call_now);"' _ "$ZPH"
 check "0025 : *#06# reconnu à la frappe" bash -c \
 	'grep -A1 -F "if (!strcmp(digits, \"*#06#\")) {" "$1" | grep -qF "imei_code();"' _ "$ZPH"
-# (ligne réécrite par 0026 : « bool asked = modem_tell("imei"); », puis la même note)
-check "0025 : l'IMEI demandé au démon seulement (« imei » sur le tube)" bash -c \
-	'sed -n "/^static void imei_code(void) {/,/^}/p" "$1" | grep -qF "bool asked = modem_tell(\"imei\");" &&
-	 grep -qF "keypad_note = asked ? \"IMEI asked of the modem\" : \"Modem off: IMEI unavailable\";" "$1"' _ "$ZPH"
+# (ligne réécrite par 0026, puis par 0121 : le modem jugé par modem= de l'état
+# de zmodemd, « imei » sur le tube ; le fonctionnement : test-appel-imei.sh)
+check "0025, 0121 : l'IMEI demandé au démon seulement (« imei » sur le tube), modem en ligne" bash -c \
+	'f=$(sed -n "/^static void imei_code(void) {/,/^}/p" "$1") &&
+	 grep -qF "	modem_tell(\"imei\");" <<<"$f" && grep -qF "	keypad_note = \"IMEI asked of the modem\";" <<<"$f" &&
+	 grep -qF "	if (m != MODEM_ON) {" <<<"$f"' _ "$ZPH"
 absent "0025 : aucun chemin d'EFS (/efs, nv_data, by-name) dans ztphone" '/efs\|nv_data\|by-name' "$ZPH"
 check "0025 : pendant un appel, * et # restent des DTMF" grep -qF 'modem_tell("dtmf %c", arg);' "$ZPH"
 for k in "IMEI asked of the modem" "Modem off: IMEI unavailable" "Service codes are not sent as calls"; do
@@ -1075,17 +1078,127 @@ for k in "IMEI asked of the modem" "Modem off: IMEI unavailable" "Service codes 
 		'grep -qF "{ \"$1\", " "$2" && grep -qF "\"$1\"" "$3"' _ "$k" "$Z/core/ztlang-fr.h" "$ZPH"
 done
 # 0026 (branche modem-m8, 2026-12-04) : l'IMEI de *#06# affiché, donné par zcell (modem 0004).
-# Le fonctionnement (fichier lu, effacé, oublié) est essayé par test-modem-b1lte.sh.
+# Depuis 0121 (2026-12-13), l'IMEI n'est plus lu dans le fichier de zcell
+# ($XDG_RUNTIME_DIR/ztphone-imei) mais dans l'état de zmodemd (imei=,
+# imei_sv=) ; le fonctionnement est essayé par test-appel-imei.sh
+# (test-modem-b1lte.sh garde la chaîne de zcell, correctifs 0001 à 0120).
 check "0026 : ligne « Modified for ztOS (Galaxy S10), 2026-12-04 (0026) »" \
 	grep -qF 'Modified for ztOS (Galaxy S10), 2026-12-04 (0026)' "$ZPH"
-check "0026 : le fichier est \$XDG_RUNTIME_DIR/ztphone-imei, sinon /run/user/<uid>/" bash -c \
-	'grep -qF "snprintf(out, size, \"%s/ztphone-imei\", runtime);" "$1" &&
-	 grep -qF "snprintf(out, size, \"/run/user/%u/ztphone-imei\", (unsigned)getuid());" "$1"' _ "$ZPH"
-check "0026 : ouvert en lecture seule, sans suivre de lien ; fichier ordinaire de l'utilisateur" bash -c \
-	'grep -qF "open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);" "$1" &&
-	 grep -qF "S_ISREG(st.st_mode) && st.st_uid == getuid()" "$1"' _ "$ZPH"
-check "0026 : effacé dès sa lecture" bash -c \
-	'sed -n "/^static void imei_take(void) {/,/^}/p" "$1" | grep -A1 -F "close(fd);" | grep -qF "unlink(path);"' _ "$ZPH"
+check "0121 : l'IMEI lu dans l'état de zmodemd, sans stdio, plus dans le fichier de zcell" bash -c \
+	'grep -qF "int fd = open(MODEM_STATUS, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);" "$1" &&
+	 ! grep -v "^ \*" "$1" | grep -qF "ztphone-imei"' _ "$ZPH"
+# 0122 et 0123 (branche 053-sms, 2026-12-13) : le brouillon de Messages gardé
+# sur le disque, puis le nom « Messages ». Le fonctionnement (écriture,
+# relecture, liste, case, effacement, écriture impossible) a été essayé avec
+# ztmessages --send-test dans la racine arm64 (journal du 2026-12-13).
+ZMS=$Z/messages/ztmessages.c
+check "0122 : « gardé » seulement si draft_store a écrit et relu le brouillon" bash -c \
+	'grep -qF "if (draft_store(digits, draft)) {" "$1" && grep -qF "return text[0] ? there && !strcmp(seen, flat) : !there;" "$1" &&
+	 grep -qF "ok = fsync(fd) == 0 && ok;" "$1"' _ "$ZMS"
+check "0122 : brouillon dans la liste, dans la case, effacé après envoi" bash -c \
+	'grep -qF "m->state == M_DRAFT ? \"draft: \" : \"you: \"" "$1" && grep -qF "if (draft_find(number, saved, sizeof(saved))) {" "$1" &&
+	 grep -qF "draft_store(digits, \"\");	/* sent: its draft, if any, goes */" "$1"' _ "$ZMS"
+check "0122 : textes en français" bash -c \
+	'grep -qF "{ \"Modem unavailable. Draft not saved.\", \"Modem indisponible. Brouillon non enregistré.\" }," "$1" &&
+	 grep -qF "{ \"draft: \", \"brouillon : \" }," "$1"' _ "$Z/core/ztlang-fr.h"
+check "0123 : « Messages » (desktop, titre, français), plus de « Messaging » ni de « Messagerie » affichés" bash -c \
+	'grep -qx "Name=Messages" "$1/comm/ztmessages.desktop" && grep -qF ".title = \"Messages\"," "$1/messages/ztmessages.c" &&
+	 grep -qF "{ \"Messages\", \"Messages\" }," "$1/core/ztlang-fr.h" &&
+	 ! grep -q "^{ \"Messaging\"\|^{ \"messaging\"\|, \"Messagerie\"\|Téléphone et Messagerie" "$1/core/ztlang-fr.h" "$1/core/ztlang-de.h" &&
+	 grep -qF "notify Messages|" "$1/modemd/ztoscorenetworkingd.c"' _ "$Z"
+# 0124 (branche 053-defauts, 0.5.3.1, 2026-12-13) : le texte des personnes et
+# du réseau jamais traduit ; le fonctionnement par test-ztmetro-texte-brut.c
+check "0124 : zmc_text, zmc_text_line et zmc_text_width traduisent puis passent aux variantes _raw, qui ne traduisent pas" bash -c \
+	'grep -qF "return zmc_text_raw(cr, zt_tr(s), font, size, x, y, wrap_width);" "$1" &&
+	 grep -qF "zmc_text_line_raw(cr, zt_tr(s), font, size, x, y, width);" "$1" &&
+	 grep -qF "return zmc_text_width_raw(zt_tr(s), font, size);" "$1" &&
+	 [ "$(grep -c "zt_tr(s)" "$1")" = 3 ]' _ "$Z/core/zrnmetrocore.c"
+check "0124 : Messages, bulles, aperçu, case, noms sans traduction" bash -c \
+	'grep -qF "zmc_text_raw(cr, m->text, FONT_REGULAR, 15," "$1" && grep -qF "zmc_text_width_raw(m->text, FONT_REGULAR, 15)" "$1" &&
+	 grep -qF "zmc_text_line_raw(cr, line, FONT_REGULAR, 14, left, y + 30," "$1" &&
+	 grep -qF "zmc_text_raw(cr, text, FONT_REGULAR, BOX_FONT_SIZE, MARGIN + 10," "$1" &&
+	 ! grep -qE "zmc_text(_line|_width)?\\((cr, )?(m->text|name)," "$1"' _ "$Z/messages/ztmessages.c"
+check "0124 : Téléphone et Contacts, noms et numéros sans traduction" bash -c \
+	'! grep -qE "zmc_text(_line)?\\(cr, (c->name|name|name_of\\(|num,|shown,|c->mobile)" "$1" "$2" &&
+	 grep -qF "zmc_text_line_raw(cr, name_of(c->number)," "$1" && grep -qF "zmc_text_raw(cr, c->name, FONT_LIGHT, 34," "$2"' _ "$Z/phone/ztphone.c" "$Z/contacts/ztcontacts.c"
+# 0125 (branche 053-defauts, 0.5.3.1, 2026-12-13) : « réessayer » renvoie
+check "0125 : le toucher d'une bulle non envoyée l'envoie de nouveau (send_draft), la case gardée" bash -c \
+	'grep -qF "retrying = true;" "$1" && grep -qF "snprintf(draft, sizeof(draft), \"%s\", kept);" "$1" &&
+	 ! grep -qF "back into the box: sending it again is the person" "$1" &&
+	 grep -qF "if (!retrying) draft_store(digits, \"\");" "$1" && grep -qF "if (!sent && retrying) {" "$1"' _ "$ZMS"
+# 0126 (branche 053-defauts, 0.5.3.1, 2026-12-13) : Bluetooth
+check "0126 : plus jamais visible d'office (ni bouton, ni page, ni tuile)" bash -c \
+	'! grep -q "discoverable on" "$1" "$2"' _ "$Z/settings/ztsettings.c" "$Z/ztmetro.c"
+check "0126 : une demande faite pendant une recherche attend et passe ensuite" bash -c \
+	'grep -qF "snprintf(bt_pending, sizeof(bt_pending), \"%s\", first ? first : \"\");" "$1" &&
+	 grep -qF "if (bt_pending_set) {" "$1" && ! grep -qF "if (bt_pipe) return;" "$1"' _ "$Z/settings/ztsettings.c"
+check "0126 : état gardé dans ~/.config/ztmetro/bluetooth par Paramètres et par la tuile, relu au début de la session" bash -c \
+	'grep -qF "bt_save(bt.on);" "$1" && grep -qF "bt_wanted_save(server->shade_bt);" "$2" &&
+	 [ "$(grep -c "%s/.config/ztmetro/bluetooth" "$1")" = 1 ] && [ "$(grep -c "%s/.config/ztmetro/bluetooth" "$2")" = 1 ] &&
+	 grep -qF "\$HOME/.config/ztmetro/bluetooth" "$2" && grep -qF "exec bluetoothctl power on" "$2"' _ "$Z/settings/ztsettings.c" "$Z/ztmetro.c"
+check "0126 : l'issue d'un appairage dite (@result), en français et en allemand" bash -c \
+	'grep -qF "then echo '"'"'@result ok'"'"'; else echo '"'"'@result failed'"'"'; fi" "$1" &&
+	 grep -qF "ZT_(\"could not pair with %.60s\")" "$1" &&
+	 for l in "$2" "$3"; do grep -qF "{ \"could not pair with %.60s\", " "$l" && grep -qF "{ \"connected to %.60s\", " "$l" || exit 1; done' \
+	_ "$Z/settings/ztsettings.c" "$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
+# 0127 (branche 053-defauts, 0.5.3.1, 2026-12-13) : la saisie du PIN s'ouvre d'elle-même
+check "0127 : le shell ouvre « ztsettings --sim-pin » quand le statut passe à sim=pin, une fois par demande, écran prêt" bash -c \
+	'grep -qF "launch(server, \"ztsettings --sim-pin\");" "$1" &&
+	 grep -qF "if (pin && !server->sim_was_pin) sim_pin_screen(server);" "$1" &&
+	 grep -qF "bool pin = !strcmp(server->cell_sim, \"pin\");" "$1"' _ "$Z/ztmetro.c"
+# Revu le 2026-12-13 (défaut relevé par x13alx sur la 0.5.3.2) : par-dessus le
+# verrouillage, la page n'avait ni clavier, ni retour, ni bords, ni bouton qui
+# réponde. Plus jamais par-dessus le verrouillage : une application ordinaire,
+# ouverte au déverrouillage ; « later » et le retour toujours là.
+check "0127 : jamais par-dessus le verrouillage : sim_pin_screen ne touche pas au mécanisme de l'appel, resté à ztphone seul (3 endroits, comme avant 0127)" bash -c \
+	's=$(sed -n "/^static void sim_pin_screen(struct zt_server \*server) {\$/,/^}\$/p" "$1") && [ -n "$s" ] &&
+	 ! grep -q "call_over_lock = \|over_lock_app" <<<"$s" && ! grep -q "over_lock_app" "$1" &&
+	 [ "$(grep -cE "app_id, \"ztphone\"\)\) \{\$" "$1")" = 3 ]' _ "$Z/ztmetro.c"
+check "0127 : demandé verrouillé, la page attend le déverrouillage (lock_open), si la carte demande toujours ; jamais par-dessus un appel" bash -c \
+	's=$(sed -n "/^static void sim_pin_screen(struct zt_server \*server) {\$/,/^}\$/p" "$1") &&
+	 grep -qF "if (server->call_over_lock) {" <<<"$s" &&
+	 grep -qF "if (server->locked) {" <<<"$s" && grep -qF "server->sim_pin_after_unlock = true;" <<<"$s" &&
+	 l=$(sed -n "/^static void lock_open(struct zt_server \*server) {\$/,/^}\$/p" "$1") &&
+	 grep -qF "if (server->sim_pin_after_unlock && !strcmp(server->cell_sim, \"pin\")) sim_pin_screen(server);" <<<"$l" &&
+	 grep -qF "if (!pin) server->sim_pin_after_unlock = false;" "$1"' _ "$Z/ztmetro.c"
+check "0127 : une issue toujours là : « later » premier sous le titre, admis en mode PIN ; le retour (geste ou titre) ferme comme lui" bash -c \
+	'd=$(sed -n "/^static double draw_sim_pin(cairo_t \*cr) {\$/,/^}\$/p" "$1") &&
+	 [ "$(sed -n 3,4p <<<"$d" | grep -c "ACT_SIM_PIN_LATER\|\"later\"")" -ge 1 ] &&
+	 grep -qF "double y = zmc_header(cr, \"SIM PIN\");" <<<"$d" &&
+	 grep -qF "if (pin_only && action != ACT_SIM_PIN_FIELD && action != ACT_SIM_PIN_SEND && action != ACT_SIM_PIN_LATER) return;" "$1" &&
+	 b=$(sed -n "/^static bool back(void) {\$/,/^}\$/p" "$1") && grep -qF "sim_pin_later();" <<<"$b" &&
+	 p=$(sed -n "/^static void sim_pin_later(void) {\$/,/^}\$/p" "$1") &&
+	 grep -qF "sim_pin_clear();" <<<"$p" && grep -qF "if (pin_only) zmc_quit();" <<<"$p" &&
+	 for l in "$2" "$3"; do grep -qF "{ \"later\", " "$l" && grep -qF "{ \"the card stays locked: its PIN can be typed in cellular + SIM\", " "$l" || exit 1; done' \
+	_ "$Z/settings/ztsettings.c" "$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
+check "0127 : Paramètres en mode PIN, sa fenêtre, aucune autre action, fermé quand la carte s'ouvre" bash -c \
+	'grep -qF "pin_app.app_id = \"ztsettings-pin\";" "$1" &&
+	 grep -qF "if (pin_only && cell.known && strcmp(cell.sim, \"pin\") != 0) {" "$1" &&
+	 grep -qF "case PAGE_SIM_PIN: return draw_sim_pin(cr);" "$1" &&
+	 grep -qF "if ((zmc.page == PAGE_MOBILE || zmc.page == PAGE_SIM_PIN) && sim_pin_focus) {" "$1"' _ "$Z/settings/ztsettings.c"
+check "0127 : le code jamais au journal (ni printf, fprintf, wlr_log, syslog ni perror ne nomme sim_pin_field ; seul le snprintf de la commande du tube)" bash -c \
+	'! grep -E "(^|[^n])printf\(.*sim_pin_field|(wlr_log|syslog|perror)\(.*sim_pin_field" "$1" "$2" &&
+	 [ "$(grep -c "snprintf(.*sim_pin_field" "$1")" = 1 ] && grep -qF "snprintf(command, sizeof(command), \"pin %s\\n\", sim_pin_field);" "$1"' \
+	_ "$Z/settings/ztsettings.c" "$Z/ztmetro.c"
+check "0125 : « Modem unavailable. Not sent. » en français et en allemand" bash -c \
+	'grep -qF "{ \"Modem unavailable. Not sent.\", \"Modem indisponible. Non envoyé.\" }," "$1" &&
+	 grep -qF "{ \"Modem unavailable. Not sent.\", " "$2"' _ "$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
+# 0130 et 0131 (branche 053-appel-sortant, 2026-12-13) : sons de fin d'appel, compteur des SMS
+# 0132 (053-defauts, 0.5.3.3, 2026-12-13) : la fin ordinaire jouait
+# Disconnct.wav, trois tons montants (« numéro non attribué », x13alx) ; plus rien
+check "0130 et 0132 : « busy » joue Busy.wav, « drop » Calldrop.wav, une fin ordinaire rien (jamais Disconnct.wav)" bash -c \
+	'f=$(sed -n "/^static void call_over(/,/^}/p" "$1") &&
+	 grep -qF "if (!strcmp(result, \"busy\")) sound_play(\"Busy.wav\", false);" <<<"$f" &&
+	 grep -qF "else if (!strcmp(result, \"drop\")) sound_play(\"Calldrop.wav\", false);" <<<"$f" &&
+	 [ "$(grep -c "sound_play(" <<<"$f")" = 2 ] && ! grep -q "sound_play(.*Disconnct" "$1"' _ "$ZPH"
+check "0131 : le symbole euro et ^ { } [ ] ~ | \\ (table d'extension) en GSM-7, deux septets ; accent grave et tabulation en UTF-16" bash -c \
+	'f=$(sed -n "/^static void sms_size(/,/^}/p" "$1") &&
+	 grep -qF -- "$2" <<<"$f" && grep -qF -- "$3" <<<"$f" && grep -qF -- "$4" <<<"$f"' _ "$ZMS" \
+	'static const char euro[] = "\xe2\x82\xac";' \
+	'strchr("^{}[]~|\\\f", *c)) || len == 3 ? 2 : 1)' \
+	"if (*c == '\`' || (*c < 0x20 && *c != '\\n' && *c != '\\r' && *c != '\\f')) is_gsm = false;"
+check "0131 : sms_size compilé donne, sur 28 textes, ce que zmodemd envoie (test-compteur-sms.py, zmodem_sms.decoupe)" \
+	python3 -I "$SRC/scripts/test-compteur-sms.py" "$Z"
 check "0026 : regardé à chaque tick tant qu'une réponse est attendue" \
 	grep -qF 'if (imei_asked_at) imei_take();	/* ztOS (Galaxy S10) 0026 */' "$ZPH"
 check "0026 : oublié à la touche suivante et à l'effacement (trois note_clear, plus de keypad_note = NULL de 0025)" bash -c \
@@ -1095,7 +1208,7 @@ check "0026 : oublié à la sortie (atexit), mémoire effacée (explicit_bzero)"
 	'grep -qF "atexit(imei_forget);" "$1" && [ "$(grep -c explicit_bzero "$1")" -ge 5 ]' _ "$ZPH"
 check "0026 : l'IMEI à la place du numéro, seulement le clavier vide" \
 	grep -qF 'const char *shown = digits[0] ? digits : imei_shown;' "$ZPH"
-for k in "IMEI, from the modem" "The modem gave no IMEI" "No answer from the modem"; do
+for k in "IMEI, from the modem" "The modem gave no IMEI"; do
 	check "0026 : « $k » dans la table française et dessiné" bash -c \
 		'grep -qF "{ \"$1\", " "$2" && grep -qF "\"$1\"" "$3"' _ "$k" "$Z/core/ztlang-fr.h" "$ZPH"
 done
@@ -1154,7 +1267,9 @@ check "0031 : relevé chaque seconde, page ouverte seulement" grep -qF 'zmc_ever
 for s in /proc/stat /proc/net/dev /proc/diskstats; do
 	check "0031 : $s lu" grep -qF "\"%s$s\", root" "$ZS"
 done
-absent "0031 : rien d'écrit par le moniteur (fopen en lecture seulement)" 'fopen(path, "[wa]' "$ZS"
+check "0031 : rien d'écrit par le moniteur (fopen en lecture seulement ; le seul fopen « w » est bt_save, 0126)" bash -c \
+	'[ "$(grep -c "fopen(path, \"[wa]" "$1")" = 1 ] &&
+	 sed -n "/^static void bt_save(bool on) {$/,/^}$/p" "$1" | grep -qF "FILE *f = fopen(path, \"w\");"' _ "$ZS"
 for k in "resource monitor" "resources" "measuring…" "received %s, sent %s" "read %s, written %s" "Random MAC address" "Band" "Link speed"; do
 	check "0030/0031 : « $k » dans la table française" grep -qF "{ \"$k\", " "$Z/core/ztlang-fr.h"
 done
@@ -1849,7 +1964,13 @@ check "0079 : sonneries : le dossier des données après ceux de l'image (zt_rin
 	'grep -qF "#define ZT_RING_PHONE_DL_DIR	\"/var/local/share/sounds/ztos/phone\"" "$1/core/zrnvibe.h" &&
 	 grep -qF "	const char *dirs[] = { ZT_RING_PHONE_DIR, ZT_RING_OWN_DIR, ZT_RING_PHONE_DL_DIR };" "$1/core/zrnvibe.h" &&
 	 grep -qF "	const char *phone_dirs[] = { ZT_RING_PHONE_DIR, ZT_RING_PHONE_DL_DIR };" "$1/settings/ztsettings.c" &&
-	 grep -qF "if (access(path, R_OK)) snprintf(path, sizeof(path), \"%s%s\", PHONE_SOUNDS_DL, file);" "$1/phone/ztphone.c"' _ "$Z"
+	 sed -n "/^static void sound_play(/,/^}/p" "$1/phone/ztphone.c" | grep -qF "	zt_ringtone_file(file, path, sizeof(path));"' _ "$Z"
+# (0120, 2026-12-13 : ztphone passe par zt_ringtone_file, qui couvre les
+# données de 0079 ; le détail : scripts/test-appel-sonnerie.sh)
+check "0120 : ztphone trouve la sonnerie par défaut (ring/) et traduit « ignore »" bash -c \
+	'! grep -q "PHONE_SOUNDS" "$1/phone/ztphone.c" &&
+	 grep -qxF "{ \"ignore\", \"ignorer\" }," "$1/core/ztlang-fr.h" &&
+	 grep -qxF "{ \"ignore\", \"ignorieren\" }," "$1/core/ztlang-de.h"' _ "$Z"
 absent "0079 : plus aucun chemin des fonds de l'image en dur hors de WALL_SYS_ROOT" '"/usr/local/share/backgrounds/ztos/\.' "$ZS"
 # 0090 (branche 052-magasin, 2026-12-12) : le Store sur un système en lecture seule
 check "0090 : lecture seule lue par statvfs sur DBPath (absente : lecture seule aussi)" bash -c \
@@ -1973,6 +2094,10 @@ for f in settings/ztsettings.c devtest/zrndevtest.c devices/ztdevices.c power/zt
 	# et le write() de sim_pin_hand : le code PIN dans le tube de zmodemd ;
 	# contrôlées juste en dessous)
 	if [ "$f" = settings/ztsettings.c ]; then n=$((n + 2)); fi
+	# (0126, 2026-12-13 : ztsettings.c et ztmetro.c en ont une de plus chacun,
+	# le fopen « w » de bt_save et de bt_wanted_save : l'état Bluetooth voulu
+	# dans ~/.config/ztmetro/bluetooth ; contrôlées juste en dessous)
+	if [ "$f" = settings/ztsettings.c ] || [ "$f" = ztmetro.c ]; then n=$((n + 1)); fi
 	check "$f : aucune écriture nouvelle ($n avant, $m après)" test "$m" -le "$n"
 done
 # 0116 : la seule écriture du code PIN va au tube de zmodemd, en un open et un
@@ -1994,7 +2119,7 @@ for f in core/ztlang.c core/ztlang.h settings/ztsettings.c ztmetro.c splash/ztos
 done
 # une clé de la table qui n'est plus nulle part n'est pas un défaut, mais une
 # clé ajoutée doit servir
-for k in "Based on Arch Linux ARM" "ported to the Galaxy S10 5G (omonullOS) by" "this version, for the Galaxy S10, by"; do
+for k in "based on arch linux arm" "ported to the Galaxy S10 5G (omonullOS) by" "this version, for the Galaxy S10, by"; do
 	check "« $k » est bien dessiné quelque part" grep -rqF "\"$k\"" "$Z/settings/ztsettings.c" "$Z/ztmetro.c"
 done
 # 0041 (2026-12-06, K3) : tuile lampe pour le flash du S10 (s2mpb02-flash-b1lte)
@@ -2166,6 +2291,8 @@ for d in "$Z" "$T/sans0009"; do
 	cp "$SRC/scripts/test-ztos-sounds-charger.c" "$SRC/scripts/test-ztos-sounds-choix.c" "$d/sounds/tests/"
 	mkdir -p "$d/notifyd/tests"
 	cp "$SRC/scripts/test-mpris-faux-lecteur.c" "$d/notifyd/tests/"
+	mkdir -p "$d/core/tests"
+	cp "$SRC/scripts/test-ztmetro-texte-brut.c" "$d/core/tests/"
 	cat > "$d/zt-tests.mk" <<'MK'
 # cibles des essais du Store et de Paramètres (scripts/test-ztmetro-patches.sh), après le Makefile
 LIGNES_SRC = store/tests/test-ztstore-lignes.c $(filter-out store/ztstore.c,$(STORE))
@@ -2173,7 +2300,10 @@ REFUS_SRC = store/tests/test-ztstore-refus.c $(filter-out store/ztstore.c store/
 MDP_SRC = store/tests/test-ztstore-mdp.c $(filter-out store/ztstore.c,$(STORE))
 # le binaire de chaque cible : $(ZT_DIR)/<cible>$(ZT_SUFFIX) (cibles .PHONY, en parallèle avec make -j)
 ZT_OUT = $(ZT_DIR)/$@$(ZT_SUFFIX)
-.PHONY: zt-lignes zt-refus zt-mdp zt-mdp-param zt-camera zt-volume zt-sons zt-sons-choix zt-mpris
+.PHONY: zt-lignes zt-refus zt-mdp zt-mdp-param zt-camera zt-volume zt-sons zt-sons-choix zt-mpris zt-brut
+# 0124 : le texte des personnes jamais traduit (le cœur seul)
+zt-brut: $(CORE_DEPS)
+	$(APP_BUILD) -o $(ZT_OUT) core/tests/test-ztmetro-texte-brut.c $(CORE) $(APP_LIBS)
 zt-lignes zt-refus zt-mdp: $(CORE_DEPS)
 	$(APP_BUILD) -DHAVE_RSVG $(shell pkg-config --cflags $(STORE_PKGS)) -o $(ZT_OUT) \
 		$(if $(filter zt-lignes,$@),$(LIGNES_SRC),$(if $(filter zt-mdp,$@),$(MDP_SRC),$(REFUS_SRC))) $(CORE) $(APP_LIBS) \
@@ -2263,8 +2393,8 @@ make -s $J CFLAGS="-O2 $D" settings/ztsettings splash/ztos-splash ztmetro devtes
 # après, hors du chroot) ; binaires /tmp/zt/zt-lignes, zt-refus, zt-mdp,
 # zt-mdp-param, zt-camera ; 0035 : zt-volume ; 0044 : zt-sons ; 0049 : zt-sons-choix
 # shellcheck disable=SC2086 # $J : plusieurs options, voulu
-make -s $J -f Makefile -f zt-tests.mk CFLAGS="-O2" ZT_DIR=/tmp/zt zt-lignes zt-refus zt-mdp zt-mdp-param zt-camera zt-volume zt-sons zt-sons-choix zt-mpris \
-	> /tmp/zt/build-zt.log 2>&1 || { tail -n 40 /tmp/zt/build-zt.log; exit 1; }
+make -s $J -f Makefile -f zt-tests.mk CFLAGS="-O2" ZT_DIR=/tmp/zt zt-lignes zt-refus zt-mdp zt-mdp-param zt-camera zt-volume zt-sons zt-sons-choix zt-mpris zt-brut \
+	> /tmp/zt/build-zt.log 2>&1 || { grep -nF -e error -e "undefined reference" -e "***" /tmp/zt/build-zt.log | head -n 30; tail -n 40 /tmp/zt/build-zt.log; exit 1; }
 # 0013 : l'essai de ztCamera (sans caméra, rien n'est écrit), dans son propre HOME
 mkdir -p /tmp/zt/camtest/home
 (cd /tmp/zt/camtest && HOME=/tmp/zt/camtest/home LANG=C.UTF-8 /tmp/zt/zt-camera > /tmp/zt/camera.out 2>&1) ||
@@ -2276,6 +2406,9 @@ HOME=/tmp/zt/mdptest/phome LANG=C.UTF-8 /tmp/zt/zt-mdp-param > /tmp/zt/mdp-param
 # 0035 : les curseurs de volume, avec un faux pw-play et un faux pactl
 mkdir -p /tmp/zt/voltest
 LANG=C.UTF-8 /tmp/zt/zt-volume /tmp/zt/voltest > /tmp/zt/volume.out 2>&1 || true
+# 0124 : « test » et « yes » dessinés tels quels en français
+rm -rf /tmp/zt/bruttest && mkdir -p /tmp/zt/bruttest
+LANG=C.UTF-8 /tmp/zt/zt-brut /tmp/zt/bruttest > /tmp/zt/brut.out 2>&1 || true
 # 0044 : le son du câble, sur les sons de la racine et deux dossiers d'essai
 rm -rf /tmp/zt/sonstest && mkdir -p /tmp/zt/sonstest
 LANG=C.UTF-8 /tmp/zt/zt-sons /tmp/zt/sonstest > /tmp/zt/sons.out 2>&1 || true
@@ -2327,8 +2460,16 @@ printf 'scale = 4\nlanguage = en-GB\n' >> "$C"
 r date date-gb 900
 sh_render gb
 cp "$C.en" "$C"
+# 0127 (revu le 2026-12-13) : la page du PIN, carte qui demande son code ;
+# 500 points : ce qui reste au-dessus du clavier sur le S10 (868 points de
+# haut) : « later » doit y être, sous le titre
+printf 'sim=pin\nsim_pin=attente\nsim_retries=3\n' > /tmp/zt/statut-pin
+ZT_CELL_STATUS=/tmp/zt/statut-pin r sim-pin sim-pin-en 868
+ZT_CELL_STATUS=/tmp/zt/statut-pin r sim-pin sim-pin-en-clavier 500
 # 0006 : date et région en français (« Heure automatique »)
 echo 'language = fr' >> "$C"
+ZT_CELL_STATUS=/tmp/zt/statut-pin r sim-pin sim-pin-fr 868
+ZT_CELL_STATUS=/tmp/zt/statut-pin r sim-pin sim-pin-fr-clavier 500
 r date date-fr 900
 # 0006 : mises à jour dans « à propos de » (sans réseau : la seconde aussi
 # inactive), thème sans « Style de l'interface »
@@ -2664,6 +2805,7 @@ check "0009 : essai des refus de systemctl : 11 OK, 0 KO" grep -qx '== 11 OK, 0 
 check "0011 : essai du Store avec le marqueur : 20 OK, 0 KO" grep -qx '== 20 OK, 0 KO' "$T/mdp.out"
 check "0011 : essai de Paramètres (marqueur effacé par ztos-passwd réussi) : 7 OK, 0 KO" grep -qx '== 7 OK, 0 KO' "$T/mdp-param.out"
 check "0035 : essai des curseurs de volume (faux pw-play et pactl, coupure à 3 s) : 12 OK, 0 KO" grep -qx '== 12 OK, 0 KO' "$T/volume.out"
+check "0124 : « test » et « yes » jamais traduits par les variantes _raw (essai du cœur, en français) : 8 OK, 0 KO" grep -qx '== 8 OK, 0 KO' "$T/brut.out"
 # (tests-051 : 11 contrôles ; sur la racine, le son 23 est choix/son02.wav, défaut de 0049)
 check "0044 : ztos-sounds, son 23 : son02 sur la racine, charger.wav s'il se lit (1,5 s entière), sinon le pip ; touches coupées comme avant : 11 OK, 0 KO" grep -qx '== 11 OK, 0 KO' "$T/sons.out"
 sed "s/^/    [sons-choix] /" "$T/sons-choix.out"
@@ -2692,7 +2834,7 @@ for f in about-en main-en splash-en ztos-splash about-de splash-de splash-gb abo
 		power-curtain-armed-0033-en power-curtain-armed-0033-fr theme-0039-fr switcher-titles-0034-fr \
 		shade-notes-0036-fr shot-card-full-0037-fr shot-crop-full-0037-fr list-menu-0038-fr \
 		app-foot-0038-fr app-waydroid-0038-fr app-logs-foot-0038-fr keyboard-caps-0040-fr \
-		audio-0049-fr theme-0049-fr audio-0049-de; do
+		audio-0049-fr theme-0049-fr audio-0049-de sim-pin-en sim-pin-en-clavier sim-pin-fr sim-pin-fr-clavier; do
 	check "rendu $f.png" test -s "$T/png/$f.png"
 done
 # 0033 : les essais du geste du volet, dans le journal du rendu en anglais

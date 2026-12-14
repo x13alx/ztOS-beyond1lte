@@ -1,0 +1,398 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0122 de ztMETRO (Messages : le
+brouillon d'un envoi raté est gardé sur le disque, et dit gardé seulement
+après écriture vérifiée).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0121.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13
+(branche 053-sms), défaut relevé par x13alx (etat-du-projet.md, « Messages et
+téléphonie », point 2) : le brouillon n'existait qu'en mémoire ; à l'échec,
+la page disait « Votre brouillon est gardé » sans rien écrire.
+- À l'échec d'un envoi : le brouillon est écrit dans
+  ~/.local/share/ztmetro/messages.drafts (NUMÉRO<TAB>SECONDES<TAB>TEXTE, texte
+  aplati comme dans messages ; une ligne par conversation ; fichier 0600 neuf,
+  fsync, renommé, puis relu). « gardé » seulement si la relecture le retrouve,
+  sinon « Modem indisponible. Brouillon non enregistré. »
+- La liste montre le brouillon de chaque conversation (« brouillon : … », en
+  couleur d'accent) ; la conversation s'ouvre avec lui dans la case
+  (« Brouillon, pas encore envoyé. »).
+- Il disparaît après un envoi réussi, « abandonner le brouillon » ou la
+  suppression de la conversation.
+- Essai : ztmessages --send-test NUMÉRO TEXTE, seulement avec
+  ZTMESSAGES_TEST_CTL (jamais le vrai tube).
+
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -852,6 +852,9 @@
+ { "Not sent. Send again when ready.", "Nicht gesendet. Senden Sie erneut, wenn Sie bereit sind." },
+ { "Nothing to send yet.", "Noch nichts zu senden." },
+ { "Modem unavailable. Your draft is kept.", "Modem nicht verfügbar. Ihr Entwurf bleibt erhalten." },
++{ "Modem unavailable. Draft not saved.", "Modem nicht verfügbar. Entwurf nicht gespeichert." },
++{ "Draft, not sent yet.", "Entwurf, noch nicht gesendet." },
++{ "draft: ", "Entwurf: " },
+ { "This sender cannot take replies.", "Dieser Absender kann keine Antworten empfangen." },
+ { "Choose a person or enter a phone number.", "Wählen Sie einen Kontakt oder geben Sie eine Telefonnummer ein." },
+ { "To: a number, or a name from People", "An: eine Nummer oder ein Name aus Kontakte" },
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -875,6 +875,9 @@
+ { "Not sent. Send again when ready.", "Non envoyé. Renvoyez-le quand vous voulez." },
+ { "Nothing to send yet.", "Rien à envoyer pour l'instant." },
+ { "Modem unavailable. Your draft is kept.", "Modem indisponible. Votre brouillon est gardé." },
++{ "Modem unavailable. Draft not saved.", "Modem indisponible. Brouillon non enregistré." },
++{ "Draft, not sent yet.", "Brouillon, pas encore envoyé." },
++{ "draft: ", "brouillon : " },
+ { "This sender cannot take replies.", "Cet expéditeur ne peut pas recevoir de réponse." },
+ { "Choose a person or enter a phone number.", "Choisissez un contact ou entrez un numéro." },
+ { "To: a number, or a name from People", "À : un numéro, ou un nom des contacts" },
+--- a/messages/ztmessages.c
++++ b/messages/ztmessages.c
+@@ -27,6 +27,10 @@
+  * Modified for OmonullOS, November 2026: "sending..." and "not sent" in it too.
+  * Modified for OmonullOS, November 2026: a conversation opens on its newest message
+  *   (zmc_go_end), not scrolled to its first.
++ * Modified for ztOS beyond1lte, December 2026 (0122): a draft whose send fails
++ *   is written to messages.drafts and read back before the page says it is
++ *   kept; the list shows it ("draft: "), its conversation opens with it in
++ *   the box, and it goes once sent, discarded or its conversation deleted.
+  */
+ #define _GNU_SOURCE
+ #include <math.h>
+@@ -59,7 +63,8 @@
+ 	ACT_RETRY,	/* arg: a message that was not sent */
+ };
+ 
+-enum state { M_IN, M_SENT, M_PENDING, M_FAILED };
++/* M_DRAFT: a draft kept on disk (messages.drafts), shown in the list only */
++enum state { M_IN, M_SENT, M_PENDING, M_FAILED, M_DRAFT };
+ 
+ struct message {
+ 	enum state state;
+@@ -88,6 +93,7 @@
+ static bool selecting, selected[100], more;
+ static bool dry_run;
+ static const char *test_log;
++static const char *test_ctl;	/* 0122: a made-up pipe, for --send-test */
+ static unsigned footer_revision;
+ static bool sample;		/* drawing a page into a file: made-up messages */
+ static double box_h = 44;	/* how tall the message box is, for what is in it */
+@@ -122,6 +128,20 @@
+ 	out[o] = 0;
+ }
+ 
++/* One line in a file: line ends, tabs and backslashes written as \n, \t, \\. */
++static void flatten(char *out, size_t size, const char *in) {
++	size_t o = 0;
++	for (; *in && o + 3 < size; in++) {
++		if (*in == '\n' || *in == '\r' || *in == '\t' || *in == '\\') {
++			out[o++] = '\\';
++			out[o++] = *in == '\t' ? 't' : *in == '\\' ? '\\' : 'n';
++		} else {
++			out[o++] = *in;
++		}
++	}
++	out[o] = 0;
++}
++
+ static int by_time(const void *a, const void *b) {
+ 	const struct message *x = a, *y = b;
+ 	return x->at < y->at ? -1 : x->at > y->at;
+@@ -184,6 +204,68 @@
+ static time_t hidden_before(const char *number) { return mark_of(hidden_marks, n_hidden, number); }
+ static time_t read_before(const char *number) { return mark_of(read_marks, n_read, number); }
+ 
++/* ztOS beyond1lte (0122): drafts, one line per conversation in
++ * ~/.local/share/ztmetro/messages.drafts, "NUMBER<TAB>SECONDS<TAB>TEXT" (the
++ * text flattened). A draft is written when a send fails, read back into the
++ * box when its conversation opens, shown in the list, and goes once it is
++ * sent, discarded or its conversation deleted. */
++#define DRAFTS "messages.drafts"
++
++/* The newest draft to `number` (flattened) into out; false if none. */
++static bool draft_find(const char *number, char *out, size_t size) {
++	char path[500], line[16512];
++	bool found = false;
++	data_path(path, sizeof(path), DRAFTS);
++	FILE *f = fopen(path, "r");
++	while (f && fgets(line, sizeof(line), f)) {
++		char *cursor = line, *n = next_field(&cursor);
++		next_field(&cursor);
++		char *text = next_field(&cursor);
++		if (n[0] && text[0] && same_sender(n, number)) {
++			snprintf(out, size, "%s", text);
++			found = true;
++		}
++	}
++	if (f) fclose(f);
++	return found;
++}
++
++/* Every other draft, then `text` for `number` (none if empty): into a new
++ * file, synced, renamed over the old one, then read back. True only when
++ * what is on the disk is what was asked for. */
++static bool draft_store(const char *number, const char *text) {
++	char path[500], tmp[520], line[16512], flat[2 * MAX_TEXT + 8];
++	if (sample || dry_run) return false;
++	data_path(path, sizeof(path), DRAFTS);
++	snprintf(tmp, sizeof(tmp), "%s.new", path);
++	flatten(flat, sizeof(flat), text);
++	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
++	if (fd < 0) return false;
++	FILE *out = fdopen(fd, "w");
++	if (!out) { close(fd); unlink(tmp); return false; }
++	bool ok = true;
++	FILE *in = fopen(path, "r");
++	while (in && fgets(line, sizeof(line), in)) {
++		char copy[sizeof(line)], *cursor = copy;
++		snprintf(copy, sizeof(copy), "%s", line);
++		char *n = next_field(&cursor);
++		if (!n[0] || same_sender(n, number)) continue;
++		ok = ok && fputs(line, out) >= 0 && (strchr(line, '\n') || fputc('\n', out) != EOF);
++	}
++	if (in) fclose(in);
++	if (text[0]) ok = ok && fprintf(out, "%s\t%ld\t%s\n", number, (long)time(NULL), flat) > 0;
++	ok = fflush(out) == 0 && ok;
++	ok = fsync(fd) == 0 && ok;
++	ok = fclose(out) == 0 && ok;
++	if (!ok || rename(tmp, path) != 0) {
++		unlink(tmp);
++		return false;
++	}
++	char seen[sizeof(flat)];
++	bool there = draft_find(number, seen, sizeof(seen));
++	return text[0] ? there && !strcmp(seen, flat) : !there;
++}
++
+ static void mark_read(void) {
+ 	if (!with[0] || sample) return;
+ 	time_t had = read_before(with), latest = had;
+@@ -274,6 +356,23 @@
+ 	if (f) {
+ 		fclose(f);
+ 	}
++	/* the drafts (0122): one per conversation, for the list */
++	data_path(path, sizeof(path), DRAFTS);
++	f = fopen(path, "r");
++	while (f && n_messages < MAX_MSGS && fgets(line, sizeof(line), f)) {
++		char *cursor = line, *number = next_field(&cursor);
++		time_t at = (time_t)atol(next_field(&cursor));
++		char *text = next_field(&cursor);
++		if (!number[0] || !text[0]) continue;
++		struct message *m = &messages[n_messages++];
++		m->state = M_DRAFT;
++		m->at = at;
++		snprintf(m->number, sizeof(m->number), "%.31s", number);
++		unescape(m->text, sizeof(m->text), text);
++	}
++	if (f) {
++		fclose(f);
++	}
+ 	/* one that has waited two minutes with no word was not sent */
+ 	/* Long, queued multipart sends may need longer than that original window. */
+ 	time_t now = time(NULL);
+@@ -301,10 +400,14 @@
+ 			threads[t].last = 0;
+ 			n_threads++;
+ 		}
+-		if (m->at >= threads[t].last && (sample || m->at > hidden_before(m->number))) {
+-			threads[t].last = m->at;
++		if (!sample && m->at <= hidden_before(m->number)) continue;
++		/* a draft is what the list shows for its conversation (0122),
++		 * which still sorts by its newest message */
++		bool drafted = threads[t].last && messages[threads[t].last_message].state == M_DRAFT;
++		if (m->state == M_DRAFT || (!drafted && m->at >= threads[t].last)) {
+ 			threads[t].last_message = i;
+ 		}
++		if (m->at >= threads[t].last) threads[t].last = m->at;
+ 	}
+ 	/* the ones with nothing left to show go; the newest first */
+ 	int kept = 0;
+@@ -329,6 +432,11 @@
+ 	return same_sender(m->number, number);
+ }
+ 
++/* a bubble in the conversation: not its draft, which is in the box (0122) */
++static bool bubble_in(const struct message *m, const char *number) {
++	return m->state != M_DRAFT && in_thread(m, number);
++}
++
+ /* ---- the conversations ---------------------------------------------------- */
+ 
+ static double draw_threads(cairo_t *cr) {
+@@ -378,14 +486,14 @@
+ 		/* its last line, on one line */
+ 		size_t snippet = strlen(m->text);
+ 		if (snippet > 100) { snippet = 100; while (((unsigned char)m->text[snippet] & 0xc0) == 0x80) snippet--; }
+-		snprintf(line, sizeof(line), "%s%.*s", m->state == M_IN ? "" : ZT_(m->state == M_FAILED ? "not sent: " : "you: "),
+-			(int)snippet, m->text);
++		snprintf(line, sizeof(line), "%s%.*s", m->state == M_IN ? "" : ZT_(m->state == M_FAILED ? "not sent: " :
++			m->state == M_DRAFT ? "draft: " : "you: "), (int)snippet, m->text);
+ 		for (char *c = line; *c; c++) {
+ 			if (*c == '\n') {
+ 				*c = ' ';
+ 			}
+ 		}
+-		if (m->state == M_FAILED) {
++		if (m->state == M_FAILED || m->state == M_DRAFT) {
+ 			zmc_accent(cr);
+ 		} else if (unread) {
+ 			cairo_set_source_rgb(cr, 1, 1, 1);
+@@ -671,11 +779,11 @@
+ 	int shown = 0;
+ 	double total = 0;
+ 	for (int i = 0; i < n_messages && shown <= 12; i++) {
+-		shown += in_thread(&messages[i], with) && messages[i].at > since;
++		shown += bubble_in(&messages[i], with) && messages[i].at > since;
+ 	}
+ 	if (shown <= 12) {
+ 		for (int i = 0; i < n_messages; i++) {
+-			if (!in_thread(&messages[i], with) || messages[i].at <= since) continue;
++			if (!bubble_in(&messages[i], with) || messages[i].at <= since) continue;
+ 			double w, h;
+ 			char stamp[64];
+ 			bubble_size(cr, &messages[i], stamp, sizeof(stamp), &w, &h);
+@@ -685,7 +793,7 @@
+ 	}
+ 	for (int i = 0; i < n_messages; i++) {
+ 		struct message *m = &messages[i];
+-		if (!in_thread(m, with) || m->at <= since) {
++		if (!bubble_in(m, with) || m->at <= since) {
+ 			continue;
+ 		}
+ 		bool in = m->state == M_IN;
+@@ -831,16 +939,7 @@
+ 	}
+ 	/* one line in the file and down the pipe: line ends are written as \n */
+ 	char flat[2 * MAX_TEXT + 8];
+-	o = 0;
+-	for (const char *c = draft; *c && o + 3 < sizeof(flat); c++) {
+-		if (*c == '\n' || *c == '\r' || *c == '\t' || *c == '\\') {
+-			flat[o++] = '\\';
+-			flat[o++] = *c == '\n' ? 'n' : *c == '\r' ? 'n' : *c == '\t' ? 't' : '\\';
+-		} else {
+-			flat[o++] = *c;
+-		}
+-	}
+-	flat[o] = 0;
++	flatten(flat, sizeof(flat), draft);
+ 	if (dry_run) {
+ 		snprintf(note, sizeof(note), "Test send: %zu bytes; modem untouched.", strlen(draft));	/* English: has_note() compares it */
+ 		fprintf(stderr, "dry-run sms %s: %zu UTF-8 bytes\n", digits, strlen(draft));
+@@ -848,11 +947,18 @@
+ 	}
+ 	char command[MAX_TEXT * 2 + 64];
+ 	int n = snprintf(command, sizeof(command), "smse %s %s\n", digits, flat);
+-	int fd = open(MODEM_CTL, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
++	int fd = open(test_ctl ? test_ctl : MODEM_CTL, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+ 	bool sent = fd >= 0 && write(fd, command, (size_t)n) == n;
+ 	if (fd >= 0) close(fd);
+ 	if (!sent) {
+-		snprintf(note, sizeof(note), ZT_("Modem unavailable. Your draft is kept."));
++		/* 0122: kept means written and read back, nothing less */
++		if (draft_store(digits, draft)) {
++			snprintf(note, sizeof(note), ZT_("Modem unavailable. Your draft is kept."));
++		} else {
++			snprintf(note, sizeof(note), ZT_("Modem unavailable. Draft not saved."));
++		}
++		load();
++		group();
+ 		return;
+ 	} else {
+ 		note[0] = 0;
+@@ -860,6 +966,7 @@
+ 	message_save_record("out", time(NULL), digits, flat);
+ 	zmc_haptic("click");
+ 	draft[0] = 0;
++	draft_store(digits, "");	/* sent: its draft, if any, goes */
+ 	snprintf(with, sizeof(with), "%s", digits);
+ 	load();
+ 	group();
+@@ -880,6 +987,13 @@
+ 	note[0] = 0;
+ 	focus = -1;
+ 	box_h = 44;
++	/* 0122: its draft back in the box */
++	char saved[2 * MAX_TEXT + 8];
++	if (draft_find(number, saved, sizeof(saved))) {
++		unescape(draft, sizeof(draft), saved);
++		snprintf(note, sizeof(note), ZT_("Draft, not sent yet."));
++		if (zmc.width > 0) box_measure();
++	}
+ 	marks_reload();
+ 	mark_read();
+ }
+@@ -923,7 +1037,11 @@
+ 		break;
+ 	case ACT_DISCARD:
+ 		more = false;
+-		if (zmc.page == P_NEW) { draft[0] = 0; break; }
++		if (zmc.page == P_NEW) {
++			draft[0] = 0;
++			if (to[0]) { draft_store(to, ""); load(); group(); }	/* 0122 */
++			break;
++		}
+ 		for (int i = 0; i < n_threads; i++) if (in_thread(&messages[threads[i].last_message], with)) { menu_for = i; break; }
+ 		activate(ACT_MENU, 0);
+ 		focus = -1; zmc_keyboard(false); zmc_go(P_THREADS, -1);
+@@ -952,6 +1070,8 @@
+ 					fprintf(f, "%s\t%ld\n", threads[i].number, (long)time(NULL));
+ 				fclose(f);
+ 			}
++			for (int i = 0; i < n_threads; i++) if (selected[i]) draft_store(threads[i].number, "");	/* 0122 */
++			load();
+ 		}
+ 		selecting = false;
+ 		group();
+@@ -977,7 +1097,9 @@
+ 				fprintf(f, "%s\t%ld\n", threads[menu_for].number, (long)time(NULL));
+ 				fclose(f);
+ 			}
++			draft_store(threads[menu_for].number, "");	/* 0122: its draft goes with it */
+ 			zmc_haptic("click");
++			load();
+ 			group();
+ 		}
+ 		menu_for = -1;
+@@ -1149,6 +1271,7 @@
+ int main(int argc, char **argv) {
+ 	dry_run = getenv("ZTMESSAGES_DRY_RUN") != NULL;
+ 	test_log = getenv("ZTMESSAGES_TEST_LOG");
++	test_ctl = getenv("ZTMESSAGES_TEST_CTL");
+ 	contacts_load();
+ 	if (argc == 4 && !strcmp(argv[1], "--dry-run")) {
+ 		if (strlen(argv[3]) > MAX_TEXT) return 1;
+@@ -1158,6 +1281,24 @@
+ 		send_draft(); puts(note);
+ 		return strncmp(note, "Test send:", 10) != 0;
+ 	}
++	/* 0122, tests only (never the real pipe): a send to ZTMESSAGES_TEST_CTL
++	 * that fails, then what the list and the reopened conversation show;
++	 * an empty TEXT discards that conversation's draft instead */
++	if (argc == 4 && !strcmp(argv[1], "--send-test") && test_ctl && strlen(argv[3]) <= MAX_TEXT) {
++		zmc.page = P_NEW;
++		snprintf(to, sizeof(to), "%s", argv[2]);
++		snprintf(draft, sizeof(draft), "%s", argv[3]);
++		if (argv[3][0]) send_draft();
++		else printf("discarded: %d\n", draft_store(to, ""));
++		printf("note: %s\n", note);
++		load();
++		group();
++		printf("list: %s\n", n_threads && messages[threads[0].last_message].state == M_DRAFT ?
++			messages[threads[0].last_message].text : "-");
++		open_thread(to);
++		printf("box: %s\n", draft[0] ? draft : "-");
++		return 0;
++	}
+ 	if (argc == 4 && !strcmp(argv[1], "--render")) {
+ 		/* made-up messages: only for looking at the pages */
+ 		static const struct { enum state state; int ago; const char *number, *text; } made[] = {
+@@ -1169,6 +1310,7 @@
+ 			{ M_FAILED, 10, "0771234567", "See you soon" },
+ 			{ M_IN, 90000, "Dialog", "Your data bundle has been activated. Dial #678# to check the balance." },
+ 			{ M_FAILED, 200000, "0712223334", "Call me when you can" },
++			{ M_DRAFT, 150000, "0712223334", "I will call you back tonight" },
+ 			{ M_IN, 400000, "Bank1", "Your statement is ready." },
+ 			{ M_IN, 500000, "Shop1", "\xe0\xb6\xb4\xe0\xb7\x8a\xe2\x80\x8d\xe0\xb6\xbb\xe0\xb6\xb4\xe0\xb7\x8f sale, 20% off" },
+ 		};

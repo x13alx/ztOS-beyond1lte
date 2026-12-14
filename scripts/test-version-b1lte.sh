@@ -41,13 +41,13 @@ vrai() {	# vrai DESCRIPTION COMMANDE… : la commande doit réussir
 
 # ---------------------------------------------------------------- 1. VERSION
 echo "== 1. VERSION et scripts/version.sh"
-vrai "VERSION du dépôt : image 0.5.2.3 alpha, noyau 0.5.2, BOOT #103 (2026-12-13)" \
-	bash -c '[ "$(grep -v "^#" "$1" | grep -v "^$")" = "$(printf "ZTOS_VERSION=0.5.2.3\nZTOS_STAGE=alpha\nZTOS_NOYAU=0.5.2\nZTOS_BOOT=103")" ]' _ "$SRC/VERSION"
-vrai "valeurs calculées (0.5.2.3 alpha, 0.5.2.3-alpha, noyau -ztos0.5.2-beyond1lte, BOOT 103)" bash -c '
+vrai "VERSION du dépôt : image 0.5.3.3 alpha, noyau 0.5.3, BOOT #114 (2026-12-13 ; 0.5.3.3 : page du PIN, fin d.appel sans son, décision de x13alx)" \
+	bash -c '[ "$(grep -v "^#" "$1" | grep -v "^$")" = "$(printf "ZTOS_VERSION=0.5.3.3\nZTOS_STAGE=alpha\nZTOS_NOYAU=0.5.3\nZTOS_BOOT=114")" ]' _ "$SRC/VERSION"
+vrai "valeurs calculées (0.5.3.3 alpha, 0.5.3.3-alpha, noyau -ztos0.5.3-beyond1lte, BOOT 114)" bash -c '
 	. "$1/scripts/version.sh" &&
-	[ "$ZTOS_PRETTY" = "0.5.2.3 alpha" ] && [ "$ZTOS_VERSION_ID" = "0.5.2.3-alpha" ] &&
-	[ "$ZTOS_KSUFFIX" = "-ztos0.5.2-beyond1lte" ] && [ "$ZTOS_VERSION" = 0.5.2.3 ] && [ "$ZTOS_STAGE" = alpha ] &&
-	[ "$ZTOS_NOYAU" = 0.5.2 ] && [ "$ZTOS_BOOT" = 103 ]' _ "$SRC"
+	[ "$ZTOS_PRETTY" = "0.5.3.3 alpha" ] && [ "$ZTOS_VERSION_ID" = "0.5.3.3-alpha" ] &&
+	[ "$ZTOS_KSUFFIX" = "-ztos0.5.3-beyond1lte" ] && [ "$ZTOS_VERSION" = 0.5.3.3 ] && [ "$ZTOS_STAGE" = alpha ] &&
+	[ "$ZTOS_NOYAU" = 0.5.3 ] && [ "$ZTOS_BOOT" = 114 ]' _ "$SRC"
 v() {	# v NOM CONTENU : un fichier VERSION d'essai
 	printf '%b' "$2" > "$T/V.$1"; echo "$T/V.$1"
 }
@@ -242,14 +242,14 @@ for a in "" ecrire ecrire-systeme "ecrire-system x" ECRIRE-SYSTEM ram2; do
 	vrai "zflash « $a » : code 2, rien fait" bash -c 'set -f; d=$(mktemp -d); ZFLASH_RUN=$d ZFLASH_ZUFS=/bin/false sh "$1" $2 2>/dev/null; c=$?
 		[ "$c" = 2 ] && [ -z "$(ls -A "$d")" ]; r=$?; rm -rf "${d:?}"; exit $r' _ "$ZF" "$a"
 done
-for a in "" etat2 creer effacer "creer-userdata x" ecrire-userdata console console-allumer "console-on x" CONSOLE-ON; do
+for a in "" etat2 creer effacer "creer-userdata x" ecrire-userdata console console-allumer "console-on x" CONSOLE-ON nv "nv-etat x" NV-ETAT; do
 	vrai "zdata « $a » : code 2, rien fait" bash -c 'set -f; d=$(mktemp -d); ZDATA_RUN=$d ZDATA_ZUFS=/bin/false sh "$1" $2 2>/dev/null; c=$?
 		[ "$c" = 2 ] && [ -z "$(ls -A "$d")" ]; r=$?; rm -rf "${d:?}"; exit $r' _ "$ZD" "$a"
 done
 vrai "recovery : zdata, mke2fs et crochets contrôlés dans build-boot (profil recovery seulement, zdata sans mode réel par défaut)" \
 	bash -c 'grep -qxF "	[ \"\$PROFILE\" = recovery ] && [ -n \"\$ZDATA\" ] || { echo \"zdata, mke2fs, zsha256 ou crochets hors du profil recovery\" >&2; exit 1; }" "$1" &&
-		grep -qF "grep -qxF '"'"'etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|console-on:1|console-off:1) MODE=\$1 ;;'"'"' \"\$zd\"" "$1" &&
-		grep -qxF "etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|console-on:1|console-off:1) MODE=\$1 ;;" "$2" &&
+		grep -qF "grep -qxF '"'"'etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1) MODE=\$1 ;;'"'"' \"\$zd\"" "$1" &&
+		grep -qxF "etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1) MODE=\$1 ;;" "$2" &&
 		grep -qF "[ \"\$(strings -a \"\$BB\" | grep -cx blkdiscard)\" -ge 1 ] ||" "$1" &&
 		grep -qF "echo \"recovery : zdata, mke2fs et crochets absents\"" "$1" &&
 		grep -qF "echo \"recoveryram : zufs, zflash, zdata, mke2fs ou crochets present\"" "$1"' \
@@ -619,7 +619,8 @@ d=$(fabrique svcap); sed -i '/^vol_cap:/d' "$T/m/faux-svcap/snd-zrn-abox-b1lte.k
 attendu non "pilote du son sans vol_cap (0.4 : plafond de secours impossible)" cm "$d"
 # ztOS 0.5 (bluetooth-05) : le lot Bluetooth d'un BOOT BT=1, tout ou rien,
 # chaque module ne dépendant que du lot
-BT_LIST="bluetooth.ko btbcm.ko ecc.ko ecdh_generic.ko hci_uart.ko kpp.ko"
+# 0.5.3 (BOOT #112) : rfcomm et bnep (de bluetooth), uinput (de rien) en plus
+BT_LIST="bluetooth.ko bnep.ko btbcm.ko ecc.ko ecdh_generic.ko hci_uart.ko kpp.ko rfcomm.ko uinput.ko"
 avec_bt() {	# avec_bt DOSSIER [SAUF] : ajoute le lot (sauf SAUF), dépendances réelles attendues
 	local d=$1 f=${1%.modules} m l
 	f=$T/m/faux-${f##*/}
@@ -630,6 +631,7 @@ avec_bt() {	# avec_bt DOSSIER [SAUF] : ajoute le lot (sauf SAUF), dépendances r
 	done
 	echo 'ecc,kpp' > "$f/ecdh_generic.ko.depends"; echo 'ecdh_generic,kpp' > "$f/bluetooth.ko.depends"
 	echo bluetooth > "$f/btbcm.ko.depends"; echo 'bluetooth,btbcm' > "$f/hci_uart.ko.depends"
+	echo bluetooth > "$f/rfcomm.ko.depends"; echo bluetooth > "$f/bnep.ko.depends"
 	l=$(cd "$d" && LC_ALL=C ls *.ko | paste -sd' ')
 	(cd "$d" && sha256sum $l $IDX_LIST kernel.release kernel.build boot.sha256 > SHA256SUMS)
 }

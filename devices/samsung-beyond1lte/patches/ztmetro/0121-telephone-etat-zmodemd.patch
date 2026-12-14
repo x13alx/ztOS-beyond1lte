@@ -1,0 +1,243 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0121 de ztMETRO (Téléphone lit
+l'état de zmodemd : l'état réel du modem, et l'IMEI de *#06#).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0120.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-13
+(branche 053-appel), demande de x13alx du 2026-12-13 : *#06# disait « modem
+éteint, IMEI indisponible » alors que le modem était inscrit sur Free.
+- Cause : imei_code (0025, 0026) prenait l'échec de l'ouverture du tube
+  /run/ztoscorenetworking.ctl pour un modem éteint. Sur la 0.5.2.4, zmodemd
+  n'a pas ce tube (il vient de 053-donnees, a26ff28). Et même avec le tube,
+  la réponse était attendue dans $XDG_RUNTIME_DIR/ztphone-imei, que seul
+  zcell (0.5.1, beyondx) écrivait ; zmodemd publie imei= et imei_sv= dans
+  son état (86ded01, docs/materiel/contrat-reseau.md, « État publié »).
+- L'état du modem est celui que zmodemd publie (modem=) : « en ligne »,
+  « demarrage » ou « redemarrage », sinon éteint (pas d'état, arrêté, panne).
+- *#06# : modem en ligne, « imei » sur le tube (relecture au modem), puis
+  imei= (15 chiffres) et imei_sv= (2 chiffres) lus dans l'état, tout de suite
+  puis à chaque tick, 15 s au plus. Lu par open/read (pas de tampon stdio),
+  la copie effacée (explicit_bzero) ; l'IMEI oublié comme avant (touche
+  suivante, sortie). Le fichier de 0026 n'est plus lu ni effacé.
+- Un appel touché modem éteint ou en démarrage : dit sur le clavier, au lieu
+  d'un toucher sans effet.
+- Textes : « Modem starting: IMEI not available yet », « Modem off: no
+  calls », « Modem starting: no calls yet » (fr, de) ; « No answer from the
+  modem » retiré (plus utilisé).
+
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1609,7 +1609,10 @@
+ /* ---- ztOS (Galaxy S10), 2026-12-04 (0026): the IMEI of *#06# in Phone ---- */
+ { "IMEI, from the modem", "IMEI, vom Modem" },
+ { "The modem gave no IMEI", "Das Modem hat keine IMEI geliefert" },
+-{ "No answer from the modem", "Keine Antwort vom Modem" },
++/* ztOS (Galaxy S10), 2026-12-13 (0121): the modem's state from zmodemd's report */
++{ "Modem starting: IMEI not available yet", "Modem startet: IMEI noch nicht verfügbar" },
++{ "Modem off: no calls", "Modem aus: keine Anrufe" },
++{ "Modem starting: no calls yet", "Modem startet: noch keine Anrufe" },
+ /* ---- ztOS (Galaxy S10), 2026-12-06 (0033): the power curtain held 3 s lets the guards go
+  * (added at the merge into lot-05, after 0045 was written) ---- */
+ { "slide down to reset and restart", "zum Zurücksetzen und Neustarten nach unten wischen" },
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1632,7 +1632,10 @@
+ /* ---- ztOS (Galaxy S10), 2026-12-04 (0026): the IMEI of *#06# in Phone ---- */
+ { "IMEI, from the modem", "IMEI, donné par le modem" },
+ { "The modem gave no IMEI", "Le modem n'a pas donné l'IMEI" },
+-{ "No answer from the modem", "Pas de réponse du modem" },
++/* ztOS (Galaxy S10), 2026-12-13 (0121): the modem's state from zmodemd's report */
++{ "Modem starting: IMEI not available yet", "Modem en démarrage : IMEI pas encore disponible" },
++{ "Modem off: no calls", "Modem éteint : pas d'appel" },
++{ "Modem starting: no calls yet", "Modem en démarrage : pas encore d'appel" },
+ /* ---- ztOS (Galaxy S10), 2026-12-06 (0033): the power curtain held 3 s lets the guards go ---- */
+ { "slide down to reset and restart", "glissez vers le bas pour réinitialiser et redémarrer" },
+ { "Restart not done", "Redémarrage non fait" },
+--- a/phone/ztphone.c
++++ b/phone/ztphone.c
+@@ -34,6 +34,10 @@
+  *   false), so a tune is found as Settings and the vibration find it (zt_ringtone_file: phone/,
+  *   ring/, then the data): the default omonullos-ring.wav, in ring/, rang nothing before; a chosen
+  *   tune that is gone rings as the default; --render call-incoming draws a call coming in.
++ * Modified for ztOS (Galaxy S10), 2026-12-13 (0121): the modem daemon is zmodemd: whether the
++ *   modem is on is its report's modem= (not whether its pipe opens), and *#06# reads imei= and
++ *   imei_sv= from that report after "imei" on the pipe (0026's file, zcell's, is gone); a call
++ *   tapped while the modem is off or starting says so on the keypad.
+  */
+ #define _GNU_SOURCE
+ #include <ctype.h>
+@@ -892,25 +896,56 @@
+ 	return strpbrk(s, "*#") != NULL;
+ }
+ 
+-/* *#06#, as it is typed: the IMEI is the modem's to give (the daemon asks the
+- * RIL), never read from EFS here; nothing to show while the modem is off */
+-/* ztOS (Galaxy S10) 0026: where the daemon (zcell, as root) leaves its answer:
+- * the session's runtime directory, a file of ours, 0600 */
++/* *#06#, as it is typed: the IMEI is the modem's to give, never read from EFS
++ * here; nothing to show while the modem is off.
++ * ztOS (Galaxy S10) 0121: the modem daemon is zmodemd. It keeps the IMEI in
++ * its report (imei=, imei_sv=; the report is 0640 to the session's group,
++ * docs/materiel/contrat-reseau.md) and reads it again at "imei" on its pipe.
++ * Whether the modem is on is the report's word (modem=), not whether the pipe
++ * opens: a pipe that did not open said "modem off" to a registered modem. */
+ #define IMEI_WAIT_MS 15000
+-static void imei_path(char *out, size_t size) {
+-	const char *runtime = getenv("XDG_RUNTIME_DIR");
+-	if (runtime && runtime[0] == '/') snprintf(out, size, "%s/ztphone-imei", runtime);
+-	else snprintf(out, size, "/run/user/%u/ztphone-imei", (unsigned)getuid());
++
++/* the modem as zmodemd says it is: on, starting, or off (no report, or
++ * stopped, or given up) */
++enum modem_is { MODEM_OFF, MODEM_STARTING, MODEM_ON };
++static enum modem_is modem_now(void) {
++	char m[160];	/* (modem_value's line, whole) */
++	modem_value("modem", m, sizeof(m));
++	if (!strcmp(m, "en ligne")) return MODEM_ON;
++	if (!strcmp(m, "demarrage") || !strcmp(m, "redemarrage")) return MODEM_STARTING;
++	return MODEM_OFF;
++}
++
++/* exactly n digits */
++static bool all_digits(const char *s, size_t n) {
++	return strlen(s) == n && strspn(s, "0123456789") == n;
++}
++
++/* imei= and imei_sv= of the report, read without stdio (whose buffer would
++ * keep the IMEI after it is freed), the copy wiped once read */
++static void report_imei(char *imei, char *sv, size_t size) {
++	char buf[2048];
++	imei[0] = sv[0] = 0;
++	int fd = open(MODEM_STATUS, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++	if (fd < 0) return;
++	ssize_t n = read(fd, buf, sizeof(buf) - 1);
++	close(fd);
++	if (n > 0) {
++		buf[n] = 0;
++		char *save = NULL;
++		for (char *l = strtok_r(buf, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
++			if (!strncmp(l, "imei=", 5) && all_digits(l + 5, 15)) snprintf(imei, size, "%s", l + 5);
++			else if (!strncmp(l, "imei_sv=", 8) && all_digits(l + 8, 2)) snprintf(sv, size, "%s", l + 8);
++		}
++	}
++	explicit_bzero(buf, sizeof(buf));
+ }
+ 
+-/* the IMEI forgotten: off the page, out of memory, its file removed */
++/* the IMEI forgotten: off the page and out of memory */
+ static void imei_forget(void) {
+-	char path[160];
+ 	explicit_bzero(imei_shown, sizeof(imei_shown));
+ 	explicit_bzero(imei_line, sizeof(imei_line));
+ 	imei_asked_at = 0;
+-	imei_path(path, sizeof(path));
+-	unlink(path);
+ }
+ 
+ /* the keypad's line gone (a key, an erase): and the IMEI with it */
+@@ -919,46 +954,32 @@
+ 	keypad_note = NULL;
+ }
+ 
+-static bool imei_value(const char *s) {
+-	size_t n = strspn(s, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-");
+-	return n && !s[n] && n < 33;
++/* the modem's word, on the keypad's line: off, or starting */
++static const char *modem_off_note(enum modem_is m, const char *off, const char *starting) {
++	return m == MODEM_STARTING ? starting : off;
+ }
+ 
+-/* four times a second while the answer is awaited: read once, then removed */
++/* four times a second while the answer is awaited (and once at *#06#): the
++ * report read until it has the IMEI, the modem goes off, or 15 s pass */
+ static void imei_take(void) {
+-	char path[160], buf[256], imei[40] = "", sv[40] = "";
+-	imei_path(path, sizeof(path));
+-	int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+-	if (fd < 0) {
+-		if (zmc_now_ms() - imei_asked_at > IMEI_WAIT_MS) {
+-			imei_asked_at = 0;
+-			keypad_note = "No answer from the modem";
+-			want_redraw();
+-		}
+-		return;
+-	}
+-	struct stat st;
+-	ssize_t n = -1;
+-	if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == getuid()) n = read(fd, buf, sizeof(buf) - 1);
+-	close(fd);
+-	unlink(path);
+-	imei_asked_at = 0;
+-	if (n > 0) {
+-		buf[n] = 0;
+-		char *save = NULL;
+-		for (char *l = strtok_r(buf, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
+-			if (!strncmp(l, "imei=", 5) && imei_value(l + 5)) snprintf(imei, sizeof(imei), "%s", l + 5);
+-			else if (!strncmp(l, "imeisv=", 7) && imei_value(l + 7)) snprintf(sv, sizeof(sv), "%s", l + 7);
+-		}
+-	}
+-	explicit_bzero(buf, sizeof(buf));
++	char imei[40], sv[40];
++	report_imei(imei, sv, sizeof(imei));
++	enum modem_is m = modem_now();
+ 	if (imei[0]) {
+ 		snprintf(imei_shown, sizeof(imei_shown), "%s", imei);
+ 		if (sv[0]) snprintf(imei_line, sizeof(imei_line), "%s · SV %s", zt_tr("IMEI, from the modem"), sv);
+ 		else snprintf(imei_line, sizeof(imei_line), "%s", zt_tr("IMEI, from the modem"));
+ 		keypad_note = imei_line;
+-	} else {
++		imei_asked_at = 0;
++	} else if (m != MODEM_ON) {
++		keypad_note = modem_off_note(m, "Modem off: IMEI unavailable", "Modem starting: IMEI not available yet");
++		imei_asked_at = 0;
++	} else if ((int32_t)(zmc_now_ms() - imei_asked_at) > IMEI_WAIT_MS) {
++		/* (signed: asked_at is the time | 1, one past it at the first read) */
+ 		keypad_note = "The modem gave no IMEI";
++		imei_asked_at = 0;
++	} else {
++		return;		/* still awaited: nothing new to draw */
+ 	}
+ 	explicit_bzero(imei, sizeof(imei));
+ 	explicit_bzero(sv, sizeof(sv));
+@@ -968,9 +989,17 @@
+ static void imei_code(void) {
+ 	digits[0] = 0;
+ 	imei_forget();	/* ztOS (Galaxy S10) 0026: no answer of before */
+-	bool asked = modem_tell("imei");
+-	keypad_note = asked ? "IMEI asked of the modem" : "Modem off: IMEI unavailable";
+-	imei_asked_at = asked ? zmc_now_ms() | 1 : 0;	/* (never 0 when asked) */
++	enum modem_is m = modem_now();
++	if (m != MODEM_ON) {
++		keypad_note = modem_off_note(m, "Modem off: IMEI unavailable", "Modem starting: IMEI not available yet");
++		return;
++	}
++	/* 0121: asked again ("imei", the modem reads it anew); what the report
++	 * already has is shown at once, without waiting for the new answer */
++	modem_tell("imei");
++	keypad_note = "IMEI asked of the modem";
++	imei_asked_at = zmc_now_ms() | 1;	/* (never 0 when asked) */
++	imei_take();
+ }
+ 
+ static void dial(const char *who) {
+@@ -985,6 +1014,18 @@
+ 		keypad_note = "Service codes are not sent as calls";
+ 		return;
+ 	}
++	/* ztOS (Galaxy S10) 0121: the modem off or starting, said on the keypad
++	 * instead of a tap that does nothing */
++	enum modem_is m = modem_now();
++	if (m != MODEM_ON) {
++		if (zmc.page != P_KEYPAD) {
++			snprintf(digits, sizeof(digits), "%s", who);
++			zmc_go(P_KEYPAD, 1);
++		}
++		keypad_note = modem_off_note(m, "Modem off: no calls", "Modem starting: no calls yet");
++		want_redraw();
++		return;
++	}
+ 	if (!modem_tell("call %s", who)) {
+ 		return;		/* no modem daemon: nothing to show a call of */
+ 	}

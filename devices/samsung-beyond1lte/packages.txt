@@ -74,3 +74,9 @@ brightnessctl
 # shell les pilote par lui (playerctl -p) ; absent de l'image 0.4.5 (vérifié en
 # lecture seule) ; relu par controle_lecture (layer.sh)
 playerctl
+# navigateur système (ztOS 0.5.3.1, décision de x13alx du 2026-12-13) : Angelfish
+# (KDE, Qt WebEngine), dans la liste des applis par son entrée
+# org.kde.angelfish.desktop et son icône hicolor (ztapps). Place mesurée le
+# 2026-12-13 sur les bases du 2026-12-07 : 144 paquets, ~700 Mo installés
+# (qt6-webengine 286 Mo). Relu par build-b1lte-image.sh (après pacman -S)
+angelfish

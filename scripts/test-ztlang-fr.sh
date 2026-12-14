@@ -378,8 +378,8 @@ while ($t =~ /^\{\s*$Q\s*,\s*($Q)\s*\},/mg) {
 }
 # (ztOS seul, le nom du système dans Paramètres : ajouté par tests-051, 2026-12-06)
 my $NOM = qr/^(?:ztOS|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|abc|alt|ctrl|esc|tab|shift|enter|th|idle0|nominal|interactive|big|little|rapid|dialogbb|Français|English|Özbekça|Metro|DotMatrix|Google|Apple|APN|ZRN|Hyperscan|ZrnDevTest|RapidBoost|IntelligentBoost|DemoLoop|zrnperfd|ztOSAndroidRuntimeV1)$/;
-# (ZT Metro OS, avec ou sans numéro : la ligne principale du logo au démarrage, 0067, 2026-12-07)
-my $DON = qr/^(?:Samsung |Galaxy S10|ztOS ALPHA|ztOS [0-9]|ZT Metro OS(?: [0-9.]+)?$|ztMETRO \(|Linux [0-9]|Exynos|ARM Mali|Mali-|Maxim |TOSHIBA|THGAF|card0|LPDDR4X|UFS|SM-G973F|Arch Linux|omonullOS|urinbayevoff|Zerone|github\.com|https?:|PipeWire|Wayland|Dynamic AMOLED|[0-9])/;
+# (ztOS, avec ou sans numéro : la ligne principale du logo au démarrage, 0067 ; « based on arch linux arm », voulu tel quel dans toutes les langues, 0119, 2026-12-13)
+my $DON = qr/^(?:Samsung |Galaxy S10|ztOS ALPHA|ztOS [0-9]|ztOS$|based on arch linux arm$|ztMETRO \(|Linux [0-9]|Exynos|ARM Mali|Mali-|Maxim |TOSHIBA|THGAF|card0|LPDDR4X|UFS|SM-G973F|Arch Linux|omonullOS|urinbayevoff|Zerone|github\.com|https?:|PipeWire|Wayland|Dynamic AMOLED|[0-9])/;
 # le crédit de x13alx reste en anglais, voulu (glossaire, règle 12)
 my $CREDIT = qr/^x13alx, with Claude \(Anthropic\)$/;
 sub bon { my $s = shift; return 1 if $val{$s} || $s =~ $NOM || $s =~ $DON || $s =~ $CREDIT || $s !~ /[A-Za-z]{2}/;

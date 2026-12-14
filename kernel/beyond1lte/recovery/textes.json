@@ -421,13 +421,6 @@
   "es": "carga, USB-C, vibración",
   "pt": "carga, USB-C, vibração"
  },
- "Samsung Shannon · [modèle lu]": {
-  "en": "Samsung Shannon · [model read]",
-  "de": "Samsung Shannon · [Modell gelesen]",
-  "it": "Samsung Shannon · [modello letto]",
-  "es": "Samsung Shannon · [modelo leído]",
-  "pt": "Samsung Shannon · [modelo lido]"
- },
  "Valeurs reconnues par la recovery à la lecture du système. Le numéro de série et l'IMEI ne sont jamais copiés dans les journaux.": {
   "en": "Values detected by the recovery when it reads the system. The serial number and the IMEI are never copied into the logs.",
   "de": "Werte, die die Recovery beim Lesen des Systems erkennt. Seriennummer und IMEI werden nie in die Protokolle kopiert.",
@@ -728,5 +721,103 @@
   "it": "registro del ripristino",
   "es": "registro del restablecimiento",
   "pt": "registo da reposição"
+ },
+ "micrologiciel du modem": {
+  "en": "modem firmware",
+  "de": "Modem-Firmware",
+  "it": "firmware del modem",
+  "es": "firmware del módem",
+  "pt": "firmware do modem"
+ },
+ "révision de la carte": {
+  "en": "board revision",
+  "de": "Platinenrevision",
+  "it": "revisione della scheda",
+  "es": "revisión de la placa",
+  "pt": "revisão da placa"
+ },
+ "copie du NV": {
+  "en": "copy of NV",
+  "de": "NV-Kopie",
+  "it": "copia della NV",
+  "es": "copia de NV",
+  "pt": "cópia da NV"
+ },
+ "valeur de ztOS": {
+  "en": "ztOS value",
+  "de": "Wert von ztOS",
+  "it": "valore di ztOS",
+  "es": "valor de ztOS",
+  "pt": "valor do ztOS"
+ },
+ "absente": {
+  "en": "missing",
+  "de": "fehlt",
+  "it": "assente",
+  "es": "ausente",
+  "pt": "ausente"
+ },
+ "en double": {
+  "en": "found twice",
+  "de": "doppelt",
+  "it": "doppia",
+  "es": "duplicada",
+  "pt": "duplicada"
+ },
+ "taille inattendue": {
+  "en": "unexpected size",
+  "de": "unerwartete Größe",
+  "it": "dimensione inattesa",
+  "es": "tamaño inesperado",
+  "pt": "tamanho inesperado"
+ },
+ "faite": {
+  "en": "done",
+  "de": "erledigt",
+  "it": "fatta",
+  "es": "hecha",
+  "pt": "feita"
+ },
+ "pas encore faite": {
+  "en": "not done yet",
+  "de": "noch nicht erledigt",
+  "it": "non ancora fatta",
+  "es": "aún no hecha",
+  "pt": "ainda não feita"
+ },
+ "présente mais pas conforme : à examiner": {
+  "en": "present but not as expected: to be checked",
+  "de": "vorhanden, aber nicht wie erwartet: zu prüfen",
+  "it": "presente ma non conforme: da verificare",
+  "es": "presente pero no conforme: revisar",
+  "pt": "presente mas não conforme: a verificar"
+ },
+ "aucune donnée de ztOS": {
+  "en": "no ztOS data",
+  "de": "keine ztOS-Daten",
+  "it": "nessun dato di ztOS",
+  "es": "ningún dato de ztOS",
+  "pt": "nenhum dado do ztOS"
+ },
+ "ztOS n'a pas encore démarré sur ces données": {
+  "en": "ztOS has not started on this data yet",
+  "de": "ztOS ist mit diesen Daten noch nicht gestartet",
+  "it": "ztOS non è ancora stato avviato su questi dati",
+  "es": "ztOS aún no ha arrancado con estos datos",
+  "pt": "o ztOS ainda não iniciou com estes dados"
+ },
+ "illisible": {
+  "en": "unreadable",
+  "de": "nicht lesbar",
+  "it": "illeggibile",
+  "es": "ilegible",
+  "pt": "ilegível"
+ },
+ "partitions du modem (Mio)": {
+  "en": "modem partitions (MiB)",
+  "de": "Modem-Partitionen (MiB)",
+  "it": "partizioni del modem (MiB)",
+  "es": "particiones del módem (MiB)",
+  "pt": "partições do modem (MiB)"
  }
 }
