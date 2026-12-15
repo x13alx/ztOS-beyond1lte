@@ -1,0 +1,90 @@
+#!/bin/sh
+# zchien-b1lte : passage de main du chien de garde du SoC (cluster 0,
+# 0x10050000) de wdt-pet.sh au noyau. 0.6, ligne 10, K2
+# (docs/versions/06-veille.md). Écrit pour ztOS beyond1lte par x13alx, avec
+# Claude (Anthropic), 2026-12-12. Lancé par zchien-b1lte.service.
+#
+# Témoin : /var/lib/ztos/chien.on (0.6, shell 12, 2026-12-14 : le chien de
+# garde a son témoin à lui, il ne dépend plus de celui de la veille ; la
+# veille, elle, exige le pilote lié : zveille ne dort jamais sans lui). Sans
+# ce témoin : rien (wdt-pet garde la main, comme en 0.5). Avec, dans l'ordre,
+# et au premier écart on s'arrête en laissant wdt-pet propriétaire :
+#   1. la relance du chien de garde du CHARGEUR ne doit plus dépendre de la
+#      boucle de wdt-pet (/run/zboot.nopet l'arrêterait aussi) : zboot.chg=on,
+#      ou man/reel avec /run/zboot.chg-zchg (zchg l'a prise). Pas encore :
+#      code 1 (le service réessaie) ; autre mode : code 2 ;
+#   2. le chien de garde est bien celui d'uniLoader (WTCON bits 5 et 0, WTDAT
+#      non nul), comme wdt_pet ; sinon code 2 ;
+#   3. modprobe s3c2410_wdt tmr_atboot=1 tmr_margin=30 (sur liste noire :
+#      chargé ici seulement, par son nom). Sa sonde le relance pour 30 s et
+#      le marque WDOG_HW_RUNNING : le noyau le relance dès lors lui-même ;
+#   4. systemd le prend (RuntimeWatchdogUSec = 30 s, par D-Bus : systemd
+#      262 ouvre /dev/watchdog0 et le relance) : si le système se fige, plus
+#      de relance, réinitialisation en 30 s, comme avec wdt-pet ; la valeur
+#      est relue : autre que 30 s, wdt-pet garde la main ;
+#   5. /run/zboot.nopet : la boucle de wdt-pet s'arrête (relance de WTCNT).
+# Jamais de déchargement du module (son retrait couperait la réinitialisation).
+#
+# zchien-b1lte etat : LECTURE SEULE (0.6, shell 12, lot 4), pour les séances
+# et pour la fin de la boucle wdt-pet : témoin, pilote, WTCON et WTDAT,
+# délai de systemd, boucle, et qui relance le chien de garde. Code 0 si le
+# propriétaire est clair (wdt-pet, ou le noyau et systemd), 3 sinon.
+
+T=/var/lib/ztos/chien.on
+WDT=0x10050000
+D=/sys/bus/platform/drivers/s3c2410-wdt/10050000.watchdog
+
+say() { echo "zchien| $*" > /dev/kmsg 2>/dev/null; }
+
+if [ "${1-}" = etat ]; then
+	sd=$(busctl get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager RuntimeWatchdogUSec 2>/dev/null) || sd=illisible
+	p=non; [ -e "$D" ] && p=oui
+	n=non; [ -e /run/zboot.nopet ] && n=oui
+	echo "témoin : $([ -e "$T" ] && echo "posé ($T)" || echo absent)"
+	echo "pilote s3c2410_wdt lié à 10050000.watchdog : $p"
+	echo "WTCON : $(devmem $WDT 32 2>/dev/null || echo illisible) ; WTDAT : $(devmem $((WDT + 4)) 32 2>/dev/null || echo illisible)"
+	echo "systemd, RuntimeWatchdogUSec : $sd"
+	echo "boucle wdt-pet arrêtée (/run/zboot.nopet) : $n"
+	case "$p $n $sd" in
+	"oui oui t 30000000") echo "propriétaire : le noyau et systemd (30 s) ; plus de boucle" ;;
+	"non non "*) echo "propriétaire : wdt-pet (boucle de 5 s), comme en 0.5" ;;
+	"oui non "*) echo "propriétaire : PASSAGE EN COURS OU ARRÊTÉ EN ROUTE (le pilote et wdt-pet relancent tous deux : sans danger)"; exit 3 ;;
+	*) echo "propriétaire : INCOHÉRENT (boucle arrêtée sans le noyau et systemd à 30 s : réinitialisation possible)"; exit 3 ;;
+	esac
+	exit 0
+fi
+[ -z "${1-}" ] || { echo "zchien-b1lte : argument inconnu « $1 » (rien, ou etat)" >&2; exit 64; }
+[ -e "$T" ] || { say "coupé (pas de $T) : wdt-pet garde la main"; exit 0; }
+if [ -e "$D" ] && [ -e /run/zboot.nopet ]; then
+	say "déjà au noyau"
+	exit 0
+fi
+
+chg=$(sed -n 's/.*\bzboot\.chg=\([^ ]*\).*/\1/p' /proc/cmdline)
+case "$chg" in
+on) ;;
+man|reel)
+	[ -e /run/zboot.chg-zchg ] || { say "zchg n'a pas encore pris la relance du chargeur : wdt-pet garde la main"; exit 1; } ;;
+*)
+	say "zboot.chg=${chg:-absent} : wdt-pet relance aussi le chargeur, il garde la main"; exit 2 ;;
+esac
+
+if [ ! -e "$D" ]; then
+	con=$(devmem $WDT 32) && dat=$(devmem $((WDT + 4)) 32) || { say "WTCON illisible : rien"; exit 2; }
+	if [ $((con & 0x21)) -ne $((0x21)) ] || [ $((dat)) -eq 0 ]; then
+		say "pas le chien de garde d'uniLoader (WTCON $con, WTDAT $dat) : rien"
+		exit 2
+	fi
+	modprobe s3c2410_wdt tmr_atboot=1 tmr_margin=30 || { say "modprobe s3c2410_wdt en échec : wdt-pet garde la main"; exit 2; }
+	[ -e "$D" ] || { say "s3c2410_wdt chargé mais pas lié à 10050000.watchdog : wdt-pet garde la main"; exit 2; }
+	say "s3c2410_wdt lié : relancé par le noyau (WTCON $(devmem $WDT 32))"
+fi
+busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+	RuntimeWatchdogUSec t 30000000 ||
+	{ say "systemd n'a pas pris le chien de garde : le noyau et wdt-pet le relancent tous deux"; exit 2; }
+lu=$(busctl get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager RuntimeWatchdogUSec)
+[ "$lu" = "t 30000000" ] ||
+	{ say "systemd annonce « $lu » au lieu de 30 s : le noyau et wdt-pet le relancent tous deux"; exit 2; }
+: > /run/zboot.nopet
+say "passage de main fait : systemd (30 s), wdt-pet arrêté"
+exit 0

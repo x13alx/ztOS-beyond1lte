@@ -227,7 +227,7 @@ verifie "T9 reprise : CONFORME, CP redémarré, de nouveau inscrit, unité en ma
 ( for i in $(seq 1 60); do grep -q "RETIRE le tiroir" "$S/modem-tiroir.txt" 2>/dev/null && { touch "$R/run/faux-tiroir"; break; }; sleep 0.5; done ) &
 lance conforme tiroir; rc=$?
 wait
-verifie "T9 tiroir : CONFORME, redémarrage par le tiroir, de nouveau inscrit" 'fini modem-tiroir CONFORME && grep -q "tiroir de la carte : nouveau demarrage" "$S/modem-tiroir.txt" && grep -q "T9 : de nouveau inscrit" "$S/modem-tiroir.txt"'
+verifie "T9 tiroir : CONFORME, redémarrage par le tiroir, de nouveau inscrit" 'fini modem-tiroir CONFORME && grep -q "tiroir de la carte : absente depuis" "$S/modem-tiroir.txt" && grep -q "T9 : de nouveau inscrit" "$S/modem-tiroir.txt"'
 
 # ---------- T10 ----------
 lance conforme mesures 0

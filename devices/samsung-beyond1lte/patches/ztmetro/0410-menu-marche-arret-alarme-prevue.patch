@@ -1,0 +1,49 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : le menu marche/arrêt prévient
+qu'une alarme prévue ne sonnera pas. Demande du shell 23 (06-s23-pret.md,
+« Tuile vivante : ce que le shell 4 pose », point 4 ; marche A4 de l'étude
+de l'alarme).
+
+Quand le signal de l'Horloge dit une prochaine alarme (lu pour le verrou,
+0409), le menu marche/arrêt écrit sous ses trois boutons, avant que le
+rideau soit tiré : « An alarm is set for 07:00 lundi 11. It won't ring while
+the phone is off. » (traduit par la table de langue ; la ligne française est
+demandée au shell 3). Rien ne change dans le geste ni dans les boutons.
+
+Rendu au banc : power-menu-alarm.png. Essai : scripts/test-accueil-06.sh,
+section 0410 (1 contrôle du texte, 1 du rendu).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -14743,6 +14743,16 @@ static void draw_power_menu(struct zt_server *server) {
+ 			draw_text(cr, names[i], FONT_REGULAR, 15.0, cx - w / 6.0, cy + PM_BTN / 2.0 + 8.0,
+ 				w / 3.0, 24.0, true);
+ 		}
++		if (server->lock_alarm[0]) {
++			/* ztOS (Galaxy S10) 0410: an alarm is set (zalarmd's signal, read
++			 * for the lock, 0409): the phone off, it would not ring; said
++			 * under the buttons, before the curtain is pulled (shell 23) */
++			char warn[256];
++			snprintf(warn, sizeof(warn), ZT_("An alarm is set for %s. It won't ring while the phone is off."),
++				server->lock_alarm);
++			cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.85);
++			wrap_text(cr, warn, FONT_REGULAR, 15.0, 24.0, cy + PM_BTN / 2.0 + 44.0, w - 48.0, true);
++		}
+ 	} else {
+ 		/* the modes, one per line; the one tapped once says so */
+ 		static const char *const rows[4] = { "system", "recovery", "download mode (Odin)", "cancel" };
+@@ -15050,6 +15060,15 @@ static void pm_render_essays(struct zt_server *server) {
+ 	server->pm_open = true;
+ 	server->pm_busy = false;
+ 	server->pm_armed = false;
++	/* ztOS 0410: the buttons with an alarm set, its warning under them */
++	server->pm_sub = false;
++	snprintf(server->lock_alarm, sizeof(server->lock_alarm), "%s", "07:00 lundi 11");
++	g_dump_name = "power-menu-alarm";
++	draw_power_menu(server);
++	g_dump_name = NULL;
++	server->lock_alarm[0] = 0;
++	fprintf(stderr, "render: power menu: alarm warning drawn under the buttons, from %.0f of %d\n",
++		pm_btn_cy(server) + PM_BTN / 2.0 + 44.0, server->height);
+ 	fprintf(stderr, "render: power gesture: hold %d ms, play %.1f mm = %.1f points\n",
+ 		PM_HOLD_MS, PM_HOLD_MM, play);
+ 	/* the curtain armed, drawn; then the blink, step by step */

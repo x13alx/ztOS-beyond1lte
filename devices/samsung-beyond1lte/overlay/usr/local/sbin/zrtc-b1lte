@@ -10,9 +10,16 @@
 #   zrtc-b1lte charger     (zrtc-b1lte.service)
 #   zrtc-b1lte etat
 #
-# L'HEURE N'EST JAMAIS ÉCRITE PAR CE MODULE : ecrire_heure=0, écrit ici,
-# toujours (la décision sur RTC_SYSTOHC reste à prendre, docs/etudes/etude-rtc.md
-# 10.6). L'heure reste lue et réécrite par zclock-b1lte, comme avant.
+# L'HEURE EST ÉCRITE PAR LE NOYAU (ztOS 0.6, ligne 1.7 ; décision de x13alx du
+# 2026-12-14 : « ecrire_heure=1 tout de suite, RTC_SYSTOHC gardé ») : en mode
+# réel, le module est chargé avec ecrire_heure=1. Son set_time écrit alors
+# SEC..YEAR puis WUDR (zrtc-b1lte.c, zr_set_time), appelé par RTC_SYSTOHC du
+# noyau : une fois à la synchronisation de timesyncd, puis toutes les 11 min
+# environ tant que l'heure est synchronisée. zclock-b1lte n'appelle alors plus
+# « zacpm-b1lte rtc set » (un seul propriétaire de l'écriture : le noyau).
+# Coupure, sans rien reconstruire : /etc/ztos/heure.off ou zboot.heure=off
+# (ecrire_heure=0 : le noyau refuse, zclock-b1lte écrit comme en 0.5.x).
+# En simulation (mode=dry), ecrire_heure=0 toujours.
 #
 # Mode, dans l'ordre :
 #   off   /etc/ztos/rtc.off, ou zboot.rtc=off : rien n'est chargé ;
@@ -20,12 +27,15 @@
 #         (son défaut : ni APM, ni PMIC, ni broche ; une RTC simulée) ;
 #   on    /etc/ztos/rtc.on (posé dans l'image par layer.sh) : mode=alarme
 #         (lectures par l'APM, RUDR, alarme 0, interruption sur gpa0-1).
+#         ecrire_heure=1, sauf heure.off ou zboot.heure=off (0).
 # Jamais sur un BOOT d'essai (zboot.essai=…, zboot.veille=essai) : les séances
 # prennent le module elles-mêmes. Sans le nœud de la RTC dans le DT (BOOT
 # construit sans RTC=1), rien n'est chargé.
 #
 # Aucune écriture matérielle ici (ni devmem, ni i2c) ; celles du module en
-# mode alarme sont dans docs/etudes/etude-rtc.md, section 10.
+# mode alarme sont dans docs/etudes/etude-rtc.md, section 10, et celles de
+# l'heure (RTC 0x05 à 0x0b, UPDATE 0x02 = WUDR) dans
+# docs/etudes/etude-06-socle-securite.md, 1.7, section 5.
 #
 # Variables (tests) : ZT_CMDLINE, ZT_ZTOS, ZT_SYS, ZT_DT, ZT_MODULES, ZT_KREL,
 # ZT_MODPROBE, ZT_KMSG.
@@ -54,11 +64,15 @@ mode() {
 	*) if [ -e "$ZT_ZTOS/rtc.on" ]; then echo on; else echo dry; fi ;;
 	esac
 }
+# heure : 1 (le noyau écrit l'heure, set_time ouvert) ou 0 (coupure)
+heure() {
+	if [ -e "$ZT_ZTOS/heure.off" ] || [ "$(arg heure)" = off ]; then echo 0; else echo 1; fi
+}
 essai() { [ -n "$(arg essai)" ] || [ "$(arg veille)" = essai ]; }
 par() { cat "$P/$1" 2>/dev/null || echo absent; }
 
 charger() {
-	local m
+	local m h
 	m=$(mode)
 	case $m in
 	off) dit "desactive ($ZT_ZTOS/rtc.off ou zboot.rtc=off) : rien n'est charge"; exit 0 ;;
@@ -73,8 +87,12 @@ charger() {
 		$ZT_MODPROBE zrtc-b1lte mode=dry ecrire_heure=0 || dit "modprobe mode=dry refuse (code $?)"
 		exit 0
 	fi
-	dit "MODE REEL ($ZT_ZTOS/rtc.on) : mode=alarme, ecrire_heure=0 (l'heure n'est jamais ecrite ici)"
-	if $ZT_MODPROBE zrtc-b1lte mode=alarme ecrire_heure=0; then
+	h=$(heure)
+	case $h in
+	1) dit "MODE REEL ($ZT_ZTOS/rtc.on) : mode=alarme, ecrire_heure=$h (le noyau ecrit l'heure : RTC_SYSTOHC)" ;;
+	*) dit "MODE REEL ($ZT_ZTOS/rtc.on) : mode=alarme, ecrire_heure=$h ($ZT_ZTOS/heure.off ou zboot.heure=off : l'heure reste ecrite par zclock-b1lte)" ;;
+	esac
+	if $ZT_MODPROBE zrtc-b1lte mode=alarme "ecrire_heure=$h"; then
 		dit "module charge : $([ -e "$ZT_SYS/class/rtc/rtc0" ] && echo "rtc0 present" || echo "PAS de rtc0 (journalctl -k | grep zrtc)")"
 	else
 		dit "modprobe mode=alarme refuse (code $?) : pas de rtc0 a ce demarrage"
@@ -84,6 +102,7 @@ charger() {
 
 etat() {
 	echo "mode : $(mode)$(essai && echo ' (BOOT d'"'"'essai : rien au demarrage)')"
+	echo "heure : $([ "$(heure)" = 1 ] && echo "ecrite par le noyau au chargement reel" || echo "coupee (heure.off ou zboot.heure=off)")"
 	echo "noeud du DT : $([ -d "$ZT_DT" ] && echo present || echo absent)"
 	echo "module : $([ -d "$ZT_SYS/module/zrtc_b1lte" ] && echo "charge, mode $(par mode), ecrire_heure $(par ecrire_heure)" || echo "pas charge")"
 	echo "rtc0 : $([ -e "$ZT_SYS/class/rtc/rtc0" ] && echo present || echo absent)"

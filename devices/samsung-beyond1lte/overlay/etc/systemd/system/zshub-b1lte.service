@@ -1,0 +1,15 @@
+# Galaxy S10 (beyond1lte) : le hub de capteurs au démarrage (ztOS 0.6,
+# ligne 9). SIMULATION par défaut (règle 11) : zshub mode=sim tant que
+# /var/lib/ztos/hub.on n'existe pas ; /var/lib/ztos/hub.off : rien n'est
+# chargé. Voir /usr/local/sbin/zshub-b1lte. Écrit pour ztOS beyond1lte par
+# x13alx, avec Claude (Anthropic), 2026-12-12. À activer par layer.sh (lien
+# dans multi-user.target.wants), pas par [Install] : pas encore fait.
+[Unit]
+Description=zshub-b1lte (Galaxy S10) : hub de capteurs au démarrage
+After=zvendor-firmware.service systemd-udevd.service systemd-modules-load.service local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zshub-b1lte charger
+TimeoutStartSec=60

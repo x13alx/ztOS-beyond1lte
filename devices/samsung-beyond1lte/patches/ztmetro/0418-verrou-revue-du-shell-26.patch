@@ -1,0 +1,186 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : le verrou après la revue
+croisée du shell 26 (06-s26-pret.md, « Revue du shell 4 », R1 à R3).
+
+R1 (haute) : le code PIN échouait ouvert. Le démon zrn-passcoded muet,
+arrêté, tué, lent, ou pas encore là au démarrage, ou sa réponse vieillie :
+pc_needed était faux et le balayage ouvrait sans PIN ; des chiffres envoyés
+sans réponse ouvraient aussi (pc_verdict, « falling back to swipe »).
+Maintenant zrn-passcoded tient un témoin dans son dossier,
+/var/lib/zrn-passcode/set (de root, 0644 ; le dossier passe de 0700 à 0711
+par son unité, pour que le shell n'atteigne que ce nom), présent exactement
+tant qu'un code est posé (devices/samsung-beyond1lte/passcoded/
+zrn-passcoded.c, mark_sync, et son unité zrn-passcoded.service, changés
+dans le même lot). Le shell le lit
+(PC_SET_MARK) : le pavé est demandé, et seul le « ok » du démon ouvre ; pas
+de réponse, ou une réponse fautive : le pavé le dit (« the PIN can't be
+checked now. Try again. »), le démon est redemandé, le verrou reste. Le
+démon qui dit lui-même qu'aucun code n'est posé (« not-set ») ouvre encore.
+Sans témoin (aucun code), rien ne change : jamais enfermé. L'appel
+d'urgence reste au pavé (0413).
+
+R2 (moyenne) : l'appel restait par-dessus le verrou si zmodemd ne disait pas
+« call_screen end » (redémarré pendant l'appel) ou si le Téléphone restait
+ouvert. Maintenant, quand le rapport du modem ne dit plus aucun appel (état
+vide, idle, none ou ended), la couverture du Téléphone est levée, cinq
+secondes au moins après « call_screen » (le rapport peut dire l'appel un
+instant après la ligne). Pas de rapport du tout (zmodemd parti et pas
+relancé, R2b de la seconde passe du shell 26) compte aussi comme aucun appel.
+
+R3 (basse) : le titre et l'artiste d'un lecteur, et la prochaine alarme
+(0409), passaient par la table de langue sur le verrou ; un titre égal à une
+clé s'affichait traduit. Ils sont dessinés tels quels (draw_text_as_is).
+
+Essai : scripts/test-accueil-06.sh, section 0418 (8 essais de logique du
+code, avec un témoin dans un dossier du banc ; 3 contrôles du texte) ; avec
+--compile, zrn-passcoded compilé comme dans l'image. Avant : montré par
+scripts/revue-s26-verrou.sh du shell 26 (« PRÉSENT » pour R1 à R3).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -908,6 +908,7 @@ struct zt_server {
+ 	cairo_surface_t *lock_wall;
+ 	bool locked;
+ 	bool call_over_lock;	/* only the phone call may cover the lock */
++	uint32_t call_cover_ms;	/* ztOS 0418: when "call_screen" came */
+ 	/* ztOS (Galaxy S10) 0406: and the Clock's page while an alarm rings */
+ 	bool alarm_over_lock;	/* "alarm_screen REFS" from zalarmd, until "alarm_screen end" */
+ 	bool alarm_waiting;	/* asked while a call covered the lock: after the call */
+@@ -2548,9 +2549,19 @@ static void set_rgb(cairo_t *cr, uint32_t color) {
+ 
+ /* Text of `size` points with its top left at (x, y); centred in a box of
+  * box_w x box_h when centre is set. */
++static void draw_text_as_is(cairo_t *cr, const char *text, const char *font, double size,
++		double x, double y, double box_w, double box_h, bool centre);
++
+ static void draw_text(cairo_t *cr, const char *text, const char *font, double size,
+ 		double x, double y, double box_w, double box_h, bool centre) {
+-	text = zt_tr(text);
++	draw_text_as_is(cr, zt_tr(text), font, size, x, y, box_w, box_h, centre);
++}
++
++/* ztOS (Galaxy S10) 0418, after shell 26's cross-review (R3): a text from
++ * outside (a title, an artist, the next alarm) drawn as it is: through
++ * draw_text, one equal to a key of the language tables was drawn translated */
++static void draw_text_as_is(cairo_t *cr, const char *text, const char *font, double size,
++		double x, double y, double box_w, double box_h, bool centre) {
+ 	if (dots()) {
+ 		dm_type(cr, text, size, x, y, box_w, box_h, centre, 0);
+ 		return;
+@@ -6896,6 +6907,7 @@ static void sim_pin_screen(struct zt_server *server) {
+ 	damage(server);
+ }
+ 
++#define CALL_COVER_SETTLE_MS	5000	/* ztOS 0418 */
+ static void modem_read(struct zt_server *server) {
+ 	/* (ztOS 0070: ZT_CELL_STATUS names another report, for --render) */
+ 	const char *named = getenv("ZT_CELL_STATUS");
+@@ -6907,6 +6919,9 @@ static void modem_read(struct zt_server *server) {
+ 	server->cell_airplane = server->cell_data = false;
+ 	bool was_call = server->cell_call;
+ 	server->cell_call = false;
++	bool any_call = false;	/* ztOS 0418: any call state but idle, none or ended
++				 * (CALL_COVER_SETTLE_MS after "call_screen": the report
++				 * may say the call a moment after the line came) */
+ 	int wifi = -2;
+ 	char line[128];
+ 	while (f && fgets(line, sizeof(line), f)) {
+@@ -6937,11 +6952,24 @@ static void modem_read(struct zt_server *server) {
+ 			wifi = atoi(value);
+ 		} else if (strcmp(line, "call") == 0) {
+ 			server->cell_call = !strcmp(value, "dialing") || !strcmp(value, "ringing") || !strcmp(value, "active");
++			any_call = value[0] && strcmp(value, "idle") && strcmp(value, "none") && strcmp(value, "ended");
+ 		}
+ 	}
+ 	if (f) {
+ 		fclose(f);
+ 	}
++	if (!any_call && server->call_over_lock && now_ms() - server->call_cover_ms > CALL_COVER_SETTLE_MS) {
++		/* ztOS 0418, after shell 26's cross-review (R2): the modem's report
++		 * says no call of any kind, and the Phone still covers the lock (no
++		 * "call_screen end": zmodemd restarted, or the Phone stayed open
++		 * after the call): the lock again, whole. No report at all (zmodemd
++		 * gone and not started again, its second pass, R2b) counts as no
++		 * call: nothing can say one is going on */
++		wlr_log(WLR_INFO, "lock: no call in the modem's report, the Phone no longer covers the lock");
++		call_cover_end(server);
++		draw_status(server);
++		damage(server);
++	}
+ 	if (server->cell_data_asked) {
+ 		/* ztOS 0070: the tile stays as touched until the daemon says so too, or 15 s */
+ 		bool asked = server->cell_data_asked == 2;
+@@ -8132,10 +8160,10 @@ static double lock_media_y(struct zt_server *server) {
+ static void lock_media_paint(struct zt_server *server, cairo_t *cr) {
+ 	double bx = LOCK_MEDIA_BX(server);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	draw_text(cr, server->media_title[0] ? server->media_title : "Unknown", FONT_SEMILIGHT, 16,
++	draw_text_as_is(cr, server->media_title[0] ? server->media_title : zt_tr("Unknown"), FONT_SEMILIGHT, 16,	/* 0418 */
+ 		20, 4, bx - 28, 0, false);
+ 	cairo_set_source_rgb(cr, 0.73, 0.73, 0.73);
+-	draw_text(cr, server->media_artist, FONT_REGULAR, 12, 20, 26, bx - 28, 0, false);
++	draw_text_as_is(cr, server->media_artist, FONT_REGULAR, 12, 20, 26, bx - 28, 0, false);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	draw_media_buttons(cr, bx, LOCK_MEDIA_BW, LOCK_MEDIA_H / 2, server->media_playing, 0.8);
+ }
+@@ -8196,7 +8224,7 @@ static void lock_clock_paint(struct zt_server *server, cairo_t *cr) {
+ 		cairo_line_to(cr, cx, cy);
+ 		cairo_line_to(cr, cx + r * 0.45, cy + r * 0.25);
+ 		cairo_stroke(cr);
+-		draw_text(cr, server->lock_alarm, FONT_SEMILIGHT, 18, 42, y, server->width - 62, 0, false);
++		draw_text_as_is(cr, server->lock_alarm, FONT_SEMILIGHT, 18, 42, y, server->width - 62, 0, false);	/* 0418 */
+ 	}
+ }
+ 
+@@ -16056,9 +16084,24 @@ static void pc_drop(struct zt_server *server, bool verify) {
+ 	if (t) wl_event_source_timer_update(t, 0);
+ }
+ 
++/* ztOS (Galaxy S10) 0418, after shell 26's cross-review (R1): the PIN failed
++ * open. Whenever the daemon did not answer, answered late, or its word was
++ * old (and at boot, before its socket is there), the swipe opened the lock.
++ * zrn-passcoded now keeps a mark that a passcode is set, in its directory
++ * (0711): PC_SET_MARK, root's, 0644. With it the pad always
++ * comes, and only the daemon's "ok" opens; no answer, a late one or a bad one
++ * says so on the pad, never opens. The daemon's own word that no passcode is
++ * set ("not-set") still opens: it is there and says so. Without the mark,
++ * as before (no passcode: the swipe). */
++#define PC_SET_MARK	"/var/lib/zrn-passcode/set"
++
++static bool pc_mark(void) {
++	return access(PC_SET_MARK, F_OK) == 0;
++}
++
+ static bool pc_needed(struct zt_server *server) {
+-	return server->pc_required && server->pc_status_ms &&
+-		now_ms() - server->pc_status_ms < PC_STALE_MS;
++	return pc_mark() || (server->pc_required && server->pc_status_ms &&
++		now_ms() - server->pc_status_ms < PC_STALE_MS);
+ }
+ 
+ static void pc_status_refresh(struct zt_server *server) {
+@@ -16208,6 +16251,17 @@ static void pc_verdict(struct zt_server *server, const char *reply) {
+ 		draw_pc(server);
+ 		return;
+ 	}
++	if (pc_mark() && strcmp(code, "not-set") != 0) {
++		/* ztOS 0418: a passcode is set: no answer is not a yes */
++		wlr_log(WLR_ERROR, "passcode: %s, a passcode is set: the lock stays", reply ? (code[0] ? code : "bad reply") : "no reply");
++		snprintf(server->pc_note, sizeof(server->pc_note), "%s", ZT_("the PIN can't be checked now. Try again."));
++		server->pc_note_err = true;
++		server->pc_shake = 1.0f;
++		animate(server, &server->pc_shake, 0.0f, 300, 0, true);
++		pc_status_refresh(server);	/* the daemon asked again, for the next try */
++		draw_pc(server);
++		return;
++	}
+ 	wlr_log(WLR_ERROR, "passcode fallback: %s, falling back to swipe", reply ? (code[0] ? code : "bad reply") : "no reply");
+ 	lock_open(server);
+ }
+@@ -18122,6 +18176,7 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 			wlr_log(WLR_INFO, "alarm: a call comes, its page waits for the call's end");
+ 		}
+ 		server->call_over_lock = true;
++		server->call_cover_ms = now_ms();	/* 0418 */
+ 		draw_status(server);
+ 		char mark_path[256];
+ 		runtime_file(mark_path, sizeof(mark_path), "ztmetro-call-locked");

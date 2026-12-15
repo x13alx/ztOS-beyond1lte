@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte), ztOS 0.6 (shell 12, branch 06-s12-camera,
+ * docs/versions/06-journal-s12-camera.md, lot 3): the rear wide-angle camera
+ * S5K2L4, its PMIC S2MPB03 and their buses, and the CSIS0 receiver. Needs
+ * the S2MPB02 node ("s2mpb02: pmic@59", exynos9820-beyond1lte-flash.dtsi),
+ * to which it adds LDO14 and BUCK1, and the socle for CIS_CLK0. Not included by any build yet: nothing of it can
+ * be built before the socle gives SOCLE_CIS_CLK0.
+ *
+ * Two values are never guessed; cpp stops without them:
+ *   CAM_I2C0_HZ      the ipclk of hsi2c@10860000 (USI of PERIC1, I2C_CAM0),
+ *                    read on the phone until the socle's cmu_peric1 (R-P2
+ *                    of 2026-12-14: source CLKCMU_PERIC1_IP, divider 1, its
+ *                    rate still to read);
+ *   SOCLE_CIS_CLK0   the socle's CIS_CLK0 (06-camera.md 3.1), shared with the
+ *                    telephoto in Samsung's tree (use_mclk_share): here only
+ *                    the wide-angle uses it.
+ * CAM_I2C_CMGP1_HZ, the ipclk of hsi2c@15D30000 (CMGP): read on 2026-12-14
+ * (R-P3) as CMGP_BUS, from the APM's bus, divider 1, rate not readable from
+ * the CMGP side. As for hsi2c_cmgp3 (exynos9820.dtsi), 400 MHz is above
+ * anything it can be (Samsung asks 200 MHz): the bus then runs at 100 kHz or
+ * slower, never faster. Defined here unless given.
+ * Relevés of 2026-12-14 (docs/materiel/releves-06-demandes.md, relevé 3)
+ * also found the S2MPB03 bus pins gpm6-0/gpm7-0 in function 1, not 3: S-Boot
+ * does not set them, so they get a pin state here (function 3).
+ *
+ * From this phone's device tree (releves/06-live.dts, out of Git):
+ *   hsi2c@10860000 l.9175-9208: SPI 0x19a (410), pins hsi2c0-bus (gpc0-0/1,
+ *     function 2) l.2772-2779, hsi2c0-bus-in (function 0) l.3434-3441; fast
+ *     mode plus at 1 MHz in Samsung's tree, 100 kHz here until it is proven;
+ *   fimc-is-2l4@10 l.9201-9207: address 0x10, rev_reg <0x02 0x02 0xa002 0xa102>;
+ *   fimc-is_sensor_2l4@20 l.17179-17204: reset gpg2-6, MCLK pin gpc1-4,
+ *     sensor-mclk0-out (function 1, pull-down) l.2984-2991, sensor-mclk0-fn
+ *     (function 2) l.3029-3036; OIS reset gpg0-6 (left alone: no OIS);
+ *   hsi2c@15D30000 l.10602-10621: SPI 0x4f (79), pins hsi2c42-bus (gpm6-0,
+ *     gpm7-0, function 3) l.907-914;
+ *   s2mpb03_pmic@56 l.10622-10680: the seven LDOs (LDO7, OIS, not described);
+ *   s2mpb02-ldo14 l.10084-10090 (VDDAF_COMMON_CAM, 3.3 V), s2mpb02-buck1
+ *     l.9976-9984 (1.3 V in Samsung's tree: read only here);
+ *   fimc_is_sensor@17030000 l.6254-6292: CSIS0, link 0x17030000, write DMA
+ *     0x170a0000, SPI 309 (0x135) and 315 (0x13b); D-PHY dphy_m4s4_csis0
+ *     l.6194-6204: 0x19160b00, isolation PMU + 0x70c, reset bit 0.
+ * The S10e's tree (B0 e4852ec, exynos9820.dtsi l.1873-1895) has the same
+ * CSIS0 and marks its D-PHY as the D/C combo one, its isolation bit as
+ * shared with the display.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-14.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+
+#ifndef CAM_I2C0_HZ
+#error "CAM_I2C0_HZ (clock of hsi2c@10860000, read on the phone) is not defined"
+#endif
+#ifndef CAM_I2C_CMGP1_HZ
+#define CAM_I2C_CMGP1_HZ 400000000	/* upper bound, as hsi2c_cmgp3 */
+#endif
+#ifndef SOCLE_CIS_CLK0
+#error "SOCLE_CIS_CLK0 (CIS_CLK0 of the socle, 06-camera.md 3.1) is not defined"
+#endif
+
+/ {
+	/* stand in for the two ipclks until the socle's cmu_peric1 and CMGP clocks */
+	i2c_cam0_ipclk: clock-i2c-cam0-ipclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <CAM_I2C0_HZ>;
+		clock-output-names = "i2c_cam0_ipclk";
+	};
+
+	i2c_cmgp1_ipclk: clock-i2c-cmgp1-ipclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <CAM_I2C_CMGP1_HZ>;
+		clock-output-names = "i2c_cmgp1_ipclk";
+	};
+};
+
+/* S2MPB02: the AF rail (also the focus motor's) and BUCK1, read only */
+&s2mpb02 {
+	regulators {
+		pb02_ldo14: ldo14 {
+			regulator-name = "VDDAF_COMMON_CAM";
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		/* no constraint: the driver has no write operation for it */
+		pb02_buck1: buck1 {
+			regulator-name = "S2MPB02_BUCK1";
+		};
+	};
+};
+
+&pinctrl_peric1 {
+	cam0_i2c_entree: cam0-i2c-entree {
+		samsung,pins = "gpc0-0", "gpc0-1";
+		samsung,pin-function = <0>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam0_i2c_fn: cam0-i2c-fn {
+		samsung,pins = "gpc0-0", "gpc0-1";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_mclk0_repos: cam-mclk0-repos {
+		samsung,pins = "gpc1-4";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <1>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_mclk0_fn: cam-mclk0-fn {
+		samsung,pins = "gpc1-4";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+/* the CMGP pin controller, for gpm6-0 and gpm7-0 only (no pdn fields on CMGP
+ * banks: function, pull, drive) */
+&pinctrl_cmgp {
+	status = "okay";
+
+	cmgp1_i2c_fn: cmgp1-i2c-fn {
+		samsung,pins = "gpm6-0", "gpm7-0";
+		samsung,pin-function = <3>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+&soc {
+	/* I2C_CMGP1: the S2MPB03. USI mode (SYSREG_CMGP 0x15c22014 = 4, R-P4) and
+	 * clocks as S-Boot leaves them; the pins set here */
+	hsi2c_cmgp1: i2c@15d30000 {
+		compatible = "samsung,exynos9820-hsi2c",
+			     "samsung,exynosautov9-hsi2c";
+		reg = <0x15d30000 0x1000>;
+		interrupts = <GIC_SPI 79 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&i2c_cmgp1_ipclk>;
+		clock-names = "hsi2c";
+		clock-frequency = <100000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cmgp1_i2c_fn>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+
+		pmic@56 {
+			compatible = "ztos,s2mpb03-b1lte";
+			reg = <0x56>;
+			vin-supply = <&pb02_buck1>;
+
+			regulators {
+				pb03_ldo1: ldo1 {
+					regulator-name = "VDDD_1.0V_CAM";
+					regulator-min-microvolt = <1050000>;
+					regulator-max-microvolt = <1050000>;
+				};
+
+				pb03_ldo2: ldo2 {
+					regulator-name = "VDDQ_1.1V_CAM";
+					regulator-min-microvolt = <1100000>;
+					regulator-max-microvolt = <1100000>;
+				};
+
+				pb03_ldo3: ldo3 {
+					regulator-name = "VDDIO_1.8V_CAM";
+					regulator-min-microvolt = <1800000>;
+					regulator-max-microvolt = <1800000>;
+				};
+
+				/* 0.7 to 1.025 V in Samsung's tree: the sensor sets 1.025 V */
+				pb03_ldo4: ldo4 {
+					regulator-name = "VDDD_RET_1.0V_CAM";
+					regulator-min-microvolt = <700000>;
+					regulator-max-microvolt = <1025000>;
+				};
+
+				pb03_ldo5: ldo5 {
+					regulator-name = "VDDA_2.4V_CAM";
+					regulator-min-microvolt = <2400000>;
+					regulator-max-microvolt = <2400000>;
+				};
+
+				pb03_ldo6: ldo6 {
+					regulator-name = "VDDA_2.8V_CAM";
+					regulator-min-microvolt = <2800000>;
+					regulator-max-microvolt = <2800000>;
+				};
+			};
+		};
+	};
+
+	/* I2C_CAM0: the wide-angle sensor */
+	hsi2c_0: i2c@10860000 {
+		compatible = "samsung,exynos9820-hsi2c",
+			     "samsung,exynosautov9-hsi2c";
+		reg = <0x10860000 0x1000>;
+		interrupts = <GIC_SPI 410 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&i2c_cam0_ipclk>;
+		clock-names = "hsi2c";
+		clock-frequency = <100000>;
+		pinctrl-names = "default", "on_i2c", "off_i2c";
+		pinctrl-0 = <&cam0_i2c_entree>;
+		pinctrl-1 = <&cam0_i2c_fn>;
+		pinctrl-2 = <&cam0_i2c_entree>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+
+		cam_principal: camera@10 {
+			compatible = "samsung,s5k2l4";
+			reg = <0x10>;
+			clocks = <SOCLE_CIS_CLK0>;
+			clock-names = "mclk";
+			/* Samsung module-2l4.c l.272-301, without the OIS */
+			vddret-supply = <&pb03_ldo4>;
+			avdd-supply = <&pb03_ldo6>;
+			avdd2-supply = <&pb03_ldo5>;
+			dvdd-supply = <&pb03_ldo1>;
+			afvdd-supply = <&pb02_ldo14>;
+			dovdd-supply = <&pb03_ldo3>;
+			vddq-supply = <&pb03_ldo2>;
+			reset-gpios = <&gpg2 6 GPIO_ACTIVE_LOW>;
+			pinctrl-names = "repos", "mclk";
+			pinctrl-0 = <&cam_mclk0_repos>;
+			pinctrl-1 = <&cam_mclk0_fn>;
+			orientation = <1>;	/* rear */
+
+			port {
+				cam_principal_out: endpoint {
+					remote-endpoint = <&csis0_in>;
+					data-lanes = <1 2 3 4>;
+					link-frequencies = /bits/ 64 <1027000000>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * Receiver (zcam-csis-b1lte), second instance. DMA top and SYSREG_ISPPRE
+	 * shared with CSIS1 (the driver maps them without claiming them). PHY
+	 * reset at SYSREG + 0x500 bit 0, DMA input at + 0x40c. Enabled only with
+	 * CAM06_CSIS0, which needs the socle's domain and clocks.
+	 */
+	csis0: csis@17030000 {
+		compatible = "ztos,exynos9820-csis";
+		reg = <0x17030000 0x1000>, <0x170a0000 0x1000>, <0x19160b00 0x500>,
+		      <0x170e0000 0x100>, <0x17020000 0x1000>;
+		reg-names = "csis", "dma", "phy", "dma-top", "sysreg";
+		interrupts = <GIC_SPI 309 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 315 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "csis", "dma";
+		samsung,pmu-syscon = <&pmu_system_controller 0x70c>;
+		ztos,csis-id = <0>;
+		ztos,phy-reset-bit = <0>;
+		ztos,hs-settle = <10>;
+		ztos,lane-mbps = <2054>;
+		ztos,dc-combo-phy;
+		ztos,iso-shared;
+#ifdef CAM06_CSIS0
+#if !defined(SOCLE_PD_ISPPRE) || !defined(SOCLE_CLK_CSIS0) || !defined(SOCLE_CLK_PDP_DMA) || !defined(SOCLE_CLK_SYSMMU_ISPPRE)
+#error "CAM06_CSIS0 needs SOCLE_PD_ISPPRE and the socle's clocks SOCLE_CLK_CSIS0, _PDP_DMA, _SYSMMU_ISPPRE (06-camera.md 3.2)"
+#endif
+		power-domains = <SOCLE_PD_ISPPRE>;
+		clocks = <SOCLE_CLK_CSIS0>, <SOCLE_CLK_PDP_DMA>, <SOCLE_CLK_SYSMMU_ISPPRE>;
+		clock-names = "csis", "dma", "mmu";
+		status = "okay";
+#else
+		status = "disabled";
+#endif
+
+		port {
+			csis0_in: endpoint {
+				remote-endpoint = <&cam_principal_out>;
+				data-lanes = <1 2 3 4>;
+			};
+		};
+	};
+};

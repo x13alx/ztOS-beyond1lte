@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# zalarmd : le socket de la session de metro. systemd le tient ; sans alarme
+# ni minuteur, aucun processus ne tourne, et le premier client relance le
+# service (etude-06-horloge.md 3.1).
+[Unit]
+Description=Alarmes et minuteurs de ztOS (socket)
+
+[Socket]
+ListenStream=%t/zalarmd.sock
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

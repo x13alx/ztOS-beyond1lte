@@ -6,6 +6,35 @@ Ce qui a changé à chaque version du portage pour le Galaxy S10, la plus récen
 - **Changed** : ce qui marche autrement.
 - **Fixed** : ce qui était cassé.
 
+## [0.6.0 alpha, en cours] - 2026-12-15
+
+**Mise à jour du 15 décembre 2026 (nuit)** : noyau de la 0.6 installé (Linux 7.3.7, construction `#119`) avec une nouvelle construction de la recovery ; quatre images de plus (d à g), toujours depuis le PC en gardant les données.
+
+- **Added** : **son pendant les appels, dans les deux sens** (écouteur, haut-parleur, micro ouvert et coupé), vérifié étape par étape pendant un appel d'essai guidé, allumé par défaut ; commandes `ztstore autoriser`, `retirer`, `depot ajouter`, `depot retirer`, `liste` pour ouvrir le Store depuis le Terminal ; LocalSend permis dans le Store.
+- **Fixed** : **données mobiles 4G pour les applications** (les premières images de la 0.6 portaient une mauvaise construction du module du modem ; un contrôle de la construction la refuse désormais) ; sortie du son en appel à l'écouteur et non au haut-parleur du bas ; bouton haut-parleur qui coupait le son ; micros qui ne s'allumaient pas en appel (alimentation de la puce des micros posée avant eux) ; installation depuis le PC : trois cas rares où « garder les données » pouvait quand même effacer, trouvés à la relecture avant toute installation réelle.
+- **Changed** : recovery : shell par USB **fermé par défaut**, ouvert de lui-même seulement quand ztOS a demandé l'installation ; bouton « copier par USB » des journaux retiré (il n'avait pas de code) ; tout échec d'une action est dit à l'écran. Paramètres : quatre réglages sans effet retirés.
+- **Problèmes connus** : sons de l'interface muets pendant la session qui suit un redémarrage brusque ou une réinstallation (cause probable trouvée, pas corrigée) ; corrections de la Galerie et du Navigateur installées mais pas revérifiées sur le téléphone ; Brave lent à s'ouvrir ; pas d'IPv6 sur les données mobiles ; catalogue du Store à recharger à la main.
+
+Ce qui suit décrit les premières images, du 14 décembre au soir ; les « problèmes connus » de ce soir-là qui sont corrigés depuis sont dits ci-dessus.
+
+Premières images de la 0.6 (trois de suite, la dernière à 21 h), installées sur le téléphone de test le 14 décembre au soir, **depuis le PC, en gardant les données** (dossier personnel, réglages et témoins comptés avant et après chaque installation : rien de perdu). Le noyau est encore celui de la 0.5.3.3 (Linux 7.3.7) : les pièces de la 0.6 qui demandent un nouveau noyau sont écrites, pas encore allumées ; ce noyau est construit (pièces éteintes par défaut), pas encore installé. La 0.6 continue : cette section décrit ce qui tourne ce soir, défauts compris.
+
+### Added
+- **Applications du portage**, écrites pour ztOS, sur des pièces communes (cercles d'action, menus, base de données) : **Téléphone**, **Messages** (fil sans plafond, brouillon gardé, recherche dans tous les messages), **Contacts**, **Horloge** (alarmes et minuteurs tenus par un service à part, horloge mondiale, chronomètre), **Musique**, **Galerie**, **Fichiers**, **Store** (Flatpak) et **Navigateur** (moteur WPE WebKit). Installées sur le téléphone, chacune lancée une fois : aucune n'a planté (de 93 à 173 Mo de mémoire) ; Galerie et Navigateur ont des défauts ouverts (ci-dessous).
+- **Installation depuis le PC en gardant les données**, par la recovery reconstruite pour la 0.6 : l'installation refuse de partir si la recovery est déjà au travail ; des données illisibles ne sont jamais prises pour des données absentes.
+
+### Changed
+- La garde de chaleur de la batterie lit la vraie sonde de la batterie (la jauge du noyau donnait une valeur figée).
+- Angelfish et Qt ne sont plus dans l'image : le Navigateur les remplace.
+
+### Problèmes connus (vus sur le téléphone ce soir)
+- **4G pour les applications** : en 4G seule, le Store et le Navigateur ne chargent rien ; en Wi-Fi, tout charge en quelques secondes. Relevé : modem inscrit, route et DNS posés, le ping passe, mais les réponses DNS et TCP n'arrivent jamais. Cause recherchée côté démon du modem.
+- **Galerie** : le diaporama plante ; « détails » fait quitter l'appli ; le rognage avance par à-coups ; « ajouter à un album » ne confirme rien. En faisant défiler des captures d'écran en plein écran, elle figeait tout le téléphone quelques secondes : corrigé dans la dernière image, pas encore revérifié.
+- **Navigateur** : le clavier ne s'ouvre pas quand on touche un champ d'une page ; des touchers arrivent en retard ou au mauvais endroit ; défilement saccadé ; mise en page trop espacée.
+- **Son de démarrage** : il manquait (joué avant que la sortie des haut-parleurs soit prête) ; corrigé dans la dernière image, pas encore revérifié.
+- Page du code PIN de la SIM : six emplacements fixes ; elle en montre maintenant quatre au repos, puis un de plus par chiffre jusqu'à huit. La tuile d'Angelfish restait sur l'accueil, l'appli retirée. Corrigés dans la dernière image, pas encore revérifiés.
+- **Écrit, pas encore allumé** (noyau de la 0.6, construit, pas encore installé) : son pendant les appels, améliorations de la charge, casque, appareil photo, veille. Le son des appels reste coupé, le micro très faible, et le téléphone chauffe la nuit faute de veille (la garde de chaleur protège en attendant).
+
 ## [0.5.3.3] - 2026-12-14
 
 Nouveau noyau de la série 0.5.3 (toujours Linux 7.3.7 : module du modem avec le chemin des paquets de données, Bluetooth complété pour `bluetoothd`), puis trois images. La 0.5.3.2 a été installée sur le téléphone de test le 13 décembre au soir, la 0.5.3.3 le 14 : elles sont réunies ici. Ce qui suit est éprouvé sur le téléphone, sauf mention contraire.
@@ -55,7 +84,7 @@ Corrections de l'image seule, sur le noyau de la 0.5.2 (noyau inchangé). Les im
 Noyau 7.3.7. Installée sur le téléphone de test le 13 décembre 2026, par notre recovery ; contrôlée le même jour (système en lecture seule, données à part, aucune unité en échec). Ce qui suit est éprouvé sur le téléphone, sauf mention contraire.
 
 ### Added
-- **ztOS Recovery 1.2**, notre propre recovery, dans la partition RECOVERY : tactile, six langues, niveau de batterie sur chaque écran, écran au noir après une minute sans personne (un toucher le rallume), mode téléchargement. La 1.1 a installé ztOS sur le nouveau partitionnement le 12 décembre ; la 1.2 est sur le téléphone depuis le 13. Nouveau en 1.2, écrit et essayé sur le PC, pas encore servi sur le téléphone : interrupteur **« garder mes données »** à la réinstallation, bouton « annuler » pendant l'attente du PC, journal du travail ouvert depuis l'écran de suivi, version du système installé dans le titre, shell de secours par USB **éteint par défaut** (interrupteur sur l'accueil). Détail : [docs/recovery.md](docs/recovery.md).
+- **ztOS Recovery 1.2**, notre propre recovery, dans la partition RECOVERY : tactile, six langues, niveau de batterie sur chaque écran, écran au noir après une minute sans personne (un toucher le rallume), mode téléchargement. La 1.1 a installé ztOS sur le nouveau partitionnement le 12 décembre ; la 1.2 est sur le téléphone depuis le 13. Nouveau en 1.2, écrit et essayé sur le PC, pas encore servi sur le téléphone : interrupteur **« garder mes données »** à la réinstallation, bouton « annuler » pendant l'attente du PC, journal du travail ouvert depuis l'écran de suivi, version du système installé dans le titre. Shell de secours par USB : il est **ouvert d'office** à chaque démarrage de la recovery ; l'interrupteur de l'accueil n'agit pas encore (correction du 14 décembre 2026 : cette ligne disait à tort « éteint par défaut »). Détail : [docs/recovery.md](docs/recovery.md).
 - **Bluetooth** tenu par le noyau : la puce BCM4375 démarre. **Ne marche pas encore** : `hci0` apparaît, mais une fois allumé dans les Paramètres il se coupe seul après 10 à 15 s ; la recherche ne trouve aucun appareil et le S10 n'est vu par aucun. Cause recherchée.
 - **Vibreur** : marche, allumé par défaut (clavier, navigation, appui long, motifs des appels : longs, courts, saccadés, battement de cœur).
 - **Modem** : notre démon `zmodemd`, dans l'image, démarré par défaut ; EFS jamais écrit. Il démarre et voit le réseau (20801), mais ne s'inscrit pas tant que la SIM attend son code PIN, que ztOS ne sait pas encore demander.

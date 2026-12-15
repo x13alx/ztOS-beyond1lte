@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte), ztOS 0.6: the socle, steps S1 (ACPM held by the
+ * kernel), S2 (first clock block, CMU_APM) and S3 (main PMIC S2MPS19 behind
+ * the ACPM). docs/versions/06-socle.md.
+ * Included by scripts/build-boot-b1lte.sh only with SOCLE=1; without it none
+ * of this exists.
+ *
+ * What it does on the phone, without the witness /var/lib/ztos/socle.on:
+ * - cmu_apm: our built-in clock driver (clk-exynos9820-ztos.c) registers the
+ *   path to the mailbox gate; its probe writes no register, and of_iomap
+ *   claims no region (the S0 reads through /dev/mem stay possible);
+ * - mailbox and ACPM: drivers are modules (EXYNOS_MBOX=m,
+ *   EXYNOS_ACPM_PROTOCOL=m), blacklisted, loaded by zsocle-b1lte only with
+ *   the witness. Until then nothing binds and zacpm-b1lte keeps the ACPM.
+ * - apm_sram: NO compatible on purpose. CONFIG_SRAM=y would bind
+ *   "mmio-sram" at boot and claim the region with devm_ioremap_resource,
+ *   cutting zacpm-b1lte off the SRAM while the witness is absent. The ACPM
+ *   driver only needs its address (of_address_to_resource, devm_ioremap:
+ *   no claim, drivers/firmware/samsung/exynos-acpm.c acpm_probe).
+ *
+ * Values from this phone's device tree (releves/06-live.dts, out of Git):
+ * acpm_ipc l.8712-8723: mailbox 0x15900000/0x1000, SRAM 0x02039000/0x30000,
+ * interrupt SPI 0x28 (40), initdata 0x7000 (in the driver,
+ * scripts/patch-acpm-exynos9820.py). The mailbox layout is the Exynos 850
+ * one of Linux 7.3.7 (06-socle.md 2.1). CMU_APM 0x15800000, size 0x8000:
+ * Samsung cmucal-sfr.c l.17 (SFR_BLOCK(CMU_APM, 0x15800000, 0x8000)).
+ * The mailbox interrupt is described but unused: the 7.3.7 driver polls
+ * (it masks all 16 channels at probe, W1).
+ *
+ * PMIC (S3, 06-socle.md sections 15 and 17): sec-acpm and our output driver
+ * are modules (MFD_SEC_ACPM=m), blacklisted, loaded by zsocle-b1lte with the
+ * witness. Interrupt: gpa0-1, level low, as Samsung (s2mps19,irq-gpio,
+ * releves/06-live.dts l.12101-12107) and B0. Only the three switchable
+ * outputs are described (touch LDO19M, LDO27M; micro LDO18M): no voltage
+ * (no apply_uV), no ramp, no initial mode, no always-on, so registering them
+ * writes nothing; the driver drops CHANGE_VOLTAGE. Undescribed outputs are
+ * never registered. No wakeup-source: it would program the EINT wake mask at
+ * suspend, left to the sleep line (06-veille.md).
+ *
+ * Not here (06-socle.md section 3): the PMIC buck outputs (S4), the RTC
+ * (S5), the DVFS clocks (S6, no assigned-clock-rates), the domains
+ * (S7), the SysMMUs (S8).
+ *
+ * With the zrtc node (RTC=1): both are in the same tree (2026-12-14,
+ * 06-socle.md section 18). The installed BOOT has RTC=1, and SOCLE=1 without
+ * the witness must change nothing, so the clock stays with zrtc-b1lte. The
+ * two never run together: zrtc-b1lte has its own access to the ACPM queue
+ * and holds gpa0-1; zsocle-b1lte refuses to load anything until the "rtc"
+ * piece exists (step S5), which takes zrtc-b1lte's place in the same step.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-12.
+ */
+
+#include <dt-bindings/clock/samsung,exynos9820-ztos.h>
+
+/ {
+	firmware {
+		acpm_ipc: power-management {
+			compatible = "samsung,exynos9820-acpm-ipc";
+			mboxes = <&ap2apm_mailbox>;
+			shmem = <&apm_sram>;
+
+			pmic {
+				compatible = "samsung,s2mps19-pmic";
+				interrupts-extended = <&gpa0 1 IRQ_TYPE_LEVEL_LOW>;
+
+				regulators {
+					ldo18m {
+						regulator-name = "codec_ldo18m";
+					};
+
+					ldo19m {
+						regulator-name = "tsp_io";
+					};
+
+					ldo27m {
+						regulator-name = "tsp_avdd";
+					};
+				};
+			};
+		};
+	};
+};
+
+&soc {
+	apm_sram: sram@2039000 {
+		reg = <0x02039000 0x30000>;
+	};
+
+	cmu_apm: clock-controller@15800000 {
+		compatible = "samsung,exynos9820-cmu-apm";
+		reg = <0x15800000 0x8000>;
+		#clock-cells = <1>;
+	};
+
+	ap2apm_mailbox: mailbox@15900000 {
+		compatible = "samsung,exynos9820-mbox", "samsung,exynos850-mbox";
+		reg = <0x15900000 0x1000>;
+		clocks = <&cmu_apm ZCLK_APM_MAILBOX_AP_PCLK>;
+		clock-names = "pclk";
+		interrupts = <GIC_SPI 40 IRQ_TYPE_LEVEL_HIGH>;
+		#mbox-cells = <0>;
+	};
+
+	/*
+	 * CMU_CMU: the camera sensor clocks CIS_CLK0, 1, 3 only, Q-channel only
+	 * (06-camera.md 3.1.1 ; 06-socle.md section 27). Driver
+	 * zt_cis_exynos9820, a module loaded by zsocle-b1lte with the witness
+	 * (piece "cmu"): no write at probe, the mux and divider read only.
+	 */
+	zt_cmu_cmu: clock-controller@1a240000 {
+		compatible = "ztos,exynos9820-cis-clk";
+		reg = <0x1a240000 0x4000>;
+		#clock-cells = <1>;
+	};
+};
+
+/*
+ * The contract with the camera line (06-camera.md 3.1.1): build-boot-b1lte.sh
+ * defines SOCLE_CIS_CLK1 and SOCLE_CIS_CLK3 itself (build variables, written
+ * just before the camera's dtsi, which come BEFORE this file in the .dts).
+ * Their values, as numbers (the dt-bindings header is not yet read there):
+ *   SOCLE_CIS_CLK0 = "&zt_cmu_cmu 0", SOCLE_CIS_CLK1 = "&zt_cmu_cmu 1",
+ *   SOCLE_CIS_CLK3 = "&zt_cmu_cmu 3"  (ZT_CIS_CLKn of samsung,exynos9820-ztos.h)
+ */

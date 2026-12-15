@@ -400,6 +400,38 @@ for a in console console-allumer "console-on x"; do
 	run $a; [ $CODE = 2 ] && ok "c16 « $a » : code 2" || ko "c16 « $a » code $CODE"
 done
 
+# u1 à u6 (2026-12-14, shell par USB) : le témoin de la demande d'installation,
+# lu (usb-etat, lecture seule) et effacé (usb-effacer), mêmes gardes que la console
+echo "shell par USB : usb-etat, usb-effacer"
+TU=$TD/recovery-usb.demande
+tu() { if [ -L "$FS/$TU" ]; then echo lien; elif [ -f "$FS/$TU" ]; then echo fichier; elif [ -e "$FS/$TU" ]; then echo autre; else echo absent; fi; }
+mkc; F0=$(fsl)
+run usb-etat
+[ $CODE = 5 ] && [ "$OUT" = "USB pas demande" ] && ! grep -q 'rw,' "$T/st/mount.log" && ok "u1 usb-etat sans temoin : code 5, montage ro,noload seulement" || ko "u1 code $CODE : $OUT"
+propre u1
+run usb-effacer
+[ $CODE = 0 ] && echo "$OUT" | grep -q "pas de demande d'installation" && [ "$(fsl)" = "$F0" ] && ok "u2 usb-effacer sans temoin : code 0, rien ecrit" || ko "u2 code $CODE : $OUT"
+propre u2
+mkdir -p "$FS/$TD"; : > "$FS/$TU"; : > "$FS/$TM"; rm -f "$T/run/zdata.journal"
+run usb-etat; [ $CODE = 0 ] && [ "$OUT" = "USB demande" ] && ! grep -q "zufs" "$T/run/zdata.journal" 2>/dev/null && ok "u3 usb-etat avec temoin : code 0, aucun verrou ouvert" || ko "u3 code $CODE : $OUT"
+propre u3
+run usb-effacer
+[ $CODE = 0 ] && [ "$(tu)" = absent ] && [ "$(temoin)" = fichier ] && echo "$OUT" | grep -q "temoin $TU retire" && [ "$(fsl)" = "$F0" ] &&
+	ok "u4 usb-effacer : temoin de la demande retire, celui de la console intact, rien d'autre" || ko "u4 code $CODE : $OUT"
+propre u4
+run usb-etat; [ $CODE = 5 ] && ok "u4 ensuite : usb-etat code 5" || ko "u4 ensuite code $CODE"
+rm -f "$FS/$TU"; ln -s /etc/hostname "$FS/$TU"
+run usb-etat; c1=$CODE; run usb-effacer; c2=$CODE
+[ $c1 = 1 ] && [ $c2 = 1 ] && [ "$(tu)" = lien ] && ok "u5 temoin en lien : etat et effacer refuses (code 1), lien intact" || ko "u5 : $c1 $c2"
+propre u5
+mkc; rm -f "$FS/.ztos-initialise"; mkdir -p "$FS/$TD"; : > "$FS/$TU"
+run usb-etat; c1=$CODE; run usb-effacer; c2=$CODE
+[ $c1 = 6 ] && [ $c2 = 6 ] && [ "$(tu)" = fichier ] && ok "u6 donnees jamais demarrees : etat et effacer code 6, rien ecrit" || ko "u6 : $c1 $c2"
+propre u6
+for a in usb usb-etat-x "usb-effacer x"; do
+	run $a; [ $CODE = 2 ] && ok "u6 « $a » : code 2" || ko "u6 « $a » code $CODE"
+done
+
 echo "recovery 1.2 : le crochet console"
 H2=$T/h2; mkdir -p "$H2/bin" "$H2/run"
 co() { rm -f "$H2/appels" "$H2/run/"*; ZR_BIN=$H2/bin ZR_RUN=$H2/run $SH "$PWD/kernel/beyond1lte/zrecovery-console.sh" "$@" 2>/dev/null; CODE=$?

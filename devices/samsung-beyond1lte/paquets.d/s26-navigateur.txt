@@ -1,0 +1,8 @@
+# Le Navigateur (ztOS 0.6, shell 26, ligne 6.9) : son moteur, WPE WebKit 2.54.
+# pacman tire le reste : 24 paquets, 207,0 Mo installés (46,6 Mo
+# téléchargés), sur l'image sans Angelfish ni Qt (mesuré le 2026-12-14 par
+# applis/navigateur/essais/faisabilite/lot-wpe.py). Les schémas GSettings
+# doivent être compilés après l'installation (crochet de pacman) : sans
+# org.gnome.system.proxy, le processus réseau de WebKit avorte.
+# Pas de greffons GStreamer pour l'instant (pas de vidéo dans les pages).
+wpewebkit

@@ -1,0 +1,322 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-14, ztOS 0.6 (shell 13)
+#
+# zmtp-b1lte : le transfert de fichiers par USB, comme sur Android
+# (docs/versions/06-mtp.md). Au branchement : « charge seulement » ; sur
+# demande, « transfert de fichiers » : une fonction MTP (FunctionFS, répondeur
+# umtprd) AJOUTÉE au gadget du câble. Le réseau (ncm.usb0) et la console
+# série (acm.GS0) ne sont JAMAIS retirés : seul le lien functions/ffs.mtp
+# entre et sort de configs/c.1. Ajouter une fonction demande de délier puis
+# relier le gadget : le PC voit l'appareil se reconnecter (environ 1 s),
+# comme Android quand on change de mode USB.
+#
+#   zmtp-b1lte surveiller   (zmtp-b1lte.service) : suit le câble ; au
+#                           débranchement, retour à « charge seulement »
+#   zmtp-b1lte charge       « charge seulement » : la fonction MTP retirée
+#   zmtp-b1lte transfert    « transfert de fichiers » : refusé si le câble
+#                           n'est pas branché à un ordinateur ; les dossiers
+#                           ne sont montrés qu'une fois le téléphone déverrouillé
+#   zmtp-b1lte verrou       le téléphone se verrouille : dossiers cachés
+#   zmtp-b1lte deverrou     le téléphone se déverrouille : dossiers montrés
+#                           si le mode est « transfert »
+#   zmtp-b1lte etat         LECTURE SEULE : l'état publié
+#
+# Les actions sont lancées par zmtp-b1lte@ACTION.service (root), que polkit
+# laisse démarrer à la session active (51-zmtp.rules) : le shell (shell 4)
+# pour le choix de la notification et pour le verrou, Paramètres (shell 5)
+# pour le réglage par défaut. Contrat : docs/versions/06-mtp.md, section 4.
+#
+# SÛRETÉ (consigne de x13alx, 2026-12-14) :
+# - verrouillé PAR DÉFAUT : tant que la session n'a pas dit « deverrou »
+#   depuis ce démarrage, rien n'est montré (/run/zmtp/verrou absent =
+#   verrouillé) ; chaque dossier est déclaré « locked » à umtprd, qui ne le
+#   montre qu'après « umtprd -cmd:unlock » (file de messages en 0600 : root) ;
+# - seuls les dossiers Musique, Images, Documents et Téléchargements de
+#   l'utilisateur, résolus dans son dossier personnel (pas un lien qui en
+#   sort), jamais le système ; fichiers créés avec son UID et son GID ;
+# - au débranchement : retour à « charge seulement ».
+#
+# État publié (lisible par tous) : /run/zmtp/etat, une ligne :
+#   debranche | charge | transfert | transfert-verrouille | erreur <raison>
+#
+# Variables de TEST seulement (scripts/test-zmtp-b1lte.sh) : ZM_GADGET,
+# ZM_SYS, ZM_RUN, ZM_FFS, ZM_UMTPRD, ZM_SYSTEMCTL, ZM_MOUNT, ZM_UMOUNT,
+# ZM_MONTE, ZM_HOME, ZM_USER, ZM_DEFAUT, ZM_PERIODE, ZM_TOURS, ZM_ATTENTE.
+set -u
+G=${ZM_GADGET:-/sys/kernel/config/usb_gadget/zboot}
+SYS=${ZM_SYS:-/sys}
+RUN=${ZM_RUN:-/run/zmtp}
+FFS=${ZM_FFS:-/dev/ffs-mtp}
+UMTPRD=${ZM_UMTPRD:-/usr/bin/umtprd}
+SYSTEMCTL=${ZM_SYSTEMCTL:-systemctl}
+MOUNT=${ZM_MOUNT:-mount}
+UMOUNT=${ZM_UMOUNT:-umount}
+MONTE=${ZM_MONTE:-/proc/mounts}
+DEFAUT=${ZM_DEFAUT:-/var/lib/ztos/usb-transfert.defaut}
+PERIODE=${ZM_PERIODE:-1}
+# M12 (revue du shell 11) : « deverrou » ne suffit pas, toute appli de la
+# session peut le lancer. Il faut la PREUVE écrite par root (zrn-passcoded,
+# shell 4 : code accepté) après le dernier verrouillage. Sans elle, rien
+# n'est montré (côté sûr). Contrat : docs/versions/06-mtp.md, section 4.
+PREUVE=${ZM_PREUVE:-/run/zrn-passcode/deverrouille}
+PREUVE_UID=${ZM_PREUVE_UID:-0}
+ATTENTE=${ZM_ATTENTE:-50}	# dixièmes de seconde pour que umtprd écrive ses descripteurs
+LIEN=$G/configs/c.1/ffs.mtp
+FN=$G/functions/ffs.mtp
+UNITE=zmtp-umtprd.service
+
+dit() { echo "zmtp-b1lte: $*"; echo "zmtp-b1lte: $*" > /dev/kmsg 2>/dev/null || true; }
+# prévient ztMETRO (correctif 0422 du shell 4) : « usb » sur sa file de
+# commandes, pour qu'il relise l'état tout de suite. Comme zgarde (tube
+# nommé, 2 s au plus), et en plus : jamais un lien, jamais un tube à root, et
+# l'écriture faite SOUS L'IDENTITÉ du propriétaire du tube (setpriv) : un
+# tube remplacé par un lien entre le contrôle et l'ouverture ne mène qu'à
+# ses propres fichiers. Sans session, rien.
+CTL=${ZM_CTL:-/run/user/*/ztmetro.ctl}
+prevenir() {
+	local c o g
+	for c in $CTL; do
+		[ -p "$c" ] && [ ! -L "$c" ] || continue
+		o=$(stat -c %u "$c" 2>/dev/null) g=$(stat -c %g "$c" 2>/dev/null)
+		case $o in '' | 0 | *[!0-9]*) continue ;; esac
+		if [ "${ZM_SANS_SETPRIV:-0}" = 1 ]; then
+			timeout 2 sh -c 'printf "usb\n" >> "$1"' _ "$c" 2>/dev/null
+		else
+			timeout 2 setpriv --reuid="$o" --regid="$g" --clear-groups sh -c 'printf "usb\n" >> "$1"' _ "$c" 2>/dev/null
+		fi
+	done
+	return 0
+}
+publie() {
+	mkdir -p "$RUN" && { echo "$*" > "$RUN/etat.$$" && mv -f "$RUN/etat.$$" "$RUN/etat"; }
+	chmod 0644 "$RUN/etat" 2>/dev/null
+	prevenir
+}
+# déverrouillé : la session l'a dit ET la preuve de root est plus récente que
+# le dernier verrouillage (verrou-t, posé au démarrage de la surveillance et
+# à chaque « verrou »)
+deverrouille() {
+	[ "$(cat "$RUN/verrou" 2>/dev/null)" = deverrouille ] || return 1
+	[ -f "$PREUVE" ] && [ ! -L "$PREUVE" ] && [ "$(stat -c %u "$PREUVE" 2>/dev/null)" = "$PREUVE_UID" ] || return 1
+	[ -e "$RUN/verrou-t" ] && [ "$PREUVE" -nt "$RUN/verrou-t" ]
+}
+
+# le contrôleur USB : son nom (celui que le gadget porte) et l'état du câble
+udc() { cat "$G/UDC" 2>/dev/null; }
+cable() {	# configured, not attached, … (ce que dit le contrôleur)
+	local u
+	u=$(udc); [ -n "$u" ] || u=$(cat "$RUN/udc" 2>/dev/null)
+	[ -n "$u" ] && cat "$SYS/class/udc/$u/state" 2>/dev/null
+}
+# un ORDINATEUR au bout du câble : il a donné une adresse au téléphone. « powered »
+# et « default » sont aussi l'état d'un chargeur (M1b, revue du shell 11)
+branche() { case $(cable) in configured | addressed) return 0 ;; esac; return 1; }
+
+# les fonctions du câble que le shell 1 emploie : jamais touchées, vérifiées
+du_cable() { [ -L "$G/configs/c.1/ncm.usb0" ] && [ -L "$G/configs/c.1/acm.GS0" ]; }
+
+# un seul changement à la fois (le crochet de la surveillance et une action) ;
+# le verrou porte le PID de son détenteur et est repris s'il est mort (M11,
+# revue du shell 11 : une action tuée ne bloque plus tout jusqu'au redémarrage)
+prendre() {
+	local p
+	if mkdir "$RUN/op" 2>/dev/null; then echo $$ > "$RUN/op/pid"; return 0; fi
+	p=$(cat "$RUN/op/pid" 2>/dev/null)
+	case $p in '' | *[!0-9]*) [ -n "$(find "$RUN/op" -maxdepth 0 -mmin +1 2>/dev/null)" ] || return 1 ;;
+	*) [ ! -d "/proc/$p" ] || return 1 ;;
+	esac
+	rm -f "$RUN/op/pid"; rmdir "$RUN/op" 2>/dev/null
+	mkdir "$RUN/op" 2>/dev/null && echo $$ > "$RUN/op/pid"
+}
+rendre() { rm -f "$RUN/op/pid"; rmdir "$RUN/op" 2>/dev/null; }
+
+# relier : délie le gadget, applique « $1 » (ajout ou retrait du lien MTP),
+# le relie au même contrôleur ; toute erreur remet le gadget du câble seul
+relier() {
+	local u=$1 quoi=$2
+	echo "" > "$G/UDC" 2>/dev/null
+	case $quoi in
+	ajout) ln -s "$FN" "$LIEN" 2>/dev/null ;;
+	retrait) rm -f "$LIEN" ;;
+	esac
+	echo "$u" > "$G/UDC" 2>/dev/null
+	[ "$(udc)" = "$u" ] && return 0
+	# le contrôleur refuse (descripteurs de la fonction MTP absents ?) : le
+	# gadget du câble seul, comme avant
+	dit "liaison refusee ($quoi) : gadget du cable seul"
+	echo "" > "$G/UDC" 2>/dev/null
+	rm -f "$LIEN"
+	echo "$u" > "$G/UDC" 2>/dev/null
+	return 1
+}
+
+# les dossiers montrés : dans le dossier personnel de l'utilisateur, par leurs
+# noms XDG (user-dirs.dirs) ou leurs noms français ; un lien qui sort du
+# dossier personnel est refusé
+utilisateur() {
+	U=${ZM_USER:-$(getent passwd 1000 | cut -d: -f1)}
+	H=${ZM_HOME:-$(getent passwd "$U" | cut -d: -f6)}
+	UI=$(id -u "$U" 2>/dev/null) GI=$(id -g "$U" 2>/dev/null)
+	[ -n "$U" ] && [ -d "$H" ] && [ -n "$UI" ] && [ -n "$GI" ]
+}
+dossier() {	# dossier CLE NOM_FRANCAIS : le chemin réel, ou rien
+	local d r
+	d=$(sed -n "s/^XDG_$1_DIR=\"\\\$HOME\\/\\(.*\\)\"\$/\\1/p" "$H/.config/user-dirs.dirs" 2>/dev/null | head -n 1)
+	[ -n "$d" ] || d=$2
+	case $d in */..* | ../* | ..) return 1 ;; esac
+	r=$(realpath -e "$H/$d" 2>/dev/null) || return 1
+	case $r in "$(realpath -e "$H")"/?*) ;; *) return 1 ;; esac
+	# M2 (revue du shell 11, haute) : le chemin va dans umtprd.conf entre
+	# guillemets ; un saut de ligne (ou tout caractère de contrôle), un
+	# guillemet ou une barre oblique inverse y ajouterait une ligne
+	# « storage "/" ». Refusé, même sous le dossier personnel. M2b : les
+	# caractères de contrôle, et non « non imprimable » : sous LC_ALL=C, les
+	# octets de « é » ne sont pas « imprimables » et « Téléchargements »
+	# disparaissait ; ils ne sont pas non plus des caractères de contrôle.
+	case $r in *[[:cntrl:]]* | *'"'* | *'\'*) return 1 ;; esac
+	[ -d "$r" ] && echo "$r"
+}
+configuration() {
+	local n=0 cle fr r
+	utilisateur || { dit "utilisateur 1000 introuvable : rien n'est montre"; return 1; }
+	{
+		echo "# écrit par zmtp-b1lte (ztOS) : $(date +%F\ %T)"
+		echo "loop_on_disconnect 1"
+		echo "umask 022"
+		for cle in MUSIC:Musique PICTURES:Images DOCUMENTS:Documents DOWNLOAD:Téléchargements; do
+			fr=${cle#*:}
+			r=$(dossier "${cle%%:*}" "$fr") || continue
+			printf 'storage "%s" "%s" "rw,locked,uid=%s,gid=%s"\n' "$r" "${r##*/}" "$UI" "$GI"
+			n=$((n + 1))
+		done
+		echo 'manufacturer "ztOS"'
+		echo 'product "Galaxy S10 ztOS"'
+		echo 'serial "beyond1lte"'
+		echo 'firmware_version "0.6"'
+		echo 'mtp_extensions "microsoft.com: 1.0; android.com: 1.0;"'
+		echo 'interface "MTP"'
+		echo 'usb_functionfs_mode 0x1'
+		printf 'usb_dev_path "%s/ep0"\nusb_epin_path "%s/ep1"\nusb_epout_path "%s/ep2"\nusb_epint_path "%s/ep3"\n' "$FFS" "$FFS" "$FFS" "$FFS"
+		echo 'usb_max_packet_size 0x200'
+	} > "$RUN/umtprd.conf.$$" || return 1
+	[ "$n" -gt 0 ] || { rm -f "$RUN/umtprd.conf.$$"; dit "aucun dossier a montrer dans $H"; return 1; }
+	chmod 0600 "$RUN/umtprd.conf.$$" && mv -f "$RUN/umtprd.conf.$$" "$RUN/umtprd.conf"
+}
+
+arreter_umtprd() {
+	$SYSTEMCTL stop "$UNITE" 2>/dev/null
+	grep -q " $FFS functionfs " "$MONTE" 2>/dev/null && $UMOUNT "$FFS" 2>/dev/null
+	rmdir "$FN" 2>/dev/null
+	return 0
+}
+
+a_charge() {
+	local u
+	u=$(udc); [ -n "$u" ] || u=$(cat "$RUN/udc" 2>/dev/null)
+	# M9 (revue du shell 11) : le contrôleur seul de la machine, faute d'autre
+	[ -n "$u" ] || u=$(ls "$SYS/class/udc" 2>/dev/null | head -n 1)
+	if [ -L "$LIEN" ]; then
+		if [ -n "$u" ]; then relier "$u" retrait || true
+		else rm -f "$LIEN"; publie "erreur controleur USB introuvable"; fi
+	fi
+	arreter_umtprd
+	du_cable || dit "ALERTE : ncm.usb0 ou acm.GS0 absent du gadget (rien n'a ete retire ici)"
+	if branche; then publie charge; else publie debranche; fi
+}
+
+a_transfert() {
+	local u i
+	branche || { publie debranche; dit "transfert refuse : pas d'ordinateur au bout du cable"; return 1; }
+	[ -L "$LIEN" ] && { if deverrouille; then $UMTPRD -cmd:unlock >/dev/null 2>&1; publie transfert; else publie transfert-verrouille; fi; return 0; }
+	u=$(udc); [ -n "$u" ] || { publie "erreur controleur USB introuvable"; return 1; }
+	echo "$u" > "$RUN/udc"
+	du_cable || { publie "erreur gadget du cable incomplet"; dit "ncm.usb0 ou acm.GS0 absent : rien n'est ajoute"; return 1; }
+	configuration || { publie "erreur aucun dossier a montrer"; return 1; }
+	mkdir -p "$FN" "$FFS" 2>/dev/null
+	grep -q " $FFS functionfs " "$MONTE" 2>/dev/null ||
+		$MOUNT -t functionfs -o uid=0,gid=0,mode=0600 mtp "$FFS" ||
+		{ publie "erreur functionfs"; arreter_umtprd; return 1; }
+	$SYSTEMCTL start "$UNITE" || { publie "erreur umtprd"; arreter_umtprd; return 1; }
+	# umtprd a écrit ses descripteurs quand ep1 apparaît
+	i=0
+	while [ ! -e "$FFS/ep1" ] && [ $i -lt "$ATTENTE" ]; do i=$((i + 1)); sleep 0.1; done
+	[ -e "$FFS/ep1" ] || { publie "erreur umtprd sans descripteurs"; arreter_umtprd; return 1; }
+	relier "$u" ajout || { publie "erreur liaison"; arreter_umtprd; return 1; }
+	du_cable || dit "ALERTE : ncm.usb0 ou acm.GS0 absent apres l'ajout"
+	if deverrouille; then
+		$UMTPRD -cmd:unlock >/dev/null 2>&1
+		publie transfert
+	else
+		publie transfert-verrouille
+	fi
+	dit "transfert de fichiers : fonction MTP ajoutee (reseau et console du cable gardes)"
+}
+
+a_verrou() {
+	mkdir -p "$RUN" && echo verrouille > "$RUN/verrou" && touch "$RUN/verrou-t"
+	[ -L "$LIEN" ] || return 0
+	$UMTPRD -cmd:lock >/dev/null 2>&1
+	publie transfert-verrouille
+}
+a_deverrou() {
+	mkdir -p "$RUN" && echo deverrouille > "$RUN/verrou"
+	if ! deverrouille; then
+		dit "deverrou sans preuve du code ($PREUVE) plus recente que le dernier verrou : rien n'est montre"
+		[ ! -L "$LIEN" ] || publie transfert-verrouille
+		return 0
+	fi
+	if [ -L "$LIEN" ]; then
+		$UMTPRD -cmd:unlock >/dev/null 2>&1
+		publie transfert
+	elif [ -e "$DEFAUT" ] && branche; then
+		# M10 (revue du shell 11) : câble branché verrouillé avec le réglage
+		# « transfert par défaut » : appliqué au déverrouillage
+		a_transfert || a_charge
+	fi
+}
+
+surveiller() {
+	local avant=x maintenant t=0
+	rm -f "$RUN/verrou"	# verrouillé par défaut, à chaque démarrage du service
+	touch "$RUN/verrou-t"	# une preuve d'avant ce démarrage ne vaut plus
+	rm -f "$RUN/op/pid"; rmdir "$RUN/op" 2>/dev/null	# M11 : un verrou resté d'avant
+	a_charge
+	while :; do
+		if branche; then maintenant=oui; else maintenant=non; fi
+		if [ "$maintenant" != "$avant" ]; then
+			if prendre; then
+				if [ "$maintenant" = non ]; then
+					a_charge
+				elif [ -e "$DEFAUT" ] && deverrouille; then
+					a_transfert || a_charge
+				else
+					a_charge
+				fi
+				rendre
+				avant=$maintenant
+			fi
+		fi
+		t=$((t + 1)); [ "${ZM_TOURS:-0}" = 0 ] || [ $t -lt "$ZM_TOURS" ] || break
+		sleep "$PERIODE"
+	done
+}
+
+action() {	# action FONCTION : une seule à la fois (attend 5 s au plus)
+	local i=0
+	mkdir -p "$RUN"
+	until prendre; do i=$((i + 1)); [ $i -lt 50 ] || { dit "occupe : $1 non fait"; return 1; }; sleep 0.1; done
+	"$1"; local c=$?
+	rendre
+	return $c
+}
+
+case "${1:-}:$#" in
+surveiller:1) mkdir -p "$RUN" && chmod 0755 "$RUN" && surveiller ;;
+charge:1) action a_charge ;;
+transfert:1) action a_transfert ;;
+verrou:1) action a_verrou ;;
+deverrou:1) action a_deverrou ;;
+etat:1) cat "$RUN/etat" 2>/dev/null || echo debranche ;;
+*) echo "usage : zmtp-b1lte surveiller | charge | transfert | verrou | deverrou | etat" >&2; exit 2 ;;
+esac

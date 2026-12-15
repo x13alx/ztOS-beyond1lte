@@ -1,0 +1,14 @@
+# ztOS 0.6 (shell 2, lot 11) : range les dépôts de zmodemd dans la base de
+# téléphonie et écrit (ou retire) le signal de la tuile de Messages, puis
+# s'arrête. Lancée par ztmessages-tuile.path, et une fois à l'ouverture de
+# la session (le compte des non lus d'avant le démarrage).
+[Unit]
+Description=ztOS Messages : tuile vivante (messages non lus)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ztmessages --tuile
+Nice=10
+
+[Install]
+WantedBy=default.target

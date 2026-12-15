@@ -1,0 +1,6 @@
+settings/../background-apps.h: warning: 'bg_count' defined but not used [-Wunused-function]
+settings/../background-apps.h: warning: 'bg_waydroid' defined but not used [-Wunused-function]
+settings/ztsettings.c: warning: '%s' directive output may be truncated writing up to 2047 bytes into a region of size 256 [-Wformat-truncation=]
+settings/ztsettings.c: warning: '%s' directive output may be truncated writing up to 299 bytes into a region of size 256 [-Wformat-truncation=]
+settings/ztsettings.c: warning: '%s' directive output may be truncated writing up to 63 bytes into a region of size 32 [-Wformat-truncation=]
+settings/ztsettings.c: warning: '.tmp' directive output may be truncated writing 4 bytes into a region of size between 1 and 512 [-Wformat-truncation=]

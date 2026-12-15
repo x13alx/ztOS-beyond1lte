@@ -234,9 +234,16 @@ done
 # seulement avec BT=1 (qui exige PERIC=1), BT_WAKE sur gpg2-0 (relu par
 # controle_dtb_bt et test-zbt-b1lte). ztOS 0.5.2 (052-max77705-m3) : le dtsi
 # du vibreur, inclus seulement avec VIBREUR=1 (qui exige PERIC=1), gpg1-7 et
-# gpp3-1 (relu par controle_dtb_vibreur et test-vibreur-b1lte)
-egal "aucune référence &gp[pgcdh]N ni &pinctrl_peric dans les sources (hors alias, dtsi de H2a, du hub, du flash, de la caméra, du Bluetooth et du vibreur)" 0 \
-	"$(ls "$K"/*.dts "$K"/*.dtsi | grep -v -e '-hub\.dtsi$' -e '-flash\.dtsi$' -e '/exynos9820-beyond1lte-cam\.dtsi$' -e '/exynos9820-beyond1lte-bt\.dtsi$' -e '/exynos9820-beyond1lte-vibreur\.dtsi$' | xargs cat | grep -v '^	*pinctrl[56] = &pinctrl_peric[01];$' | grep -v '^&pinctrl_peric[01] {$' |
+# gpp3-1 (relu par controle_dtb_vibreur et test-vibreur-b1lte) ; 0.6 : le
+# dtsi de l'ultra grand-angle, inclus seulement avec CAM06=1 (qui exige
+# PERIC=1), reset sur gpg0-3 (relu par controle_dtb_cam06 et test-cam-boot) ;
+# 0.6 (lot M5, sortie vidéo par le câble, shell 13) : le dtsi du DP, inclus
+# par AUCUN profil et son nœud « disabled », gpg0-4, gpg1-6, gpg4-0 (relu par
+# test-dp-b1lte : « disabled, inclus par aucun profil ») ; 0.6 (shell 12, lot
+# 3) : le dtsi de la caméra principale, inclus par aucune construction encore
+# (son en-tête), reset sur gpg2-6, monté avec PERIC par test-cam-principal-b1lte
+egal "aucune référence &gp[pgcdh]N ni &pinctrl_peric dans les sources (hors alias, dtsi de H2a, du hub, du flash, des caméras, du Bluetooth, du vibreur et du DP)" 0 \
+	"$(ls "$K"/*.dts "$K"/*.dtsi | grep -v -e '-hub\.dtsi$' -e '-flash\.dtsi$' -e '/exynos9820-beyond1lte-cam\.dtsi$' -e '/exynos9820-beyond1lte-cam-ugA\.dtsi$' -e '/exynos9820-beyond1lte-cam-principal\.dtsi$' -e '/exynos9820-beyond1lte-bt\.dtsi$' -e '/exynos9820-beyond1lte-vibreur\.dtsi$' -e '/exynos9820-beyond1lte-dp\.dtsi$' | xargs cat | grep -v '^	*pinctrl[56] = &pinctrl_peric[01];$' | grep -v '^&pinctrl_peric[01] {$' |
 		grep -c '&\(gp[pgcdh][0-9]\|pinctrl_peric[01]\)\b' || true)"
 egal "dtsi de H2a : seulement status = \"okay\" sur les deux nœuds" '&pinctrl_peric0 {|status = "okay";|};|&pinctrl_peric1 {|status = "okay";|};' \
 	"$(grep -v '^ \*\|^/\*\|^//\|^$' "$K/exynos9820-beyond1lte-peric.dtsi" | sed 's/^\t*//' | paste -sd'|')"

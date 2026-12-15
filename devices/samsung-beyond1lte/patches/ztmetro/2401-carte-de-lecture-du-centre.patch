@@ -1,0 +1,301 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 2401 de ztMETRO (la carte de lecture du
+centre de notifications à la maquette v6 : pochette, titre, « artiste · appli »,
+barre de progression, trois boutons sur une rangée à eux).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132,
+0300 à 0305, 0400 à 0404, 2400 (ztnotifyd envoie la ligne « mediainfo »).
+Licence : celle du fichier modifié, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s24-musique, ztOS 0.6, shell 24 ; docs/etudes/etude-06-musique.md,
+question 6 ; maquette « B23 · lecture », gen6.py .cnm, .cnb, .prog). Fait par le
+shell 24 à la demande de x13alx, à la place de la demande faite au shell 4.
+- La ligne « mediainfo POCHETTE|DUREE_MS|POSITION_MS|INSTANT_MS » est reçue
+  (champs media_art, media_len_ms, media_pos_ms, media_pos_at).
+- La carte (0046 : 66 points, titre, artiste, boutons à droite) devient deux
+  blocs #1f1f1f de 156 points : pochette de 73 (dégradé de l'accent sans
+  pochette), titre 18 pt, « artiste · nom de la tuile du lecteur » 14 pt gris,
+  barre de 5 (#333, la part jouée en blanc) ; dessous, les trois boutons
+  centrés à 84 points l'un de l'autre, glyphes de 0046 à l'échelle 1,8.
+  Seule la rangée des boutons répond (11, 12, 13, comme avant).
+- La position est calculée de POSITION_MS et INSTANT_MS : aucun tic. La carte
+  ne se redessine chaque seconde que si le centre est ouvert, que la musique
+  joue et que sa durée est connue ; sinon aucune minuterie.
+- La pochette est lue une fois par fichier (image_read, pixbuf_cover).
+- Rendu d'essai : ZTMETRO_MEDIAINFO (la ligne sans son mot) ; ligne de
+  journal « render: card 2401: … ». La ligne de 0046 lit les boutons sur leur
+  rangée : « shade -1 11 12 13 » reste vrai, « notes from » passe de 72 à 162.
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -210,6 +210,11 @@
+  *   names whatever their accents ("ecran" finds "Écran"), folded as the list is sorted;
+  *   Hyperscan leaves out the spaces before what is typed; "Loading..." is drawn again in
+  *   a new accent colour, not only in a new language.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (2401): the card of what is playing in the action
++ *   centre as the v6 mock-up draws it: the album art, the title, "artist · app", a progress
++ *   bar, and the three buttons on a row of their own. Art, length and position come from
++ *   ztnotifyd's "mediainfo" line (2400); the bar is drawn from the position and the moment
++ *   it was read, and moves once a second only while the centre is open and the music plays.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -1058,6 +1063,13 @@
+ 	bool media_playing;
+ 	char media_title[100], media_artist[80];
+ 	char media_player[64];		/* ztOS 0046: whose it is, for playerctl -p */
++	/* ztOS 2401: from "mediainfo ART|LENGTH_MS|POSITION_MS|AT_MS" (ztnotifyd, 2400) */
++	char media_art[300];		/* a file, or "" */
++	long long media_len_ms, media_pos_ms;
++	uint32_t media_pos_at;		/* now_ms() when media_pos_ms was true */
++	cairo_surface_t *media_art_pic;	/* media_art read and scaled, for media_art_pic_for */
++	char media_art_pic_for[300];
++	struct wl_event_source *media_tick;	/* the bar, once a second, centre open and playing */
+ 	struct zt_layer volume_layer;
+ 	struct wl_event_source *volume_timer;
+ 	struct wl_event_source *volume_repeat_timer, *volume_pip_timer;
+@@ -8215,13 +8227,144 @@
+ 
+ /* ztOS 0046: what is playing, a card under CLEAR ALL and ALL SETTINGS, above
+  * the notifications (pushed down by it); none with no player */
+-#define SHADE_MEDIA_H	72.0
+-#define SHADE_MEDIA_BW	50.0
++/* ztOS 2401: the mock-up's card (gen6.py .cnm and .cnb, a phone drawn 228
++ * wide, so 1.58 points to its pixel): a top block, the art 73 across with 13
++ * round it, the title and "artist · app" and a bar of 5 beside it; under it
++ * the three buttons, 84 apart, on a row of 57; both on #1f1f1f, then 6 to
++ * the notifications. */
++#define SHADE_MEDIA_PAD	13.0
++#define SHADE_MEDIA_ART	73.0
++#define SHADE_MEDIA_TOP	(SHADE_MEDIA_PAD + SHADE_MEDIA_ART + SHADE_MEDIA_PAD)
++#define SHADE_MEDIA_ROW	57.0
++#define SHADE_MEDIA_H	(SHADE_MEDIA_TOP + SHADE_MEDIA_ROW + 6.0)
++#define SHADE_MEDIA_BW	84.0
++#define SHADE_MEDIA_BAR	5.0
+ static double shade_media_y(struct zt_server *server) {
+ 	return shade_links_y(server) + 30;
+ }
+ static double shade_media_bx(struct zt_server *server) {
+-	return server->width - NOTE_CARD_X - 8 - 3 * SHADE_MEDIA_BW;
++	return server->width / 2.0 - 1.5 * SHADE_MEDIA_BW;
++}
++/* ztOS 2401: the middle of the buttons' row */
++static double shade_media_by(struct zt_server *server) {
++	return shade_media_y(server) + SHADE_MEDIA_TOP + 6 + 19;
++}
++
++/* ztOS 2401: where the track is now, from where it was and when (nothing ticks) */
++static long long media_position(struct zt_server *server) {
++	long long p = server->media_pos_ms;
++	if (server->media_playing) {
++		p += (long long)(uint32_t)(now_ms() - server->media_pos_at);
++	}
++	if (server->media_len_ms > 0 && p > server->media_len_ms) {
++		p = server->media_len_ms;
++	}
++	return p < 0 ? 0 : p;
++}
++
++/* ztOS 2401: the art, read once for each new file, scaled to its square */
++static cairo_surface_t *media_art(struct zt_server *server) {
++	if (!server->media_art[0]) {
++		return NULL;
++	}
++	if (server->media_art_pic && !strcmp(server->media_art_pic_for, server->media_art)) {
++		return server->media_art_pic;
++	}
++	if (server->media_art_pic) {
++		cairo_surface_destroy(server->media_art_pic);
++		server->media_art_pic = NULL;
++	}
++	snprintf(server->media_art_pic_for, sizeof(server->media_art_pic_for), "%s", server->media_art);
++	GdkPixbuf *p = image_read(server->media_art);
++	if (p) {
++		int px = (int)ceil(SHADE_MEDIA_ART * (server->scale > 0.0f ? server->scale : 4.0));
++		server->media_art_pic = pixbuf_cover(p, px, px);
++		g_object_unref(p);
++	}
++	return server->media_art_pic;
++}
++
++static void media_card_paint(struct zt_server *server, cairo_t *cr) {
++	double my = shade_media_y(server), x = NOTE_CARD_X, w = server->width - 2 * NOTE_CARD_X;
++	cairo_set_source_rgb(cr, 0x1f / 255.0, 0x1f / 255.0, 0x1f / 255.0);
++	cairo_rectangle(cr, x, my, w, SHADE_MEDIA_H - 6);
++	cairo_fill(cr);
++	/* the art, or the accent going dark as the mock-up has it */
++	double ax = x + SHADE_MEDIA_PAD, ay = my + SHADE_MEDIA_PAD, a = SHADE_MEDIA_ART;
++	cairo_surface_t *pic = media_art(server);
++	if (pic) {
++		double k = a / cairo_image_surface_get_width(pic);
++		cairo_save(cr);
++		cairo_translate(cr, ax, ay);
++		cairo_scale(cr, k, k);
++		cairo_set_source_surface(cr, pic, 0, 0);
++		cairo_paint(cr);
++		cairo_restore(cr);
++	} else {
++		uint32_t c = server->accent;
++		double r = ((c >> 16) & 255) / 255.0, g = ((c >> 8) & 255) / 255.0, b = (c & 255) / 255.0;
++		cairo_pattern_t *grad = cairo_pattern_create_linear(ax, ay, ax + a, ay + a);
++		cairo_pattern_add_color_stop_rgb(grad, 0, r, g, b);
++		cairo_pattern_add_color_stop_rgb(grad, 1, r * 0.2, g * 0.2, b * 0.5);
++		cairo_set_source(cr, grad);
++		cairo_rectangle(cr, ax, ay, a, a);
++		cairo_fill(cr);
++		cairo_pattern_destroy(grad);
++	}
++	/* the title, "artist · app" (the app whose tile has this player's key) */
++	double tx = ax + a + SHADE_MEDIA_PAD, tw = x + w - SHADE_MEDIA_PAD - tx;
++	char under[200];
++	int t = tile_for_key(server, server->media_player);
++	if (t >= 0 && server->tiles[t].label[0]) {
++		snprintf(under, sizeof(under), "%s · %s", server->media_artist, server->tiles[t].label);
++	} else {
++		snprintf(under, sizeof(under), "%s", server->media_artist);
++	}
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	draw_text(cr, server->media_title[0] ? server->media_title : "Unknown", FONT_SEMILIGHT, 18,
++		tx, ay + 2, tw, 0, false);
++	cairo_set_source_rgb(cr, 0x8a / 255.0, 0x8a / 255.0, 0x8a / 255.0);
++	draw_text(cr, under, FONT_REGULAR, 14, tx, ay + 30, tw, 0, false);
++	/* the bar: #333, what has played white */
++	double by = ay + 58;
++	cairo_set_source_rgb(cr, 0x33 / 255.0, 0x33 / 255.0, 0x33 / 255.0);
++	cairo_rectangle(cr, tx, by, tw, SHADE_MEDIA_BAR);
++	cairo_fill(cr);
++	if (server->media_len_ms > 0) {
++		double f = (double)media_position(server) / (double)server->media_len_ms;
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		cairo_rectangle(cr, tx, by, tw * (f > 1 ? 1 : f), SHADE_MEDIA_BAR);
++		cairo_fill(cr);
++	}
++	/* the three buttons, glyphs of about 35 points */
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	draw_media_buttons(cr, shade_media_bx(server), SHADE_MEDIA_BW, shade_media_by(server),
++		server->media_playing, 1.8);
++}
++
++/* ztOS 2401: the bar moves once a second, only while the centre is open, the
++ * music plays and its length is known; otherwise no timer at all */
++static int media_tick_fire(void *data) {
++	struct zt_server *server = data;
++	if (server->media && (server->shade_open || server->shade_h > 0.1f)) {
++		draw_shade(server);	/* (it calls media_tick_sync, which sets the next second) */
++		damage(server);
++	}
++	return 0;
++}
++
++static void media_tick_sync(struct zt_server *server) {
++	if (g_dump_dir || !server->loop) {
++		return;		/* a render: nothing runs */
++	}
++	bool want = server->media && server->media_playing && server->media_len_ms > 0 &&
++		(server->shade_open || server->shade_h > 0.1f);
++	if (want && !server->media_tick) {
++		server->media_tick = wl_event_loop_add_timer(server->loop, media_tick_fire, server);
++	}
++	if (server->media_tick) {
++		wl_event_source_timer_update(server->media_tick, want ? 1000 : 0);
++	}
+ }
+ 
+ /* What is at (x, y) of the panel: 0..7 a quick action, 8 CLEAR ALL,
+@@ -8243,8 +8386,8 @@
+ 		return x < server->width / 2.0 ? 8 : 9;
+ 	}
+ 	/* ztOS 0046: the card of what is playing: 11 back, 12 play or pause,
+-	 * 13 on; the rest of the card is nothing */
+-	if (server->media && y >= shade_media_y(server) && y < shade_media_y(server) + SHADE_MEDIA_H - 6) {
++	 * 13 on; the rest of the card is nothing (2401: the buttons' row only) */
++	if (server->media && y >= shade_media_y(server) + SHADE_MEDIA_TOP && y < shade_media_y(server) + SHADE_MEDIA_H - 6) {
+ 		int b = media_button_at(x, shade_media_bx(server), SHADE_MEDIA_BW);
+ 		return b < 0 ? -1 : 11 + b;
+ 	}
+@@ -8776,19 +8919,10 @@
+ 	 * list scrolls: each is a texture of its own (notes_build), moved by the
+ 	 * GPU. Only a render to files draws them here. */
+ 	if (server->media) {
+-		/* ztOS 0046: what is playing, on a card as the notifications are */
+-		double my = shade_media_y(server), bx = shade_media_bx(server);
+-		cairo_set_source_rgb(cr, 0.13, 0.13, 0.13);
+-		cairo_rectangle(cr, NOTE_CARD_X, my, server->width - 2 * NOTE_CARD_X, SHADE_MEDIA_H - 6);
+-		cairo_fill(cr);
+-		cairo_set_source_rgb(cr, 1, 1, 1);
+-		draw_text(cr, server->media_title[0] ? server->media_title : "Unknown", FONT_SEMIBOLD, 14.5,
+-			NOTE_CARD_X + 14, my + 10, bx - NOTE_CARD_X - 24, 0, false);
+-		cairo_set_source_rgb(cr, 0.62, 0.62, 0.62);
+-		draw_text(cr, server->media_artist, FONT_REGULAR, 12.5, NOTE_CARD_X + 14, my + 33,
+-			bx - NOTE_CARD_X - 24, 0, false);
+-		cairo_set_source_rgb(cr, 1, 1, 1);
+-		draw_media_buttons(cr, bx, SHADE_MEDIA_BW, my + (SHADE_MEDIA_H - 6) / 2, server->media_playing, 1.0);
++		/* ztOS 0046: what is playing, on a card as the notifications are
++		 * (2401: as the v6 mock-up draws it) */
++		media_card_paint(server, cr);
++		media_tick_sync(server);
+ 	}
+ 	if (server->n_notes == 0) {
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+@@ -17751,6 +17885,26 @@
+ 				damage(server);
+ 			}
+ 		}
++	} else if (strncmp(line, "mediainfo ", 10) == 0) {
++		/* ztOS 2401: ART|LENGTH_MS|POSITION_MS|AT_MS (ztnotifyd, 2400), after
++		 * "media". AT_MS is CLOCK_MONOTONIC in ms, the clock of now_ms() */
++		char *f[4] = { line + 10, "", "", "" };
++		for (int k = 1; k < 4; k++) {
++			char *bar = strchr(f[k - 1], '|');
++			if (!bar) {
++				break;
++			}
++			*bar = 0;
++			f[k] = bar + 1;
++		}
++		snprintf(server->media_art, sizeof(server->media_art), "%s", f[0][0] == '/' ? f[0] : "");
++		server->media_len_ms = atoll(f[1]);
++		server->media_pos_ms = atoll(f[2]);
++		server->media_pos_at = (uint32_t)strtoull(f[3], NULL, 10);
++		if (server->width > 0 && server->shade_layer.tex && (server->shade_open || server->shade_h > 0.1f)) {
++			draw_shade(server);
++			damage(server);
++		}
+     } else if (strncmp(line, "android-compile ", 16) == 0) {
+         int pid, active;
+         if (sscanf(line + 16, "%d %d", &pid, &active) == 2 &&
+@@ -21564,14 +21718,32 @@
+ 		server->screen_on = false;	/* (a render has no banner timer: drawn below) */
+ 		ctl_command(server, line);
+ 		server->screen_on = screen_was;
++		/* ztOS 2401: ZTMETRO_MEDIAINFO, the "mediainfo" line without its word; the
++		 * position taken as read just now, so that the picture does not depend on the clock */
++		if (getenv("ZTMETRO_MEDIAINFO")) {
++			snprintf(line, sizeof(line), "mediainfo %s", getenv("ZTMETRO_MEDIAINFO"));
++			ctl_command(server, line);
++			server->media_pos_at = now_ms();
++		}
+ 		g_dump_name = "shade-media";
+ 		draw_shade(server);
++		{
++			int t = tile_for_key(server, server->media_player);
++			double tx = NOTE_CARD_X + 2 * SHADE_MEDIA_PAD + SHADE_MEDIA_ART;
++			double tw = server->width - NOTE_CARD_X - SHADE_MEDIA_PAD - tx;
++			wlr_log(WLR_INFO, "render: card 2401: art %s, app %s, bar %.0f of %.0f at %lld of %lld ms, card %.0f high, buttons %.0f %.0f %.0f at %.0f",
++				media_art(server) ? "read" : "none", t >= 0 ? server->tiles[t].label : "-",
++				server->media_len_ms > 0 ? tw * (double)media_position(server) / (double)server->media_len_ms : 0.0,
++				tw, media_position(server), server->media_len_ms, SHADE_MEDIA_H - 6,
++				shade_media_bx(server) + SHADE_MEDIA_BW / 2, shade_media_bx(server) + 1.5 * SHADE_MEDIA_BW,
++				shade_media_bx(server) + 2.5 * SHADE_MEDIA_BW, shade_media_by(server) - shade_media_y(server));
++		}
+ 		g_dump_name = "lock-media";
+ 		draw_lock_media(server);
+ 		g_dump_name = "volume-media";
+ 		server->volume_is_media = true;
+ 		draw_volume(server);
+-		double my = shade_media_y(server) + 20;
++		double my = shade_media_by(server);	/* ztOS 2401: the buttons' row */
+ 		double sb = shade_media_bx(server) + SHADE_MEDIA_BW / 2, lb = LOCK_MEDIA_BX(server) + LOCK_MEDIA_BW / 2;
+ 		wlr_log(WLR_INFO, "render: media \"%s\" \"%s\" player %s playing %d; shade %d %d %d %d, notes from %.0f; lock %d %d %d",
+ 			server->media_title, server->media_artist, server->media_player, server->media_playing,

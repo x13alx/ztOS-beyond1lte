@@ -546,7 +546,7 @@ check "0007 : Paramètres dans la liste (settings/ztsettings.desktop : Name=Sett
 check "0007 : liste triée et groupée par le nom affiché, replié (fold_name, zt_tr)" \
 	grep -qF 'fold_name(zt_tr(line), lines[n_lines].fold, sizeof(lines[n_lines].fold));' "$ZM"
 absent "0007 : plus de groupe par la 1re lettre du nom anglais" "char first = line\[0\] >= 'a'" "$ZM"
-check "0007 : recherche aussi par le nom affiché" grep -qF '!strcasestr(zt_tr(it->name), server->search)' "$ZM"
+check "0007 : recherche aussi par le nom affiché" grep -qF '!name_has(zt_tr(it->name), server->search));' "$ZM"	# 0404 : par name_has (accents à part)
 check "0007 : barres Wi-Fi d'après /run/zwifi-signal/status" grep -qF 'const char *path = "/run/zwifi-signal/status";' "$ZM"
 check "0007 : clavier AZERTY (a z e r t y, q s d f ... m, w x c v b n)" \
 	bash -c 'grep -qF "K(\"a\", KEY_A), K(\"z\", KEY_Z), K(\"e\", KEY_E)" "$1" && grep -qF "K(\"l\", KEY_L), K(\"m\", KEY_M) };" "$1" && grep -qF "K(\"w\", KEY_W), K(\"x\", KEY_X)" "$1"' _ "$ZM"
@@ -784,7 +784,7 @@ absent "0013 : plus d'entrée DemoLoop ni de service ztos-demoloop (Paramètres)
 absent "0013 : plus de code DemoLoop dans le shell (drapeau, commandes, touche volume bas)" \
 	'demoloop_active\|demoloop_volume_down\|"demoloop on"\|demoloop/stop-key.h\|ztos-demoloop\.' "$ZM"
 check "0013 : config_save : 28 clés fixes (demo_tiles retirée ; 34 depuis 0045 et 0049), langue en 16, vibrations dès 17" bash -c \
-	'grep -qF "enum { N_KEYS = 34 + N_HAPTIC_GROUPS };" "$1" &&
+	'grep -qF "enum { N_KEYS = 39 + N_HAPTIC_GROUPS };" "$1" &&
 	 grep -qF "snprintf(keys[16].value, 32, \"%s\", zt_lang_code(" "$1" &&
 	 grep -qF "keys[17 + g].key = HAPTIC_GROUPS[g].key;" "$1" &&
 	 grep -qF "keys[27 + N_HAPTIC_GROUPS].key = \"keyboard_layout\";" "$1"' _ "$ZS"
@@ -1129,21 +1129,19 @@ check "0125 : le toucher d'une bulle non envoyée l'envoie de nouveau (send_draf
 # 0126 (branche 053-defauts, 0.5.3.1, 2026-12-13) : Bluetooth
 check "0126 : plus jamais visible d'office (ni bouton, ni page, ni tuile)" bash -c \
 	'! grep -q "discoverable on" "$1" "$2"' _ "$Z/settings/ztsettings.c" "$Z/ztmetro.c"
-check "0126 : une demande faite pendant une recherche attend et passe ensuite" bash -c \
-	'grep -qF "snprintf(bt_pending, sizeof(bt_pending), \"%s\", first ? first : \"\");" "$1" &&
-	 grep -qF "if (bt_pending_set) {" "$1" && ! grep -qF "if (bt_pipe) return;" "$1"' _ "$Z/settings/ztsettings.c"
+check "0126, 0503 : plus de file de commandes : Paramètres passe par zbt (btpage.h)" bash -c \
+	'! grep -q "bt_pending" "$1" "$2" && grep -qF "#include \"btpage.h\"" "$1" && grep -qF "struct zbt_etat e;" "$2"' _ "$Z/settings/ztsettings.c" "$Z/settings/btpage.h"
 check "0126 : état gardé dans ~/.config/ztmetro/bluetooth par Paramètres et par la tuile, relu au début de la session" bash -c \
-	'grep -qF "bt_save(bt.on);" "$1" && grep -qF "bt_wanted_save(server->shade_bt);" "$2" &&
+	'grep -qF "bt_save(on);" "$1" && grep -qF "bt_wanted_save(server->shade_bt);" "$2" &&
 	 [ "$(grep -c "%s/.config/ztmetro/bluetooth" "$1")" = 1 ] && [ "$(grep -c "%s/.config/ztmetro/bluetooth" "$2")" = 1 ] &&
-	 grep -qF "\$HOME/.config/ztmetro/bluetooth" "$2" && grep -qF "exec bluetoothctl power on" "$2"' _ "$Z/settings/ztsettings.c" "$Z/ztmetro.c"
-check "0126 : l'issue d'un appairage dite (@result), en français et en allemand" bash -c \
-	'grep -qF "then echo '"'"'@result ok'"'"'; else echo '"'"'@result failed'"'"'; fi" "$1" &&
-	 grep -qF "ZT_(\"could not pair with %.60s\")" "$1" &&
-	 for l in "$2" "$3"; do grep -qF "{ \"could not pair with %.60s\", " "$l" && grep -qF "{ \"connected to %.60s\", " "$l" || exit 1; done' \
-	_ "$Z/settings/ztsettings.c" "$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
+	 grep -qF "\$HOME/.config/ztmetro/bluetooth" "$2" && grep -qF "exec bluetoothctl power on" "$2"' _ "$Z/settings/btpage.h" "$Z/ztmetro.c"	# 0503 : dans btpage.h
+check "0126, 0503 : l'issue d'un appairage dite (par zbt, plus de @result), en français et en allemand" bash -c \
+	'! grep -qF "@result" "$1" "$4" &&
+	 for l in "$2" "$3"; do grep -qF "{ \"could not pair with %.60s: %s\", " "$l" && grep -qF "{ \"connected to %.60s\", " "$l" || exit 1; done' \
+	_ "$Z/settings/ztsettings.c" "$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h" "$Z/settings/btpage.h"
 # 0127 (branche 053-defauts, 0.5.3.1, 2026-12-13) : la saisie du PIN s'ouvre d'elle-même
 check "0127 : le shell ouvre « ztsettings --sim-pin » quand le statut passe à sim=pin, une fois par demande, écran prêt" bash -c \
-	'grep -qF "launch(server, \"ztsettings --sim-pin\");" "$1" &&
+	'grep -qF "\"ztpin\" : \"ztsettings --sim-pin\");" "$1" &&
 	 grep -qF "if (pin && !server->sim_was_pin) sim_pin_screen(server);" "$1" &&
 	 grep -qF "bool pin = !strcmp(server->cell_sim, \"pin\");" "$1"' _ "$Z/ztmetro.c"
 # Revu le 2026-12-13 (défaut relevé par x13alx sur la 0.5.3.2) : par-dessus le
@@ -1268,8 +1266,8 @@ for s in /proc/stat /proc/net/dev /proc/diskstats; do
 	check "0031 : $s lu" grep -qF "\"%s$s\", root" "$ZS"
 done
 check "0031 : rien d'écrit par le moniteur (fopen en lecture seulement ; le seul fopen « w » est bt_save, 0126)" bash -c \
-	'[ "$(grep -c "fopen(path, \"[wa]" "$1")" = 1 ] &&
-	 sed -n "/^static void bt_save(bool on) {$/,/^}$/p" "$1" | grep -qF "FILE *f = fopen(path, \"w\");"' _ "$ZS"
+	'[ "$(grep -c "fopen(path, \"[wa]" "$1")" = 0 ] && [ "$(grep -c "fopen(path, \"[wa]" "$2")" = 1 ] &&
+	 sed -n "/^static void bt_save(bool on) {$/,/^}$/p" "$2" | grep -qF "FILE *f = fopen(path, \"w\");"' _ "$ZS" "$Z/settings/btpage.h"	# 0503 : bt_save dans btpage.h
 for k in "resource monitor" "resources" "measuring…" "received %s, sent %s" "read %s, written %s" "Random MAC address" "Band" "Link speed"; do
 	check "0030/0031 : « $k » dans la table française" grep -qF "{ \"$k\", " "$Z/core/ztlang-fr.h"
 done
@@ -1307,7 +1305,7 @@ check "0032 : bixby_keep écrit la seule clé de l'appui choisi, puis SIGHUP au 
 	 grep -qF "const char *conf = BIXBY_CONF[w];" "$2" && grep -qF "if (strncmp(p, conf, len) == 0 && (p[len] ==" "$2" &&
 	 grep -qF "pkill -HUP -x ztmetro" "$2"' _ "$ZS" "$T/bixby_keep.c"
 check "0032 : config_save sans bixby_key (28 clés fixes, 31 depuis 0045, 34 depuis 0049)" bash -c \
-	'sed -n "/^static void config_save(/,/^}/p" "$1" | grep -qF "enum { N_KEYS = 34 + N_HAPTIC_GROUPS };" &&
+	'sed -n "/^static void config_save(/,/^}/p" "$1" | grep -qF "enum { N_KEYS = 39 + N_HAPTIC_GROUPS };" &&
 	 ! sed -n "/^static void config_save(/,/^}/p" "$1" | grep -q bixby' _ "$ZS"
 for k in "Bixby button" "Action centre" "Start" "Screenshot" "Terminal" "Files"; do
 	check "0032 : « $k » dans la table française et dessiné" bash -c \
@@ -1616,11 +1614,11 @@ check "0049 : le pavé du code suit « Sons du clavier » (key_sound)" bash -c \
 check "0049 : Paramètres : son de notification et du câble (sonneries + sons), de démarrage (thème), listes, gardés, aperçu" bash -c \
 	'grep -qF "y = picker(cr, y, \"Notification sound\", names, N_CHOICES(NOTIFY_SOUNDS)," "$1" &&
 	 grep -qF "y = picker(cr, y, \"Cable sound\", names, N_CHOICES(CABLE_SOUNDS)," "$1" &&
-	 sed -n "/^static double draw_theme(/,/^}/p" "$1" | grep -qF "y = picker(cr, y, \"Boot sound\", names, N_CHOICES(BOOT_SOUNDS)," &&
+	 sed -n "/^static double draw_sounds(/,/^}/p" "$1" | grep -qF "y = picker(cr, y, \"Boot sound\", names, N_CHOICES(BOOT_SOUNDS)," &&
 	 grep -qF "{ \"notify\", \"Default\", \"/usr/local/share/sounds/ztos/system/notify.wav\" }," "$1" &&
 	 grep -qF "{ \"none\", \"No sound\", NULL }," "$1" &&
 	 grep -qF "keys[33 + N_HAPTIC_GROUPS].key = \"boot_sound\";" "$1" &&
-	 grep -qF "enum { N_KEYS = 34 + N_HAPTIC_GROUPS };" "$1" &&
+	 grep -qF "enum { N_KEYS = 39 + N_HAPTIC_GROUPS };" "$1" &&
 	 sed -n "/^static void sound_choose(/,/^}/p" "$1" | grep -qF "execlp(\"pw-play\", \"pw-play\", \"--volume\", volume, file, (char *)NULL);" &&
 	 sed -n "/^static void sound_choose(/,/^}/p" "$1" | grep -qF "sounds_reload();" &&
 	 grep -qF "if (sendto(fd, \"reload\", 6, MSG_DONTWAIT, (struct sockaddr *)&addr, sizeof(addr)) != 6) {}" "$1"' _ "$ZS"
@@ -1819,10 +1817,11 @@ check "0068, 0069 : attente visible (secondes, barre, « quelques minutes », ab
 	'grep -qF "ZT_(\"Searching for networks… %d s\")" "$1" && grep -qF "\"This can take a few minutes.\"" "$1" &&
 	 ! grep -qF "up to a minute." "$1" && grep -q "^#define CELL_SCAN_PATIENCE 240000	" "$1" &&
 	 grep -qF "int ms = zmc.page == PAGE_MOBILE && (cell_scan == CELL_SCAN_RUNNING || cell_data_wish >= 0) ? 250 : 3000;" "$1"' _ "$ZS"
-# (0114, 2026-12-12 : ACT_SERIAL_CONSOLE vient après elles, en dernier ; leurs
+# (0114, 2026-12-12 : ACT_SERIAL_CONSOLE vient après elles ; 0501, 2026-12-14 :
+# quatre actions des sons après lui, et leur commentaire ; leurs
 # numéros ne bougent pas, d'où une ligne de plus lue)
 check "0068 : les actions à la fin de l'énumération (les autres numéros ne bougent pas)" bash -c \
-	'grep -A6 -F "ACT_QUICK_LAST = ACT_QUICK_SLOT + 7," "$1" | tr -d "\n" |
+	'grep -A18 -F "ACT_QUICK_LAST = ACT_QUICK_SLOT + 7," "$1" | tr -d "\n" |
 	 grep -q "ACT_CELL_SELECT,.*ACT_CELL_SCAN,.*ACT_CELL_NET,.*ACT_SERIAL_CONSOLE,.*};"' _ "$ZS"
 check "0068 : les quatorze textes dans les tables française et allemande" bash -c \
 	'for t in "$1/core/ztlang-fr.h" "$1/core/ztlang-de.h"; do
@@ -1880,13 +1879,15 @@ check "0074 : sonneries : lignes de 40 points (RINGTONE_ROW_H), texte à 24, zon
 	 grep -qF "		zmc_text_line(cr, label, FONT_SEMILIGHT, 24, MARGIN, y + 3, zmc.width - 2 * MARGIN);" <<<"$f" &&
 	 grep -qF "		y += RINGTONE_ROW_H;" <<<"$f" && ! grep -qw "52" <<<"$f" &&
 	 grep -qF "2026-12-12 (0074)" "$1"' _ "$ZS"
-check "0076 : « about » → « developer options » → page PAGE_DEVOPTS (mesures, ZrnDevTest, tests, moniteur)" bash -c \
+check "0076, 0502 : « about » → « developer options » → page PAGE_DEVOPTS (mesures, système, capteurs, matériel, journaux, tests, moniteur)" bash -c \
 	'a=$(sed -n "/^static double draw_about(/,/^}/p" "$1") && d=$(sed -n "/^static double draw_devopts(/,/^}/p" "$1") &&
-	 grep -A1 -F "	y = zmc_entry(cr, y, \"developer options\", \"measurements, ZrnDevTest, developer tests, resource monitor\"," <<<"$a" |
+	 grep -A1 -F "	y = zmc_entry(cr, y, \"developer options\", \"measurements, system, sensors, hardware, logs, developer tests\"," <<<"$a" |
 		grep -qF "ACT_OPEN_PAGE, PAGE_DEVOPTS);" &&
 	 [ "$(grep -n "draw_updates(cr, y);" <<<"$a" | cut -d: -f1)" -lt "$(grep -n "\"developer options\"" <<<"$a" | cut -d: -f1)" ] &&
 	 grep -qF "ACT_OPEN_PAGE, PAGE_MEASURES);" <<<"$d" &&
-	 grep -qF "	y = zmc_entry(cr, y, \"ZrnDevTest\", \"logs, sensors, hardware, animations\", ACT_DEV_OPEN_TEST, 0);" <<<"$d" &&
+	 ! grep -qF "ACT_DEV_OPEN_TEST" <<<"$d" &&
+	 grep -qF "ACT_OPEN_PAGE, PAGE_DEV_SYSTEM);" <<<"$d" && grep -qF "ACT_OPEN_PAGE, PAGE_DEV_SENSORS);" <<<"$d" &&
+	 grep -qF "ACT_OPEN_PAGE, PAGE_DEV_HARDWARE);" <<<"$d" && grep -qF "ACT_OPEN_PAGE, PAGE_DEV_JOURNAL);" <<<"$d" &&
 	 grep -qF "ACT_OPEN_PAGE, PAGE_DEV);" <<<"$d" && grep -qF "ACT_OPEN_PAGE, PAGE_MONITOR);" <<<"$d" &&
 	 grep -qF "	case PAGE_DEVOPTS: return draw_devopts(cr);	/* ztOS 0076 */" "$1" &&
 	 grep -qF "{ \"devopts\", PAGE_DEVOPTS } /* ztOS 0076 */" "$1" &&
@@ -1901,7 +1902,7 @@ check "0076 : retour : options → about ; tests, moniteur → options s'ils en 
 check "0076 : ZrnDevTest hors de l'onglet « applications » et des tuiles par défaut de l'accueil" bash -c \
 	'f=$(sed -n "/^static double draw_apps(/,/^}/p" "$1") &&
 	 ! grep -qF "ACT_DEV_OPEN_TEST" <<<"$f" && ! grep -qF "PAGE_DEV)" <<<"$f" &&
-	 [ "$(grep -c "ACT_DEV_OPEN_TEST, 0);" "$1")" = 2 ] &&
+	 [ "$(grep -c "ACT_DEV_OPEN_TEST, 0);" "$1")" = 0 ] &&
 	 ! sed -n "/^static void load_builtin_tiles(/,/^}/p" "$2" | grep -qi "zrndevtest" &&
 	 [ "$(grep -c "\"zrndevtest\"" "$2")" = 0 ] && grep -qF "2026-12-12 (0076)" "$2"' _ "$ZS" "$ZM"
 check "0077 : « Serial number » sous « Phone », lu par about_serial (arbre matériel, puis ligne de commande), jamais journalisé" bash -c \
@@ -1929,7 +1930,8 @@ check "0078 : page « measurements » (PAGE_MEASURES), en lecture seule, chaque 
 	 grep -qF "{ \"measures\", PAGE_MEASURES } /* ztOS 0078 */" "$1" &&
 	 grep -qF "2026-12-12 (0078)" "$1"' _ "$ZS"
 # 0076 à 0078 : chaque texte nouveau dans les deux tables
-for k in "developer options" "measurements, ZrnDevTest, developer tests, resource monitor" "logs, sensors, hardware, animations" \
+# (0502 : « measurements, ZrnDevTest, … » et « logs, sensors, hardware, animations » retirés des tables)
+for k in "developer options" "measurements, system, sensors, hardware, logs, developer tests" \
 		"slow motion, animation speed, touches" "Serial number" "not available" "measurements" \
 		"battery, processor, memory, graphics, temperatures, live" "Current" "Voltage" "Battery power" \
 		"Little cores (Cortex-A55)" "Middle cores (Cortex-A75)" "Big cores (Exynos M4)" "%ld of %ld MiB" "RAM used" \
@@ -2207,6 +2209,17 @@ check "0112 : la rangée suit le doigt, le niveau gardé au lever (config de l'u
 	 grep -qF "backlight_set(server->shade_brightness);" <<<"$f"' _ "$Z/ztmetro.c"
 absent "0112 : plus de tuile à quatre crans" 'case 100 + Q_BRIGHTNESS:' "$Z/ztmetro.c"
 absent "0112 : « BRIGHTNESS %d%% » retiré des tables" 'BRIGHTNESS %d%%' "$Z/core/ztlang-fr.h" "$Z/core/ztlang-de.h"
+# ztOS 0.6 (lot O0, 2026-12-14) : les contrôles du texte des correctifs de la
+# 0.6, un fichier par correctif (scripts/ztmetro-controles.d/NNNN-<nom>.sh,
+# docs/versions/06-shells/fragments.md). Lus ici, la série appliquée dans $Z :
+# check, absent, pass, fail, $Z et $PATCHES sont à eux. Ce script-ci n'est
+# plus touché que par le shell d'intégration.
+for c in "$SRC"/scripts/ztmetro-controles.d/[0-9][0-9][0-9][0-9]-*.sh; do
+	[ -e "$c" ] || continue
+	[ -e "$PATCHES/$(basename "$c" .sh).patch" ] || die "${c##*/} : pas de correctif du même nom dans $PATCHES"
+	# shellcheck disable=SC1090
+	. "$c"
+done
 fi	# (fin des contrôles du texte, sautés en --zbatt-seul)
 
 if [ "$RENDER" = 0 ]; then
@@ -2215,6 +2228,9 @@ if [ "$RENDER" = 0 ]; then
 fi
 
 # --- 2 et 3. compilation et rendus dans la racine arm64, sans root ---
+# 0503 (shell 5) : zbt (applis/commun/bt.c, bt.h) dans l'arbre, comme build-b1lte-image.sh
+mkdir -p "$Z/zbt" && cp "$SRC/applis/commun/bt.c" "$SRC/applis/commun/bt.h" "$Z/zbt/" || die "zbt absent (applis/commun/bt.c)"
+mkdir -p "$Z/zc" && cp "$SRC/applis/commun/zc-pin-dessin.c" "$SRC/applis/commun/zc-pin.h" "$Z/zc/" || die "zc-pin-dessin.c absent (applis/commun)"
 [ -x "$ROOTFS/usr/bin/gcc" ] && [ -x "$ROOTFS/usr/bin/make" ] || die "pas de gcc ni de make dans $ROOTFS"
 [ -r /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || die "pas de binfmt qemu-aarch64"
 mkdir -p "$T/fake" "$T/home/.config/ztmetro" "$T/png"
@@ -2280,10 +2296,14 @@ for p in "${P[@]}"; do
 	# (0033 : son en-tête de ztmetro.c suit celui de 0032, ses lignes de ztlang-fr.h celles de 0026 ; 0050 : les siennes suivent celles de 0033)
 	# (0034 et suivants, branche interface-05 : leurs en-têtes suivent celui de 0032)
 	# (0042 : son Makefile et ses minuteries de ztmetro.c suivent 0011 et 0021)
-	case ${p##*/} in 009[0-9]-*|0009-*|0010-*|0011-*|0013-*|0014-*|0015-*|0021-*|0022-*|0023-*|0024-*|0025-*|0026-*|0027-*|0030-*|0031-*|0032-*|00[34][0-9]-*|005[0-9]-*|006[0-9]-*|007[1-9]-*|01[0-9][0-9]-*) continue ;; esac
+	case ${p##*/} in 009[0-9]-*|0009-*|0010-*|0011-*|0013-*|0014-*|0015-*|0021-*|0022-*|0023-*|0024-*|0025-*|0026-*|0027-*|0030-*|0031-*|0032-*|00[34][0-9]-*|005[0-9]-*|006[0-9]-*|007[1-9]-*|01[0-9][0-9]-*|0[2-9][0-9][0-9]-*|[1-9][0-9][0-9][0-9]-*) continue ;; esac	# 0.6 : 0200 et au-delà suivent 01xx
 	patch -d "$T/sans0009" -p1 --forward --fuzz=0 --no-backup-if-mismatch --reject-file=- -s < "$p"
 done
 for d in "$Z" "$T/sans0009"; do
+	# 0503 : zbt, nommé par les règles des essais de Paramètres
+	mkdir -p "$d/zbt" && cp "$SRC/applis/commun/bt.c" "$SRC/applis/commun/bt.h" "$d/zbt/"
+	# 0416 : zc-pin-dessin.c et zc-pin.h, nommés par le Makefile corrigé
+	mkdir -p "$d/zc" && cp "$SRC/applis/commun/zc-pin-dessin.c" "$SRC/applis/commun/zc-pin.h" "$d/zc/"
 	mkdir -p "$d/store/tests" "$d/settings/tests"
 	cp "$SRC/scripts/test-ztstore-lignes.c" "$SRC/scripts/test-ztstore-refus.c" "$SRC/scripts/test-ztstore-mdp.c" "$d/store/tests/"
 	cp "$SRC/scripts/test-ztsettings-mdp.c" "$SRC/scripts/test-ztsettings-volume.c" "$d/settings/tests/"
@@ -2310,12 +2330,12 @@ zt-lignes zt-refus zt-mdp: $(CORE_DEPS)
 		$(shell pkg-config --libs $(STORE_PKGS)) -lpthread
 # 0011 : Paramètres, comme settings/ztsettings du Makefile
 zt-mdp-param: $(CORE_DEPS)
-	$(APP_BUILD) $(shell pkg-config --cflags fontconfig) -o $(ZT_OUT) settings/tests/test-ztsettings-mdp.c $(CORE) $(APP_LIBS) \
-		$(shell pkg-config --libs fontconfig)
+	$(APP_BUILD) $(shell pkg-config --cflags fontconfig libsystemd) -o $(ZT_OUT) settings/tests/test-ztsettings-mdp.c zbt/bt.c $(CORE) $(APP_LIBS) \
+		$(shell pkg-config --libs fontconfig libsystemd)
 # 0035 : Paramètres, les curseurs de volume lâchés (comme zt-mdp-param)
 zt-volume: $(CORE_DEPS)
-	$(APP_BUILD) $(shell pkg-config --cflags fontconfig) -o $(ZT_OUT) settings/tests/test-ztsettings-volume.c $(CORE) $(APP_LIBS) \
-		$(shell pkg-config --libs fontconfig)
+	$(APP_BUILD) $(shell pkg-config --cflags fontconfig libsystemd) -o $(ZT_OUT) settings/tests/test-ztsettings-volume.c zbt/bt.c $(CORE) $(APP_LIBS) \
+		$(shell pkg-config --libs fontconfig libsystemd)
 # 0044 : ztos-sounds, le son du câble (charger.wav, ou pip.wav), comme sounds/ztos-sounds
 zt-sons:
 	$(CC) $(CFLAGS) $(shell pkg-config --cflags libpulse) -o $(ZT_OUT) sounds/tests/test-ztos-sounds-charger.c \

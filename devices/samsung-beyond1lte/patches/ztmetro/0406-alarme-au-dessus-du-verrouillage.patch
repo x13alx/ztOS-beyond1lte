@@ -1,0 +1,279 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : l'écran de sonnerie de
+l'Horloge au-dessus du verrouillage. Demande du shell 23 (06-s23-pret.md,
+« Demandes au shell 4 » ; étude de l'alarme, marche A2).
+
+- « alarm_screen REFS » (de zalarmd, après « screen on ») : la page de
+  sonnerie de l'Horloge passe au-dessus du verrouillage, comme l'appel
+  entrant : l'appli d'app_id zthorloge est montrée si elle est ouverte,
+  sinon « zthorloge --sonnerie » est lancée. « alarm_screen end » : rendu.
+- La liste des applis qui peuvent couvrir le verrou (LOCK_COVER : ztphone
+  pour un appel, zthorloge pour une alarme) remplace « ztphone » écrit en dur
+  à cinq endroits (rendu, toucher, barre d'état, fermeture de l'appli, « tout
+  fermer »), plus le plan direct et l'entrée du code PIN de la carte.
+- Un appel passe avant l'alarme (décision de x13alx) : une alarme qui sonne
+  pendant un appel attend sa fin ; un appel qui arrive pendant une alarme
+  passe devant, et la page de sonnerie revient après lui si l'alarme sonne
+  encore (après l'événement de fin, jamais dans un « unmap »).
+- La page de sonnerie reste allumée tant que l'alarme n'est pas coupée.
+- « Tout fermer » du sélecteur garde l'Horloge pendant une sonnerie, comme
+  le Téléphone pendant un appel.
+
+Essai : scripts/test-accueil-06.sh, section 0406 (12 essais de logique sur
+le code extrait, plus 4 contrôles du texte).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -893,6 +893,10 @@ struct zt_server {
+ 	cairo_surface_t *lock_wall;
+ 	bool locked;
+ 	bool call_over_lock;	/* only the phone call may cover the lock */
++	/* ztOS (Galaxy S10) 0406: and the Clock's page while an alarm rings */
++	bool alarm_over_lock;	/* "alarm_screen REFS" from zalarmd, until "alarm_screen end" */
++	bool alarm_waiting;	/* asked while a call covered the lock: after the call */
++	bool alarm_quieted;	/* quieted (0407: power or volume): the screen may sleep again */
+ 	/* ztOS (Galaxy S10) 0127: the card's PIN */
+ 	bool sim_was_pin;	/* the last status read said sim=pin */
+ 	bool sim_pin_after_unlock;	/* asked while locked: its entry opens once unlocked */
+@@ -6536,6 +6540,80 @@ static void signal_sweep_kick(struct zt_server *server) {
+ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel);
+ static void launch(struct zt_server *server, const char *command);
+ 
++/* ztOS (Galaxy S10) 0406: the apps that may cover the lock screen, each for
++ * its own reason and started its own way: the phone for a call ("call_screen",
++ * from zmodemd), the Clock for an alarm or a timer that rings ("alarm_screen",
++ * from zalarmd). One list instead of "ztphone" written in five places. A call
++ * comes first (x13alx): while one covers the lock, an alarm waits for its end. */
++enum { COVER_CALL, COVER_ALARM };
++static const struct { const char *id, *start; } LOCK_COVER[] = {
++	[COVER_CALL] = { "ztphone", "ztphone --call-screen" },
++	[COVER_ALARM] = { "zthorloge", "zthorloge --sonnerie" },
++};
++
++/* what covers the lock now, or -1 */
++static int lock_cover(struct zt_server *server) {
++	if (server->call_over_lock) return COVER_CALL;
++	if (server->alarm_over_lock) return COVER_ALARM;
++	return -1;
++}
++
++static bool lock_cover_is(struct zt_server *server, const char *id) {
++	int c = lock_cover(server);
++	return c >= 0 && id && !strcmp(id, LOCK_COVER[c].id);
++}
++
++/* the app that covers the lock is the one in front */
++static bool lock_cover_shown(struct zt_server *server) {
++	return server->shown && server->shown->mapped &&
++		lock_cover_is(server, server->shown->xdg_toplevel->app_id);
++}
++
++/* its app in front: shown if it runs, started if not */
++static void lock_cover_up(struct zt_server *server) {
++	int c = lock_cover(server);
++	if (c < 0) return;
++	struct zt_toplevel *t;
++	wl_list_for_each(t, &server->toplevels, link) {
++		if (t->mapped && lock_cover_is(server, t->xdg_toplevel->app_id)) {
++			show_toplevel(server, t);
++			return;
++		}
++	}
++	launch(server, LOCK_COVER[c].start);
++}
++
++static void draw_status(struct zt_server *server);
++static void activity(struct zt_server *server);
++
++/* the Clock's ringing page over the lock (zalarmd said "screen on" before) */
++static void alarm_cover(struct zt_server *server) {
++	server->alarm_over_lock = true;
++	server->alarm_waiting = false;
++	server->alarm_quieted = false;
++	wlr_log(WLR_INFO, "alarm: its page over the lock");
++	draw_status(server);
++	lock_cover_up(server);
++	activity(server);
++	damage(server);
++}
++
++/* after the event that ended the call, not inside it (an unmap) */
++static void alarm_after_call(void *data) {
++	struct zt_server *server = data;
++	if (server->alarm_waiting && !server->call_over_lock) {
++		alarm_cover(server);
++	}
++}
++
++/* the call no longer covers the lock: an alarm that waited for it comes */
++static void call_cover_end(struct zt_server *server) {
++	server->call_over_lock = false;
++	if (server->alarm_waiting) {
++		wl_event_loop_add_idle(server->loop, alarm_after_call, server);
++	}
++}
++
+ /* ztOS (Galaxy S10) 0127: the card has just asked for its PIN (the status went
+  * to sim=pin: at the start, or after the modem started again): its entry opens
+  * by itself, without going through Settings. An ordinary app, never over the
+@@ -6544,8 +6622,8 @@ static void launch(struct zt_server *server, const char *command);
+  * (lock_open); the status bar says "PIN required" meanwhile. Not over a call
+  * either. The code goes from that page to zmodemd's pipe, never through here. */
+ static void sim_pin_screen(struct zt_server *server) {
+-	if (server->call_over_lock) {
+-		return;	/* a call in front: the status bar says "PIN required" */
++	if (lock_cover(server) >= 0) {
++		return;	/* a call (0406: or an alarm) in front: the status bar says "PIN required" */
+ 	}
+ 	if (server->locked) {
+ 		server->sim_pin_after_unlock = true;
+@@ -7445,7 +7523,7 @@ static void draw_status(struct zt_server *server) {
+ 	server->st_drawn[3] = server->st_plug;
+ 	cairo_t *cr;
+ 	struct zt_buffer *buffer = zt_buffer_create(server, server->width, STATUS_H, &cr);
+-	double background = server->call_over_lock ? 0.10 : 0;
++	double background = lock_cover(server) >= 0 ? 0.10 : 0;
+ 	cairo_set_source_rgb(cr, background, background, background);
+ 	cairo_paint(cr);
+ 	if (retro_on(server)) {
+@@ -10836,7 +10914,7 @@ static bool switcher_kill(struct zt_server *server, struct zt_toplevel *gone) {
+ 
+ /* ztOS (Galaxy S10), 2026-12-03: every card closed at once, as if each were
+  * thrown off the top, then back to Start. A phone call going on is kept, and
+- * comes to the front. */
++ * comes to the front (0406: so is the Clock while an alarm rings). */
+ static void switcher_close_all(struct zt_server *server) {
+ 	struct zt_toplevel *all[MAX_CARDS], *call = NULL;
+ 	int n = server->n_cards;
+@@ -10846,7 +10924,8 @@ static void switcher_close_all(struct zt_server *server) {
+ 	for (int i = 0; i < n; i++) {
+ 		struct zt_toplevel *t = all[i];
+ 		const char *id = t->xdg_toplevel->app_id;
+-		if (server->cell_call && id && !strcmp(id, "ztphone")) {
++		if (id && ((server->cell_call && !strcmp(id, LOCK_COVER[COVER_CALL].id)) ||
++				(server->alarm_over_lock && !strcmp(id, LOCK_COVER[COVER_ALARM].id)))) {
+ 			call = t;
+ 			continue;
+ 		}
+@@ -11982,10 +12061,16 @@ static bool waydroid_rewake(struct zt_server *server, struct zt_toplevel *toplev
+ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
+ 	struct zt_toplevel *toplevel = wl_container_of(listener, toplevel, unmap);
+ 	struct zt_server *server = toplevel->server;
+-	if (server->shown == toplevel && toplevel->xdg_toplevel->app_id &&
+-			!strcmp(toplevel->xdg_toplevel->app_id, "ztphone")) {
+-		server->call_over_lock = false;
+-		draw_status(server);
++	if (server->shown == toplevel && toplevel->xdg_toplevel->app_id) {
++		/* 0406: the app covering the lock went: so does its cover */
++		const char *id = toplevel->xdg_toplevel->app_id;
++		if (!strcmp(id, LOCK_COVER[COVER_CALL].id)) {
++			call_cover_end(server);
++			draw_status(server);
++		} else if (server->alarm_over_lock && !strcmp(id, LOCK_COVER[COVER_ALARM].id)) {
++			server->alarm_over_lock = false;
++			draw_status(server);
++		}
+ 	}
+ 	toplevel->mapped = false;
+ 	line_forget(server, toplevel);
+@@ -14413,6 +14498,11 @@ static int idle_fired(void *data) {
+ 			wl_event_source_timer_update(server->idle_timer, 15000);
+ 			return 0;
+ 		}
++		if (server->screen_on && server->alarm_over_lock && !server->alarm_quieted) {
++			/* 0406: the ringing page stays lit until the alarm is quieted */
++			wl_event_source_timer_update(server->idle_timer, 15000);
++			return 0;
++		}
+ 		screen_set(server, false);
+ 	}
+ 	return 0;
+@@ -16116,9 +16206,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+ 		p->role = ROLE_NONE;
+ 		return;
+ 	}
+-	if (server->call_over_lock && server->shown && server->shown->mapped &&
+-			server->shown->xdg_toplevel->app_id &&
+-			!strcmp(server->shown->xdg_toplevel->app_id, "ztphone")) {
++	if (lock_cover_shown(server)) {
+ 		double sx, sy;
+ 		struct wlr_surface *surface = surface_at(server, x, y, &sx, &sy);
+ 		if (surface) {
+@@ -17508,6 +17596,12 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 			}
+ 		}
+ 	} else if (!strcmp(line, "call_screen")) {
++		if (server->alarm_over_lock) {
++			/* 0406: a call comes first; the alarm's page comes back after it */
++			server->alarm_over_lock = false;
++			server->alarm_waiting = true;
++			wlr_log(WLR_INFO, "alarm: a call comes, its page waits for the call's end");
++		}
+ 		server->call_over_lock = true;
+ 		draw_status(server);
+ 		char mark_path[256];
+@@ -17516,24 +17610,33 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 			FILE *mark = fopen(mark_path, "w");
+ 			if (mark) fclose(mark);
+ 		} else unlink(mark_path);
+-		struct zt_toplevel *t;
+-		bool found = false;
+-		wl_list_for_each(t, &server->toplevels, link) {
+-			const char *id = t->xdg_toplevel->app_id;
+-			if (t->mapped && id && !strcmp(id, "ztphone")) {
+-				show_toplevel(server, t);
+-				found = true;
+-				break;
+-			}
+-		}
+-		if (!found) launch(server, "ztphone --call-screen");
++		lock_cover_up(server);	/* 0406: shown, or "ztphone --call-screen" */
+ 		damage(server);
+ 	} else if (!strcmp(line, "call_screen end")) {
+ 		char mark_path[256];
+ 		unlink(runtime_file(mark_path, sizeof(mark_path), "ztmetro-call-locked"));
+-		server->call_over_lock = false;
++		call_cover_end(server);	/* 0406: and an alarm that waited comes */
+ 		draw_status(server);
+ 		damage(server);
++	} else if (!strcmp(line, "alarm_screen end")) {
++		/* ztOS (Galaxy S10) 0406: nothing of zalarmd's rings any more */
++		bool was = server->alarm_over_lock;
++		server->alarm_over_lock = false;
++		server->alarm_waiting = false;
++		if (was) {
++			wlr_log(WLR_INFO, "alarm: its page no longer over the lock");
++			draw_status(server);
++			damage(server);
++		}
++	} else if (!strcmp(line, "alarm_screen") || !strncmp(line, "alarm_screen ", 13)) {
++		/* ztOS (Galaxy S10) 0406: "alarm_screen REFS" (what rings, "a3,m1":
++		 * the Clock asks zalarmd itself): its page over the lock, after a call */
++		if (server->call_over_lock) {
++			server->alarm_waiting = true;
++			wlr_log(WLR_INFO, "alarm: rings during a call, its page waits for the call's end");
++		} else {
++			alarm_cover(server);
++		}
+ 	} else if (strncmp(line, "launch ", 7) == 0) {
+ 		/* launch COMMAND: as if its tile had been tapped */
+ 		if (server->width > 0 && !server->locked) {
+@@ -19550,7 +19653,7 @@ static bool plane_pick(struct zt_server *server, struct zt_toplevel *app, const
+ 	if (!app_covers || !app || !app->mapped) PLANE_NO("no app at rest in front");
+ 	if (server->peek > 0.001f || server->shade_h > 0.5f || server->splash ||
+ 			server->sensorhub_fail_screen || server->osk_slide > 0.003f || server->hyper_t > 0.003f ||
+-			server->locked || server->lock_y > 1.0f - server->height || server->call_over_lock ||
++			server->locked || server->lock_y > 1.0f - server->height || lock_cover(server) >= 0 ||
+ 			server->switch_t > 0.001f || server->keypop || server->selbar_y > 0.02f || server->sel_handles) {
+ 		PLANE_NO("something of the shell's over the app");
+ 	}
+@@ -20256,9 +20359,7 @@ static void render_frame(struct zt_server *server) {
+ 		plug_over(server, server->lock_y);
+ 		pc_render(server);	/* ztOS 0021: the pad over the lock */
+ 	}
+-	if (server->call_over_lock && server->shown && server->shown->mapped &&
+-			server->shown->xdg_toplevel->app_id &&
+-			!strcmp(server->shown->xdg_toplevel->app_id, "ztphone")) {
++	if (lock_cover_shown(server)) {
+ 		/* Opaque margins keep the lock clock and navigation behind the call. */
+ 		float m[16];
+ 		mat_identity(m);

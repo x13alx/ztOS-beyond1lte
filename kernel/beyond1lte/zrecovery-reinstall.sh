@@ -36,7 +36,25 @@ BIN=${ZR_BIN:-/bin}
 RUN=${ZR_RUN:-/run}
 E=$RUN/zrecovery.etape
 L=$RUN/zrecovery-travail.log
+# 0.6 (revue du shell 13, défaut I2b) : un seul crochet à la fois, verrou pris
+# AVANT toute écriture ; le second sort (code 2) sans toucher à l'étape, au
+# mode ni aux données. /run est en mémoire : le verrou ne survit pas à un
+# redémarrage.
+if ! mkdir "$RUN/zrecovery.encours" 2>/dev/null; then
+	echo "reinstall $DONNEES : une reinstallation tient deja la file ($RUN/zrecovery.encours) : rien fait" >> "$L"
+	exit 2
+fi
+trap 'rmdir "$RUN/zrecovery.encours" 2>/dev/null' EXIT
+# (pas HUP : lancé par nohup depuis le PC, le crochet doit survivre à la fin
+# de la session telnet)
+trap 'exit 1' INT TERM
 echo attente > "$E"
+# 0.6 (revue du shell 13, défaut I2, b) : « PID MODE » de CETTE réinstallation,
+# écrit avant zflash ; installer-depuis-pc.sh le relit (crochet vivant, mode
+# garder-donnees) et n'envoie rien sinon ; l'état des données lu après le
+# système va dans zrecovery.donnees (c : l'issue est vérifiée contre lui)
+rm -f "$RUN/zrecovery.donnees"
+echo "$$ $DONNEES" > "$RUN/zrecovery.mode"
 S0=$(date +%s)	# durées au journal du travail (recovery 1.2)
 echo "== reinstall $DONNEES $(date +%T)" >> "$L"
 "$BIN/zflash" ecrire-system >> "$L" 2>&1
@@ -48,7 +66,9 @@ esac
 S1=$(date +%s)
 echo "reinstall : systeme ecrit et relu en $((S1 - S0)) s" >> "$L"
 "$BIN/zdata" etat >> "$L" 2>&1
-case $?:$DONNEES in
+ETAT=$?
+echo "$ETAT" > "$RUN/zrecovery.donnees"
+case $ETAT:$DONNEES in
 0:garder-donnees)	echo donnees-gardees > "$E" ;;
 0:effacer-donnees)
 	echo "reinstall : donnees effacees puis recreees (interrupteur eteint)" >> "$L"

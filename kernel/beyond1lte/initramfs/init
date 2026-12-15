@@ -158,6 +158,14 @@ usb_up() {
 		option lease 3600
 	EOF
 	udhcpd /etc/udhcpd.conf
+	# ztOS beyond1lte, 2026-12-14 (decision of x13alx): an image that carries
+	# the hook /etc/zrecovery/usb-shell (the recovery) keeps the USB shell
+	# closed; the hook opens it, from the screen's switch or when ztOS asked
+	# for this restart to install from the PC. Any other image: as before.
+	if [ -e /etc/zrecovery/usb-shell ]; then
+		log "usb: $udc bound, network on 172.16.42.1, telnet closed (/etc/zrecovery/usb-shell)"
+		return 0
+	fi
 	telnetd -l /bin/sh -p 23
 	log "usb: $udc bound, telnet on 172.16.42.1"
 }
@@ -175,6 +183,10 @@ rescue() {
 		log "rescue: /etc/zboot/rescue-ui"
 		/etc/zboot/rescue-ui
 		log "rescue: /etc/zboot/rescue-ui returned $?, shell on tty0"
+		# 2026-12-14 (review U5 of shell 11's work by shell 13): the USB
+		# shell is NOT opened here. A screen that stops is no request from
+		# ztOS; a shell opened on such a request stays as it is. The way in
+		# is then tty0, the download mode by the keys, and Odin.
 	fi
 	while :; do
 		setsid sh -c 'exec sh -i </dev/tty0 >/dev/tty0 2>&1'

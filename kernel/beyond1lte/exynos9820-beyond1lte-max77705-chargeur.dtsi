@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Galaxy S10 (beyond1lte) : le chargeur de la MAX77705 (0x69) tenu par le
+ * noyau, marche 4 (0.6, ligne 2 ; docs/versions/06-charge.md). Écrit pour
+ * ztOS beyond1lte, 2026-12-12. Revu le 2026-12-14 (0.6, lot L5, shell 13) :
+ * l'interruption CHG du cœur.
+ *
+ * Inclus APRÈS exynos9820-beyond1lte-max77705.dtsi (cœur et jauge, et
+ * l'étiquette max77705_coeur), et seulement avec MAX77705_CHG=1 : sans lui,
+ * aucun nœud à 0x69 (coupure à la construction). Le nœud porte NOTRE
+ * compatible : seul notre module max77705-chargeur-b1lte s'y lie ; le pilote
+ * de 7.3.7 (« maxim,max77705-charger ») ne le reconnaît pas. Le module part
+ * en mode=dry (aucune écriture) ; le mode reel est une coupure de démarrage :
+ * le témoin /var/lib/ztos/chgnoyau.on (absent par défaut),
+ * /var/lib/ztos/chgnoyau.off l'emportant toujours.
+ *
+ * Interruption : la source 0 (CHG) du cœur, la seule que le contrat donne au
+ * chargeur (docs/versions/06-max77705-irq.md, 3.2 ; controle_dtb_irq_max77705).
+ * Le module ne la demande qu'en mode reel : en dry, la source reste masquée au
+ * cœur (0x66:0x23 bit 0), comme sans ce nœud.
+ *
+ * Ni « monitored-battery » : la tension de fin de Samsung, 4 350 mV, est dans
+ * le pilote (battery,chg_float_voltage 0x10fe, releves/06-live.dts l.15854).
+ *
+ * Adresse : 0x69 (« max77705-charger », max77705-private.h de Samsung l.347,
+ * 0xD2 sur 8 bits ; l'adresse que zchg écrit depuis la 0.4.5).
+ */
+
+&hsi2c_cmgp3 {
+	charger@69 {
+		compatible = "ztos,max77705-chargeur-b1lte";
+		reg = <0x69>;
+		interrupt-parent = <&max77705_coeur>;
+		interrupts = <0>;
+	};
+};

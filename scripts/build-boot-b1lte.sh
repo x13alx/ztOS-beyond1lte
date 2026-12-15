@@ -253,10 +253,33 @@
 #                                            S2MPB02 de capteurs-05) : nœud
 #                                            et bus I2C_CAM2 dans le DT,
 #                                            cam-avant-b1lte en module ; exige
-#                                            CAM_I2C_HZ
+#                                            CAM_I2C_HZ et SOCLE_CIS_CLK1
 #   CAM_I2C_HZ (aucune)                      horloge de I2C_CAM2, en Hz, LUE
 #                                            par camera.sh (I2C_CAM2_IPCLK_HZ=,
 #                                            jamais devinée) ; avec CAM=1
+#   SOCLE_CIS_CLK1 (aucune)                  sortie CIS_CLK1 du socle (MCLK de
+#                                            la caméra avant, « &étiquette
+#                                            INDEX », 06-camera.md 3.1) ; avec
+#                                            CAM=1
+#   CAM06     0                              1 : BOOT d'essai de l'ultra
+#                                            grand-angle (0.6, ligne 12,
+#                                            profil root, avec PERIC=1 et
+#                                            FLASH=1) : rails du S2MPB02,
+#                                            bus I2C_CAM1 et S5K3P9 dans le
+#                                            DT, zcam-s5k-b1lte en module et
+#                                            ses tables ; exige CAM_I2C1_HZ
+#                                            et SOCLE_CIS_CLK3
+#   CAM_I2C1_HZ (aucune)                     horloge de hsi2c@10870000, en Hz,
+#                                            LUE par la partie « cam » de la
+#                                            séance 052g (CAM_I2C1_HZ=,
+#                                            jamais devinée) ; avec CAM06=1
+#   SOCLE_CIS_CLK3 (aucune)                  sortie CIS_CLK3 du socle
+#                                            (« &étiquette INDEX »,
+#                                            06-camera.md 3.1) ; avec CAM06=1
+#   SAM       ~/src/samsung-ref/k9820        dépôt du noyau de Samsung
+#                                            (a412cfa) : setA.h du S5K3P9,
+#                                            lu par mk-s5k-tables.py ; avec
+#                                            CAM06=1
 #   BT        0                              1 : Bluetooth tenu par le noyau
 #                                            (0.5.2 ; profils root et
 #                                            sysdata, avec PERIC=1) : USI,
@@ -362,7 +385,7 @@
 # Caméra avant (ztOS 0.5, branche camera-05, docs/procedures/procedure-camera.md
 # section 4) : CAM=1 (profil root seulement, avec PERIC=1) inclut
 # exynos9820-beyond1lte-cam.dtsi après « #define CAM_I2C_HZ » (nœud
-# camera@1a24300c, deux états de broches de gpc1-5 ; bus hsi2c@10880000,
+# /camera-avant, deux états de broches de gpc1-5 ; bus hsi2c@10880000,
 # I2C_CAM2, et deux états de broches de gpc0-4/5, branche camera-051) ; refus si aucun
 # fichier inclus ne définit le nœud du S2MPB02
 # (étiquette s2mpb02, /soc@0/i2c@10920000/pmic@59, BOOT FLASH=1 de
@@ -370,6 +393,26 @@
 # v4l2-fwnode et cam-avant-b1lte, dry=1 par défaut) sortent dans
 # OUT/NOM.modules, chargés à la main seulement. Le DTB est relu
 # (controle_dtb_cam). Sans CAM=1 : dtsi non inclus (le défaut).
+# ztOS 0.6 (ligne 12, branche 06-camera) : la MCLK de la caméra avant est
+# CIS_CLK1 du fournisseur d'horloges du socle (« #define SOCLE_CIS_CLK1 »,
+# obligatoire ; le nœud /camera-avant n'a plus de registre) ; les
+# alimentations de la caméra avant sont des régulateurs du pilote du
+# S2MPB02 ; CAM=1 inclut aussi
+# exynos9820-beyond1lte-cam-alims.dtsi (BUCK2, partagé) et
+# -cam-avant-alims.dtsi (LDO16, LDO13, LDO6, LDO5).
+#
+# Ultra grand-angle (ztOS 0.6, ligne 12, docs/versions/06-camera.md) :
+# CAM06=1 (profil root, avec PERIC=1 et FLASH=1) inclut
+# exynos9820-beyond1lte-cam-alims.dtsi (BUCK2, LDO15, LDO4, LDO8) et
+# -cam-ugA.dtsi après « #define CAM_I2C1_HZ » et « #define SOCLE_CIS_CLK3 »
+# (bus hsi2c@10870000, S5K3P9 à 0x2d ; le nœud du récepteur CSIS1 reste
+# « disabled » : CAM06_CSIS n'est pas posé ici, il attend le socle). Les
+# modules (le cœur V4L2 et zcam-s5k-b1lte, dry=1 par défaut) sortent dans
+# OUT/NOM.modules ; les tables du S5K3P9 sont faites ici par
+# scripts/mk-s5k-tables.py depuis setA.h de SAM (empreinte épinglée), jamais
+# prises dans Git, et sortent dans OUT/NOM.modules/firmware/ztos/. Le DTB est
+# relu (controle_dtb_cam06, et controle_dtb_rails : sous le S2MPB02, les
+# seuls rails attendus). Sans CAM06=1 : rien de l'ultra grand-angle.
 #
 # IIO et V4L2 (ztOS 0.5, décision de x13alx à l'intégration du lot) : dans la
 # configuration de tous les jours du profil root, en modules, avec ou sans
@@ -909,7 +952,42 @@ controle_dtb_hub() {
 	done
 	return 0
 }
-# controle_dtb_flash DTB FO HZ : relit le DTB construit. FO=0 : ni
+# controle_dtb_rails DTB RAILS : les enfants de /soc@0/i2c@10920000/pmic@59
+# (ztOS 0.6, ligne 12, branche 06-camera). RAILS vide : aucun enfant (la
+# règle de FLASH=1 seul). Sinon : un seul enfant, « regulators », sans
+# propriété, dont les enfants sont exactement les rails de RAILS, chacun de
+# la table de s2mpb02-flash-b1lte, avec exactement regulator-name,
+# regulator-min-microvolt = regulator-max-microvolt (le DT relevé,
+# s2mpb02_pmic@59) et un phandle s'il est visé ; sans enfant ; jamais
+# regulator-always-on ni regulator-boot-on.
+controle_dtb_rails() {
+	local b=$1 r=/soc@0/i2c@10920000/pmic@59 x n u
+	if [ -z "${2-}" ]; then
+		[ -z "$(fdtget -l "$b" $r 2>/dev/null)" ] || { echo "rails : enfant sous $r sans rail attendu" >&2; return 1; }
+		return 0
+	fi
+	[ "$(fdtget -l "$b" $r 2>/dev/null | paste -sd' ')" = regulators ] && [ -z "$(fdtget -p "$b" $r/regulators 2>/dev/null)" ] ||
+		{ echo "rails : $r doit avoir un seul enfant, regulators, sans propriété" >&2; return 1; }
+	[ "$(fdtget -l "$b" $r/regulators 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "$(printf '%s\n' $2 | LC_ALL=C sort | paste -sd' ')" ] ||
+		{ echo "rails : rails de $r/regulators autres que « $2 »" >&2; return 1; }
+	for x in $2; do
+		case $x in
+		buck2) n=VDD_EXT_1P3_PB02 u=1300000 ;; ldo4) n=VDDD_1.05V_WIDESUB u=1050000 ;;
+		ldo8) n=VDDIO_1.8V_WIDESUB u=1800000 ;; ldo15) n=VDDA_2.8V_WIDESUB u=2800000 ;;
+		ldo5) n=VDDD_1.05V_VT u=1050000 ;; ldo6) n=VDDIO_1.8V_VT u=1800000 ;;
+		ldo13) n=VDDA_2.95V_VT u=2950000 ;; ldo16) n=VDDAF_2.8V_VT u=2800000 ;;
+		*) echo "rails : « ${x:0:20} » hors de la table de s2mpb02-flash-b1lte" >&2; return 1 ;;
+		esac
+		[ "$(fdtget -p "$b" $r/regulators/$x 2>/dev/null | grep -vx phandle | LC_ALL=C sort | paste -sd' ')" = "regulator-max-microvolt regulator-min-microvolt regulator-name" ] &&
+			[ "$(fdtget -t s "$b" $r/regulators/$x regulator-name 2>/dev/null)" = "$n" ] &&
+			[ "$(fdtget -t u "$b" $r/regulators/$x regulator-min-microvolt 2>/dev/null)" = $u ] &&
+			[ "$(fdtget -t u "$b" $r/regulators/$x regulator-max-microvolt 2>/dev/null)" = $u ] &&
+			[ -z "$(fdtget -l "$b" $r/regulators/$x 2>/dev/null)" ] ||
+			{ echo "rails : $x autre que $n à $u µV, ou une propriété (always-on, boot-on...) ou un enfant de plus" >&2; return 1; }
+	done
+	return 0
+}
+# controle_dtb_flash DTB FO HZ [RAILS] : relit le DTB construit. FO=0 : ni
 # i2c@10920000, ni /clock-usi10-ipclk. FO=1 : /soc@0/i2c@10920000 exactement
 # samsung,exynos9820-hsi2c puis samsung,exynosautov9-hsi2c, reg 0x10920000
 # 0x1000, SPI 422 niveau haut, son horloge /clock-usi10-ipclk (fixe, à HZ),
@@ -918,12 +996,15 @@ controle_dtb_hub() {
 # de camera-05) : ztos,beyond1lte-s2mpb02-flash, reg 0x59, rien d'autre
 # qu'un phandle (quand ztos,s2mpb02 de la caméra le vise, relu par
 # controle_dtb_cam). Jamais de nœud usi@109200c0 (il écrirait le mode de l'USI10).
+# ztOS 0.6 : sous pmic@59, rien, ou (RAILS) les seuls rails de la caméra
+# (controle_dtb_rails) ; RAILS sans FO=1 est refusé.
 controle_dtb_flash() {
-	local b=$1 fo=$2 hz=$3 p=/soc@0/i2c@10920000 ck g
+	local b=$1 fo=$2 hz=$3 rails=${4-} p=/soc@0/i2c@10920000 ck g
 	command -v fdtget >/dev/null || { echo "flash : fdtget introuvable (paquet device-tree-compiler)" >&2; return 1; }
 	fdtget -l "$b" / /soc@0 2>/dev/null | grep -qx 'usi@109200c0' &&
 		{ echo "flash : nœud usi@109200c0 présent (il écrirait SW_CONF)" >&2; return 1; }
 	if [ "$fo" = 0 ]; then
+		[ -z "$rails" ] || { echo "flash : rails « ${rails:0:40} » sans FLASH=1" >&2; return 1; }
 		fdtget -l "$b" / /soc@0 2>/dev/null | grep -qx 'i2c@10920000\|clock-usi10-ipclk' &&
 			{ echo "flash : i2c@10920000 ou clock-usi10-ipclk présent sans FLASH=1" >&2; return 1; }
 		return 0
@@ -947,6 +1028,7 @@ controle_dtb_flash() {
 		[ "$(fdtget -t u "$b" $p/pmic@59 reg 2>/dev/null)" = 89 ] &&
 		case $(props "$b" $p/pmic@59) in "compatible reg" | "compatible phandle reg") ;; *) false ;; esac ||
 		{ echo "flash : enfants de $p autres que pmic@59 (ztos,beyond1lte-s2mpb02-flash, 0x59)" >&2; return 1; }
+	controle_dtb_rails "$b" "$rails" || return 1
 	return 0
 }
 # <<< essai-capteurs
@@ -1026,44 +1108,79 @@ controle_afc_cmdline() {
 # BOOT de tous les jours ; HZ doit alors être vide) ou 1 (BOOT d'essai de la
 # marche K4 : profil root et PE=1, les bancs gpg2, gpg4, gpc0 et gpc1 en
 # dépendent ; HZ obligatoire : l'horloge de I2C_CAM2, I2C_CAM2_IPCLK_HZ= de
-# camera.sh, un entier de 1 MHz à 400 MHz, sans signe ni zéro de tête) ;
-# code 1 sinon.
+# camera.sh, un entier de 1 MHz à 400 MHz, sans signe ni zéro de tête ;
+# ztOS 0.6 : CLK obligatoire, la sortie CIS_CLK1 du socle, « &étiquette »
+# suivi d'un index, nombre ou macro) ; code 1 sinon.
 choix_cam() {
-	local p=${2-} pe=${3-} hz=${4-}
+	local p=${2-} pe=${3-} hz=${4-} ck=${5-}
 	case ${1:-0}:$p in
-	0:*) [ -z "$hz" ] || { echo "CAM_I2C_HZ sans CAM=1" >&2; return 1; }; echo 0 ;;
+	0:*) [ -z "$hz$ck" ] || { echo "CAM_I2C_HZ ou SOCLE_CIS_CLK1 sans CAM=1" >&2; return 1; }; echo 0 ;;
 	1:root)
 		[ "$pe" = 1 ] || { echo "CAM=1 : exige PERIC=1 (bancs gpg2, gpg4, gpc0, gpc1)" >&2; return 1; }
 		[[ $hz =~ ^[1-9][0-9]{6,8}$ ]] && [ "$hz" -le 400000000 ] ||
 			{ echo "CAM=1 : CAM_I2C_HZ « ${hz:0:20} » absent ou hors de 1000000..400000000 (I2C_CAM2_IPCLK_HZ de camera.sh)" >&2; return 1; }
+		[[ $ck =~ ^\&[a-z][a-z0-9_]*\ ([A-Z][A-Z0-9_]*|[0-9]+)$ ]] ||
+			{ echo "CAM=1 : SOCLE_CIS_CLK1 « ${ck:0:40} » absent ou mal formé (« &étiquette INDEX », sortie CIS_CLK1 du socle)" >&2; return 1; }
 		echo 1 ;;
 	1:*) echo "CAM=1 : profil root seulement (BOOT d'essai de K4), pas « ${p:0:20} »" >&2; return 1 ;;
 	*) echo "CAM=${1:0:20} refusé (0 ou 1)" >&2; return 1 ;;
 	esac
 }
-# controle_dts_cam DOSSIER DTS CA : avant toute construction. CA=0 : le dtsi
-# de la caméra n'est pas inclus. CA=1 : il l'est, une fois, et un autre
-# fichier inclus (et un seul) définit le nœud du S2MPB02 sous son étiquette
-# « s2mpb02: pmic@59 » (le pilote du flash de capteurs-05 le tient).
-controle_dts_cam() {
-	local d=$1 dts=$2 ca=$3 inc n
-	inc=$(sed -n 's/^#include "\(exynos9820-beyond1lte-[a-z0-9-]*\.dtsi\)"$/\1/p' "$d/$dts")
-	n=$(grep -cx 'exynos9820-beyond1lte-cam.dtsi' <<<"$inc" || true)
-	case $ca:$n in
-	0:0) return 0 ;;
-	0:*) echo "cam : dtsi de la caméra inclus sans CAM=1" >&2; return 1 ;;
-	1:1) ;;
-	*) echo "cam : dtsi de la caméra inclus $n fois avec CAM=1" >&2; return 1 ;;
+# choix_cam06 VALEUR PROFIL PE FO HZ CLK : ztOS 0.6, ligne 12 (branche
+# 06-camera). Affiche 0 (vide ou 0 : ni l'ultra grand-angle ni ses rails ; HZ
+# et CLK doivent être vides) ou 1 (BOOT d'essai de l'ultra grand-angle :
+# profil root, PE=1 et FO=1, le S2MPB02 et son pilote ; HZ obligatoire,
+# l'horloge de hsi2c@10870000 lue par la partie « cam » de la séance 052g,
+# un entier de 1 MHz à 400 MHz ; CLK obligatoire, la sortie CIS_CLK3 du
+# socle, « &étiquette » suivi d'un index, nombre ou macro) ; code 1 sinon.
+choix_cam06() {
+	local p=${2-} pe=${3-} fo=${4-} hz=${5-} ck=${6-}
+	case ${1:-0}:$p in
+	0:*) [ -z "$hz$ck" ] || { echo "CAM_I2C1_HZ ou SOCLE_CIS_CLK3 sans CAM06=1" >&2; return 1; }; echo 0 ;;
+	1:root)
+		[ "$pe" = 1 ] && [ "$fo" = 1 ] ||
+			{ echo "CAM06=1 : exige PERIC=1 et FLASH=1 (bancs gpc0, gpc1, gpg0 ; le S2MPB02 et ses rails)" >&2; return 1; }
+		[[ $hz =~ ^[1-9][0-9]{6,8}$ ]] && [ "$hz" -le 400000000 ] ||
+			{ echo "CAM06=1 : CAM_I2C1_HZ « ${hz:0:20} » absent ou hors de 1000000..400000000 (partie cam de la séance 052g)" >&2; return 1; }
+		[[ $ck =~ ^\&[a-z][a-z0-9_]*\ ([A-Z][A-Z0-9_]*|[0-9]+)$ ]] ||
+			{ echo "CAM06=1 : SOCLE_CIS_CLK3 « ${ck:0:40} » absent ou mal formé (« &étiquette INDEX », sortie CIS_CLK3 du socle)" >&2; return 1; }
+		echo 1 ;;
+	1:*) echo "CAM06=1 : profil root seulement (BOOT d'essai de la 0.6), pas « ${p:0:20} »" >&2; return 1 ;;
+	*) echo "CAM06=${1:0:20} refusé (0 ou 1)" >&2; return 1 ;;
 	esac
-	n=$(for f in $inc; do grep -lE '^[[:space:]]*s2mpb02: pmic@59 \{' "$d/$f" 2>/dev/null; done | grep -vc 'exynos9820-beyond1lte-cam.dtsi$' || true)
-	[ "$n" = 1 ] || { echo "cam : CAM=1 sans le nœud du S2MPB02 (« s2mpb02: pmic@59 », BOOT FLASH=1 de capteurs-05) : $n fichier(s)" >&2; return 1; }
+}
+# controle_dts_cam DOSSIER DTS CA [CU] : avant toute construction. Chaque
+# dtsi de caméra est inclus une fois quand il le faut, jamais sinon : cam
+# et cam-avant-alims avec CA=1 (caméra avant), cam-ugA avec CU=1
+# (CAM06=1), cam-alims (BUCK2, partagé) avec l'un ou l'autre. Avec l'un ou
+# l'autre, un autre fichier inclus (et un seul) définit le nœud du S2MPB02
+# sous son étiquette « s2mpb02: pmic@59 » (le pilote du flash le tient).
+controle_dts_cam() {
+	local d=$1 dts=$2 ca=$3 cu=${4:-0} inc n f k
+	inc=$(sed -n 's/^#include "\(exynos9820-beyond1lte-[a-zA-Z0-9-]*\.dtsi\)"$/\1/p' "$d/$dts")
+	case $ca:$cu in [01]:[01]) ;; *) echo "cam : CA=$ca CU=$cu (0 ou 1)" >&2; return 1 ;; esac
+	for f in cam:$ca cam-avant-alims:$ca cam-ugA:$cu cam-alims:$((ca | cu)); do
+		k=${f##*:} f=exynos9820-beyond1lte-${f%:*}.dtsi
+		n=$(grep -cx "$f" <<<"$inc" || true)
+		case $k:$n in
+		0:0 | 1:1) ;;
+		0:*) echo "cam : $f inclus sans l'option qui le demande (dtsi de la caméra inclus sans CAM=1 ou CAM06=1)" >&2; return 1 ;;
+		*) echo "cam : $f inclus $n fois (attendu : une)" >&2; return 1 ;;
+		esac
+	done
+	[ "$ca$cu" != 00 ] || return 0
+	n=$(for f in $inc; do grep -lE '^[[:space:]]*s2mpb02: pmic@59 \{' "$d/$f" 2>/dev/null; done | grep -vc 'exynos9820-beyond1lte-cam[a-zA-Z-]*.dtsi$' || true)
+	[ "$n" = 1 ] || { echo "cam : CAM=1 ou CAM06=1 sans le nœud du S2MPB02 (« s2mpb02: pmic@59 », BOOT FLASH=1) : $n fichier(s)" >&2; return 1; }
 	return 0
 }
 # controle_dtb_cam DTB CA : relit le DTB construit (fdtget). CA=0 : aucun
-# nœud camera@1a24300c, aucun état cam-mclk-* sous PERIC1. CA=1 :
-# /soc@0/camera@1a24300c exactement : compatible ztos,beyond1lte-cam-avant ;
-# reg Q-channel, mux, diviseur de CIS_CLK1 (4 octets chacun) ; ztos,s2mpb02
-# vers /soc@0/i2c@10920000/pmic@59 (reg 0x59) ; reset-gpios gpg2 5,
+# nœud /camera-avant (ni l'ancien camera@ sous /soc@0), aucun état cam-mclk-*
+# sous PERIC1. CA=1 : /camera-avant exactement : compatible
+# ztos,beyond1lte-cam-avant ; une horloge « mclk » (CIS_CLK1 du socle,
+# 0.6 : plus aucun registre du CMU dans le nœud) ; cinq
+# alimentations (0.6) : vddext, vddaf, avdd, dovdd, dvdd vers les rails
+# buck2, ldo16, ldo13, ldo6, ldo5 de /soc@0/i2c@10920000/pmic@59 (reg
+# 0x59 ; les rails eux-mêmes : controle_dtb_rails) ; reset-gpios gpg2 5,
 # subcam-sel-gpios gpg4 3 (drapeaux 0) ; pinctrl-names repos et mclk,
 # vers cam-mclk-repos (gpc1-5, fonction 1, pull-down) et cam-mclk-fn
 # (gpc1-5, fonction 2, sans pull) ; status okay ; aucun enfant, rien d'autre.
@@ -1074,30 +1191,36 @@ controle_dts_cam() {
 # gpc0-5, fonction 0), cam-i2c-fn (fonction 2), cam-i2c-entree ; tirage et
 # force 0 ; status okay ; aucun enfant. Jamais de nœud usi pour ce bus.
 controle_dtb_cam() {
-	local b=$1 ca=$2 hz=${3-} p=/soc@0/camera@1a24300c q=/soc@0/pinctrl@10830000 i=/soc@0/i2c@10880000 x ck
+	local b=$1 ca=$2 hz=${3-} p=/camera-avant q=/soc@0/pinctrl@10830000 i=/soc@0/i2c@10880000 x ck
 	command -v fdtget >/dev/null || { echo "cam : fdtget introuvable (paquet device-tree-compiler)" >&2; return 1; }
 	cam_ph() { fdtget -t u "$b" "$1" phandle 2>/dev/null || echo absent; }
 	if [ "$ca" = 0 ]; then
 		fdtget -l "$b" /soc@0 2>/dev/null | grep -q '^camera@\|^i2c@10880000$' && { echo "cam : nœud de la caméra ou de I2C_CAM2 sans CAM=1" >&2; return 1; }
+		fdtget -l "$b" / 2>/dev/null | grep -qx 'camera-avant' && { echo "cam : nœud /camera-avant sans CAM=1" >&2; return 1; }
 		fdtget -l "$b" / 2>/dev/null | grep -qx 'clock-i2c-cam2-ipclk' && { echo "cam : horloge de I2C_CAM2 sans CAM=1" >&2; return 1; }
 		fdtget -l "$b" $q 2>/dev/null | grep -q '^cam-' && { echo "cam : état de broches de la caméra sans CAM=1" >&2; return 1; }
 		return 0
 	fi
 	[ "$ca" = 1 ] || { echo "cam : CA=$ca (0 ou 1)" >&2; return 1; }
 	[ "$(fdtget -t s "$b" $p compatible 2>/dev/null)" = ztos,beyond1lte-cam-avant ] &&
-		[ "$(fdtget -t u "$b" $p reg 2>/dev/null)" = "$((0x1a24300c)) 4 $((0x1a241014)) 4 $((0x1a241810)) 4" ] &&
+		[ "$(fdtget -t s "$b" $p clock-names 2>/dev/null)" = mclk ] &&
+		[ -n "$(fdtget -t u "$b" $p clocks 2>/dev/null)" ] &&
 		[ "$(fdtget -t s "$b" $p status 2>/dev/null)" = okay ] &&
 		[ "$(fdtget -t s "$b" $p pinctrl-names 2>/dev/null)" = "repos mclk" ] ||
-		{ echo "cam : $p absent ou différent (compatible, reg, status, pinctrl-names)" >&2; return 1; }
-	[ "$(fdtget -p "$b" $p 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "compatible pinctrl-0 pinctrl-1 pinctrl-names reg reset-gpios status subcam-sel-gpios ztos,i2c ztos,s2mpb02" ] &&
+		{ echo "cam : $p absent ou différent (compatible, horloge mclk, status, pinctrl-names)" >&2; return 1; }
+	fdtget -l "$b" /soc@0 2>/dev/null | grep -q '^camera@' && { echo "cam : ancien nœud camera@ sous /soc@0 (registres du CMU)" >&2; return 1; }
+	[ "$(fdtget -p "$b" $p 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "avdd-supply clock-names clocks compatible dovdd-supply dvdd-supply pinctrl-0 pinctrl-1 pinctrl-names reset-gpios status subcam-sel-gpios vddaf-supply vddext-supply ztos,i2c" ] &&
 		[ -z "$(fdtget -l "$b" $p 2>/dev/null)" ] ||
 		{ echo "cam : $p porte autre chose (propriété ou enfant)" >&2; return 1; }
 	[ "$(fdtget -t u "$b" $p reset-gpios 2>/dev/null)" = "$(cam_ph /soc@0/pinctrl@10430000/gpg2-gpio-bank) 5 0" ] &&
 		[ "$(fdtget -t u "$b" $p subcam-sel-gpios 2>/dev/null)" = "$(cam_ph /soc@0/pinctrl@10430000/gpg4-gpio-bank) 3 0" ] ||
 		{ echo "cam : reset-gpios autre que gpg2 5, ou subcam-sel-gpios autre que gpg4 3" >&2; return 1; }
-	[ "$(fdtget -t u "$b" $p ztos,s2mpb02 2>/dev/null)" = "$(cam_ph /soc@0/i2c@10920000/pmic@59)" ] &&
-		[ "$(fdtget -t u "$b" /soc@0/i2c@10920000/pmic@59 reg 2>/dev/null)" = 89 ] ||
-		{ echo "cam : ztos,s2mpb02 ne vise pas /soc@0/i2c@10920000/pmic@59 (reg 0x59)" >&2; return 1; }
+	for x in vddext:buck2 vddaf:ldo16 avdd:ldo13 dovdd:ldo6 dvdd:ldo5; do
+		[ "$(fdtget -t u "$b" $p ${x%:*}-supply 2>/dev/null)" = "$(cam_ph /soc@0/i2c@10920000/pmic@59/regulators/${x#*:})" ] ||
+			{ echo "cam : ${x%:*}-supply ne vise pas le rail ${x#*:} du S2MPB02" >&2; return 1; }
+	done
+	[ "$(fdtget -t u "$b" /soc@0/i2c@10920000/pmic@59 reg 2>/dev/null)" = 89 ] ||
+		{ echo "cam : /soc@0/i2c@10920000/pmic@59 absent ou pas à 0x59" >&2; return 1; }
 	for x in 'repos 0 1 1' 'fn 1 2 0'; do
 		set -- $x
 		[ "$(fdtget -t u "$b" $p pinctrl-$2 2>/dev/null)" = "$(cam_ph $q/cam-mclk-$1)" ] &&
@@ -1152,11 +1275,112 @@ controle_dtb_cam() {
 dtb_sans_cam() {
 	command -v fdtput >/dev/null || { echo "cam : fdtput introuvable (paquet device-tree-compiler)" >&2; return 1; }
 	cp "$1" "$2" &&
-		fdtput -r "$2" /soc@0/camera@1a24300c /soc@0/i2c@10880000 /clock-i2c-cam2-ipclk \
+		fdtput -r "$2" /camera-avant /soc@0/i2c@10880000 /clock-i2c-cam2-ipclk \
 			/soc@0/pinctrl@10830000/cam-mclk-repos /soc@0/pinctrl@10830000/cam-mclk-fn \
 			/soc@0/pinctrl@10830000/cam-i2c-entree /soc@0/pinctrl@10830000/cam-i2c-fn || return 1
 	[ "${4:-0}" = 1 ] || fdtput -d "$2" /soc@0/pinctrl@10430000/gpg2-gpio-bank phandle || return 1
 	[ "${3:-0}" = 1 ] || fdtput -d "$2" /soc@0/pinctrl@10430000/gpg4-gpio-bank phandle
+}
+# controle_dtb_cam06 DTB CU HZ : relit le DTB construit (fdtget ; ztOS 0.6,
+# ligne 12). CU=0 : ni i2c@10870000, ni csis@17040000, ni
+# /clock-i2c-cam1-ipclk, ni état cam1-* ou cam-mclk3-* sous PERIC1. CU=1 :
+# /clock-i2c-cam1-ipclk fixe à HZ ; /soc@0/i2c@10870000 exactement :
+# samsung,exynos9820-hsi2c puis exynosautov9-hsi2c, reg 0x10870000 0x1000,
+# SPI 411 niveau haut, cette horloge, 100 kHz, default, on_i2c, off_i2c vers
+# cam1-i2c-entree (gpc0-2 et gpc0-3, fonction 0), cam1-i2c-fn (fonction 2),
+# cam1-i2c-entree, tirage et force 0, status okay ; un seul enfant,
+# camera@2d : samsung,s5k3p9, reg 0x2d, une horloge « mclk » (CIS_CLK3 du
+# socle), vddext, avdd, dvdd, dovdd vers les rails buck2, ldo15, ldo4, ldo8,
+# reset gpg0 3 actif bas, repos et mclk vers cam-mclk3-repos (gpc1-7,
+# fonction 1, pull-down) et cam-mclk3-fn (fonction 2, sans tirage),
+# orientation arrière, un port (4 voies, 1 027 MHz) ; rien d'autre.
+# /soc@0/csis@17040000 « disabled » (CAM06_CSIS n'est pas posé ici). Jamais
+# de nœud usi@108700c0.
+controle_dtb_cam06() {
+	local b=$1 cu=$2 hz=${3-} q=/soc@0/pinctrl@10830000 i=/soc@0/i2c@10870000 c ck x e
+	command -v fdtget >/dev/null || { echo "cam06 : fdtget introuvable (paquet device-tree-compiler)" >&2; return 1; }
+	ph06() { fdtget -t u "$b" "$1" phandle 2>/dev/null || echo absent; }
+	if [ "$cu" = 0 ]; then
+		fdtget -l "$b" /soc@0 2>/dev/null | grep -qx 'i2c@10870000\|csis@17040000' &&
+			{ echo "cam06 : hsi2c@10870000 ou csis@17040000 sans CAM06=1" >&2; return 1; }
+		fdtget -l "$b" / 2>/dev/null | grep -qx 'clock-i2c-cam1-ipclk' && { echo "cam06 : horloge de I2C_CAM1 sans CAM06=1" >&2; return 1; }
+		fdtget -l "$b" $q 2>/dev/null | grep -q '^cam1-\|^cam-mclk3-' && { echo "cam06 : état de broches de l'ultra grand-angle sans CAM06=1" >&2; return 1; }
+		return 0
+	fi
+	[ "$cu" = 1 ] || { echo "cam06 : CU=$cu (0 ou 1)" >&2; return 1; }
+	ck=$(fdtget -t u "$b" /clock-i2c-cam1-ipclk phandle 2>/dev/null) &&
+		[ "$(fdtget -t s "$b" /clock-i2c-cam1-ipclk compatible 2>/dev/null)" = fixed-clock ] &&
+		[ "$(fdtget -t u "$b" /clock-i2c-cam1-ipclk clock-frequency 2>/dev/null)" = "$hz" ] ||
+		{ echo "cam06 : /clock-i2c-cam1-ipclk absent ou pas à « ${hz:0:20} » Hz" >&2; return 1; }
+	[ "$(fdtget -t s "$b" $i compatible 2>/dev/null)" = "samsung,exynos9820-hsi2c samsung,exynosautov9-hsi2c" ] &&
+		[ "$(fdtget -t u "$b" $i reg 2>/dev/null)" = "$((0x10870000)) 4096" ] &&
+		[ "$(fdtget -t u "$b" $i interrupts 2>/dev/null)" = "0 411 4" ] &&
+		[ "$(fdtget -t u "$b" $i clocks 2>/dev/null)" = "$ck" ] &&
+		[ "$(fdtget -t s "$b" $i clock-names 2>/dev/null)" = hsi2c ] &&
+		[ "$(fdtget -t u "$b" $i clock-frequency 2>/dev/null)" = 100000 ] &&
+		[ "$(fdtget -t s "$b" $i pinctrl-names 2>/dev/null)" = "default on_i2c off_i2c" ] &&
+		[ "$(fdtget -t u "$b" $i pinctrl-0 2>/dev/null)" = "$(ph06 $q/cam1-i2c-entree)" ] &&
+		[ "$(fdtget -t u "$b" $i pinctrl-1 2>/dev/null)" = "$(ph06 $q/cam1-i2c-fn)" ] &&
+		[ "$(fdtget -t u "$b" $i pinctrl-2 2>/dev/null)" = "$(ph06 $q/cam1-i2c-entree)" ] &&
+		[ "$(fdtget -t s "$b" $i status 2>/dev/null)" = okay ] &&
+		[ "$(fdtget -p "$b" $i 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "#address-cells #size-cells clock-frequency clock-names clocks compatible interrupts pinctrl-0 pinctrl-1 pinctrl-2 pinctrl-names reg status" ] &&
+		[ "$(fdtget -l "$b" $i 2>/dev/null | paste -sd' ')" = camera@2d ] ||
+		{ echo "cam06 : $i absent ou différent (compatible, reg, SPI 411, horloge, 100 kHz, broches, status, propriété ou enfant de plus)" >&2; return 1; }
+	for x in 'entree 0' 'fn 2'; do
+		set -- $x
+		[ "$(fdtget -p "$b" $q/cam1-i2c-$1 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "phandle samsung,pin-drv samsung,pin-function samsung,pin-pud samsung,pins" ] &&
+			[ "$(fdtget -t s "$b" $q/cam1-i2c-$1 samsung,pins 2>/dev/null)" = "gpc0-2 gpc0-3" ] &&
+			[ "$(fdtget -t u "$b" $q/cam1-i2c-$1 samsung,pin-function 2>/dev/null)" = $2 ] &&
+			[ "$(fdtget -t u "$b" $q/cam1-i2c-$1 samsung,pin-pud 2>/dev/null)" = 0 ] &&
+			[ "$(fdtget -t u "$b" $q/cam1-i2c-$1 samsung,pin-drv 2>/dev/null)" = 0 ] ||
+			{ echo "cam06 : $q/cam1-i2c-$1 absent ou autre que gpc0-2 gpc0-3, fonction $2, tirage 0, force 0" >&2; return 1; }
+	done
+	c=$i/camera@2d
+	[ "$(fdtget -t s "$b" $c compatible 2>/dev/null)" = samsung,s5k3p9 ] &&
+		[ "$(fdtget -t u "$b" $c reg 2>/dev/null)" = 45 ] &&
+		[ "$(fdtget -t s "$b" $c clock-names 2>/dev/null)" = mclk ] &&
+		[ -n "$(fdtget -t u "$b" $c clocks 2>/dev/null)" ] &&
+		[ "$(fdtget -t u "$b" $c orientation 2>/dev/null)" = 1 ] &&
+		[ "$(fdtget -t s "$b" $c pinctrl-names 2>/dev/null)" = "repos mclk" ] &&
+		[ "$(fdtget -t u "$b" $c reset-gpios 2>/dev/null)" = "$(ph06 /soc@0/pinctrl@10430000/gpg0-gpio-bank) 3 1" ] &&
+		[ "$(fdtget -p "$b" $c 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "avdd-supply clock-names clocks compatible dovdd-supply dvdd-supply orientation pinctrl-0 pinctrl-1 pinctrl-names reg reset-gpios vddext-supply" ] &&
+		[ "$(fdtget -l "$b" $c 2>/dev/null | paste -sd' ')" = port ] &&
+		[ "$(fdtget -t u "$b" $c/port/endpoint data-lanes 2>/dev/null)" = "1 2 3 4" ] &&
+		[ "$(fdtget -t u "$b" $c/port/endpoint link-frequencies 2>/dev/null)" = "0 1027000000" ] ||
+		{ echo "cam06 : $c absent ou différent (compatible, 0x2d, mclk, reset gpg0-3 actif bas, broches, port, propriété de plus)" >&2; return 1; }
+	for x in vddext:buck2 avdd:ldo15 dvdd:ldo4 dovdd:ldo8; do
+		[ "$(fdtget -t u "$b" $c ${x%:*}-supply 2>/dev/null)" = "$(ph06 /soc@0/i2c@10920000/pmic@59/regulators/${x#*:})" ] ||
+			{ echo "cam06 : ${x%:*}-supply ne vise pas le rail ${x#*:} du S2MPB02" >&2; return 1; }
+	done
+	for x in 'repos 0 1 1' 'fn 1 2 0'; do
+		set -- $x
+		[ "$(fdtget -t u "$b" $c pinctrl-$2 2>/dev/null)" = "$(ph06 $q/cam-mclk3-$1)" ] &&
+			[ "$(fdtget -p "$b" $q/cam-mclk3-$1 2>/dev/null | LC_ALL=C sort | paste -sd' ')" = "phandle samsung,pin-drv samsung,pin-function samsung,pin-pud samsung,pins" ] &&
+			[ "$(fdtget -t s "$b" $q/cam-mclk3-$1 samsung,pins 2>/dev/null)" = gpc1-7 ] &&
+			[ "$(fdtget -t u "$b" $q/cam-mclk3-$1 samsung,pin-function 2>/dev/null)" = $3 ] &&
+			[ "$(fdtget -t u "$b" $q/cam-mclk3-$1 samsung,pin-pud 2>/dev/null)" = $4 ] &&
+			[ "$(fdtget -t u "$b" $q/cam-mclk3-$1 samsung,pin-drv 2>/dev/null)" = 0 ] ||
+			{ echo "cam06 : pinctrl-$2 : $q/cam-mclk3-$1 absent ou autre que gpc1-7, fonction $3, pull $4, drive 0" >&2; return 1; }
+	done
+	[ "$(fdtget -t s "$b" /soc@0/csis@17040000 status 2>/dev/null)" = disabled ] ||
+		{ echo "cam06 : /soc@0/csis@17040000 absent ou pas « disabled » (le récepteur attend le socle)" >&2; return 1; }
+	fdtget -l "$b" /soc@0 2>/dev/null | grep -q '^usi@108700c0$' && { echo "cam06 : nœud usi@108700c0 présent" >&2; return 1; }
+	e=$(fdtget -l "$b" $q 2>/dev/null | grep '^cam1-\|^cam-mclk3-' | paste -sd' ')
+	[ "$e" = "cam1-i2c-entree cam1-i2c-fn cam-mclk3-repos cam-mclk3-fn" ] ||
+		{ echo "cam06 : états de l'ultra grand-angle sous $q autres que les quatre attendus (« $e »)" >&2; return 1; }
+	return 0
+}
+# dtb_sans_cam06 DTB SORTIE [HO] : copie du DTB sans ce que CAM06=1 y ajoute
+# (le bus I2C_CAM1 et son horloge, le récepteur, les quatre états de broches,
+# le phandle du banc gpg0), pour controle_dtb_peric. HO=1 : le phandle de
+# gpg0 reste, le hub s'en sert (pwr-en).
+dtb_sans_cam06() {
+	command -v fdtput >/dev/null || { echo "cam06 : fdtput introuvable (paquet device-tree-compiler)" >&2; return 1; }
+	cp "$1" "$2" &&
+		fdtput -r "$2" /soc@0/i2c@10870000 /clock-i2c-cam1-ipclk /soc@0/csis@17040000 \
+			/soc@0/pinctrl@10830000/cam1-i2c-entree /soc@0/pinctrl@10830000/cam1-i2c-fn \
+			/soc@0/pinctrl@10830000/cam-mclk3-repos /soc@0/pinctrl@10830000/cam-mclk3-fn || return 1
+	[ "${3:-0}" = 1 ] || fdtput -d "$2" /soc@0/pinctrl@10430000/gpg0-gpio-bank phandle
 }
 # <<< cam
 # Fonctions rejouées telles quelles par scripts/test-repos-b1lte.sh.
@@ -1611,9 +1835,9 @@ controle_dtb_tmu() {
 			[ "$(fdtget -t u "$b" $z polling-delay 2>/dev/null)" = 1000 ] &&
 			[ "$(fdtget -t u "$b" $z polling-delay-passive 2>/dev/null)" = "$pp" ] &&
 			[ "$(fdtget -t s "$b" $z/trips/$zone-critique type 2>/dev/null)" = critical ] &&
-			[ "$(fdtget -t u "$b" $z/trips/$zone-critique temperature 2>/dev/null)" = 115000 ] &&
+			[ "$(fdtget -t u "$b" $z/trips/$zone-critique temperature 2>/dev/null)" = "$(critique_tmu110 "${T110:-0}")" ] &&
 			[ "$(fdtget -t u "$b" $z/trips/$zone-critique hysteresis 2>/dev/null)" = 5000 ] ||
-			{ echo "tmu : $z absent ou différent (capteur $id, relevé 1 s, critique 115 °C)" >&2; return 1; }
+			{ echo "tmu : $z absent ou différent (capteur $id, relevé 1 s, critique $(critique_tmu110 "${T110:-0}") m°C)" >&2; return 1; }
 		if [ "$pa" = 0 ]; then
 			t="$zone-critique"
 		else
@@ -1636,6 +1860,52 @@ isp 4 0 0
 ZONES
 	[ "$(fdtget -l "$b" /thermal-zones 2>/dev/null | grep -vx batterie-thermal | LC_ALL=C sort | paste -sd' ')" = "big-thermal g3d-thermal isp-thermal little-thermal mid-thermal" ] ||
 		{ echo "tmu : d'autres zones que les cinq du SoC et batterie-thermal" >&2; return 1; }
+	return 0
+}
+# TMU110 (décision de x13alx, 2026-12-14 : scripts/fragment-socle-build-boot.sh, point 11
+# choix_tmu110 VALEUR TM : VALEUR vide = défaut (décision de x13alx : 110 °C),
+# c'est-à-dire 1 avec TMU=1 et 0 sans ; 0 ou 1 explicites ; 1 seulement avec
+# TMU=1 (les zones n'existent pas sans lui) ; code 1 sinon.
+choix_tmu110() {
+	local v=${1-} tm=${2:-0}
+	[ -n "$v" ] || { [ "$tm" = 1 ] && v=1 || v=0; }
+	case $v:$tm in
+	0:*) echo 0 ;;
+	1:1) echo 1 ;;
+	1:*) echo "TMU110=1 : demande TMU=1 (les zones du SoC)" >&2; return 1 ;;
+	*) echo "TMU110=${v:0:20} refusé (0 ou 1)" >&2; return 1 ;;
+	esac
+}
+# critique_tmu110 T110 : la température critique attendue, en m°C
+critique_tmu110() { [ "${1:-0}" = 1 ] && echo 110000 || echo 115000; }
+# controle_dtb_tmu110 DTB T110 TM : relit le DTB. TM=0 : rien à voir. Sinon :
+# les cinq points critiques à la valeur choisie, hystérésis 5 °C, type
+# critical ; les points passifs inchangés (83, 83, 88 °C) et sous le point
+# critique ; aucun autre point « critical » ou « hot ».
+controle_dtb_tmu110() {
+	local b=$1 v=$2 tm=$3 z c n
+	command -v fdtget >/dev/null || { echo "tmu110 : fdtget introuvable" >&2; return 1; }
+	case $v in 0|1) ;; *) echo "tmu110 : T110=$v (0 ou 1)" >&2; return 1 ;; esac
+	if [ "$tm" != 1 ]; then
+		[ "$v" = 0 ] || { echo "tmu110 : T110=1 sans TMU=1" >&2; return 1; }
+		return 0
+	fi
+	c=$(critique_tmu110 "$v")
+	for z in big mid little g3d isp; do
+		n=/thermal-zones/$z-thermal/trips/$z-critique
+		[ "$(fdtget -t s "$b" $n type 2>/dev/null)" = critical ] &&
+			[ "$(fdtget -t u "$b" $n temperature 2>/dev/null)" = "$c" ] &&
+			[ "$(fdtget -t u "$b" $n hysteresis 2>/dev/null)" = 5000 ] ||
+			{ echo "tmu110 : $n : critique $c m°C attendu" >&2; return 1; }
+		for n in $(fdtget -l "$b" /thermal-zones/$z-thermal/trips 2>/dev/null); do
+			case $n in $z-critique) continue ;; esac
+			[ "$(fdtget -t s "$b" /thermal-zones/$z-thermal/trips/$n type 2>/dev/null)" = passive ] &&
+				[ "$(fdtget -t u "$b" /thermal-zones/$z-thermal/trips/$n temperature 2>/dev/null)" -lt "$c" ] ||
+				{ echo "tmu110 : $z : point $n autre qu'un passif sous $c" >&2; return 1; }
+		done
+	done
+	[ "$(fdtget -t u "$b" /thermal-zones/big-thermal/trips/big-passif temperature) $(fdtget -t u "$b" /thermal-zones/mid-thermal/trips/mid-passif temperature) $(fdtget -t u "$b" /thermal-zones/g3d-thermal/trips/g3d-passif temperature)" = "83000 83000 88000" ] ||
+		{ echo "tmu110 : points passifs changés" >&2; return 1; }
 	return 0
 }
 # <<< tmu
@@ -1715,9 +1985,27 @@ else echo "hub absent (HUB=0)"; fi
 FO=$(choix_essai FLASH "${FLASH:-0}" "$PROFILE" "${FLASH_I2C_HZ:-}" "$PE") || exit 1
 if [ "$FO" = 1 ]; then echo "FLASH=1 : BOOT d'essai du flash (K2, K3), USI10 à $FLASH_I2C_HZ Hz"
 else echo "flash absent (FLASH=0)"; fi
-CA=$(choix_cam "${CAM:-0}" "$PROFILE" "$PE" "${CAM_I2C_HZ:-}") || exit 1
-if [ "$CA" = 1 ]; then echo "CAM=1 : BOOT d'essai de la caméra avant (K4), I2C_CAM2 à $CAM_I2C_HZ Hz, V4L2 et cam-avant-b1lte en modules, dry=1"
+CA=$(choix_cam "${CAM:-0}" "$PROFILE" "$PE" "${CAM_I2C_HZ:-}" "${SOCLE_CIS_CLK1:-}") || exit 1
+if [ "$CA" = 1 ]; then echo "CAM=1 : BOOT d'essai de la caméra avant (K4), I2C_CAM2 à $CAM_I2C_HZ Hz, CIS_CLK1 $SOCLE_CIS_CLK1, V4L2 et cam-avant-b1lte en modules, dry=1"
 else echo "caméra absente (CAM=0)"; fi
+CU=$(choix_cam06 "${CAM06:-0}" "$PROFILE" "$PE" "$FO" "${CAM_I2C1_HZ:-}" "${SOCLE_CIS_CLK3:-}") || exit 1
+if [ "$CU" = 1 ]; then echo "CAM06=1 : BOOT d'essai de l'ultra grand-angle (0.6), I2C_CAM1 à $CAM_I2C1_HZ Hz, CIS_CLK3 $SOCLE_CIS_CLK3, zcam-s5k-b1lte en module, dry=1"
+else echo "ultra grand-angle absent (CAM06=0)"; fi
+# rails du S2MPB02 attendus dans le DTB (controle_dtb_rails) : ceux des dtsi inclus
+RAILS=
+[ "$CA$CU" = 00 ] || RAILS="buck2 ldo4 ldo8 ldo15"
+[ "$CA" = 0 ] || RAILS="$RAILS ldo5 ldo6 ldo13 ldo16"
+# tables du S5K3P9 (CAM06=1) : faites avant toute construction, depuis setA.h
+# de SAM (a412cfa), par mk-s5k-tables.py (empreinte épinglée), jamais Git
+if [ "$CU" = 1 ]; then
+	SAM=${SAM:-$HOME/src/samsung-ref/k9820}
+	command -v python3 >/dev/null || { echo "CAM06=1 : python3 introuvable (mk-s5k-tables.py)" >&2; exit 1; }
+	mkdir -p "$WORK"
+	git -C "$SAM" show a412cfa:drivers/media/platform/exynos/fimc-is2/sensor/module_framework/cis/fimc-is-cis-3p9-setA.h > "$WORK/s5k3p9-setA.h" ||
+		{ echo "CAM06=1 : setA.h du S5K3P9 illisible dans SAM ($SAM, a412cfa)" >&2; exit 1; }
+	python3 -I "$ROOT/scripts/mk-s5k-tables.py" "$WORK/s5k3p9-setA.h" "$WORK/s5k3p9-b1lte.bin" ||
+		{ echo "CAM06=1 : mk-s5k-tables.py a refusé setA.h" >&2; exit 1; }
+fi
 BO=$(choix_bt "${BT:-0}" "$PROFILE" "${BT_UART_HZ:-}" "$PE") || exit 1
 BV=$(choix_bt_vitesse "$BO" "${BT_MAX_SPEED:-}") || exit 1
 if [ "$BO" = 1 ]; then echo "BT=1 : Bluetooth tenu par le noyau (0.5.2), UART_BT à $BT_UART_HZ Hz, lien à $BV bit/s, contrôleur CMGP actif"
@@ -1737,6 +2025,10 @@ else echo "modem : pas de module (MODEM=0)"; fi
 TM=$(choix_tmu "${TMU:-0}" "$PROFILE") || exit 1
 if [ "$TM" = 1 ]; then echo "TMU=1 : notre pilote du TMU (lecture seule) et les cinq zones du SoC, critique 115 °C"
 else echo "TMU du SoC sans pilote (TMU=0) : zthermal seul"; fi
+# TMU110 (décision de x13alx) : TMU110 vide = 1 avec TMU=1 ; TMU110=0 garde 115 °C
+T110=$(choix_tmu110 "${TMU110-}" "$TM") || exit 1
+if [ "$T110" = 1 ]; then echo "TMU110=1 : point critique des cinq zones à 110 °C (sous l'arrêt matériel de S-Boot, 113,1 °C)"
+elif [ "$TM" = 1 ]; then echo "TMU110=0 : point critique à 115 °C (retour en arrière demandé)"; fi
 VE=$(choix_veille "${VEILLE:-}" "$PROFILE" "$NAME") || exit 1
 if [ "$VE" = essai ]; then echo "VEILLE=essai : BOOT d'essai de la veille (V2, V3), zboot.veille=essai : le crochet zveille-b1lte écrit vraiment"
 else echo "veille : simulation seulement (VEILLE vide, zboot.veille refusé)"; fi
@@ -1795,6 +2087,21 @@ python3 -I "$ROOT/scripts/patch-max77705-rev2.py" "$SRC"
 # (marche 3 de la 0.5.2) ; tous les profils : sans nœud
 # maxim,max77705-haptic (VIBREUR=0), le pilote n'est même pas compilé
 python3 -I "$ROOT/scripts/patch-max77693-haptic-plafond.py" "$SRC"
+# chien de garde du SoC au noyau (0.6, ligne 1.5, marche V1 ; shell 12, lot 2 ;
+# docs/versions/06-journal-s12.md) : le cluster 0 de l'Exynos 9820 connu du
+# pilote s3c2410_wdt (module sur liste noire, chargé seulement par
+# zchien-b1lte, avec le témoin /var/lib/ztos/chien.on) ; tous les profils :
+# sans nœud ni témoin, rien n'agit
+python3 -I "$ROOT/scripts/patch-wdt-exynos9820.py" "$SRC"
+# veille légère (0.6, ligne 1.7 ; shell 12, lot 3) : pendant une veille
+# s2idle, un cœur sans état ->enter_s2idle gèle son tick en WFI
+# (kernel/sched/idle.c) ; né coupé : l'interrupteur
+# /sys/module/kernel/parameters/zt_veille vaut 0 au démarrage, zveille le
+# pose avec le témoin /var/lib/ztos/veille.on. Aucun pilote cpuidle de plus :
+# zrepos-b1lte (C2) se charge comme avant. Tous les profils.
+python3 -I "$ROOT/scripts/patch-cpuidle-s2idle.py" "$SRC"
+grep -q '^core_param(zt_veille, zt_veille, bool, 0644);$' "$SRC/kernel/sched/idle.c" ||
+	{ echo "kernel/sched/idle.c : interrupteur zt_veille absent après le correctif" >&2; exit 1; }
 # USI_OPTION écrit entier, 0x2, comme Samsung (décision de x13alx du 2026-12-12,
 # docs/versions/052-bluetooth.md 3.11) : tous les profils ; seul un nœud
 # « samsung,clkreq-on » le fait jouer, et seul le dtsi du Bluetooth (BT=1) en a
@@ -1823,17 +2130,24 @@ printf '\n#include "exynos9820-beyond1lte-usb.dtsi"\n#include "exynos9820-beyond
 [ -z "$WLAN" ] || printf '#include "exynos9820-beyond1lte-pcie.dtsi"\n' >> "$E/$DTS"
 [ -z "$GPU" ] || printf '#include "exynos9820-beyond1lte-gpu.dtsi"\n' >> "$E/$DTS"
 [ -z "$MEM" ] || printf '\n#include "exynos9820-beyond1lte-mem.dtsi"\n' >> "$E/$DTS"
+# 0.6, ligne 1.5, V1 (shell 12, lot 2) : le chien de garde du cluster 0, profil
+# root ; son pilote (module) est sur liste noire : le nœud seul ne sonde rien
+[ -z "$WLAN" ] || printf '#include "exynos9820-beyond1lte-chien.dtsi"\n' >> "$E/$DTS"
 [ "$SW" = 0 ] || printf '#include "exynos9820-beyond1lte-swreset.dtsi"\n' >> "$E/$DTS"
 [ "$PE" = 0 ] || printf '#include "exynos9820-beyond1lte-peric.dtsi"\n' >> "$E/$DTS"
 [ "$HO" = 0 ] || printf '#define HUB_SPI_HZ %s\n#include "exynos9820-beyond1lte-hub.dtsi"\n' "$HUB_SPI_HZ" >> "$E/$DTS"
 [ "$FO" = 0 ] || printf '#define FLASH_I2C_HZ %s\n#include "exynos9820-beyond1lte-flash.dtsi"\n' "$FLASH_I2C_HZ" >> "$E/$DTS"
-[ "$CA" = 0 ] || printf '#define CAM_I2C_HZ %s\n#include "exynos9820-beyond1lte-cam.dtsi"\n' "$CAM_I2C_HZ" >> "$E/$DTS"
-controle_dts_cam "$E" "$DTS" "$CA" || exit 1
+[ "$CA$CU" = 00 ] || printf '#include "exynos9820-beyond1lte-cam-alims.dtsi"\n' >> "$E/$DTS"
+[ "$CA" = 0 ] || printf '#include "exynos9820-beyond1lte-cam-avant-alims.dtsi"\n' >> "$E/$DTS"
+[ "$CA" = 0 ] || printf '#define CAM_I2C_HZ %s\n#define SOCLE_CIS_CLK1 %s\n#include "exynos9820-beyond1lte-cam.dtsi"\n' "$CAM_I2C_HZ" "$SOCLE_CIS_CLK1" >> "$E/$DTS"
+[ "$CU" = 0 ] || printf '#define CAM_I2C1_HZ %s\n#define SOCLE_CIS_CLK3 %s\n#include "exynos9820-beyond1lte-cam-ugA.dtsi"\n' "$CAM_I2C1_HZ" "$SOCLE_CIS_CLK3" >> "$E/$DTS"
+controle_dts_cam "$E" "$DTS" "$CA" "$CU" || exit 1
 [ "$BO" = 0 ] || printf '#define BT_UART_HZ %s\n#define BT_MAX_SPEED %s\n#include "exynos9820-beyond1lte-bt.dtsi"\n' "$BT_UART_HZ" "$BV" >> "$E/$DTS"
 [ "$RO" = 0 ] || printf '#include "exynos9820-beyond1lte-rtc.dtsi"\n' >> "$E/$DTS"
 [ "$MO" = 0 ] || printf '#include "exynos9820-beyond1lte-max77705.dtsi"\n' >> "$E/$DTS"
 [ "$VO" = 0 ] || printf '#include "exynos9820-beyond1lte-vibreur.dtsi"\n' >> "$E/$DTS"
 [ "$TM" = 0 ] || printf '#include "exynos9820-beyond1lte-tmu.dtsi"\n' >> "$E/$DTS"
+[ "$T110" = 0 ] || printf '#include "exynos9820-beyond1lte-tmu-110.dtsi"\n' >> "$E/$DTS"
 grep -q 'exynos9820-beyond1lte.dtb' "$E/Makefile" ||
 	echo 'dtb-$(CONFIG_ARCH_EXYNOS) += exynos9820-beyond1lte.dtb' >> "$E/Makefile"
 
@@ -1946,6 +2260,8 @@ dir /etc/zrecovery 0755 0 0
 file /etc/zrecovery/reinstall $B1LTE/zrecovery-reinstall.sh 0755 0 0
 file /etc/zrecovery/reset $B1LTE/zrecovery-reset.sh 0755 0 0
 file /etc/zrecovery/console $B1LTE/zrecovery-console.sh 0755 0 0
+file /etc/zrecovery/usb-shell $B1LTE/zrecovery-usb-shell.sh 0755 0 0
+file /bin/zboot-ecrire $B1LTE/zboot-ecrire.sh 0755 0 0
 EOF
 fi
 # sysdata (2026-12-12) : e2fsck statique arm64 (en cache hors dépôt, fabriqué
@@ -2024,6 +2340,10 @@ for sym in BLK_DEV_INITRD DRM DRM_EXYNOS_BOOTFB DRM_FBDEV_EMULATION \
 done
 cfg --enable DRM_SIMPLEDRM
 cfg --enable PSTORE_PMSG
+# 0.6, ligne 1.5, V1 (shell 12, lot 2) : le pilote du chien de garde en module,
+# pour qu'il ne sonde qu'avec le témoin (intégré, sa sonde ARRÊTERAIT le chien
+# de garde d'uniLoader au démarrage : tmr_atboot=0 par défaut)
+cfg --module S3C2410_WATCHDOG
 cfg --module USB_DWC3
 cfg --module USB_DWC3_EXYNOS
 cfg --module PHY_EXYNOS5_USBDRD
@@ -2608,12 +2928,24 @@ grep -qE 'bcm4775|shub|industrialio|kfifo_buf|s2mpb02' "$B1LTE/initramfs/init" "
 # cœur V4L2 (en modules dans root, contrôlé plus haut) ; dtsi inclus. Sans
 # CAM=1 : dtsi non inclus (V4L2 n'est alors appelé par aucun nœud). Aucun
 # script de l'initramfs ne parle de la caméra.
-if [ "$CA" = 1 ]; then
-	for s in PINCTRL_EXYNOS=y GPIOLIB=y REGMAP_I2C=y I2C_EXYNOS5=m; do
+if [ "$CA$CU" != 00 ]; then
+	for s in PINCTRL_EXYNOS=y GPIOLIB=y REGMAP_I2C=y I2C_EXYNOS5=m REGULATOR=y; do
 		grep -qx "CONFIG_$s" $KOUT/.config || { echo "root : CONFIG_$s absent" >&2; exit 1; }
 	done
-	grep -qx '#include "exynos9820-beyond1lte-cam.dtsi"' "$E/$DTS" && grep -qx "#define CAM_I2C_HZ $CAM_I2C_HZ" "$E/$DTS" ||
-		{ echo "root : exynos9820-beyond1lte-cam.dtsi non inclus" >&2; exit 1; }
+fi
+if [ "$CU" = 1 ]; then
+	grep -qx '#include "exynos9820-beyond1lte-cam-ugA.dtsi"' "$E/$DTS" && grep -qx "#define CAM_I2C1_HZ $CAM_I2C1_HZ" "$E/$DTS" &&
+		grep -qxF "#define SOCLE_CIS_CLK3 $SOCLE_CIS_CLK3" "$E/$DTS" ||
+		{ echo "root : exynos9820-beyond1lte-cam-ugA.dtsi non inclus, ou sans CAM_I2C1_HZ et SOCLE_CIS_CLK3" >&2; exit 1; }
+	grep -qx 'static bool dry = true;' "$B1LTE/camera/zcam-s5k-b1lte.c" ||
+		{ echo "root : zcam-s5k-b1lte.c sans dry=1 par défaut" >&2; exit 1; }
+else
+	grep -q 'exynos9820-beyond1lte-cam-ugA.dtsi' "$E/$DTS" && { echo "$PROFILE : dtsi de l'ultra grand-angle inclus sans CAM06=1" >&2; exit 1; }
+fi
+if [ "$CA" = 1 ]; then
+	grep -qx '#include "exynos9820-beyond1lte-cam.dtsi"' "$E/$DTS" && grep -qx "#define CAM_I2C_HZ $CAM_I2C_HZ" "$E/$DTS" &&
+		grep -qxF "#define SOCLE_CIS_CLK1 $SOCLE_CIS_CLK1" "$E/$DTS" ||
+		{ echo "root : exynos9820-beyond1lte-cam.dtsi non inclus, ou sans CAM_I2C_HZ et SOCLE_CIS_CLK1" >&2; exit 1; }
 	grep -qx 'static bool dry = true;' "$B1LTE/camera/cam-avant-b1lte.c" ||
 		{ echo "root : cam-avant-b1lte.c sans dry=1 par défaut" >&2; exit 1; }
 else
@@ -2679,6 +3011,12 @@ if [ "$TM" = 1 ]; then
 	grep -qx "CONFIG_ZTOS_EXYNOS9820_TMU=y" $KOUT/.config || { echo "root : CONFIG_ZTOS_EXYNOS9820_TMU=y absent" >&2; exit 1; }
 	grep -qx "#include \"exynos9820-beyond1lte-tmu.dtsi\"" "$E/$DTS" ||
 		{ echo "root : exynos9820-beyond1lte-tmu.dtsi non inclus" >&2; exit 1; }
+	if [ "$T110" = 1 ]; then
+		grep -qx "#include \"exynos9820-beyond1lte-tmu-110.dtsi\"" "$E/$DTS" ||
+			{ echo "root : exynos9820-beyond1lte-tmu-110.dtsi non inclus (TMU110=1)" >&2; exit 1; }
+	else
+		grep -q "exynos9820-beyond1lte-tmu-110.dtsi" "$E/$DTS" && { echo "root : tmu-110 inclus avec TMU110=0" >&2; exit 1; }
+	fi
 else
 	grep -q "^CONFIG_ZTOS_EXYNOS9820_TMU=" $KOUT/.config && { echo "$PROFILE : pilote du TMU sans TMU=1" >&2; exit 1; }
 	grep -q "exynos9820-beyond1lte-tmu.dtsi" "$E/$DTS" && { echo "$PROFILE : dtsi du TMU inclus sans TMU=1" >&2; exit 1; }
@@ -2859,12 +3197,13 @@ if grep -qE '/bin/zdata |/bin/mke2fs |/bin/zsha256 |/etc/zrecovery' "$LIST"; the
 		{ echo "zflash-b1lte.sh : zsha256 sans le contrôle contre busybox" >&2; exit 1; }
 	for f in "/bin/zdata $B1LTE/zdata-b1lte.sh" "/bin/mke2fs $MKE2FS_BIN" "/bin/zsha256 $ZSHA256_BIN" \
 		"/etc/zrecovery/reinstall $B1LTE/zrecovery-reinstall.sh" "/etc/zrecovery/reset $B1LTE/zrecovery-reset.sh" \
-		"/etc/zrecovery/console $B1LTE/zrecovery-console.sh"; do
+		"/etc/zrecovery/console $B1LTE/zrecovery-console.sh" "/etc/zrecovery/usb-shell $B1LTE/zrecovery-usb-shell.sh" \
+		"/bin/zboot-ecrire $B1LTE/zboot-ecrire.sh"; do	# usb-shell (shell 11, 2026-12-14) ; zboot-ecrire (6eba1b8, relu par le shell 1)
 		[ "$(grep -cxF "file $f 0755 0 0" "$LIST")" = 1 ] || { echo "recovery : « $f » absent ou en double" >&2; exit 1; }
 	done
 	zd=$B1LTE/zdata-b1lte.sh
-	grep -qxF 'etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1) MODE=$1 ;;' "$zd" &&
-		grep -qxF '*) echo "usage : zdata etat | zdata creer-userdata | zdata effacer-userdata | zdata console-etat | zdata nv-etat | zdata console-on | zdata console-off" >&2; exit 2 ;;' "$zd" &&
+	grep -qxF 'etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1|usb-etat:1|usb-effacer:1) MODE=$1 ;;' "$zd" &&
+		grep -qxF '*) echo "usage : zdata etat | zdata creer-userdata | zdata effacer-userdata | zdata console-etat | zdata nv-etat | zdata console-on | zdata console-off | zdata usb-etat | zdata usb-effacer" >&2; exit 2 ;;' "$zd" &&
 		[ "$(grep -c 'MODE=' "$zd")" = 1 ] ||
 		{ echo "zdata-b1lte.sh : modes ou usage (code 2) non conformes" >&2; exit 1; }
 	grep -qxF 'PSIZE=119126622208	# PARTNAME=userdata, relevé du 2026-11-22 (règle 12)' "$zd" &&
@@ -2965,15 +3304,22 @@ if grep -qE '/bin/zrecovery |/etc/zboot/rescue-ui ' "$LIST"; then
 			[ "$(grep -c '^file /etc/zboot/rescue-ui ' "$LIST")" = 1 ] ||
 			{ echo "recovery : rescue-ui n'est pas zrecovery-ui.sh" >&2; exit 1; }
 		# le crochet en entier, hors commentaires : zufs d'abord, puis zsysver
-		# (section 15), puis zrecovery ; sans stockage si system reste monté
+		# (section 15), puis zrecovery ; sans stockage si system reste monté.
+		# 0.6 (shell 11, relu par le shell 13) : entre zufs et zsysver, le
+		# shell par USB, ouvert seulement sur demande de ztOS (--usb-ouvert)
 		[ "$(grep -v '^[[:space:]]*#' "$B1LTE/zrecovery-ui.sh")" = 'if /bin/zufs > /run/zufs-recovery.log 2>&1; then
+	U=
+	if [ -x /etc/zrecovery/usb-shell ] && /etc/zrecovery/usb-shell demande > /dev/null 2>&1; then
+		U=--usb-ouvert
+		echo "zrecovery-ui : shell par USB ouvert (demande de ztOS)" >> /run/zrecovery.log
+	fi
 	/bin/zsysver /run/zr-systeme > /run/zsysver.log 2>&1
 	case $? in
-	0) exec /bin/zrecovery --systeme /run/zr-systeme >> /run/zrecovery.log 2>&1 ;;
+	0) exec /bin/zrecovery --systeme /run/zr-systeme $U >> /run/zrecovery.log 2>&1 ;;
 	3) echo "zrecovery-ui : system reste monte, mode sans stockage" >> /run/zrecovery.log
-	   exec /bin/zrecovery --sans-stockage >> /run/zrecovery.log 2>&1 ;;
+	   exec /bin/zrecovery --sans-stockage $U >> /run/zrecovery.log 2>&1 ;;
 	esac
-	exec /bin/zrecovery >> /run/zrecovery.log 2>&1
+	exec /bin/zrecovery $U >> /run/zrecovery.log 2>&1
 fi
 echo "zrecovery-ui : zufs a echoue, mode sans stockage" >> /run/zrecovery.log
 exec /bin/zrecovery --sans-stockage >> /run/zrecovery.log 2>&1' ] ||
@@ -3159,7 +3505,7 @@ fi
 # chaque BOOT du profil root. zrtc-b1lte : avec RTC=1 seulement, puisqu'il lui
 # faut son nœud du DT. Leurs défauts ne changent pas (dry=1, mode=dry,
 # ecrire_heure=0) ; jamais dans l'initramfs.
-REPOS_MODS= RTC_MODS=
+REPOS_MODS= RTC_MODS= MEM_MODS= CHIEN_MODS=
 # RTC du PMIC (ztOS 0.5.1, RTC=1) : zrtc-b1lte n'a besoin que de vmlinux
 if [ "$RO" = 1 ]; then
 	rm -rf "${WORK:?}/rtc-module"
@@ -3194,14 +3540,40 @@ if [ "$RE" = 1 ] || [ -n "$WLAN" ]; then
 		REPOS_MODS="zrepos-b1lte.ko"
 	fi
 fi
+# mémoire réservée (0.6, ligne 1.6 ; shell 12, lot 2) :
+# zmem-b1lte, module externe (kernel/beyond1lte/memoire), dans chaque BOOT du
+# profil root ; chargé seulement par zmem-b1lte.service, avec le témoin
+# /var/lib/ztos/memoire.on ; dry=1 par défaut, ni dépendance ni alias.
+if [ -n "$WLAN" ]; then
+	rm -rf "${WORK:?}/mem-module"
+	mkdir -p "$WORK/mem-module"
+	cp "$B1LTE/memoire/zmem-b1lte.c" "$B1LTE/memoire/Kbuild" "$WORK/mem-module/"
+	make -j"$(nproc)" O=$KOUT M="$WORK/mem-module" modules >> "$LOG" 2>&1 ||
+		{ grep -nE '\*\*\*|error:|Error [0-9]|undefined|warning:' "$LOG" | head -40; exit 1; }
+	cp "$WORK/mem-module/zmem-b1lte.ko" "$WORK/root-modules/"
+	MEM_MODS="zmem-b1lte.ko"
+	# 0.6, ligne 1.5, V1 : le pilote du chien de garde (S3C2410_WATCHDOG=m),
+	# chargé seulement par zchien-b1lte (témoin chien.on), sur liste noire sinon.
+	# Construit ici (2026-12-14, shell 1 : le fragment le copiait sans le
+	# construire, absent d'un arbre où il n'avait jamais été demandé).
+	make -j"$(nproc)" O=$KOUT drivers/watchdog/s3c2410_wdt.ko >> "$LOG" 2>&1 ||
+		{ grep -nE '\*\*\*|error:|Error [0-9]|undefined|warning:' "$LOG" | head -40; exit 1; }
+	cp "$KOUT/drivers/watchdog/s3c2410_wdt.ko" "$WORK/root-modules/"
+	CHIEN_MODS="s3c2410_wdt.ko"
+fi
 [ -z "$ESSAI_MODS" ] || "${CROSS_COMPILE}strip" --strip-debug "$WORK"/essai-modules/*.ko
 # caméra (ztOS 0.5, CAM=1) : le cœur V4L2, puis cam-avant-b1lte (module
 # externe, kernel/beyond1lte/camera ; il n'utilise que des symboles de
-# vmlinux). Chargés à la main seulement (marche K4, dry=1).
+# vmlinux). Chargés à la main seulement (marche K4, dry=1). ztOS 0.6
+# (CAM06=1) : zcam-s5k-b1lte (le capteur de l'ultra grand-angle) avec le même
+# cœur. Le Kbuild de la copie ne nomme que les pilotes demandés.
 CAM_MODS=
-if [ "$CA" = 1 ]; then
+if [ "$CA$CU" != 00 ]; then
 	rm -rf "${WORK:?}/cam-module"
 	cp -r "$B1LTE/camera" "$WORK/cam-module"
+	{ echo '# SPDX-License-Identifier: GPL-2.0-or-later'
+	  [ "$CA" = 0 ] || echo 'obj-m += cam-avant-b1lte.o'
+	  [ "$CU" = 0 ] || echo 'obj-m += zcam-s5k-b1lte.o'; } > "$WORK/cam-module/Kbuild"
 	make -j"$(nproc)" O=$KOUT drivers/media/mc/mc.ko drivers/media/v4l2-core/v4l2-dv-timings.ko \
 		drivers/media/v4l2-core/videodev.ko drivers/media/v4l2-core/v4l2-async.ko \
 		drivers/media/v4l2-core/v4l2-fwnode.ko >> "$LOG" 2>&1 &&
@@ -3209,8 +3581,16 @@ if [ "$CA" = 1 ]; then
 		{ grep -nE '\*\*\*|error:|Error [0-9]|undefined|warning:' "$LOG" | head -40; exit 1; }
 	cp $KOUT/drivers/media/mc/mc.ko $KOUT/drivers/media/v4l2-core/v4l2-dv-timings.ko \
 		$KOUT/drivers/media/v4l2-core/videodev.ko $KOUT/drivers/media/v4l2-core/v4l2-async.ko \
-		$KOUT/drivers/media/v4l2-core/v4l2-fwnode.ko "$WORK/cam-module/cam-avant-b1lte.ko" "$WORK/root-modules/"
-	CAM_MODS="mc.ko v4l2-dv-timings.ko videodev.ko v4l2-async.ko v4l2-fwnode.ko cam-avant-b1lte.ko"
+		$KOUT/drivers/media/v4l2-core/v4l2-fwnode.ko "$WORK/root-modules/"
+	CAM_MODS="mc.ko v4l2-dv-timings.ko videodev.ko v4l2-async.ko v4l2-fwnode.ko"
+	if [ "$CA" = 1 ]; then
+		cp "$WORK/cam-module/cam-avant-b1lte.ko" "$WORK/root-modules/"
+		CAM_MODS="$CAM_MODS cam-avant-b1lte.ko"
+	fi
+	if [ "$CU" = 1 ]; then
+		cp "$WORK/cam-module/zcam-s5k-b1lte.ko" "$WORK/root-modules/"
+		CAM_MODS="$CAM_MODS zcam-s5k-b1lte.ko"
+	fi
 fi
 # Bluetooth (ztOS 0.5, BT=1) : modules du noyau, après le son (même raison :
 # Module.symvers) ; la dépendance ECDH du cœur (ecdh_generic, ecc, kpp, déjà
@@ -3259,6 +3639,9 @@ if [ "$MD" = 1 ] && [ -n "$WLAN" ]; then
 	MODEM_MODS="zrn-modem-b1lte.ko"
 fi
 ROOT_MODS="$WLAN_MODS $GPU_MODS $SON_MODS $BT_MODS $VIB_MODS $CAM_MODS $REPOS_MODS $RTC_MODS $FLASH_MODS $MODEM_MODS"
+# 0.6, shell 12 : la mémoire et le chien de garde, sur une ligne à eux (la
+# ligne du dessus est relue telle quelle par test-version-b1lte.sh)
+ROOT_MODS="$ROOT_MODS $MEM_MODS $CHIEN_MODS"
 [ -z "$WLAN" ] || "${CROSS_COMPILE}strip" --strip-debug "$WORK"/root-modules/*.ko
 "${CROSS_COMPILE}strip" --strip-debug "$MODS"/*.ko
 cat >> "$LIST" <<EOF
@@ -3290,13 +3673,16 @@ DTC=$SRC/$KOUT/scripts/dtc/dtc controle_dtb_redemarrage "$DTB" "$SW" || exit 1
 # caméra ajoute (dtb_sans_cam ; le phandle de gpg4 reste avec HUB=1, celui de gpg2 avec BT=1)
 DTBP=$DTB
 [ "$CA" = 0 ] || { dtb_sans_cam "$DTB" "$WORK/sans-cam.dtb" "$HO" "$BO" || exit 1; DTBP=$WORK/sans-cam.dtb; }
+[ "$CU" = 0 ] || { dtb_sans_cam06 "$DTBP" "$WORK/sans-cam06.dtb" "$HO" || exit 1; DTBP=$WORK/sans-cam06.dtb; }
 controle_dtb_peric "$DTBP" "$PE" "$HO" "$FO" "$BO" "$VO" || exit 1
 # SPI17 et le hub, le bus du flash et le S2MPB02 : absents, ou tels que leurs
 # dtsi les posent
 controle_dtb_hub "$DTB" "$HO" "${HUB_SPI_HZ:-}" || exit 1
-controle_dtb_flash "$DTB" "$FO" "${FLASH_I2C_HZ:-}" || exit 1
+controle_dtb_flash "$DTB" "$FO" "${FLASH_I2C_HZ:-}" "$RAILS" || exit 1
 # caméra avant : absente, ou (CAM=1) telle que exynos9820-beyond1lte-cam.dtsi la pose
 controle_dtb_cam "$DTB" "$CA" "${CAM_I2C_HZ:-}" || exit 1
+# ultra grand-angle : absent, ou (CAM06=1) tel que exynos9820-beyond1lte-cam-ugA.dtsi le pose
+controle_dtb_cam06 "$DTB" "$CU" "${CAM_I2C1_HZ:-}" || exit 1
 # UART_BT : absent, ou (BT=1) tel que exynos9820-beyond1lte-bt.dtsi le pose
 controle_dtb_bt "$DTB" "$BO" "${BT_UART_HZ:-}" "$BV" || exit 1
 # RTC du PMIC : absente, ou (RTC=1) telle que exynos9820-beyond1lte-rtc.dtsi la pose
@@ -3307,6 +3693,7 @@ DTC=$SRC/$KOUT/scripts/dtc/dtc controle_dtb_max77705 "$DTB" "$MO" "$VO" || exit 
 controle_dtb_vibreur "$DTB" "$VO" || exit 1
 # TMU du SoC : absent, ou (TMU=1) tel que exynos9820-beyond1lte-tmu.dtsi le pose
 DTC=$SRC/$KOUT/scripts/dtc/dtc controle_dtb_tmu "$DTB" "$TM" || exit 1
+DTC=$SRC/$KOUT/scripts/dtc/dtc controle_dtb_tmu110 "$DTB" "$T110" "$TM" || exit 1
 
 echo "=== uniLoader ==="
 [ "$(git -C "$UNILOADER" rev-parse HEAD)" = "$UNILOADER_COMMIT" ] ||
@@ -3371,6 +3758,22 @@ if [ -n "$WLAN" ]; then
 			[ -z "$(modinfo -F depends "$WM/zrtc-b1lte.ko")" ] ||
 			{ echo "root : zrtc-b1lte.ko (image) sans mode dry ni ecrire_heure=0 par défaut, ou avec une dépendance" >&2; exit 1; }
 	fi
+	# 0.6 : zmem-b1lte de l'image en simulation par défaut, chargé seulement
+	# par son service (pas d'alias : udev ne le charge jamais)
+	if [ -n "$MEM_MODS" ]; then
+		modinfo -F parm "$WM/zmem-b1lte.ko" | grep -q '^dry:1 (défaut)' &&
+			[ -z "$(modinfo -F depends "$WM/zmem-b1lte.ko")" ] &&
+			[ -z "$(modinfo -F alias "$WM/zmem-b1lte.ko")" ] ||
+			{ echo "root : zmem-b1lte.ko (image) sans dry=1 par défaut, avec une dépendance ou un alias" >&2; exit 1; }
+	fi
+	if [ -n "$CHIEN_MODS" ]; then
+		# s3c2410_wdt : notre compatible (scripts/patch-wdt-exynos9820.py) et
+		# tmr_atboot à 0 par défaut (chargé autrement qu'avec tmr_atboot=1, il
+		# arrêterait le chien de garde d'uniLoader : d'où la liste noire)
+		modinfo -F alias "$WM/s3c2410_wdt.ko" | grep -q 'samsung,exynos9820-wdt' &&
+			modinfo -F parm "$WM/s3c2410_wdt.ko" | grep -q -E '^tmr_atboot:.*default=\(?0\)?[^0-9]' ||
+			{ echo "root : s3c2410_wdt.ko sans samsung,exynos9820-wdt ou sans tmr_atboot=0 par défaut" >&2; exit 1; }
+	fi
 	if [ -n "$FLASH_MODS" ]; then
 		modinfo -F parm "$WM/s2mpb02-flash-b1lte.ko" | grep -q '^dry:.*(default 1)' &&
 			[ -z "$(modinfo -F depends "$WM/s2mpb02-flash-b1lte.ko")" ] ||
@@ -3401,8 +3804,8 @@ if [ -n "$WLAN" ]; then
 	[ "$dep" = "i2c-algo-bit snd snd-pcm " ] ||
 		{ echo "root : snd-zrn-abox-b1lte.ko dépend de « $dep », attendu i2c-algo-bit snd snd-pcm" >&2; exit 1; }
 	# caméra (CAM=1) : dry=1 par défaut, le compatible du dtsi, aucune
-	# dépendance (l'accès au S2MPB02 passe par le pilote du flash, lié par
-	# le DT, pas par un symbole)
+	# dépendance (les alimentations sont des régulateurs du pilote du
+	# S2MPB02, liés par le DT, pas par un symbole)
 	if [ "$CA" = 1 ]; then
 		modinfo -F parm "$WM/cam-avant-b1lte.ko" | grep -q '^dry:.*(default 1)' ||
 			{ echo "root : cam-avant-b1lte.ko sans dry=1 par défaut" >&2; exit 1; }
@@ -3410,6 +3813,26 @@ if [ -n "$WLAN" ]; then
 			{ echo "root : cam-avant-b1lte.ko sans le compatible ztos,beyond1lte-cam-avant" >&2; exit 1; }
 		[ -z "$(modinfo -F depends "$WM/cam-avant-b1lte.ko")" ] ||
 			{ echo "root : cam-avant-b1lte.ko dépend d'un autre module" >&2; exit 1; }
+	fi
+	# ultra grand-angle (CAM06=1) : dry=1 par défaut, le compatible du dtsi,
+	# des dépendances prises dans le cœur V4L2 du lot seulement ; ses tables
+	if [ "$CU" = 1 ]; then
+		modinfo -F parm "$WM/zcam-s5k-b1lte.ko" | grep -q '^dry:.*(default 1)' ||
+			{ echo "root : zcam-s5k-b1lte.ko sans dry=1 par défaut" >&2; exit 1; }
+		modinfo -F alias "$WM/zcam-s5k-b1lte.ko" | grep -qF 'Csamsung,s5k3p9' ||
+			{ echo "root : zcam-s5k-b1lte.ko sans le compatible samsung,s5k3p9" >&2; exit 1; }
+		dep=$(modinfo -F depends "$WM/zcam-s5k-b1lte.ko" | tr ',' '\n' | grep -vxE 'mc|videodev|v4l2-async|v4l2-fwnode' || true)
+		[ -z "$dep" ] || { echo "root : zcam-s5k-b1lte.ko dépend de « $dep », hors du cœur V4L2 du lot" >&2; exit 1; }
+		mkdir -p "$WM/firmware/ztos"
+		cp "$WORK/s5k3p9-b1lte.bin" "$WM/firmware/ztos/"
+		# provenance (06-camera.md section 8) : l'image la pose dans
+		# /usr/share/licenses/ztos-camera/, controle_tables_cam la relit
+		printf '%s\n' "ztOS : tables de registres du S5K3P9 (ultra grand-angle), faites par scripts/mk-s5k-tables.py" \
+			"source : Samsung Electronics, noyau Exynos 9820 (GPL-2.0), commit a412cfa" \
+			"fichier : drivers/media/platform/exynos/fimc-is2/sensor/module_framework/cis/fimc-is-cis-3p9-setA.h" \
+			"sha256 de la source : $(sha256sum < "$WORK/s5k3p9-setA.h" | cut -d' ' -f1)" \
+			"sha256 des tables : $(sha256sum < "$WORK/s5k3p9-b1lte.bin" | cut -d' ' -f1)" \
+			"licence : GPL-2.0, celle de la source" > "$WM/firmware/ztos/s5k3p9-b1lte.source"
 	fi
 	# ztOS 0.4.1 : les index pour le depmod de l'image (sans eux, il prévient
 	# à chaque passage). modules.builtin et modules.builtin.modinfo : ceux du
@@ -3427,6 +3850,7 @@ if [ -n "$WLAN" ]; then
 	echo "$KBUILD_BUILD_VERSION" > "$WM/kernel.build"
 	sha256sum < "$IMG" | cut -d' ' -f1 > "$WM/boot.sha256"
 	(cd "$WM" && sha256sum $ROOT_MODS $KIDX kernel.release kernel.build boot.sha256 > SHA256SUMS && cat SHA256SUMS)
+	[ "$CU" = 0 ] || (cd "$WM" && sha256sum firmware/ztos/s5k3p9-b1lte.bin firmware/ztos/s5k3p9-b1lte.source | tee -a SHA256SUMS)
 fi
 # Hub et flash (ztOS 0.5) : OUT/NOM.essai, à côté de l'image, que
 # build-b1lte-image.sh n'installe pas : chacun porte la version de CE noyau,

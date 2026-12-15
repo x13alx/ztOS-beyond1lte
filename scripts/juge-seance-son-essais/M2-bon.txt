@@ -1,0 +1,35 @@
+
+===== séance du son des appels, marche M2
+ok  BOOT #114
+ok  pilote : seance_son=N vss_cp=0 call_mode=0
+ok  batterie 76 %
+
+===== son (avant, pilote de l'image) : haut-parleur du bas, écouteur, micro
+pw-play haut-parleur : code 0
+pw-play écouteur : code 0
+micro dmic1 : crête -18.4 dBFS, efficace -34.0 dBFS
+micro dmic2 : crête -21.0 dBFS, efficace -36.2 dBFS
+
+===== M2 : pilote rechargé avec seance_son=1 vss_cp=1 call_mode=0 (réel, sans appel)
+ok  pilote retiré
+ok  pilote : seance_son=Y vss_cp=1 call_mode=0
+Dec 20 10:05:00.000000 ztos kernel: snd-zrn-abox-b1lte: VSS from the CP at 0xf7800000 (8 MiB), parameters at 0xfb700000
+Dec 20 10:05:00.000100 ztos kernel: snd-zrn-abox-b1lte: VSS mark was 0x00000000, cleared (probe)
+ok  VSS du CP projeté
+ok  marque du VSS remise à zéro (probe)
+call_diag : call=0 vss_cp=1 mark=00000000 nsrc0=0 nsrc1=0 route2=00000000 spum0=00008880 uaif0=00000000 uaif1=00000005 rdma4=00000000 rx_buf=00000000 rx=-1 wdma2=00000000 tx_buf=00000000 tx=-1 wdma3=00000001 ref=0 rdma7=00000001 spk=0 vi0=-1 vi1=-1 vi2=-1
+
+===== son (après, vss_cp=1) : haut-parleur du bas, écouteur, micro
+pw-play haut-parleur : code 0
+pw-play écouteur : code 0
+micro dmic1 : crête -17.9 dBFS, efficace -33.5 dBFS
+micro dmic2 : crête -20.6 dBFS, efficace -35.9 dBFS
+
+===== remise de l'état d'origine
+ok  pilote retiré
+ok  pilote : seance_son=N vss_cp=0 call_mode=0
+ok  pilote rechargé comme au démarrage (N 0 0)
+ok  mic_mode 3 comme avant
+ok  /run/zseance-son et /dev/shm/zseance-son retirés
+== resultat M2 : CONFORME
+FIN_SEANCE_SON

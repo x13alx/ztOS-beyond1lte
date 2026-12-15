@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-14
+# Galaxy S10 (beyond1lte) : la sonde de la batterie (ADC du SoC, canal 4)
+# publiée dans /run/zsonde/batterie pour la garde de chaleur zchaleur-b1lte.
+# Voir /usr/local/sbin/zsonde-b1lte : mêmes accès que zchg et zbatt, verrou
+# commun /run/adc.lock. Activé par le fragment couche.d/10-sonde.sh.
+#
+# root avec la seule capacité CAP_SYS_RAWIO (devmem ouvre /dev/mem). /run
+# reste inscriptible : le verrou /run/adc.lock est partagé avec zchg.
+[Unit]
+Description=zsonde-b1lte (Galaxy S10) : sonde de la batterie dans /run/zsonde, pour la garde de chaleur
+After=zboot-guards.service
+Before=zchaleur-b1lte.service
+
+[Service]
+ExecStart=/usr/local/sbin/zsonde-b1lte
+Restart=always
+RestartSec=10
+RuntimeDirectory=zsonde
+RuntimeDirectoryMode=0755
+CapabilityBoundingSet=CAP_SYS_RAWIO
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

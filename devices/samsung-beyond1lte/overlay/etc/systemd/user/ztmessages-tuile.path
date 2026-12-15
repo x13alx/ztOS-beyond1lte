@@ -1,0 +1,14 @@
+# ztOS 0.6 (shell 2, lot 11) : la tuile vivante de Messages suit les SMS
+# reçus quand Messages est fermé. zmodemd ajoute chaque SMS à son dépôt
+# (ligne écrite, synchronisée, fermée) : à chaque fermeture après écriture,
+# « ztmessages --tuile » range le dépôt dans la base et réécrit le signal de
+# la tuile ($XDG_RUNTIME_DIR/ztos-live/ztmessages). Rien ne tourne entre deux.
+[Unit]
+Description=ztOS Messages : la tuile suit les SMS reçus
+
+[Path]
+PathChanged=/var/lib/ztoscorenetworking/sms/log
+Unit=ztmessages-tuile.service
+
+[Install]
+WantedBy=default.target

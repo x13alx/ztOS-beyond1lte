@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte, SM-G973F) : le chien de garde du cluster 0, tenu
+ * par le noyau (s3c2410_wdt, correctif scripts/patch-wdt-exynos9820.py).
+ * ztOS 0.6, ligne 10, marche K2 (docs/versions/06-veille.md). Écrit pour
+ * ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12.
+ *
+ * Valeurs de notre relevé (releves/06-live.dts l.12586-12595,
+ * watchdog_cl0@10050000) : adresse, SPI 0x1d0, 30 s.
+ *
+ * Horloges : le chien de garde compte sur OSCCLK, 26 MHz (prouvé par les
+ * valeurs d'uniLoader en service : WTCON 0xff39, prescaler 256, diviseur 128,
+ * WTDAT 0x5cfd = 30 s). La porte (Samsung : 0x262 de son CMU) est laissée
+ * ouverte par S-Boot ; elle appartient au socle (décision de x13alx du
+ * 2026-12-12 : les horloges restent au socle). Tant que le socle ne publie
+ * pas l'étiquette de cette porte, les deux horloges sont OSCCLK, sans
+ * écriture ; le socle remplacera « watchdog » par sa porte.
+ *
+ * Coupure : le pilote est un module sur liste noire ; seul zchien-b1lte le
+ * charge, avec le témoin (docs/versions/06-veille.md, section 6).
+ */
+
+&soc {
+	chien_cl0: watchdog@10050000 {
+		compatible = "samsung,exynos9820-wdt";
+		reg = <0x10050000 0x100>;
+		interrupts = <GIC_SPI 0x1d0 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&oscclk>, <&oscclk>;
+		clock-names = "watchdog", "watchdog_src";
+		samsung,syscon-phandle = <&pmu_system_controller>;
+		timeout-sec = <30>;
+	};
+};

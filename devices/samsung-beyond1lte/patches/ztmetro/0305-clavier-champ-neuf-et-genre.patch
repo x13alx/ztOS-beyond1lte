@@ -1,0 +1,127 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0305 de ztMETRO (champ neuf et genre
+du champ dits au clavier du shell : zmc_textbox_kind, zmc_keyboard_kind).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132, 0300 à 0304.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s03-coeur, ztOS 0.6, shell 3), à la demande du shell 4 (son
+correctif 0401 : « osk show N [new] [kind=digits|phone] » sur le tube du
+shell ; docs/etudes/etude-06-interface.md, section 5.1).
+- zmc_textbox dit « new » quand le focus arrive d'une autre boîte (autre
+  action ou autre arg) : le clavier revient à sa première page. Même boîte
+  redessinée ou déplacée : la place seule, comme avant.
+- zmc_textbox_kind(..., kind) : la même chose pour une boîte de chiffres
+  (ZMC_KIND_DIGITS) ou de numéro (ZMC_KIND_PHONE) : « kind=digits|phone ».
+- zmc_keyboard_kind(kind) : pour un champ dessiné par l'appli (zmc_osk_box),
+  « new » et le genre à son prochain zmc_osk_box.
+- Sans le 0401 du shell, les mots en plus sont ignorés (l'ancienne lecture
+  ne lit que le nombre).
+
+--- a/core/zrnmetrocore.h
++++ b/core/zrnmetrocore.h
+@@ -286,6 +286,16 @@ double zmc_picker(cairo_t *cr, double y,
+ double zmc_textbox(cairo_t *cr, double y, const char *caption, const char *value, bool focused,
+ 	int action, int arg);
+ void zmc_keyboard(bool show);		/* ask the shell for its keyboard, or to put it away */
++/* ztOS 0305: what a box takes, for the shell's keyboard (its 0401): letters,
++ * or a number pad. A box is told "new" to the shell when the focus comes to
++ * it from another box (another action or arg): the keyboard goes back to its
++ * first page; and its kind, so a box of digits gets the pad. */
++enum { ZMC_KIND_TEXT, ZMC_KIND_DIGITS, ZMC_KIND_PHONE };
++double zmc_textbox_kind(cairo_t *cr, double y, const char *caption, const char *value, bool focused,
++	int action, int arg, int kind);
++/* A custom control's field (see zmc_osk_box) has the focus now, and takes
++ * `kind`: told, as "new", with its next zmc_osk_box. */
++void zmc_keyboard_kind(int kind);
+ /* Where the box being typed into ends, in window points, so the shell lifts the
+  * app over the keyboard. zmc_textbox sends this itself; a custom control (an
+  * app that draws its own field, e.g. the browser's bottom address bar) sends it
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -4052,9 +4052,32 @@ double zmc_switch(cairo_t *cr, double y,
+ static bool osk_wanted;		/* (see zmc_keyboard) */
+ static int osk_told = -1;
+ static void osk_tell(const char *line);
++/* ztOS 0305: which box was last told to the shell, and what it takes */
++static struct {
++	bool set;
++	int action, arg;
++} osk_box;
++static int osk_kind = ZMC_KIND_TEXT;	/* a custom control's (zmc_keyboard_kind) */
++static int osk_kind_told = ZMC_KIND_TEXT;
++static bool osk_fresh;			/* a custom control's next line says "new" */
++
++/* "osk show N [new] [kind=digits|phone]" (the shell's 0401) */
++static void osk_say(int bottom, bool fresh, int kind) {
++	char line[64];
++	snprintf(line, sizeof(line), "osk show %d%s%s\n", bottom, fresh ? " new" : "",
++		kind == ZMC_KIND_DIGITS ? " kind=digits" : kind == ZMC_KIND_PHONE ? " kind=phone" : "");
++	osk_told = bottom;
++	osk_kind_told = kind;
++	osk_tell(line);
++}
+ 
+ double zmc_textbox(cairo_t *cr, double y, const char *caption, const char *value, bool focused,
+ 		int action, int arg) {
++	return zmc_textbox_kind(cr, y, caption, value, focused, action, arg, ZMC_KIND_TEXT);
++}
++
++double zmc_textbox_kind(cairo_t *cr, double y, const char *caption, const char *value, bool focused,
++		int action, int arg, int kind) {
+ 	double w = zmc.width - 2 * MARGIN, h = 38;
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, caption, FONT_REGULAR, 13, MARGIN, y, 0);
+@@ -4079,13 +4102,16 @@ double zmc_textbox(cairo_t *cr, double y
+ 	zmc_text(cr, shown, FONT_REGULAR, 17, MARGIN + 8, y + 8, 0);
+ 	zmc_add_hit(0, y - 24, zmc.width, h + 30, action, arg);
+ 	if (focused && osk_wanted) {
+-		/* where this box ends in the window: the shell lifts the app over the keyboard by it */
++		/* where this box ends in the window: the shell lifts the app over the
++		 * keyboard by it. ztOS 0305: and, from another box, "new", with what
++		 * it takes */
+ 		int bottom = (int)lround(y + h - zmc.scroll);
+-		if (bottom != osk_told) {
+-			char line[48];
+-			osk_told = bottom;
+-			snprintf(line, sizeof(line), "osk show %d\n", bottom);
+-			osk_tell(line);
++		bool fresh = !osk_box.set || osk_box.action != action || osk_box.arg != arg;
++		if (fresh || bottom != osk_told || kind != osk_kind_told) {
++			osk_box.set = true;
++			osk_box.action = action;
++			osk_box.arg = arg;
++			osk_say(bottom, fresh, kind);
+ 		}
+ 	}
+ 	return y + h + 16;
+@@ -4112,17 +4138,23 @@ static void osk_tell(const char *line) {
+ void zmc_keyboard(bool show) {
+ 	osk_wanted = show;
+ 	osk_told = -1;
++	osk_box.set = false;		/* ztOS 0305: the next box told is "new" */
++	osk_kind_told = ZMC_KIND_TEXT;	/* (the shell takes a line without kind as text) */
+ 	osk_tell(show ? "osk show\n" : "osk hide\n");
+ }
+ 
++void zmc_keyboard_kind(int kind) {
++	osk_kind = kind;
++	osk_fresh = true;
++	osk_box.set = false;	/* a textbox focused after it is another box */
++}
++
+ void zmc_osk_box(int bottom) {
+-	if (!osk_wanted || bottom == osk_told) {
++	if (!osk_wanted || (bottom == osk_told && !osk_fresh && osk_kind == osk_kind_told)) {
+ 		return;
+ 	}
+-	char line[48];
+-	osk_told = bottom;
+-	snprintf(line, sizeof(line), "osk show %d\n", bottom);
+-	osk_tell(line);
++	osk_say(bottom, osk_fresh, osk_kind);
++	osk_fresh = false;
+ }
+ 
+ double zmc_text_width(const char *s, const char *font, double size) {

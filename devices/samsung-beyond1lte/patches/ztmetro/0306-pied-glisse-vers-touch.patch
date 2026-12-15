@@ -1,0 +1,109 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0306 de ztMETRO (un doigt qui glisse
+sur le pied fixe est proposé à .touch).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132, 0300 à 0305.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s03-coeur, ztOS 0.6, shell 3), à la demande du shell 22 :
+Fichiers doit glisser d'onglet en onglet sur le pied et voir le geste caché
+de la racine (tirer au-delà du dernier onglet, étude Fichiers 3.9).
+- Avec 0302, un doigt posé sur le pied restait au pied jusqu'à son lever,
+  mouvements compris : .touch n'en savait rien.
+- Un doigt qui bouge sur le pied au-delà du jeu d'un toucher est proposé à
+  .touch (phase 0 à l'endroit et à l'heure où il s'est posé). Pris, ses
+  mouvements et son lever vont à .touch, et le pied n'a plus de toucher.
+  Refusé, il reste au pied, sans toucher, comme avant.
+- Sans .touch, ou sans pied, rien ne change.
+
+--- a/core/zrnmetrocore.h
++++ b/core/zrnmetrocore.h
+@@ -116,7 +116,12 @@ struct zmc_app {
+ 	 * only a tap (no hold, no slider). It is drawn again whenever the page
+ 	 * is (zmc_redraw). A page's content ends above its foot; under the foot
+ 	 * a safe_area app's navigation line is left black. While a page turns
+-	 * the foot stays as it was; the new page's is drawn when it has arrived. */
++	 * the foot stays as it was; the new page's is drawn when it has arrived.
++	 * ztOS 0306: a finger that moves on the foot (beyond a tap's slop) is
++	 * offered to .touch, if the app has it: phase 0 where it came down, at
++	 * the time it came down; taken, its moves and lift go there and the
++	 * foot's tap is off (a swipe along tabs, a pull past the last one).
++	 * Not taken, it stays the foot's: no tap, nothing else. */
+ 	double (*footer)(cairo_t *cr, int page);
+ 	/* ztOS 0303: the window has a new size (zmc.width, zmc.height: the
+ 	 * screen turned, a larger screen, a window resized), taken whole between
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -261,6 +261,7 @@ static struct {
+ 	bool down, moved, has;		/* a finger on it; it moved; it is on a hit */
+ 	int32_t id;
+ 	double down_x, down_y;
++	uint32_t down_time;		/* ztOS 0306: for .touch, if it moves */
+ 	struct zmc_hit pressed;
+ } foot;
+ 
+@@ -2463,7 +2464,7 @@ static void foot_draw(cairo_t *cr, int s
+ }
+ 
+ /* A finger on the foot is the foot's: a tap on what it registered, no more. */
+-static bool foot_touch_down(int32_t id, double x, double y) {
++static bool foot_touch_down(int32_t id, double x, double y, uint32_t time) {
+ 	if (!foot.surface || foot.h <= 0 || y < foot.top) {
+ 		return false;
+ 	}
+@@ -2476,6 +2477,7 @@ static bool foot_touch_down(int32_t id,
+ 	foot.id = id;
+ 	foot.down_x = x;
+ 	foot.down_y = y;
++	foot.down_time = time;
+ 	for (int i = 0; i < foot.n_hits; i++) {
+ 		struct zmc_hit *h = &foot.hits[i];
+ 		if (x >= h->x && x < h->x + h->w && y >= h->y && y < h->y + h->h) {
+@@ -2492,7 +2494,10 @@ static bool foot_touch_down(int32_t id,
+ 	return true;
+ }
+ 
+-static bool foot_touch_motion(int32_t id, double x, double y) {
++static int32_t app_touch_id;	/* (defined with the touch handlers) */
++static double one_x, one_y;	/* (0301, likewise) */
++
++static bool foot_touch_motion(int32_t id, double x, double y, uint32_t time) {
+ 	if (!foot.down || foot.id != id) {
+ 		return false;
+ 	}
+@@ -2502,6 +2507,16 @@ static bool foot_touch_motion(int32_t id
+ 			zmc.button_down = false;
+ 			zmc_redraw();
+ 		}
++		/* ztOS 0306: a finger that moves is offered to the app, from where
++		 * it came down; taken, it is the app's from here on */
++		if (zmc.app->touch && app_touch_id < 0 && !zmc.anim_active &&
++				zmc.app->touch(0, id, foot.down_x, foot.down_y, foot.down_time)) {
++			foot.down = false;
++			app_touch_id = id;
++			one_x = x;
++			one_y = y;
++			zmc.app->touch(1, id, x, y, time);
++		}
+ 	}
+ 	return true;
+ }
+@@ -3290,7 +3305,7 @@ static void touch_down(void *data, struc
+ 		present();
+ 	}
+ 	/* ztOS 0302 */
+-	if (foot_touch_down(id, wl_fixed_to_double(x), wl_fixed_to_double(y))) {
++	if (foot_touch_down(id, wl_fixed_to_double(x), wl_fixed_to_double(y), time)) {
+ 		return;
+ 	}
+ 	/* ztOS 0301 */
+@@ -3484,7 +3499,7 @@ static void touch_motion(void *data, str
+ 	if (board_touch_motion(id, wl_fixed_to_double(x), wl_fixed_to_double(y))) {
+ 		return;
+ 	}
+-	if (foot_touch_motion(id, wl_fixed_to_double(x), wl_fixed_to_double(y))) {	/* ztOS 0302 */
++	if (foot_touch_motion(id, wl_fixed_to_double(x), wl_fixed_to_double(y), time)) {	/* ztOS 0302 */
+ 		return;
+ 	}
+ 	/* ztOS 0301 */

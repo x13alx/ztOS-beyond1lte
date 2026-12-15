@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-14, ztOS 0.6 (shell 13)
+// Galaxy S10 (beyond1lte) : la session active du téléphone peut DÉMARRER les
+// quatre actions du mode USB, et elles seules, sans mot de passe : le choix
+// de la notification du câble (shell 4), le verrou et le déverrouillage de
+// l'écran (shell 4), docs/versions/06-mtp.md section 4. zmtp-b1lte@.service
+// ne fait que lancer « zmtp-b1lte ACTION ». Aucun autre verbe, aucune autre
+// instance, aucune autre unité.
+polkit.addRule(function(action, subject) {
+	var permises = ["zmtp-b1lte@charge.service", "zmtp-b1lte@transfert.service",
+		"zmtp-b1lte@verrou.service", "zmtp-b1lte@deverrou.service"];
+	if (action.id == "org.freedesktop.systemd1.manage-units" &&
+	    permises.indexOf(action.lookup("unit")) >= 0 &&
+	    action.lookup("verb") == "start" &&
+	    subject.local && subject.active) {
+		return polkit.Result.YES;
+	}
+});

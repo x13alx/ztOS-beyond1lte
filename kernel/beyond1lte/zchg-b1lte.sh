@@ -285,7 +285,15 @@ done
 # i2cget est lancé (2026-12-12, docs/etudes/etude-reveils.md, décision de
 # x13alx : mêmes lectures, mêmes rythmes, mêmes écritures, sans les lancements
 # de programmes inutiles). r8 l'affiche, pour les chemins rares.
-lire8() { if R8=$(i2cget -y "$BUS" "$1" "$2" 2>/dev/null); then R8=$((R8)); else R8=-1; fi; }
+# 0.6, lot L5 (2026-12-14) : $I2CF vaut -f quand notre pilote du chargeur
+# est lié à 0x69 en mode dry (chg_noyau) ; un échec relit chg_noyau une fois
+# (module chargé pendant un tour), puis réessaie forcé s'il est en dry.
+lire8() {
+	if R8=$(i2cget -y $I2CF "$BUS" "$1" "$2" 2>/dev/null); then R8=$((R8))
+	elif [ -z "$I2CF" ] && [ -e "$CHGM" ] && chg_noyau && [ "$I2CF" ] &&
+		R8=$(i2cget -y $I2CF "$BUS" "$1" "$2" 2>/dev/null); then R8=$((R8))
+	else R8=-1; fi
+}
 r8() { lire8 "$1" "$2"; echo "$R8"; }
 hex() { printf '0x%02x' "$1"; }
 # >>> vcell
@@ -387,6 +395,34 @@ rendre_adc() {
 		rm -f /run/adc.lock
 	done
 }
+# >>> chg-noyau
+# Notre pilote du chargeur (0.6, lot L5, docs/versions/06-s13-pret.md) :
+# - pas chargé : rien ne change, I2CF vide ;
+# - chargé en mode dry (témoin /var/lib/ztos/chgnoyau.sim, zchgnoyau-b1lte) :
+#   il est lié à 0x69 et i2c-dev refuse l'adresse (EBUSY, i2c-dev.c l.409-414)
+#   à qui ne force pas ; en dry il n'écrit RIEN, zchg reste le seul à
+#   écrire : ses accès passent en forcé (I2CF=-f), mêmes valeurs, même ordre ;
+# - chargé en mode reel : le noyau tient le chargeur et ses règles ; zchg
+#   s'arrête aussitôt, SANS RIEN ÉCRIRE (ni référence, ni chien de garde :
+#   c'est le module qui le relance), verrou de l'ADC rendu.
+CHGM=/sys/module/max77705_chargeur_b1lte/parameters/mode
+I2CF=
+chg_noyau() {
+	local m
+	[ -e "$CHGM" ] || { I2CF=; return 0; }
+	m=; { read -r m < "$CHGM"; } 2>/dev/null
+	if [ "$m" = dry ]; then
+		[ "$I2CF" ] || say "chargeur du noyau en dry (simulation) : acces a 0x69 forces (-f), zchg seul a ecrire"
+		I2CF=-f; return 0
+	fi
+	trap '' INT TERM
+	say "le noyau tient le chargeur (max77705-chargeur-b1lte, mode ${m:-illisible}) : zchg s'arrete sans rien ecrire"
+	set +C
+	rendre_adc
+	rm -f /run/zchg.pid /run/zchg.attente
+	exit 0
+}
+# <<< chg-noyau
 # dry (2026-12-12, décision de x13alx) : avant, aucun piège, et un TERM pendant
 # lire_adc laissait le verrou. Maintenant : verrou rendu s'il est à zchg,
 # puis mort par le même signal, comme avant ; dry n'écrit toujours rien.
@@ -400,7 +436,20 @@ sortir_dry() {	# sortir_dry INT|TERM
 }
 nombre() { case $1 in '' | *[!0-9A-Fa-fx]*) return 1 ;; esac; }
 lire_adc() {
-	local k c2 c1 i d
+	local k c2 c1 i d m
+	# 0.6, lot L3 : quand le noyau tient l'ADC (module zsondes-b1lte lié et en
+	# mode reel), zchg ne pilote plus l'ADC : il lit le brut du canal dans
+	# brut<canal> (cinq conversions faites par le noyau). Un seul propriétaire
+	# de l'ADC ; le verrou /run/adc.lock n'existe pas pour le noyau. Lecture
+	# impossible : RA=-1, jamais de repli sur devmem tant que le noyau le tient.
+	for k in /sys/bus/platform/drivers/zsondes-b1lte/*/brut$1; do
+		[ -e "$k" ] || break
+		m=; { read -r m < /sys/module/zsondes_b1lte/parameters/mode; } 2>/dev/null
+		[ "$m" = reel ] || break
+		RA=; { read -r RA < "$k"; } 2>/dev/null
+		case $RA in '' | *[!0-9]*) RA=-1 ;; esac
+		return
+	done
 	k=0
 	until prendre_adc; do
 		k=$((k + 1)); [ $k -gt 20 ] && { RA=-1; return; }; sleep 0.1
@@ -476,7 +525,7 @@ setreg() {	# setreg <reg> <nom> <masque> <valeur> <raison>
 	fi
 	[ "$LOCKED" ] && { say "CHGPROT verrouille : $2 non ecrit ($5)"; fail_man "CHGPROT verrouille"; return 1; }
 	[ "$n" -eq "$c" ] && return 0
-	i2cset -y "$BUS" 0x69 "$1" "$n" 2>/dev/null || { say "$2 : ecriture refusee ($5)"; fail_man "$2 : ecriture refusee"; return 1; }
+	i2cset -y $I2CF "$BUS" 0x69 "$1" "$n" 2>/dev/null || { say "$2 : ecriture refusee ($5)"; fail_man "$2 : ecriture refusee"; return 1; }
 	rb=$(r8 0x69 "$1")
 	[ "$rb" -eq "$n" ] || { say "$2 : relu different, $(hex "$rb") au lieu de $(hex "$n") ($5)"; fail_man "$2 relu different"; return 1; }
 	say "ecrit 0x69:$(hex "$1") ($2) $(hex "$c") -> $(hex "$n"), relu $(hex "$rb") : $5"
@@ -508,6 +557,7 @@ set_cv() {	# set_cv <mV> <raison>
 	setreg 0xbb CNFG_04 0x3f "$cvc" "tension de fin $1 mV : $2" && A_CV=$cvc
 }
 
+chg_noyau
 SAVED=/run/zboot.chg-sboot
 if [ -s "$SAVED" ]; then
 	read -r s9 s2 s0 s4 < "$SAVED"
@@ -556,7 +606,7 @@ ecrire_reference() {
 		[ "$c" -ge 0 ] || { say "$1 : $3 illisible"; er=1; continue; }
 		n=$(( (c & ~$4) | $5 ))
 		[ "$n" -eq "$c" ] && { say "$1 : $3 deja a $(hex "$c") ($REFN)"; continue; }
-		i2cset -y "$BUS" 0x69 "$2" "$n" 2>/dev/null
+		i2cset -y $I2CF "$BUS" 0x69 "$2" "$n" 2>/dev/null
 		rb=$(r8 0x69 "$2")
 		if [ "$rb" -eq "$n" ]; then say "$1 : ecrit 0x69:$(hex "$2") ($3) $(hex "$c") -> $(hex "$n"), relu $(hex "$rb")"
 		else say "$1 : $3 relu different, $(hex "$rb") au lieu de $(hex "$n")"; er=1; fi
@@ -629,7 +679,7 @@ KICKS=0
 kick() {
 	lire8 0x69 0xbd; c=$R8
 	[ "$c" -ge 0 ] || { say "chien de garde du chargeur : CNFG_06 illisible"; return 1; }
-	i2cset -y "$BUS" 0x69 0xbd $(( (c & ~3) | 1 )) 2>/dev/null &&
+	i2cset -y $I2CF "$BUS" 0x69 0xbd $(( (c & ~3) | 1 )) 2>/dev/null &&
 		KICKS=$((KICKS + 1))
 }
 
@@ -676,9 +726,9 @@ vbadc() { v=$(r8 0x25 0x06); [ "$v" -ge 0 ] && echo $((v >> 4)) || echo 0; }
 # celui de USBC_STATUS1, comme Samsung), rien et code 1 sans réponse.
 afc() {
 	case $MODE in on|afc) ;; *) return 1 ;; esac
-	i2cget -y "$BUS" 0x25 0x02 >/dev/null 2>&1	# UIC_INT lu : efface l'ancienne réponse
-	i2ctransfer -y "$BUS" w3@0x25 0x21 0x21 "$1" 2>/dev/null || return 1
-	i2cset -y "$BUS" 0x25 0x41 0x00 2>/dev/null || return 1
+	i2cget -y $I2CF "$BUS" 0x25 0x02 >/dev/null 2>&1	# UIC_INT lu : efface l'ancienne réponse
+	i2ctransfer -y $I2CF "$BUS" w3@0x25 0x21 0x21 "$1" 2>/dev/null || return 1
+	i2cset -y $I2CF "$BUS" 0x25 0x41 0x00 2>/dev/null || return 1
 	i=0
 	while [ $i -lt 150 ]; do
 		u=$(r8 0x25 0x02)
@@ -686,7 +736,7 @@ afc() {
 		i=$((i + 1)); sleep 0.02
 	done
 	[ $i -lt 150 ] || return 1
-	set -- $(i2ctransfer -y "$BUS" w1@0x25 0x51 r3 2>/dev/null)
+	set -- $(i2ctransfer -y $I2CF "$BUS" w1@0x25 0x51 r3 2>/dev/null)
 	[ $# -eq 3 ] || return 1
 	ar=$(($2)) av=$(($3))
 	[ "$av" -eq 0 ] && av=$(vbadc)
@@ -780,6 +830,7 @@ mode=sboot health=good swell=none low=0 chglim= mix= cvdrop= tried= ta_pass=0 af
 sim9= sim9lim= sim9max= sim9t0=
 pass=0
 while :; do
+	chg_noyau
 	# chien de garde du chargeur (man et on) : 1er tour, puis tous les 5 ;
 	# plus aucune relance pendant un arrêt de condition
 	if [ "$WRITE" ] && [ -z "$ARRETE" ]; then

@@ -1,0 +1,18 @@
+# Galaxy S10 (beyond1lte), ztOS 0.6 : le socle (ACPM, PMIC, RTC, DVFS tenus
+# par le noyau, docs/versions/06-socle.md). Rien n'est chargé sans le témoin
+# /var/lib/ztos/socle.on (absent par défaut, décision de x13alx du 2026-12-12).
+# Avant tout usage de l'ACPM par nos scripts : le tactile, l'heure, les
+# fréquences. Activé par layer.sh (lien dans multi-user.target.wants), pas
+# par [Install]. Écrit pour ztOS beyond1lte par x13alx, avec Claude
+# (Anthropic), 2026-12-12.
+[Unit]
+Description=zsocle-b1lte (Galaxy S10) : le socle tenu par le noyau
+RequiresMountsFor=/var/lib/ztos
+After=systemd-modules-load.service local-fs.target
+Before=ztouch.service zclock-b1lte.service zclock-b1lte-sync.service zgov-b1lte.service zgpu-b1lte.service zrtc-b1lte.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zsocle-b1lte charger
+TimeoutStartSec=60

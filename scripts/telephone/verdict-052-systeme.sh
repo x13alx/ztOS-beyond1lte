@@ -4,8 +4,10 @@
 # (docs/procedures/installation-052.md, contrôle S).
 #
 #   bash verdict-052-systeme.sh VERSION_ID NUMERO_BOOT [NUMERO_DANS_L_IMAGE]
-#   ex. : bash verdict-052-systeme.sh 0.5.2 103
-#         bash verdict-052-systeme.sh 0.5.1 97 94   (retour à la 0.5.1 forme B :
+#   VERSION_ID est celui d'os-release, AVEC l'étape : « 0.5.3.3-alpha », pas
+#   « 0.5.3.3 » (scripts/verdict-052-systeme.ps1 le compose depuis VERSION).
+#   ex. : bash verdict-052-systeme.sh 0.5.3.3-alpha 114
+#         bash verdict-052-systeme.sh 0.5.1-alpha 97 94   (retour à la 0.5.1 forme B :
 #         son image dit « #94 », écart E1 connu, corrigé seulement en 0.5.2)
 #
 # Tourne en metro, SANS sudo : lectures seulement (os-release, uname, /sys,
@@ -23,8 +25,10 @@ FINDMNT=${ZV_FINDMNT:-findmnt}
 SYSTEMCTL=${ZV_SYSTEMCTL:-systemctl}
 ATTENTE=${ZV_ATTENTE:-300}
 V=VERD; V=${V}ICT
-ok() { echo "$V systeme OK : $*"; exit 0; }
-arret() { echo "$V systeme ARRET : $*"; exit 1; }
+# une ligne vide d'abord : sur la console série, le verdict arrivait collé
+# derrière l'invite, ses « > » et une séquence d'échappement (0.6, 2026-12-14)
+ok() { echo; echo "$V systeme OK : $*"; exit 0; }
+arret() { echo; echo "$V systeme ARRET : $*"; exit 1; }
 [ $# = 2 ] || [ $# = 3 ] || arret "usage : verdict-052-systeme.sh VERSION_ID NUMERO_BOOT [NUMERO_DANS_L_IMAGE]"
 VID=$1 NB=$2 NI=${3:-$2}
 UR=${ZV_UNAME_R:-$(uname -r)}
@@ -40,7 +44,11 @@ o=$R/etc/os-release
 [ -r "$o" ] || arret "pas de /etc/os-release"
 vid=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$o")
 zk=$(sed -n 's/^ZTOS_KERNEL="\(.*\)"$/\1/p' "$o")
-[ "$vid" = "$VID" ] || arret "os-release dit VERSION_ID « $vid », attendu $VID"
+case "$vid" in
+	"$VID") ;;
+	"$VID"-*) arret "os-release dit VERSION_ID « $vid », attendu $VID : l'étape manque dans la valeur attendue (donner « $vid »)" ;;
+	*) arret "os-release dit VERSION_ID « $vid », attendu $VID" ;;
+esac
 case "$UV" in "#$NB "*) ;; *) arret "noyau en marche « ${UV%% SMP*} », attendu #$NB (BOOT pas flashé ?)" ;; esac
 [ "$zk" = "$UR #$NI" ] || arret "ZTOS_KERNEL « $zk », attendu « $UR #$NI » (noyau en marche #$NB ; paire BOOT/système désaccordée, écart E1)"
 [ -d "$R/usr/lib/modules/$UR" ] || arret "pas de modules pour $UR dans le système"

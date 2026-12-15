@@ -19,15 +19,18 @@
  *   sensor-mclk1-out (l.2993-3000): gpc1-5, function 1, pull-down, drive 0:
  *     the state Samsung leaves at power-off ("pin" 1, then the empty 0);
  *   sensor-mclk1-fn (l.3038-3045): gpc1-5, function 2 (CIS_CLK1), no pull.
- * The three registers of CMU_CMU (SAM cmucal-sfr.c): output Q-channel,
- * mux and divider of CIS_CLK1; only the Q-channel is ever written, and only
- * when the mux and divider already give 26 MHz (OSCCLK, divider 1: the
- * criterion of the module, branch camera-051).
+ * MCLK (ztOS 0.6, branch 06-camera, docs/versions/06-camera.md 3.1): CIS_CLK1
+ * of the socle's clock provider, after "#define SOCLE_CIS_CLK1" (its phandle
+ * and index, never guessed): the provider alone switches the output
+ * Q-channel of CMU_CMU (0x1a24300c); the module only asks, and starts MCLK
+ * only at 26 MHz. The node has no register, hence its place at the root
+ * (camera-avant, no unit address).
  *
- * The S2MPB02 is the node of the flash driver of branch capteurs-05
- * (s2mpb02-flash-b1lte): label "s2mpb02", path
- * /soc@0/i2c@10920000/pmic@59. build-boot-b1lte.sh refuses CAM=1 when no
- * included file defines it, and checks the path in the built DTB.
+ * The supplies (ztOS 0.6, branch 06-camera): regulators of the S2MPB02
+ * driver (s2mpb02-flash-b1lte, label "s2mpb02", /soc@0/i2c@10920000/pmic@59),
+ * from exynos9820-beyond1lte-cam-alims.dtsi (BUCK2) and -cam-avant-alims.dtsi
+ * (LDO16, LDO13, LDO6, LDO5). build-boot-b1lte.sh includes both with CAM=1
+ * and checks each supply in the built DTB.
  *
  * Step K4, continued (branch camera-051): I2C_CAM2, the bus of the S5K3J1
  * (address 0x10), after "#define CAM_I2C_HZ", the I2C_CAM2 clock read on the
@@ -53,6 +56,9 @@
 
 #ifndef CAM_I2C_HZ
 #error "CAM_I2C_HZ (I2C_CAM2_IPCLK_HZ read by camera.sh) is not defined"
+#endif
+#ifndef SOCLE_CIS_CLK1
+#error "SOCLE_CIS_CLK1 (CIS_CLK1 of the socle, 06-camera.md 3.1) is not defined"
 #endif
 
 / {
@@ -112,11 +118,18 @@
 		#size-cells = <0>;
 		status = "okay";
 	};
+};
 
-	cam_avant: camera@1a24300c {
+/ {
+	cam_avant: camera-avant {
 		compatible = "ztos,beyond1lte-cam-avant";
-		reg = <0x1a24300c 0x4>, <0x1a241014 0x4>, <0x1a241810 0x4>;
-		ztos,s2mpb02 = <&s2mpb02>;
+		clocks = <SOCLE_CIS_CLK1>;
+		clock-names = "mclk";
+		vddext-supply = <&pb02_buck2>;
+		vddaf-supply = <&pb02_ldo16>;
+		avdd-supply = <&pb02_ldo13>;
+		dovdd-supply = <&pb02_ldo6>;
+		dvdd-supply = <&pb02_ldo5>;
 		ztos,i2c = <&hsi2c_2>;
 		reset-gpios = <&gpg2 5 GPIO_ACTIVE_HIGH>;
 		subcam-sel-gpios = <&gpg4 3 GPIO_ACTIVE_HIGH>;

@@ -1,0 +1,45 @@
+
+===== séance du son des appels, marche M4
+ok  BOOT #130 : pilote de la 0.6 (call_voies)
+ok  départ : seance_son, vss_cp, call_mode = N 1 2 (call_libre Y, call_voies 1)
+ok  pilote : seance_son=N vss_cp=1 call_mode=2
+ok  batterie 70 %
+ok  zmodemd installé : SonDAppel présent
+ok  pilote retiré
+ok  pilote : seance_son=Y vss_cp=1 call_mode=2
+ok  VSS du CP projeté
+ok  modem en ligne (zmodemd de la séance)
+ok  S1 : ABOX_START_VSS envoyé (marque remise à zéro avant)
+zmodemd de la séance : inscrit home après 28 s
+ok  appel 1 décroché (call=active)
+ok  appel 1 fini (call=idle)
+ok  appel 1 : call=0 au pilote
+ok  appel 1 : micros rendus (mic=0)
+ok  appel 2 décroché (call=active)
+ok  appel 2 fini (call=idle)
+ok  appel 2 : call=0 au pilote
+ok  appel 2 : micros rendus (mic=0)
+ok  appel 3 décroché (call=active)
+ok  appel 3 fini (call=idle)
+ok  appel 3 : call=0 au pilote
+ok  appel 3 : micros rendus (mic=0)
+ok  appel 4 décroché (call=active)
+ok  appel 4 fini (call=idle)
+ok  appel 4 : call=0 au pilote
+ok  appel 4 : micros rendus (mic=0)
+ok  M4 : les quatre appels sont passés
+Dec 20 10:30:01.000000 ztos kernel: snd-zrn-abox-b1lte: codec mics on (inputs 0030, AIF1 TX 0003, sysclk 0444, gain +6.0 dB, TONE instead of the mics)
+Dec 20 10:30:01.010000 ztos kernel: snd-zrn-abox-b1lte: call #6: rx: RDMA4 out to SIFS0: sfr+0200 <- 00200002 (written)
+Dec 20 10:30:01.011000 ztos kernel: snd-zrn-abox-b1lte: call #7: rx: RDMA4's bank: sfr+0230 <- 02000000 (written)
+Dec 20 10:30:01.012000 ztos kernel: snd-zrn-abox-b1lte: call #14: rx: RDMA4 through its converter: sfr+0200 <- 00300002 (written)
+Dec 20 10:30:01.013000 ztos kernel: snd-zrn-abox-b1lte: call #16: tx: NSRC0 and NSRC1 take UAIF0: sfr+0044 <- 00009188 (written)
+Dec 20 10:30:01.014000 ztos kernel: snd-zrn-abox-b1lte: call #17: tx: SIFM0, SIFM1 to WDMA, NSRC0, NSRC1 converters: sfr+0300 <- 00008110 (written)
+Dec 20 10:30:30.000000 ztos kernel: snd-zrn-abox-b1lte: call #40: tx: sources as found: sfr+0044 <- 00009100 (written)
+Dec 20 10:30:30.001000 ztos kernel: snd-zrn-abox-b1lte: call #42: rx: stream 4 as found: sfr+0200 <- 01f00002 (written)
+Dec 20 10:31:01.000000 ztos kernel: snd-zrn-abox-b1lte: codec mics on (inputs 0030, AIF1 TX 0003, sysclk 0444, gain +6.0 dB)
+Dec 20 10:32:01.000000 ztos kernel: snd-zrn-abox-b1lte: codec mics on (inputs 0030, AIF1 TX 0003, sysclk 0444, gain +10.0 dB)
+Dec 20 10:33:01.000000 ztos kernel: snd-zrn-abox-b1lte: codec mics on (inputs 0030, AIF1 TX 0003, sysclk 0444, gain +0.0 dB)
+ok  pilote rechargé comme au démarrage (N 1 2)
+ok  /run/zseance-son et /dev/shm/zseance-son retirés
+== resultat M4 : CONFORME
+FIN_SEANCE_SON

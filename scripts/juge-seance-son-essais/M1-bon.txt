@@ -1,0 +1,39 @@
+
+===== séance du son des appels, marche M1
+2026-12-20 10:00:00
+6.18.0-ztos0.6-beyond1lte #130 SMP PREEMPT
+PRETTY_NAME="ztOS"
+ok  BOOT #130 : pilote de la 0.6 (call_voies)
+son des appels à ce démarrage (zson-b1lte) : allume
+ok  départ : seance_son, vss_cp, call_mode = N 1 2 (call_libre Y, call_voies 1)
+ok  pilote : seance_son=N vss_cp=1 call_mode=2
+ok  batterie 80 %
+pilote : seance_son=N vss_cp=1 call_mode=2 call_voies=1 call=0 call_sim=N
+modem : modem=en ligne sim=ready registered=home
+
+===== M1 : vss_cp, ce que fera M2 (rien fait ici)
+
+===== M1 : S1 à S10, simulés par le zmodemd installé (hors ligne, sans modem)
+son_d_appel installe : simulation ; pilote : /run/zseance-son/pas-de-pilote
+17 etapes simulees par le zmodemd installe : rien envoye au modem, rien ecrit au pilote
+
+===== M1 : pilote rechargé avec seance_son=1 vss_cp=0 call_mode=1 call_voies=1
+ok  pilote retiré
+ok  pilote : seance_son=Y vss_cp=0 call_mode=1
+ok  VSS du CP pas projeté (stand-ins)
+
+===== M1 : S2, S3, S10 côté pilote (call_mode=1 : journalisés, rien envoyé)
+écrit call_speaker=0
+écrit call=1
+ok  call_on resté à 0 (simulation)
+Dec 20 10:01:00.100000 ztos kernel: snd-zrn-abox-b1lte: call sim #2: audio mode IN_CALL: ipc 1 ch 0 type 80 (0x2 0 0) (not sent)
+Dec 20 10:01:00.100100 ztos kernel: snd-zrn-abox-b1lte: call sim #5: rx: RDMA4 out to SIFS0: sfr+0200 <- 00200002 (not written)
+
+===== remise de l'état d'origine
+ok  pilote retiré
+ok  pilote : seance_son=N vss_cp=1 call_mode=2
+ok  pilote rechargé comme au démarrage (N 1 2)
+ok  mic_mode 3 comme avant
+ok  /run/zseance-son et /dev/shm/zseance-son retirés
+== resultat M1 : CONFORME
+FIN_SEANCE_SON

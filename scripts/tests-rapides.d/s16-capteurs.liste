@@ -1,0 +1,6 @@
+# shell 16, lot 3 (2026-12-14) : le hub de capteurs (zshub), repris de 06-capteurs
+zshub-proto|test-zshub-proto.sh|
+zshub-b1lte|test-zshub-b1lte.sh|
+correctif-hub-boot|test-extraire-correctif-hub-boot.sh|
+seance-hub-06|test-seance-hub-06.sh|
+s16-capteurs-couche|test-s16-capteurs-couche.sh|

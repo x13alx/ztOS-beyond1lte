@@ -1,0 +1,200 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-14,
+# ztOS 0.6, branche 06-integration (question S1 des préparatifs, accord de x13alx).
+#
+# zsonde-b1lte : publie la température de la SONDE de la batterie dans
+# /run/zsonde/batterie (0,1 °C), pour la garde de chaleur zchaleur-b1lte.
+#
+# Pourquoi (docs/materiel/releves-06-preparatifs.md, section 1, 2026-12-14) :
+# la température que le noyau donne pour la batterie (registre Temp de la
+# jauge, power_supply max170xx_battery) est FIGÉE à 27,8 °C sur ce téléphone
+# (cinq lectures en seize minutes de charge, SoC à 41-43 °C) : sans le pilote
+# de Samsung, personne n'écrit la température dans la jauge. zchaleur-b1lte
+# (alerte à 45 °C, arrêt à 55 °C) lisait cette valeur et ne pouvait pas se
+# déclencher. La vraie mesure est la sonde NTC de la batterie, sur l'ADC du
+# SoC : c'est elle que zchg lit pour ses règles de charge.
+#
+# Durée de vie : jusqu'à ce que le noyau tienne l'ADC et expose la sonde
+# (lot des sondes de la 0.6). zchaleur-b1lte lira alors la zone du noyau, et
+# ce programme sera retiré avec les lectures de zchg et de zbatt.
+#
+# ACCÈS AU MATÉRIEL : les mêmes que lire_adc de zchg-b1lte.sh et de zbatt.sh
+# (en service depuis la 0.2), dans le même ordre, avec les mêmes valeurs, pour
+# le SEUL canal 4 (sonde de la batterie, io-channel adc-temp de Samsung) :
+#   ADC du SoC 0x15c40000 (exynos-adc-v3)
+#     +0x04 CON2    lu, puis écrit : (valeur & ~0xf) | 4   choix du canal
+#     +0x00 CON1    lu, puis écrit : valeur | 1            départ de la conversion
+#     +0x08 DAT     lu jusqu'à 100 fois (bit 31 : fini ; bits 11:0 : résultat)
+#     +0x14 INT_ST  écrit : 1                              acquittement
+# Rien d'autre n'est écrit : ni I2C, ni /sys, ni un autre registre. Verrou
+# commun /run/adc.lock (même schéma que zchg et zbatt : fichier qui contient
+# le PID du détenteur, pris en exclusif par le shell, rendu seulement s'il est
+# à nous, repris s'il est laissé par un mort). Les fonctions du verrou et de
+# la conversion sont celles de zbatt.sh, MOT POUR MOT : le test
+# (scripts/test-zsonde-b1lte.sh) le vérifie, et compare les accès.
+#
+# CONVERSION : table de Samsung pour ce téléphone (releves/06-live.dts
+# l.15761 battery,temp_table_adc et l.15762 battery,temp_table_data, les
+# mêmes que T_BAT et T_DATA de zchg-b1lte.sh), linéaire entre deux points.
+#
+# RIEN D'INVENTÉ : conversion ratée, verrou non obtenu ou valeur hors de la
+# table (sous 328 : plus de 90 °C ou sonde en court-circuit ; au-dessus de
+# 3689 : moins de -20 °C ou sonde absente), le fichier est EFFACÉ, et c'est
+# dit une fois au journal. zchaleur-b1lte dit alors que la sonde manque ; il
+# n'éteint jamais le téléphone sur une valeur absente.
+#
+# Une lecture toutes les ZS_PERIODE secondes (20) : une conversion, environ
+# sept processus devmem. Écriture d'un coup : .batterie.tmp puis mv.
+#
+# Variables de TEST seulement (scripts/test-zsonde-b1lte.sh) : ZS_DIR (défaut
+# /run/zsonde), ZS_PERIODE (20), ZS_TOURS (0 : sans fin), ZS_LIB=1 (définir
+# les fonctions sans lancer la boucle). devmem est pris dans le PATH.
+
+ZS_DIR=${ZS_DIR:-/run/zsonde}
+ZS_PERIODE=${ZS_PERIODE:-20}
+ZS_TOURS=${ZS_TOURS:-0}
+
+say() { echo "zsonde-b1lte: $*"; }	# sortie standard : le journal de systemd
+
+# >>> adc (zbatt.sh, mot pour mot)
+ADC=0x15c40000
+pid_mort() { case $1 in '' | *[!0-9]*) return 1 ;; esac; [ ! -d "/proc/$1" ]; }
+prendre_adc() {
+	set -C; { echo $$ > /run/adc.lock; } 2>/dev/null; r=$?; set +C
+	[ $r = 0 ] && return 0
+	p=; { read -r p < /run/adc.lock; } 2>/dev/null
+	pid_mort "$p" || return 1
+	m=/run/adc.lock.mort.$p
+	while :; do
+		set -C; { echo $$ > "$m"; } 2>/dev/null; r=$?; set +C
+		[ $r = 0 ] && break
+		q=; { read -r q < "$m"; } 2>/dev/null
+		pid_mort "$q" || return 1
+		m=$m.$q
+	done
+	q=; { read -r q < /run/adc.lock; } 2>/dev/null
+	[ "$q" = "$p" ] || return 1
+	{ echo $$ > /run/adc.lock; } 2>/dev/null
+}
+rendre_adc() {	# rm seulement si le verrou est à zbatt ; refait si rm a été tué
+	for n in 1 2; do
+		p=; { read -r p < /run/adc.lock; } 2>/dev/null
+		[ "$p" = "$$" ] || return 0
+		rm -f /run/adc.lock
+	done
+}
+tue_soi() {	# tue_soi INT|TERM|HUP : verrou rendu s'il est à zbatt, puis le signal
+	trap '' INT TERM HUP
+	set +C
+	rendre_adc
+	trap - "$1"
+	kill -"$1" $$
+	exit 1
+}
+nombre() { case $1 in '' | *[!0-9A-Fa-fx]*) return 1 ;; esac; }
+lire_adc() {	# lire_adc <channel>: RA = 12-bit raw value, or -1 (/run/adc.lock: zchg)
+	k=0
+	until prendre_adc; do
+		k=$((k + 1)); [ $k -gt 20 ] && { RA=-1; return; }; sleep 0.1
+	done
+	c2=$(devmem $((ADC + 4)) 32)
+	nombre "$c2" || { rendre_adc; RA=-1; return; }
+	devmem $((ADC + 4)) 32 $(( (c2 & ~0xf) | $1 ))
+	c1=$(devmem $ADC 32)
+	nombre "$c1" || { rendre_adc; RA=-1; return; }
+	devmem $ADC 32 $(( c1 | 1 ))
+	i=0
+	while [ $i -lt 100 ]; do
+		d=$(devmem $((ADC + 8)) 32)
+		[ $((d >> 31)) -eq 1 ] && break
+		i=$((i + 1))
+	done
+	devmem $((ADC + 0x14)) 32 1
+	rendre_adc
+	if [ $i -lt 100 ]; then RA=$((d & 0xfff)); else RA=-1; fi
+}
+# <<< adc
+
+# Tables de zchg-b1lte.sh (06-live.dts l.15761 et l.15762), ADC croissant,
+# donc température décroissante.
+T_DATA="900 850 800 750 700 650 600 550 500 450 400 350 300 250 200 150 100 50 0 -50 -100 -150 -200"
+T_BAT="328 378 437 504 585 680 788 914 1059 1224 1407 1608 1828 2058 2291 2425 2747 2963 3153 3321 3467 3590 3689"
+
+# ntc_batterie BRUT : RN = 0,1 °C, ou vide (brut illisible ou hors de la
+# table). Même calcul que lire_ntc de zchg-b1lte.sh.
+ntc_batterie() {
+	_raw=$1 _td="$T_DATA " _pa= _pt=
+	RN=
+	nombre "$_raw" || return 0
+	set -- $T_BAT
+	# 0.6 (revue du shell 12, cas 3a) : sous la table, plus de 90 °C ou
+	# court-circuit : 901 (« plus de 90 °C »), côté sûr
+	[ "$_raw" -ge "$1" ] || { RN=901; return 0; }
+	for _x; do
+		_ta=${_td%% *}; _td=${_td#* }
+		if [ "$_raw" -le "$_x" ]; then
+			if [ -z "$_pa" ]; then RN=$_ta; else RN=$(( _pt + (_ta - _pt) * (_raw - _pa) / (_x - _pa) )); fi
+			return 0
+		fi
+		_pa=$_x; _pt=$_ta
+	done
+	return 0
+}
+
+# publie VALEUR : écrit $ZS_DIR/batterie d'un coup ; VALEUR vide : efface
+publie() {
+	if [ -n "$1" ]; then
+		echo "$1" > "$ZS_DIR/.batterie.tmp" && mv -f "$ZS_DIR/.batterie.tmp" "$ZS_DIR/batterie"
+	else
+		rm -f "$ZS_DIR/batterie" "$ZS_DIR/.batterie.tmp"
+	fi
+}
+
+# un_tour : une conversion du canal 4, publiée ou effacée ; ETAT = ce qui a
+# été dit en dernier (pour ne le dire qu'une fois)
+ETAT=
+un_tour() {
+	lire_adc 4
+	if [ "$RA" = -1 ]; then
+		publie ""
+		[ "$ETAT" = adc ] || say "ADC : pas de conversion (verrou pris, registre illisible ou conversion sans fin) : rien de publie"
+		ETAT=adc
+		return 0
+	fi
+	ntc_batterie "$RA"
+	# 0.6 (revue du shell 12, cas 3a) : sous la table (brut < 328), c'est plus
+	# de 90 °C ou une sonde en court-circuit : publié 901 (« plus de 90 °C »),
+	# la garde coupe après deux publications. Côté sûr ; au-dessus de la
+	# table (sonde absente), rien n'est publié, comme avant.
+	if [ "$RN" = 901 ]; then
+		publie 901
+		[ "$ETAT" = chaud ] || say "sonde de la batterie SOUS la table (ADC $RA) : plus de 90 C ou court-circuit, publie 901"
+		ETAT=chaud
+		return 0
+	fi
+	if [ -z "$RN" ]; then
+		publie ""
+		[ "$ETAT" = table ] || say "sonde de la batterie hors de la table (ADC $RA, table 328 a 3689) : rien de publie"
+		ETAT=table
+		return 0
+	fi
+	publie "$RN"
+	[ "$ETAT" = ok ] || say "sonde de la batterie : $RN (0,1 C, ADC $RA), publiee dans $ZS_DIR/batterie toutes les $ZS_PERIODE s"
+	ETAT=ok
+}
+
+[ "${ZS_LIB:-}" = 1 ] && return 0 2>/dev/null
+
+trap 'tue_soi INT' INT; trap 'tue_soi TERM' TERM; trap 'tue_soi HUP' HUP
+[ -d "$ZS_DIR" ] || { say "pas de dossier $ZS_DIR"; exit 1; }
+command -v devmem >/dev/null 2>&1 || { say "devmem absent : rien de publie"; exit 1; }
+tours=0
+while :; do
+	un_tour
+	tours=$((tours + 1))
+	[ "$ZS_TOURS" -gt 0 ] && [ "$tours" -ge "$ZS_TOURS" ] && exit 0
+	# sommeil en arrière-plan : le piège (TERM) est servi tout de suite
+	sleep "$ZS_PERIODE" &
+	wait $!
+done

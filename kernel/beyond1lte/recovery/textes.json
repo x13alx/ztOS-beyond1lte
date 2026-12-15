@@ -183,6 +183,20 @@
   "es": "desactivada (por defecto)",
   "pt": "desligada (predefinição)"
  },
+ "pas modifié (détails : /run/zrecovery-travail.log)": {
+  "en": "not changed (details: /run/zrecovery-travail.log)",
+  "de": "nicht geändert (Details: /run/zrecovery-travail.log)",
+  "it": "non modificato (dettagli: /run/zrecovery-travail.log)",
+  "es": "sin cambios (detalles: /run/zrecovery-travail.log)",
+  "pt": "não alterado (detalhes: /run/zrecovery-travail.log)"
+ },
+ "indisponible dans cette recovery": {
+  "en": "not available in this recovery",
+  "de": "in dieser Recovery nicht verfügbar",
+  "it": "non disponibile in questa recovery",
+  "es": "no disponible en esta recovery",
+  "pt": "indisponível nesta recovery"
+ },
  "pas modifiée (détails : /run/zrecovery-travail.log)": {
   "en": "not changed (details: /run/zrecovery-travail.log)",
   "de": "nicht geändert (Details: /run/zrecovery-travail.log)",
@@ -316,12 +330,19 @@
   "es": "fallo",
   "pt": "falha"
  },
- "copier par USB": {
-  "en": "copy over USB",
-  "de": "per USB kopieren",
-  "it": "copia via USB",
-  "es": "copiar por USB",
-  "pt": "copiar por USB"
+ "installation depuis le PC, en gardant les données": {
+  "en": "installing from the PC, keeping the data",
+  "de": "Installation vom PC, die Daten bleiben erhalten",
+  "it": "installazione dal PC, conservando i dati",
+  "es": "instalación desde el PC, conservando los datos",
+  "pt": "instalação a partir do PC, mantendo os dados"
+ },
+ "installation depuis le PC": {
+  "en": "installing from the PC",
+  "de": "Installation vom PC",
+  "it": "installazione dal PC",
+  "es": "instalación desde el PC",
+  "pt": "instalação a partir do PC"
  },
  "retour": {
   "en": "back",

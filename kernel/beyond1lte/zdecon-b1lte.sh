@@ -13,7 +13,10 @@
 # 1. zboot.decon=off sur la ligne de commande (BOOT de secours) : rien n'est
 #    chargé, simpledrm reste. Toute autre valeur de zboot.decon : de même.
 # 2. backlight.ko (depuis le 2026-12-04 : bx-decon y enregistre « bx-panel »,
-#    docs/etudes/etude-luminosite.md), drm_dma_helper.ko puis bx-decon.ko, depuis
+#    docs/etudes/etude-luminosite.md), cec.ko et drm_display_helper.ko (depuis
+#    la 0.6 : drm_bridge_connector, la sortie DP de bx-decon), drm_dma_helper.ko
+#    puis zdp-b1lte.ko (0.6 : le lien DP ; un refus n'arrête pas l'écran) et
+#    bx-decon.ko, depuis
 #    /lib/modules/zboot. bx-decon adopte la chaîne d'affichage laissée par
 #    S-Boot, retire simpledrm (aperture_remove_conflicting_devices) et fbcon
 #    passe sur son fbdev. Sa luminosité reste en simulation (bl_dry=1 par
@@ -93,7 +96,20 @@ demarrage() {
 		dit "bx-decon deja charge"
 	else
 		charge backlight || { etat "simpledrm (backlight non charge)"; return 0; }
+		# 0.6 (lot M5, 2026-12-14) : cec et drm_display_helper seulement dans un
+		# BOOT qui porte la sortie DP (zdp-b1lte.ko présent : bx-decon construit
+		# avec BX_DECON_DP, qui les demande) ; sans elle, bx-decon n'en a pas
+		# besoin et l'écran se charge comme avant
+		if [ -e "$ZD_MOD/zdp-b1lte.ko" ]; then
+			charge cec || { etat "simpledrm (cec non charge)"; return 0; }
+			charge drm_display_helper || { etat "simpledrm (drm_display_helper non charge)"; return 0; }
+		fi
 		charge drm_dma_helper || { etat "simpledrm (drm_dma_helper non charge)"; return 0; }
+		# 0.6 : le lien DP (zdp-b1lte, dry=1, rien au chargement) avant bx-decon,
+		# qui le prend par symbol_get ; refusé : l'écran seul, sans sortie DP
+		if [ -e "$ZD_MOD/zdp-b1lte.ko" ]; then
+			charge zdp-b1lte || dit "<4>" "zdp-b1lte non charge : bx-decon sans sortie DP"
+		fi
 		if ! charge bx-decon; then
 			# la sonde refuse AVANT de retirer simpledrm (fenêtre, adresse
 			# de S-Boot) ; après, une erreur laisse sans carte du tout

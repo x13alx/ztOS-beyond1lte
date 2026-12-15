@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Browser
+Name[fr]=Navigateur
+Comment=The web, with tabs, favorites and private browsing
+Comment[fr]=Le web, avec onglets, favoris et navigation privée
+Exec=ztnavigateur %u
+Terminal=false
+Type=Application
+Icon=ztnavigateur
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;

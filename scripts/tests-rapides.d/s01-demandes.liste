@@ -1,0 +1,27 @@
+# Essais demandés au shell 1 par les autres shells (fichiers « prêt »), posés
+# à la fusion du 2026-12-14. Un shell qui livre ensuite son propre fragment
+# (tests-rapides.d/<lot>.liste) le dit : sa ligne est alors retirée d'ici.
+# shell 2
+# shell 4
+accueil-06|test-accueil-06.sh|
+# shell 5
+# shell 11
+socle-s1s2|test-socle-s1s2.sh|--no-build
+sim-socle-w1w3|sim-socle-w1w3.sh|
+sim-socle-w2w4|sim-socle-w2w4.sh|
+sim-socle-w4d|sim-socle-w4d.sh|
+sim-socle-w8|sim-socle-w8.sh|
+socle-s3|test-socle-s3.sh|
+socle-s6|test-socle-s6.sh|--no-build
+zsocle|test-zsocle-b1lte.sh|
+# shell 12
+zchien|test-zchien-b1lte.sh|
+zmem|test-zmem-b1lte.sh|
+zveille-demon|test-zveille-demon-b1lte.sh|
+zveille|test-zveille-b1lte.sh|
+zsommeil|test-zsommeil-b1lte.sh|
+# shell 14 (de 06-son)
+son-jack|test-son-jack-b1lte.sh|
+zcodec-ecran|test-zcodec-ecran-b1lte.sh|
+# shell 16
+applis-bt|test-applis-bt.sh|

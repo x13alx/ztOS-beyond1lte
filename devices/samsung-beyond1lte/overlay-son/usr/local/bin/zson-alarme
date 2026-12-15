@@ -1,0 +1,62 @@
+#!/bin/bash
+# zson-alarme debut|fin : une alarme s'entend toujours (demande du shell 23,
+# point Z8 de la revue du shell 16). Écrit pour ztOS beyond1lte par x13alx,
+# avec Claude (Anthropic), 2026-12-14, branche 06-s14-son (0.6, veille).
+#
+# Dans PipeWire, la coupure et le volume d'une sortie s'appliquent à tout ce
+# qui y passe : un rôle de flux ne suffit pas. Comme le canal « alarme »
+# d'Android, l'alarme passe donc par le haut-parleur du téléphone
+# (« Haut-parleurs », zrn-speakers), même si un casque ou l'écouteur est la
+# sortie du moment, et ce haut-parleur est rendu audible le temps de
+# l'alarme :
+#   debut  retient la coupure et le volume de zrn-speakers, retire la coupure,
+#          monte le volume à ZSA_PLANCHER (0,5) s'il est plus bas ; écrit
+#          « zrn-speakers » sur la sortie standard (la cible à donner à
+#          pw-play : --target zrn-speakers). Code 1 si la sortie est absente
+#          (alors jouer sans cible, comme avant).
+#   fin    remet la coupure et le volume retenus.
+# Lancé par zalarmd, dans la session (PipeWire est à elle). Aucune écriture
+# matérielle : seulement le volume logiciel de PipeWire, comme le curseur.
+set -u
+ZSA_WPCTL=${ZSA_WPCTL:-wpctl}
+ZSA_ETAT=${ZSA_ETAT:-${XDG_RUNTIME_DIR:-/tmp}/zson-alarme.etat}
+ZSA_PLANCHER=${ZSA_PLANCHER:-0.50}
+NOM=zrn-speakers
+
+id_de() {	# le numéro du noeud zrn-speakers (wpctl ne prend que des numéros)
+	$ZSA_WPCTL status -n 2>/dev/null | sed -n "s/^[^0-9]*\\([0-9][0-9]*\\)\\. $NOM\\( .*\\)\\{0,1\\}\$/\\1/p" | head -n 1
+}
+
+debut() {
+	local id l vol coupe
+	id=$(id_de)
+	[ -n "$id" ] || { echo "zson-alarme : $NOM absent : alarme sans cible" >&2; return 1; }
+	l=$($ZSA_WPCTL get-volume "$id" 2>/dev/null) || { echo "zson-alarme : volume de $NOM illisible" >&2; return 1; }
+	vol=$(echo "$l" | sed -n 's/^Volume: \([0-9.]*\).*/\1/p')
+	case $l in *MUTED*) coupe=1 ;; *) coupe=0 ;; esac
+	[ -n "$vol" ] || return 1
+	# l'état d'avant, une seule fois (deux alarmes de suite : la première le garde)
+	[ -s "$ZSA_ETAT" ] || printf '%s %s %s\n' "$id" "$vol" "$coupe" > "$ZSA_ETAT"
+	[ "$coupe" = 0 ] || $ZSA_WPCTL set-mute "$id" 0
+	if awk -v v="$vol" -v p="$ZSA_PLANCHER" 'BEGIN { exit !(v < p) }'; then
+		$ZSA_WPCTL set-volume "$id" "$ZSA_PLANCHER"
+	fi
+	echo "$NOM"
+}
+
+fin() {
+	local id vol coupe
+	[ -s "$ZSA_ETAT" ] || return 0
+	read -r id vol coupe < "$ZSA_ETAT"
+	rm -f "$ZSA_ETAT"
+	# le noeud a pu changer de numéro (PipeWire relancé) : rien à remettre
+	[ "$id" = "$(id_de)" ] || return 0
+	$ZSA_WPCTL set-volume "$id" "$vol"
+	[ "$coupe" = 0 ] || $ZSA_WPCTL set-mute "$id" 1
+}
+
+case ${1:-} in
+debut) debut ;;
+fin) fin ;;
+*) echo "usage : zson-alarme debut|fin" >&2; exit 2 ;;
+esac

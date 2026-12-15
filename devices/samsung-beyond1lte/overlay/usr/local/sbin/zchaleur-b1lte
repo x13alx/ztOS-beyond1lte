@@ -11,14 +11,27 @@
 # refroidissement) ; zchg ne protège la batterie que câble branché. Cette
 # garde tourne toujours, câble branché ou non.
 #
-# 1. Température de la batterie : « temp » du power_supply de type Battery
-#    (pilote de la jauge du noyau, en 0,1 °C), lue toutes les ZC_PERIODE s :
+# 1. Température de la batterie, lue toutes les ZC_PERIODE s à deux endroits,
+#    la plus chaude des deux retenue (ztOS 0.6, 2026-12-14, question S1 des
+#    préparatifs, accord de x13alx) :
+#    - la SONDE de la batterie (NTC sur l'ADC du SoC, celle que zchg lit pour
+#      la charge), publiée par zsonde-b1lte dans ZC_SONDE (0,1 °C). Relevé du
+#      2026-12-14 (docs/materiel/releves-06-preparatifs.md, section 1) : la
+#      valeur de la jauge du noyau est figée à 27,8 °C sur ce téléphone, la
+#      garde ne pouvait pas se déclencher. Un fichier absent, illisible, hors
+#      de [-40, 100] °C ou vieux de plus de ZC_SONDE_AGE s ne compte pas : dit
+#      une fois au journal, et, après ZC_GRACE s, notification (« Battery
+#      temperature unknown »), une fois par absence ;
+#    - « temp » du power_supply de type Battery (pilote de la jauge du noyau,
+#      en 0,1 °C), comme avant.
+#    Puis :
 #    - >= ZC_ALERTE (45,0 °C) : notification de ztMETRO (« Phone is hot ») et
 #      une vibration ; rappel toutes les ZC_RAPPEL s tant que c'est chaud ;
 #      nouvelle alerte dès qu'elle remonte après être redescendue sous
 #      ZC_ALERTE - ZC_ECART (43,0 °C) ;
 #    - >= ZC_COUPURE (55,0 °C) ZC_TOURS_COUPURE fois de suite (deux lectures,
-#      pour qu'une lecture fausse n'éteigne rien) : notification (« Phone too
+#      pour qu'une lecture fausse n'éteigne rien ; pour la sonde, deux
+#      PUBLICATIONS différentes : le même fichier relu ne compte qu'une fois) : notification (« Phone too
 #      hot »), vibration longue, ZC_DELAI s, puis arrêt propre
 #      (systemctl poweroff) ;
 #    - une valeur absente, illisible ou hors de [-40, 100] °C n'éteint jamais
@@ -36,7 +49,8 @@
 # d'arrêt. Aucun registre, aucun I2C, aucune écriture dans /sys ou /proc.
 # Textes en anglais : ztMETRO les traduit (correctif 0117).
 #
-# Variables (tests, scripts/test-zchaleur-b1lte.py) : ZC_PS
+# Variables (tests, scripts/test-zchaleur-b1lte.py) : ZC_SONDE
+# (/run/zsonde/batterie), ZC_SONDE_AGE (90), ZC_PS
 # (/sys/class/power_supply), ZC_PROC (/proc), ZC_CMDLINE (/proc/cmdline),
 # ZC_CTL (/run/user/*/ztmetro.ctl), ZC_INPUT (/sys/class/input), ZC_DEV
 # (/dev/input), ZC_KMSG (/dev/kmsg), ZC_ARRET (« systemctl poweroff »),
@@ -53,6 +67,8 @@ import time
 
 E = os.environ.get
 PS = E('ZC_PS', '/sys/class/power_supply')
+SONDE = E('ZC_SONDE', '/run/zsonde/batterie')
+SONDE_AGE = float(E('ZC_SONDE_AGE', '90'))
 PROC = E('ZC_PROC', '/proc')
 CMDLINE = E('ZC_CMDLINE', '/proc/cmdline')
 CTL = E('ZC_CTL', '/run/user/*/ztmetro.ctl')
@@ -76,6 +92,8 @@ TROP_CHAUD = ('Phone too hot',
               'The battery is above 55 C. The phone turns off in 10 seconds to protect it.')
 SANS_GARDE = ('Thermal guard not running',
               'The processor is not protected against overheating. Restart the phone; if it happens again, report it.')
+SANS_SONDE = ('Battery temperature unknown',
+              'The battery temperature cannot be read: the phone is not protected against a hot battery. Restart the phone; if it happens again, report it.')
 
 # struct ff_effect (linux/input.h) sur arm64 : type, id, direction,
 # trigger{button, interval}, replay{length, delay}, 2 octets de remplissage,
@@ -96,14 +114,36 @@ def dit(texte):
 
 
 def lit(chemin):
+    # 0.6 (revue du shell 12, cas 3c) : des octets illisibles (non UTF-8)
+    # sont une valeur illisible, pas une exception qui tue la garde
     try:
         with open(chemin) as f:
             return f.readline().strip()
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 
+JAUGE_ATTENTE = float(E('ZC_JAUGE_ATTENTE', '2'))
+
+
 def temperature():
+    """La jauge du noyau, lue dans un fil attendu JAUGE_ATTENTE s au plus
+    (0.6, revue du shell 12, cas 4 : un bus tenu par un autre bloquait la
+    garde entière ; sans réponse, la sonde décide seule)."""
+    import threading
+    r = [None, 'jauge sans reponse en %g s' % JAUGE_ATTENTE]
+
+    def lire():
+        r[0], r[1] = _temperature()
+    f = threading.Thread(target=lire, daemon=True)
+    f.start()
+    f.join(JAUGE_ATTENTE)
+    if f.is_alive():
+        return None, 'jauge sans reponse en %g s' % JAUGE_ATTENTE
+    return r[0], r[1]
+
+
+def _temperature():
     """(0,1 °C, nom) de la première batterie du noyau qui a « temp » ;
     (None, raison) sinon."""
     for d in sorted(glob.glob(os.path.join(PS, '*'))):
@@ -120,6 +160,28 @@ def temperature():
             return None, '%s/temp hors de [-40, 100] C (%d)' % (os.path.basename(d), t)
         return t, os.path.basename(d)
     return None, 'aucune batterie avec temp dans %s' % PS
+
+
+def sonde():
+    """(0,1 °C, marque de la publication) de la sonde de la batterie publiée
+    par zsonde-b1lte ; (None, raison) sinon. La raison ne contient aucun
+    nombre qui change : elle n'est dite qu'une fois."""
+    try:
+        st = os.stat(SONDE)
+    except OSError:
+        return None, 'fichier absent (%s)' % SONDE
+    # 0.6 (revue du shell 12, cas 1b) : une publication datée du futur (heure
+    # reculée au démarrage) n'est pas fraîche pour autant
+    if abs(time.time() - st.st_mtime) > SONDE_AGE:
+        return None, 'publication vieille de plus de %g s' % SONDE_AGE
+    v = lit(SONDE)
+    try:
+        t = int(v)
+    except (TypeError, ValueError):
+        return None, 'valeur illisible'
+    if not -400 <= t <= 1000:
+        return None, 'valeur hors de [-40, 100] C'
+    return t, st.st_mtime_ns
 
 
 def avertir(titre_texte):
@@ -198,6 +260,10 @@ class Garde:
         self.dernier_rappel = None
         self.a_dire = None           # notification pas encore remise
         self.chauds = 0              # lectures >= COUPURE de suite
+        self.marque_chaude = None    # publication de la sonde déjà comptée
+        self.sonde_ko = None         # raison de l'absence de la sonde, déjà dite
+        self.sans_sonde = False      # absence de la sonde déjà signalée
+        self.sonde_a_dire = False
         self.illisible = None
         self.sans_garde = False      # absence de zthermal déjà signalée
         self.garde_a_dire = False
@@ -211,6 +277,20 @@ class Garde:
     def passe(self):
         maintenant = self.horloge()
         t, nom = temperature()
+        ts, marque = sonde()
+        if ts is None:
+            if self.sonde_ko != marque:
+                dit('sonde de la batterie non lue : %s ; garde sur la jauge du noyau seule, qui peut etre figee' % marque)
+            self.sonde_ko = marque
+            marque = None
+        else:
+            if self.sonde_ko is not None:
+                dit('sonde de la batterie de nouveau lue : %d (0,1 C)' % ts)
+            self.sonde_ko = None
+            if t is None or ts >= t:
+                t, nom = ts, 'sonde'
+            else:
+                marque = None        # la jauge est la plus chaude : pas de marque
         if t is None:
             if self.illisible != nom:
                 dit('temperature de la batterie inconnue : %s (rien ne s eteint)' % nom)
@@ -221,12 +301,15 @@ class Garde:
                 dit('temperature de la batterie relue : %d (0,1 C, %s)' % (t, nom))
             self.illisible = None
             if t >= COUPURE:
-                self.chauds += 1
+                if marque is None or marque != self.marque_chaude:
+                    self.chauds += 1
+                self.marque_chaude = marque
                 dit('batterie a %d (0,1 C) >= %d : %d/%d' % (t, COUPURE, self.chauds, TOURS_COUPURE))
                 if self.chauds >= TOURS_COUPURE:
                     return self.coupe(t)
             else:
                 self.chauds = 0
+                self.marque_chaude = None
             if t >= ALERTE:
                 if not self.alerte:
                     dit('batterie a %d (0,1 C) >= %d : alerte' % (t, ALERTE))
@@ -259,6 +342,16 @@ class Garde:
                 self.garde_a_dire = True
             if self.garde_a_dire and self.notifie(SANS_GARDE):
                 self.garde_a_dire = False
+            # la sonde de la batterie
+            if ts is not None:
+                self.sans_sonde = False
+                self.sonde_a_dire = False
+            elif not self.sans_sonde:
+                dit('ALERTE : sonde de la batterie non lue depuis le demarrage de la garde ou depuis sa derniere lecture')
+                self.sans_sonde = True
+                self.sonde_a_dire = True
+            if self.sonde_a_dire and self.notifie(SANS_SONDE):
+                self.sonde_a_dire = False
         return True
 
     def coupe(self, t):
@@ -267,9 +360,36 @@ class Garde:
         self.notifie(TROP_CHAUD)
         vibre(1500)
         time.sleep(max(0.0, DELAI - 1.5))
-        dit('arret : %s' % ' '.join(ARRET))
-        subprocess.run(ARRET, check=False)
+        # 0.6 (revue du shell 12, cas 5b) : un arrêt qui ne vient pas est
+        # redemandé ; au troisième essai, arrêt forcé
+        for essai in (1, 2, 3):
+            cmd = ARRET if essai < 3 else ARRET_FORCE
+            dit('arret (essai %d) : %s' % (essai, ' '.join(cmd)))
+            subprocess.run(cmd, check=False)
+            if essai < 3:
+                time.sleep(ATTENTE_ARRET)
         return False
+
+
+ARRET_FORCE = E('ZC_ARRET_FORCE', 'systemctl poweroff --force').split()
+ATTENTE_ARRET = float(E('ZC_ATTENTE_ARRET', '20'))
+
+
+def chien():
+    """0.6 (revue du shell 12, cas 4) : WATCHDOG=1 à systemd à chaque passe
+    (unité Type=notify, WatchdogSec=60) : une garde figée est relancée."""
+    s = os.environ.get('NOTIFY_SOCKET')
+    if not s:
+        return
+    import socket
+    if s.startswith('@'):
+        s = '\0' + s[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as so:
+            so.connect(s)
+            so.sendall(b'READY=1\nWATCHDOG=1')
+    except OSError:
+        pass
 
 
 def main():
@@ -277,7 +397,15 @@ def main():
         % (ALERTE, COUPURE, TOURS_COUPURE, PERIODE, GRACE))
     g = Garde()
     n = 0
-    while g.passe():
+    while True:
+        chien()
+        # 0.6 (revue du shell 12, cas 3c) : une exception dans une passe est
+        # dite, et la garde continue
+        try:
+            if not g.passe():
+                break
+        except Exception as e:  # noqa: BLE001 : la garde ne doit jamais mourir
+            dit('ERREUR dans la passe (la garde continue) : %r' % (e,))
         n += 1
         if TOURS and n >= TOURS:
             return 0

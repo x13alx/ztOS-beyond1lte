@@ -384,9 +384,27 @@ static void draw_home(struct zr_ui *ui, struct zr_canvas *c)
 		y += h + 10;
 	}
 	y += 4;
-	/* USB shell switch: always off when the recovery starts */
-	h = switch_row(ui, c, y, T("shell par USB"), ui->usb_shell ? T("allumé") : T("éteint par défaut"), GREY_L,
-		       ui->usb_shell, ID_USB, &ui->usb_starts, &ui->usb_since);
+	/* USB shell switch: off when the recovery starts, unless ztOS asked for it
+	 * (2026-12-14); the state its hook says, a change that did not take said */
+	{
+		const char *st = ui->usb_shell ? T("allumé") : T("éteint par défaut");
+		uint32_t rgb = GREY_L;
+		int failed = 0, on = ui->usb_shell;
+
+		if (ui->ops->usb) {
+			const int s = ui->ops->usb(ui->ops->ctx, &failed);
+
+			on = s == 1;
+			ui->usb_shell = on;
+			st = s < 0 ? T("indisponible dans cette recovery") : on ? T("allumé") : T("éteint par défaut");
+			if (s < 0 || failed) {
+				rgb = 0xf0b46a;
+				if (s >= 0)
+					st = T("pas modifié (détails : /run/zrecovery-travail.log)");
+			}
+		}
+		h = switch_row(ui, c, y, T("shell par USB"), st, rgb, on, ID_USB, &ui->usb_starts, &ui->usb_since);
+	}
 	y += h + 10;
 	/* recovery 1.2: the serial console of ztOS, its mark in the data */
 	if (ui->ops->console)
@@ -611,6 +629,8 @@ static void work_status(struct zr_ui *ui, enum zr_job job, const char *line, con
 		*now = "";
 	} else {
 		*what = !ui->reinstall ? T("remise à zéro") : fresh ? T("installation de ztOS") : T("réinstallation de ztOS");
+		if (ui->from_pc)	/* 2026-12-14: started from the PC, followed here */
+			*what = ui->from_pc == 1 ? T("installation depuis le PC, en gardant les données") : T("installation depuis le PC");
 		*now = work_step(ui, line, detail, size);
 	}
 }
@@ -632,7 +652,8 @@ static void ring(struct zr_ui *ui, struct zr_canvas *c, enum zr_icon icon)
 /* waiting for the PC, nothing received yet: the only moment the reinstallation can be called off */
 static int can_cancel(const struct zr_ui *ui, enum zr_job job, const char *line)
 {
-	return job == ZR_JOB_RUNNING && ui->reinstall && !ui->cancelling && !strncmp(line, "attente", 7);
+	/* started from the PC: not this screen's to call off (2026-12-14) */
+	return job == ZR_JOB_RUNNING && ui->reinstall && !ui->cancelling && !ui->from_pc && !strncmp(line, "attente", 7);
 }
 
 static void draw_work(struct zr_ui *ui, struct zr_canvas *c)
@@ -671,7 +692,7 @@ static void draw_work(struct zr_ui *ui, struct zr_canvas *c)
 		y += text_box(c, PAD, y, INNER, &step, now, CENTER, 0) + 6;
 	if (job == ZR_JOB_RUNNING && detail[0])
 		text_box(c, PAD, y, INNER, &mono, detail, CENTER, 0);
-	if (job == ZR_JOB_RUNNING && ui->reinstall && !ui->cancelling && !strncmp(line, "attente", 7))
+	if (job == ZR_JOB_RUNNING && ui->reinstall && !ui->cancelling && !ui->from_pc && !strncmp(line, "attente", 7))
 		text_box(c, PAD, y + 12, INNER, &S_NOTE, T("Branchez le téléphone au PC et lancez l'installation de ztOS depuis le PC. L'écriture commence quand le PC se connecte."), CENTER, 0);
 
 	ring(ui, c, ZR_ICON_SHELL_RING);	/* the journal, whatever the state */
@@ -770,7 +791,8 @@ static void draw_logs(struct zr_ui *ui, struct zr_canvas *c)
 	y += 18 * zr_line(ZR_LIGHT) + 7 + 14;
 	n = ui->ops->log(ui->ops->ctx, ui->tab, &lines);
 	log_box(ui, c, y, bottom - 14 - y, lines, n);
-	two_buttons(ui, c, bottom, 48, T("copier par USB"), ACCENT, ID_COPY, T("retour"), BLACK, WHITE, ID_BACK);
+	/* 2026-12-14: "copy over USB" taken away (no PC listening: it could not succeed) */
+	button(ui, c, PAD, bottom, INNER, 48, BLACK, WHITE, T("retour"), ID_BACK);
 }
 
 /* ---- 8. the journal of the work, while it goes on ---- */
@@ -920,6 +942,19 @@ static void activate(struct zr_ui *ui, int id)
 			break;
 		case ID_RESET: go(ui, ZR_S_CONFIRM); ui->reinstall = 0; break;
 		case ID_USB:
+			if (o->usb) {
+				/* 2026-12-14: asked from what the hook says, then shown as it says again */
+				int failed;
+				const int was = o->usb(o->ctx, &failed);
+
+				if (was < 0)
+					break;		/* no hook in this recovery: nothing to change */
+				o->action(o->ctx, was ? ZR_ACT_USB_SHELL_OFF : ZR_ACT_USB_SHELL_ON);
+				ui->usb_shell = o->usb(o->ctx, &failed) == 1;
+				ui->usb_failed = failed;
+				ui->usb_starts = ui->usb_shell != was;
+				break;
+			}
 			ui->usb_shell = !ui->usb_shell;
 			ui->usb_starts = 1;
 			o->action(o->ctx, ui->usb_shell ? ZR_ACT_USB_SHELL_ON : ZR_ACT_USB_SHELL_OFF);
@@ -949,6 +984,7 @@ static void activate(struct zr_ui *ui, int id)
 				go(ui, ZR_S_WORK);
 				ui->reinstall = kind;
 				ui->cancelling = 0;
+				ui->from_pc = 0;	/* started here */
 			}
 		} else if (id == ID_KEEP) {
 			if (ui->reinstall && ui->data == ZR_DATA_VALID) {
@@ -971,9 +1007,7 @@ static void activate(struct zr_ui *ui, int id)
 		}
 		break;
 	case ZR_S_LOGS:
-		if (id == ID_COPY)
-			o->action(o->ctx, ZR_ACT_COPY_LOGS);
-		else if (id == ID_BACK)
+		if (id == ID_BACK)
 			go(ui, ZR_S_HOME);
 		else if (id >= ID_TAB && id < ID_TAB + ZR_LOG_TABS) {
 			ui->tab = id - ID_TAB;
@@ -1037,6 +1071,26 @@ int zr_ui_rest(struct zr_ui *ui, long now)
 		return 0;
 	ui->asleep = 1;
 	ui->pressed = -1;
+	return 1;
+}
+
+int zr_ui_watch(struct zr_ui *ui)
+{
+	char line[16];
+	int mode;
+
+	if (!ui->ops->job_from_pc || ui->screen == ZR_S_WORK || ui->screen == ZR_S_WORKLOG)
+		return 0;
+	mode = ui->ops->job_from_pc(ui->ops->ctx);
+	if (!mode || ui->ops->job(ui->ops->ctx, line, sizeof(line)) != ZR_JOB_RUNNING)
+		return 0;
+	/* an installation started from the PC: followed here, nothing else offered */
+	ui->from_pc = mode;
+	ui->reinstall = 1;
+	ui->cancelling = 0;
+	ui->asleep = 0;
+	ui->idle_starts = 1;
+	go(ui, ZR_S_WORK);
 	return 1;
 }
 

@@ -54,12 +54,11 @@ foot-terminfo
 noto-fonts
 noto-fonts-emoji
 ttf-dejavu
-# Python : applications du SDK ztOS, outils
+# Python : zmodemd, ztos-auth, zchaleur, fonds d'écran (Pillow). Plus de
+# PySide6 ni de Qt depuis la 0.6 : aucun programme de l'image ne les importe
+# (docs/etudes/etude-06-logiciels-magasin.md, 7.3)
 python
 python-pillow
-pyside6
-qt6-svg
-qt6-wayland
 # verrouillage par code (lot 3, 2026-12-04) : zrn-passcoded (libcryptsetup et
 # libcrypto : coffre LUKS2, Argon2id et AES en espace utilisateur ; cryptsetup
 # est déjà tiré par systemd, listé ici pour qu'il ne disparaisse pas)
@@ -74,9 +73,14 @@ brightnessctl
 # shell les pilote par lui (playerctl -p) ; absent de l'image 0.4.5 (vérifié en
 # lecture seule) ; relu par controle_lecture (layer.sh)
 playerctl
-# navigateur système (ztOS 0.5.3.1, décision de x13alx du 2026-12-13) : Angelfish
-# (KDE, Qt WebEngine), dans la liste des applis par son entrée
-# org.kde.angelfish.desktop et son icône hicolor (ztapps). Place mesurée le
-# 2026-12-13 sur les bases du 2026-12-07 : 144 paquets, ~700 Mo installés
-# (qt6-webengine 286 Mo). Relu par build-b1lte-image.sh (après pacman -S)
-angelfish
+# ztOS 0.6 : Angelfish retiré (décision de x13alx du 2026-12-14), et avec lui
+# pyside6, qt6-svg, qt6-wayland : plus aucun Qt dans l'image (164 paquets,
+# 986 Mio installés d'après la base de la 0.5.3.3). Deux paquets n'étaient là
+# que par dépendance et sont maintenant demandés par leur nom :
+# - xdg-utils : xdg-open, appelé par le shell (ouverture des liens et des
+#   fichiers) ; seul qt6-base le demandait, il partait donc avec Qt ;
+# - sqlite : la base des applications de la 0.6 (libsqlite3) ; demandé par
+#   nss, gnupg et util-linux-libs, listé pour qu'il ne disparaisse pas.
+# Relus par build-b1lte-image.sh (après pacman -S)
+xdg-utils
+sqlite

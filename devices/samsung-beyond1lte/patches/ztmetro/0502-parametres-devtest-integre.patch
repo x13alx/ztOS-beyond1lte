@@ -1,0 +1,641 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0502 de ztMETRO (Paramètres :
+ZRN Dev Test intégré aux options pour les développeurs).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132,
+0500 et 0501.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, lot 3), d'après
+docs/etudes/etude-06-interface.md, 5.6 : ZrnDevTest était une deuxième appli,
+lancée par system() depuis Paramètres, avec des pages en double des mesures
+(0078) et une liste de matériel écrite pour un autre téléphone.
+- Nouveau settings/devpages.h, écrit pour nous après lecture complète de
+  devtest/zrndevtest.c (718 lignes), sans en reprendre le fichier : pages
+  « système » (noyau, modèle, temps de fonctionnement, tâches, stockage,
+  ligne de commande, session), « capteurs » (IIO et hub de capteurs par
+  ztoscsf-sensord, une fois par seconde), « matériel » (quinze parties du
+  Galaxy S10, cherchées où core/ztos-hw.h le dit ; la carte son donnée par son
+  nom) et « journaux » (journal du système, du noyau ou de l'interface,
+  choisi dans une liste, suivi par un seul lecteur).
+- Rien en double : la mémoire, la charge, la batterie, les températures et
+  les fréquences restent sur la page des mesures.
+- L'animation n'est pas reprise (recommandation de l'étude : plus tard).
+- Lecture seule. La seule écriture est « watch <capteur> » vers le tube de
+  ztoscsf-sensord, comme ZrnDevTest le faisait.
+- Tout chemin du matériel passe par ZT_HW_ROOT (vide sur le téléphone), pour
+  que le banc dessine les pages sur un faux /sys.
+- ACT_DEV_OPEN_TEST garde son numéro et ne fait plus rien ; ACT_DEV_LOG est
+  ajouté à la fin de l'énumération. L'entrée ZrnDevTest en double des tests
+  pour les développeurs est retirée.
+- Hors de ce correctif : retirer zrndevtest de l'image (Makefile, couche ;
+  pas mes fichiers). Demandé au shell 1 dans docs/versions/06-s05-pret.md.
+- Textes neufs en français et en allemand.
+Essai : scripts/test-parametres-06.sh.
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index d57a2d4..d83404b 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -160,7 +160,6 @@
+ { "performance", "Leistung" },
+ { "developer tests", "Entwicklertests" },
+ { "slow motion, ZrnDevTest", "Zeitlupe, ZrnDevTest" },
+-{ "logs, sensors and system state", "Protokolle, Sensoren und Systemzustand" },
+ { "date + region", "Datum + Region" },
+ { "date, time zone and regional formats", "Datum, Zeitzone und regionale Formate" },
+ { "password", "Kennwort" },
+@@ -1747,8 +1746,6 @@
+ { "%d%% brightness, no timeout", "%d%% Helligkeit, keine Bildschirmsperre" },
+ /* ---- ztOS (Galaxy S10), 2026-12-12 (0076): developer options, under "about" ---- */
+ { "developer options", "Entwickleroptionen" },
+-{ "measurements, ZrnDevTest, developer tests, resource monitor", "Messwerte, ZrnDevTest, Entwicklertests, Ressourcenmonitor" },
+-{ "logs, sensors, hardware, animations", "Protokolle, Sensoren, Hardware, Animationen" },
+ { "slow motion, animation speed, touches", "Zeitlupe, Animationsgeschwindigkeit, Berührungen" },
+ /* ---- ztOS (Galaxy S10), 2026-12-12 (0077): about, the serial number ---- */
+ { "Serial number", "Seriennummer" },
+@@ -1826,3 +1823,19 @@
+ { "Low battery", "Akku fast leer" },
+ { "Menus and copying", "Menüs und Kopieren" },
+ { "These sounds play at the ringer's volume, and not at all with the ringer at zero.", "Diese Töne werden in der Klingeltonlautstärke abgespielt, bei Lautstärke null gar nicht." },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0502): ZrnDevTest's pages in Settings (devpages.h) ---- */
++{ "measurements, system, sensors, hardware, logs, developer tests", "Messwerte, System, Sensoren, Hardware, Protokolle, Entwicklertests" },
++{ "kernel, model, uptime, storage, session", "Kernel, Modell, Laufzeit, Speicher, Sitzung" },
++{ "light, motion, pressure, proximity, live", "Licht, Bewegung, Druck, Annäherung, live" },
++{ "the journal, the kernel's and the shell's, as they are written", "das Journal, das des Kernels und das der Oberfläche, fortlaufend" },
++{ "The memory, the load, the battery and the temperatures are on the measurements page.", "Speicher, Last, Akku und Temperaturen stehen auf der Seite der Messwerte." },
++{ "The battery, the temperatures and the clocks are on the measurements page.", "Akku, Temperaturen und Taktfrequenzen stehen auf der Seite der Messwerte." },
++{ "What this kernel shows of the Galaxy S10, read now. Nothing is tried: a part that is present may still not work.", "Was dieser Kernel vom Galaxy S10 zeigt, jetzt gelesen. Nichts wird ausprobiert: Ein vorhandenes Teil muss nicht funktionieren." },
++{ "Battery gauge", "Akkuanzeige" },
++{ "present", "vorhanden" },
++{ "Log", "Protokoll" },
++{ "System journal", "Systemjournal" },
++{ "no input device", "kein Eingabegerät" },
++{ "no readings", "keine Messwerte" },
++{ "Kernel log", "Kernel-Protokoll" },
++{ "Shell log", "Protokoll der Oberfläche" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index a23ebc0..c771055 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -165,7 +165,6 @@
+ { "performance", "performances" },
+ { "developer tests", "tests pour les développeurs" },
+ { "slow motion, ZrnDevTest", "ralenti, ZrnDevTest" },
+-{ "logs, sensors and system state", "journaux, capteurs et état du système" },
+ { "date + region", "date + région" },
+ { "date, time zone and regional formats", "date, fuseau horaire et formats régionaux" },
+ { "password", "mot de passe" },
+@@ -1768,8 +1767,6 @@
+ { "%d%% brightness, no timeout", "luminosité %d%%, pas de mise en veille" },
+ /* ---- ztOS (Galaxy S10), 2026-12-12 (0076): developer options, under "about" ---- */
+ { "developer options", "options pour les développeurs" },
+-{ "measurements, ZrnDevTest, developer tests, resource monitor", "mesures, ZrnDevTest, tests pour les développeurs, moniteur de ressources" },
+-{ "logs, sensors, hardware, animations", "journaux, capteurs, matériel, animations" },
+ { "slow motion, animation speed, touches", "ralenti, vitesse des animations, appuis" },
+ /* ---- ztOS (Galaxy S10), 2026-12-12 (0077): about, the serial number ---- */
+ { "Serial number", "Numéro de série" },
+@@ -1847,3 +1844,19 @@
+ { "Low battery", "Batterie faible" },
+ { "Menus and copying", "Menus et copie" },
+ { "These sounds play at the ringer's volume, and not at all with the ringer at zero.", "Ces sons sont joués au volume de la sonnerie, et pas du tout quand elle est à zéro." },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0502): ZrnDevTest's pages in Settings (devpages.h) ---- */
++{ "measurements, system, sensors, hardware, logs, developer tests", "mesures, système, capteurs, matériel, journaux, tests développeur" },
++{ "kernel, model, uptime, storage, session", "noyau, modèle, temps de fonctionnement, stockage, session" },
++{ "light, motion, pressure, proximity, live", "lumière, mouvement, pression, proximité, en direct" },
++{ "the journal, the kernel's and the shell's, as they are written", "le journal, celui du noyau et celui de l'interface, au fil de l'eau" },
++{ "The memory, the load, the battery and the temperatures are on the measurements page.", "La mémoire, la charge, la batterie et les températures sont sur la page des mesures." },
++{ "The battery, the temperatures and the clocks are on the measurements page.", "La batterie, les températures et les fréquences sont sur la page des mesures." },
++{ "What this kernel shows of the Galaxy S10, read now. Nothing is tried: a part that is present may still not work.", "Ce que ce noyau montre du Galaxy S10, lu à l'instant. Rien n'est essayé : un élément présent peut ne pas fonctionner." },
++{ "Battery gauge", "Jauge de batterie" },
++{ "present", "présent" },
++{ "Log", "Journal" },
++{ "System journal", "Journal du système" },
++{ "no input device", "aucun périphérique d'entrée" },
++{ "no readings", "aucune lecture" },
++{ "Kernel log", "Journal du noyau" },
++{ "Shell log", "Journal de l'interface" },
+diff --git a/settings/devpages.h b/settings/devpages.h
+new file mode 100644
+index 0000000..2fdfe1f
+--- /dev/null
++++ b/settings/devpages.h
+@@ -0,0 +1,370 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * devpages: what ZrnDevTest showed, as pages of Settings under the developer
++ * options. Included by ztsettings.c (as boostpage.h and passcodepage.h), after
++ * its pages, its actions and picker().
++ *
++ * Added for ztOS (Galaxy S10), 2026-12-14 (0502), with Claude (Anthropic).
++ * ZrnDevTest (devtest/zrndevtest.c) was a second app with its own window,
++ * started from here with system(): its pages are now ours, written again for
++ * this phone, and nothing is shown twice:
++ *  - system: the kernel, the model, the uptime, the tasks, the root file
++ *    system, the command line, the session. The memory and the load are on
++ *    the measurements page (0078), not here.
++ *  - sensors: what the kernel has under IIO and what ztoscsf-sensord reads
++ *    from the sensor hub. The battery, the heat and the clocks are on the
++ *    measurements page.
++ *  - hardware: what this kernel drives on the Galaxy S10, looked for where
++ *    core/ztos-hw.h says, and what it does not.
++ *  - logs: the journal, the kernel's log or the shell's, chosen in a list and
++ *    followed as they are written, by one reader.
++ * The animations' page is not taken (docs/etudes/etude-06-interface.md, 5.6).
++ *
++ * Everything is read only. The one thing sent is "watch <sensor>" to
++ * ztoscsf-sensord's control pipe, as ZrnDevTest did, once a second while the
++ * sensors' page is open: its watches run out by themselves.
++ *
++ * ZT_HW_ROOT is empty on the phone; the test puts a fake /proc, /sys and /run
++ * under it.
++ */
++#ifndef DEVPAGES_H
++#define DEVPAGES_H
++
++#include <sys/statvfs.h>
++#include <sys/sysinfo.h>
++#include <sys/utsname.h>
++
++/* the model's name, as the "about" page reads it (ztsettings.c defines it
++ * the same way, further down; the test points it at a file of its own) */
++#ifndef ZT_DT_MODEL
++#define ZT_DT_MODEL		"/proc/device-tree/model"
++#endif
++
++/* ---- the logs: one command, its lines kept newest first ---- */
++#define DEVP_LINES	70
++#define DEVP_LINE_LEN	240
++
++static const char *const DEVP_LOG_NAMES[] = { "System journal", "Kernel log", "Shell log" };
++static const char *const DEVP_LOG_CMDS[] = {
++	"LC_ALL=C.UTF-8 exec journalctl -f -n 40 -o short --no-pager 2>&1",
++	"LC_ALL=C.UTF-8 exec journalctl -k -f -n 40 -o short-monotonic --no-pager 2>&1",
++	"LC_ALL=C.UTF-8 exec tail -n 40 -F \"$HOME/.local/state/ztmetro.log\" 2>&1",
++};
++#define DEVP_N_LOGS	3
++
++static struct {
++	char lines[DEVP_LINES][DEVP_LINE_LEN];
++	int n, head;		/* a ring: head is where the next line goes */
++	char partial[DEVP_LINE_LEN];
++	size_t partial_len;
++	pid_t pid;
++	int fd;
++	int which;		/* an index in DEVP_LOG_NAMES */
++	bool ended;
++} devp_log = { .fd = -1 };
++
++static void devp_log_stop(void) {
++	if (devp_log.fd >= 0) {
++		zmc_watch_fd(devp_log.fd, NULL, NULL);
++		close(devp_log.fd);
++		devp_log.fd = -1;
++		zmc_busy(false);
++	}
++	if (devp_log.pid > 0) {
++		kill(devp_log.pid, SIGTERM);
++		waitpid(devp_log.pid, NULL, 0);
++		devp_log.pid = 0;
++	}
++}
++
++static void devp_log_line(const char *line) {
++	snprintf(devp_log.lines[devp_log.head], DEVP_LINE_LEN, "%s", line);
++	devp_log.head = (devp_log.head + 1) % DEVP_LINES;
++	if (devp_log.n < DEVP_LINES) devp_log.n++;
++}
++
++static void devp_log_ready(int fd, void *data) {
++	(void)data;
++	char buf[4096];
++	ssize_t got = read(fd, buf, sizeof(buf));
++	if (got < 0 && (errno == EAGAIN || errno == EINTR)) return;
++	if (got <= 0) {
++		devp_log_stop();
++		devp_log.ended = true;
++		zmc_redraw();
++		return;
++	}
++	for (ssize_t i = 0; i < got; i++) {
++		if (buf[i] == '\n') {
++			devp_log.partial[devp_log.partial_len] = 0;
++			devp_log_line(devp_log.partial);
++			devp_log.partial_len = 0;
++		} else if (devp_log.partial_len < DEVP_LINE_LEN - 1) {
++			devp_log.partial[devp_log.partial_len++] = buf[i];
++		}
++	}
++	zmc_busy(false);	/* the first lines are here */
++	zmc_redraw();
++}
++
++/* Follow the log `which` for as long as its page is open. */
++static void devp_log_start(int which) {
++	int fds[2];
++	devp_log_stop();
++	devp_log.which = which < 0 || which >= DEVP_N_LOGS ? 0 : which;
++	devp_log.n = devp_log.head = 0;
++	devp_log.partial_len = 0;
++	devp_log.ended = false;
++	if (pipe2(fds, O_CLOEXEC) < 0) return;
++	devp_log.pid = fork();
++	if (devp_log.pid < 0) {
++		devp_log.pid = 0;
++		close(fds[0]);
++		close(fds[1]);
++		return;
++	}
++	if (devp_log.pid == 0) {
++		dup2(fds[1], STDOUT_FILENO);
++		dup2(fds[1], STDERR_FILENO);
++		execl("/bin/sh", "sh", "-c", DEVP_LOG_CMDS[devp_log.which], (char *)NULL);
++		_exit(127);
++	}
++	close(fds[1]);
++	devp_log.fd = fds[0];
++	fcntl(devp_log.fd, F_SETFL, O_NONBLOCK);
++	zmc_watch_fd(devp_log.fd, devp_log_ready, NULL);
++	zmc_busy(true);
++}
++
++static double draw_dev_journal(cairo_t *cr) {
++	double y = zmc_header(cr, "logs");
++	y = picker(cr, y, "Log", DEVP_LOG_NAMES, DEVP_N_LOGS, devp_log.which, ACT_DEV_LOG);
++	if (devp_log.n == 0) {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		zmc_text(cr, devp_log.ended ? "(the log ended)" : "waiting for the first lines",
++			FONT_REGULAR, 13.5, MARGIN, y, 0);
++		return y + 40;
++	}
++	if (devp_log.ended) {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		y += zmc_text(cr, "(the log ended)", FONT_REGULAR, 13.5, MARGIN, y, 0) + 8;
++	}
++	for (int i = 0; i < devp_log.n; i++) {
++		const char *line = devp_log.lines[(devp_log.head - 1 - i + 2 * DEVP_LINES) % DEVP_LINES];
++		/* the newest is at the top, and brighter than what is behind it */
++		double k = i == 0 ? 1.0 : 0.72;
++		cairo_set_source_rgb(cr, k, k, k);
++		y += zmc_text(cr, line, FONT_MONO, 9.5, MARGIN, y, zmc.width - 2 * MARGIN) + 5;
++	}
++	return y + 20;
++}
++
++/* ---- system ---- */
++static double draw_dev_system(cairo_t *cr) {
++	char value[512], a[128];
++	double y = zmc_header(cr, "system");
++	struct utsname uts;
++	if (uname(&uts) == 0) {
++		snprintf(value, sizeof(value), "%s %s (%s)", uts.sysname, uts.release, uts.machine);
++		y = zmc_field(cr, y, "Kernel", value);
++	}
++	zmc_read_file(ZT_DT_MODEL, a, sizeof(a));
++	y = zmc_field(cr, y, "Device tree model", a[0] ? a : "unknown");
++	struct sysinfo si;
++	if (sysinfo(&si) == 0) {
++		snprintf(value, sizeof(value), "%ld h %ld min", si.uptime / 3600, (si.uptime % 3600) / 60);
++		y = zmc_field(cr, y, "Uptime", value);
++		snprintf(value, sizeof(value), ZT_("%d processes"), si.procs);
++		y = zmc_field(cr, y, "Tasks", value);
++	}
++	struct statvfs fs;
++	if (statvfs("/", &fs) == 0) {
++		snprintf(value, sizeof(value), ZT_("%.1f GB free of %.1f GB"),
++			(double)fs.f_bavail * fs.f_frsize / 1e9, (double)fs.f_blocks * fs.f_frsize / 1e9);
++		y = zmc_field(cr, y, "Root file system", value);
++	}
++	zmc_read_file(ZT_HW_ROOT "/proc/cmdline", value, sizeof(value));
++	y = zmc_field(cr, y, "Kernel command line", value[0] ? value : "unknown");
++	const char *type = getenv("XDG_SESSION_TYPE"), *display = getenv("WAYLAND_DISPLAY");
++	snprintf(value, sizeof(value), ZT_("%s on %s"), type ? type : "?", display ? display : "?");
++	y = zmc_field(cr, y, "Session", value);
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "The memory, the load, the battery and the temperatures are on the measurements page.",
++		FONT_REGULAR, 12.5, MARGIN, y + 6, zmc.width - 2 * MARGIN) + 6;
++	return y + 20;
++}
++
++/* ---- sensors ---- */
++static const char *const DEVP_HUB[][2] = {
++	{ "light", "Light: lux, colour K, red green blue clear" }, { "accel", "Accelerometer: x y z" },
++	{ "gyro", "Gyroscope: x y z" }, { "pressure", "Pressure (raw)" }, { "prox", "Proximity" },
++};
++#define DEVP_N_HUB	5
++
++/* ztoscsf-sensord reads a sensor only while somebody watches it: asked again
++ * once a second while the page is open (the light is always read) */
++static void devp_sensors_watch(void) {
++	int ctl = open(ZT_HW_ROOT "/run/ztoscsf-sensord.ctl", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
++	if (ctl < 0) return;
++	for (int i = 1; i < DEVP_N_HUB; i++) dprintf(ctl, "watch %s\n", DEVP_HUB[i][0]);
++	close(ctl);
++}
++
++static void devp_sensors_tick(void) {
++	if (zmc.page != PAGE_DEV_SENSORS) {
++		zmc_every(0, NULL);
++		return;
++	}
++	devp_sensors_watch();
++	zmc_redraw();
++}
++
++static double draw_dev_sensors(cairo_t *cr) {
++	char a[128], path[320];
++	double y = zmc_header(cr, "sensors");
++	int found = 0;
++	/* whatever the kernel has under IIO: light, motion, pressure */
++	DIR *dir = opendir(ZT_HW_ROOT "/sys/bus/iio/devices");
++	struct dirent *entry;
++	while (dir && (entry = readdir(dir))) {
++		if (strncmp(entry->d_name, "iio:device", 10) != 0) continue;
++		snprintf(path, sizeof(path), ZT_HW_ROOT "/sys/bus/iio/devices/%s/name", entry->d_name);
++		zmc_read_file(path, a, sizeof(a));
++		y = zmc_field(cr, y, "IIO sensor", a[0] ? a : entry->d_name);
++		found++;
++	}
++	if (dir) closedir(dir);
++	/* the sensor hub, through ztoscsf-sensord */
++	for (int i = 0; i < DEVP_N_HUB; i++) {
++		snprintf(path, sizeof(path), ZT_HW_ROOT "/run/ztoscsf-sensors/%s", DEVP_HUB[i][0]);
++		zmc_read_file(path, a, sizeof(a));
++		if (a[0]) {
++			y = zmc_field(cr, y, DEVP_HUB[i][1], a);
++			found++;
++		}
++	}
++	if (!found) {
++		y = zmc_field(cr, y, "Sensor hub", "no readings: ztoscsf-sensord is not running");
++	}
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "The battery, the temperatures and the clocks are on the measurements page.",
++		FONT_REGULAR, 12.5, MARGIN, y + 6, zmc.width - 2 * MARGIN) + 6;
++	return y + 20;
++}
++
++/* ---- hardware ---- */
++static bool devp_exists(const char *path) {
++	return access(path, F_OK) == 0;
++}
++
++/* something in the folder whose name starts with `prefix` */
++static bool devp_any(const char *folder, const char *prefix) {
++	bool found = false;
++	DIR *d = opendir(folder);
++	struct dirent *e;
++	while (d && !found && (e = readdir(d))) {
++		found = e->d_name[0] != '.' && strncmp(e->d_name, prefix, strlen(prefix)) == 0;
++	}
++	if (d) closedir(d);
++	return found;
++}
++
++/* a connector the kernel says is connected (the S10's is card0-Unknown-1) */
++static bool devp_drm_connected(void) {
++	bool found = false;
++	DIR *d = opendir(ZT_HW_ROOT "/sys/class/drm");
++	struct dirent *e;
++	while (d && !found && (e = readdir(d))) {
++		char path[320], status[32];
++		if (strncmp(e->d_name, "card", 4) != 0 || !strchr(e->d_name, '-')) continue;
++		snprintf(path, sizeof(path), ZT_HW_ROOT "/sys/class/drm/%s/status", e->d_name);
++		zmc_read_file(path, status, sizeof(status));
++		found = strncmp(status, "connected", 9) == 0;
++	}
++	if (d) closedir(d);
++	return found;
++}
++
++/* an input device that can play a force-feedback effect (the vibrator) */
++static bool devp_ff_input(void) {
++	bool found = false;
++	DIR *d = opendir(ZT_HW_ROOT "/sys/class/input");
++	struct dirent *e;
++	while (d && !found && (e = readdir(d))) {
++		char path[320], bits[64];
++		if (strncmp(e->d_name, "event", 5) != 0) continue;
++		snprintf(path, sizeof(path), ZT_HW_ROOT "/sys/class/input/%s/device/capabilities/ff", e->d_name);
++		zmc_read_file(path, bits, sizeof(bits));
++		found = bits[0] && strspn(bits, "0 \n") != strlen(bits);
++	}
++	if (d) closedir(d);
++	return found;
++}
++
++/* the first sound card's name, as /proc/asound/cards has it between brackets */
++static bool devp_sound_card(char *out, size_t size) {
++	char line[160];
++	out[0] = 0;
++	zmc_read_file(ZT_HW_ROOT "/proc/asound/cards", line, sizeof(line));
++	char *open_ = strchr(line, '['), *close_ = open_ ? strchr(open_, ']') : NULL;
++	if (!close_) return false;
++	*close_ = 0;
++	while (close_ > open_ + 1 && close_[-1] == ' ') *--close_ = 0;
++	snprintf(out, size, "%s", open_ + 1);
++	return out[0] != 0;
++}
++
++static double draw_dev_hardware(cairo_t *cr) {
++	char card[64];
++	bool sound = devp_sound_card(card, sizeof(card));
++	const struct { const char *what; bool here; const char *missing; } parts[] = {
++		{ "Display", devp_drm_connected() || devp_exists(ZT_HW_ROOT "/sys/class/graphics/fb0"), "no panel" },
++		{ "GPU (Mali-G76)", devp_exists(hw_file(hw_gpu(), "cur_freq")) ||
++			devp_exists(ZT_HW_ROOT "/sys/bus/platform/drivers/panfrost"), "no driver" },
++		{ "Touch screen", devp_any(ZT_HW_ROOT "/sys/class/input", "event"), "no input device" },
++		{ "Wi-Fi", devp_exists(ZT_HW_ROOT "/sys/class/net/wlan0") || devp_exists(ZT_HW_ROOT "/sys/module/brcmfmac"),
++			"no Wi-Fi interface" },
++		{ "Bluetooth", devp_exists(ZT_HW_ROOT "/sys/class/bluetooth/hci0"), "no driver" },
++		{ "Modem", hw_has("modem") == 1 || devp_exists(ZT_HW_ROOT "/dev/umts_ipc0") ||
++			devp_exists(ZT_HW_ROOT "/sys/class/net/rmnet0"), "no driver" },
++		{ "Battery gauge", devp_exists(hw_file(hw_battery(), "capacity")), "no driver" },
++		{ "Charger", devp_exists(hw_file(hw_charger(), "status")), "no driver" },
++		{ "Sound card", sound, "none" },
++		{ "Backlight device", devp_exists(hw_file(hw_backlight(), "brightness")),
++			"none: brightness is done by the shell" },
++		{ "Sensor hub", hw_has("sensors") == 1 || devp_any(ZT_HW_ROOT "/run/ztoscsf-sensors", "") ||
++			devp_any(ZT_HW_ROOT "/sys/bus/iio/devices", "iio:device"), "no readings" },
++		{ "Vibrator", hw_has("haptics") == 1 || devp_ff_input(), "no driver" },
++		{ "Camera", devp_exists(ZT_HW_ROOT "/dev/video0"), "no driver" },
++		{ "Processor clocks", devp_exists(ZT_HW_ROOT "/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq"),
++			"no driver" },
++		{ "Processor idle states", devp_exists(ZT_HW_ROOT "/sys/devices/system/cpu/cpu0/cpuidle/state1"),
++			"none: cores only wait for interrupts" },
++	};
++	double y = zmc_header(cr, "hardware");
++	for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
++		const char *value = !parts[i].here ? parts[i].missing : "present";
++		y = zmc_field(cr, y, parts[i].what, i == 8 && sound ? card : value);
++	}
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "What this kernel shows of the Galaxy S10, read now. Nothing is tried: a part that is "
++		"present may still not work.", FONT_REGULAR, 12.5, MARGIN, y + 6, zmc.width - 2 * MARGIN) + 6;
++	return y + 20;
++}
++
++/* ---- from ztsettings.c: the page arrived at, and the page left ---- */
++static void devp_arrived(int page) {
++	if (page == PAGE_DEV_SENSORS) {
++		devp_sensors_watch();
++		zmc_every(1000, devp_sensors_tick);	/* only while this page is open */
++	} else if (page == PAGE_DEV_JOURNAL) {
++		devp_log_start(devp_log.which);
++	}
++}
++
++static bool devp_page(int page) {
++	return page == PAGE_DEV_SYSTEM || page == PAGE_DEV_SENSORS || page == PAGE_DEV_HARDWARE ||
++		page == PAGE_DEV_JOURNAL;
++}
++
++#endif
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 90252cf..6099e8f 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -123,6 +123,11 @@
+  *   keyboard's page), and four switches the shell reads, one per family of sounds: lock and
+  *   unlock (lock_sound), the screenshot and the shutter (shutter_sound), the low battery
+  *   (battery_sound), and the interface's own (ui_sounds); all on by default.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0502): ZrnDevTest is no longer started from here
++ *   as a second app: its pages are ours (devpages.h), under the developer options: system,
++ *   sensors, hardware and logs, read only, with nothing shown twice (the memory, the load, the
++ *   battery and the heat stay on the measurements page). ACT_DEV_OPEN_TEST keeps its number
++ *   and does nothing; "developer tests" no longer has a line for it.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -230,6 +235,11 @@ enum page {
+ 	PAGE_MEASURES,	/* ztOS 0078: what zmesure-b1lte measures, live, read only */
+ 	PAGE_SIM_PIN,	/* ztOS (Galaxy S10) 0127: the card's PIN, alone (ztsettings --sim-pin) */
+ 	PAGE_SOUNDS,	/* ztOS 0501: the system sounds, under "ringtones + sounds" */
++	/* ztOS 0502: what ZrnDevTest showed, under the developer options (devpages.h) */
++	PAGE_DEV_SYSTEM,
++	PAGE_DEV_SENSORS,
++	PAGE_DEV_HARDWARE,
++	PAGE_DEV_JOURNAL,
+ };
+ 
+ enum action {
+@@ -322,7 +332,7 @@ enum action {
+ 	ACT_DEV_MENU_SPEED,
+ 	ACT_DEV_TOUCHES,
+ 	ACT_DEV_LOCK,
+-	ACT_DEV_OPEN_TEST,
++	ACT_DEV_OPEN_TEST,	/* ztOS 0502: not used any more; kept, so the numbers after it do not move */
+ 	ACT_HAPTIC_STRENGTH,
+ 	ACT_HAPTIC_GROUP,	/* a slider each: this + 1000 * its index into HAPTIC_GROUPS */
+ 	ACT_HAPTIC_TRY,		/* arg: which pulse */
+@@ -366,6 +376,7 @@ enum action {
+ 	ACT_SHUTTER_SOUND,
+ 	ACT_BATTERY_SOUND,
+ 	ACT_UI_SOUNDS,
++	ACT_DEV_LOG,		/* ztOS 0502: arg an index in DEVP_LOG_NAMES (devpages.h) */
+ };
+ 
+ /* The kinds of touch that can be felt, each with a switch of its own; the
+@@ -1468,6 +1479,7 @@ static void perf_tell(const char *command) {
+ 
+ #include "boostpage.h"
+ #include "passcodepage.h"	/* ztOS 0021 */
++#include "devpages.h"	/* ztOS 0502 */
+ 
+ /* Auto brightness is sensord's: it has the light sensor. Without its status
+  * the phone has no light sensor to go by (the J5), and nothing is offered. */
+@@ -6684,7 +6696,7 @@ static double draw_about(cairo_t *cr) {
+ 	y = draw_updates(cr, y);	/* ztOS 0006 */
+ 
+ 	/* ztOS 0076: after the updates, as x13alx asked (reference/39, 3.2) */
+-	y = zmc_entry(cr, y, "developer options", "measurements, ZrnDevTest, developer tests, resource monitor",
++	y = zmc_entry(cr, y, "developer options", "measurements, system, sensors, hardware, logs, developer tests",
+ 		ACT_OPEN_PAGE, PAGE_DEVOPTS);
+ 
+ 	/* ztOS (Galaxy S10): the three credits, a tap shows where each lives */
+@@ -6751,7 +6763,7 @@ static double draw_dev(cairo_t *cr) {
+ 	y = picker(cr, y, "Animation speed", speeds, N_MENU_SPEEDS, app.menu_speed_idx, ACT_DEV_MENU_SPEED);
+ 	y = zmc_switch(cr, y, "Show touches", app.dev_touches, ACT_DEV_TOUCHES);
+ 	y = zmc_switch(cr, y, "Lock screen on wake", app.dev_lock, ACT_DEV_LOCK);
+-	y = zmc_entry(cr, y, "ZrnDevTest", "logs, sensors and system state", ACT_DEV_OPEN_TEST, 0);
++	/* (ztOS 0502: no line for ZrnDevTest: its pages are under the developer options) */
+ 	return y + 20;
+ }
+ 
+@@ -7081,7 +7093,12 @@ static double draw_devopts(cairo_t *cr) {
+ 	double y = zmc_header(cr, "developer options");
+ 	y = zmc_entry(cr, y, "measurements", "battery, processor, memory, graphics, temperatures, live",
+ 		ACT_OPEN_PAGE, PAGE_MEASURES);
+-	y = zmc_entry(cr, y, "ZrnDevTest", "logs, sensors, hardware, animations", ACT_DEV_OPEN_TEST, 0);
++	/* ztOS 0502: ZrnDevTest's pages, ours now (devpages.h) */
++	y = zmc_entry(cr, y, "system", "kernel, model, uptime, storage, session", ACT_OPEN_PAGE, PAGE_DEV_SYSTEM);
++	y = zmc_entry(cr, y, "sensors", "light, motion, pressure, proximity, live", ACT_OPEN_PAGE, PAGE_DEV_SENSORS);
++	y = zmc_entry(cr, y, "hardware", "what this kernel drives, and what it does not", ACT_OPEN_PAGE, PAGE_DEV_HARDWARE);
++	y = zmc_entry(cr, y, "logs", "the journal, the kernel's and the shell's, as they are written",
++		ACT_OPEN_PAGE, PAGE_DEV_JOURNAL);
+ 	y = zmc_entry(cr, y, "developer tests", "slow motion, animation speed, touches", ACT_OPEN_PAGE, PAGE_DEV);
+ 	y = zmc_entry(cr, y, "resource monitor", "processor, memory, network and storage, live",
+ 		ACT_OPEN_PAGE, PAGE_MONITOR);
+@@ -7188,6 +7205,10 @@ static double render_page_content(cairo_t *cr, int p) {
+ 	case PAGE_SIM_PIN: return draw_sim_pin(cr);	/* ztOS 0127 */
+ 	case PAGE_AUDIO: return draw_audio(cr);
+ 	case PAGE_SOUNDS: return draw_sounds(cr);	/* ztOS 0501 */
++	case PAGE_DEV_SYSTEM: return draw_dev_system(cr);	/* ztOS 0502 */
++	case PAGE_DEV_SENSORS: return draw_dev_sensors(cr);
++	case PAGE_DEV_HARDWARE: return draw_dev_hardware(cr);
++	case PAGE_DEV_JOURNAL: return draw_dev_journal(cr);
+ 	case PAGE_BATTERY: return draw_battery(cr);
+ 	case PAGE_CPU: return draw_cpu(cr);
+ 	case PAGE_VM: return draw_vm(cr);
+@@ -7222,6 +7243,7 @@ static bool is_picker(int action) {
+ 	case ACT_EMOJI: case ACT_NAV_STYLE: case ACT_NAV_HIDE: case ACT_NAV_INK: case ACT_PILL_STYLE:
+ 	case ACT_KB_LAYOUT: case ACT_BIXBY: case ACT_BIXBY_DOUBLE: case ACT_BIXBY_LONG:	/* ztOS 0064 */
+ 	case ACT_CABLE_SOUND: case ACT_NOTIFY_SOUND: case ACT_BOOT_SOUND:	/* ztOS 0049 */
++	case ACT_DEV_LOG:	/* ztOS 0502 */
+ 		return true;
+ 	}
+ 	return action >= ACT_QUICK_SLOT && action <= ACT_QUICK_LAST;
+@@ -7843,8 +7865,8 @@ static void activate(int action, int arg) {
+ 		app.dev_lock = !app.dev_lock;
+ 		config_save();
+ 		break;
+-	case ACT_DEV_OPEN_TEST:
+-		if (system("zrndevtest >/dev/null 2>&1 &") != 0) {}
++	case ACT_DEV_LOG:	/* ztOS 0502: another log followed, from its last lines */
++		devp_log_start(arg);
+ 		break;
+ 	case ACT_SERIAL_CONSOLE:	/* ztOS 0114 */
+ 		serial_toggle();
+@@ -8333,6 +8355,11 @@ static bool back(void) {
+ 		zmc_go(PAGE_DEVOPTS, -1);
+ 		return true;
+ 	}
++	if (devp_page(zmc.page)) {	/* ztOS 0502: the log's reader ends with its page */
++		devp_log_stop();
++		zmc_go(PAGE_DEVOPTS, -1);
++		return true;
++	}
+ 	if (zmc.page == PAGE_WIFI && wifi_menu >= 0) {
+ 		wifi_menu = -1;	/* back puts the menu away first */
+ 		zmc_redraw();
+@@ -8475,6 +8502,8 @@ static void arrived(int page) {
+ 		serial_read();
+ 		zmc_every(SERIAL_TICK_MS, serial_tick);
+ 	}
++	if (devp_page(page)) devp_arrived(page);	/* ztOS 0502 */
++	else devp_log_stop();
+ 	/* ztOS 0021: the hub's line and the page from the daemon; a wait counts down */
+ 	if (page == PAGE_MAIN || page == PAGE_PASSCODE) pc_refresh();
+ 	if (page == PAGE_PASSCODE || page == PAGE_PASSCODE_ENTRY) zmc_every(1000, pc_tick);
+@@ -8513,7 +8542,9 @@ static const struct { const char *name; enum page page; } pages[] = {
+ 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
+ 	{ "monitor", PAGE_MONITOR },	/* ztOS 0031 */
+ 	{ "language", PAGE_LANGUAGE },	/* ztOS (Galaxy S10), 0005: for the language's renders */
+-	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "devopts", PAGE_DEVOPTS } /* ztOS 0076 */, { "measures", PAGE_MEASURES } /* ztOS 0078 */, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "wifihidden", PAGE_WIFI_HIDDEN },{ "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
++	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "devopts", PAGE_DEVOPTS } /* ztOS 0076 */,
++	{ "dev-system", PAGE_DEV_SYSTEM }, { "dev-sensors", PAGE_DEV_SENSORS }, { "dev-hardware", PAGE_DEV_HARDWARE }, { "dev-journal", PAGE_DEV_JOURNAL },	/* ztOS 0502 */
++ { "measures", PAGE_MEASURES } /* ztOS 0078 */, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "wifihidden", PAGE_WIFI_HIDDEN },{ "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
+ 	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY },	/* ztOS 0021 */
+ 	{ "lock-wallpapers", PAGE_WALLS },	/* ztOS 0027: the lock screen's picker (render) */
+ };

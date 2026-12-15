@@ -31,8 +31,16 @@
  *           on read) in the interrupt thread only.
  *   ecrire_heure=1 (default 0): set_time may write SEC..YEAR then WUDR (mode
  *           rudr or alarme). With 0, set_time is refused: the RTC_SYSTOHC
- *           writes every ~11 min are refused too (decision of x13alx pending,
- *           docs/etudes/etude-rtc.md, "Point de decision").
+ *           writes every ~11 min are refused too. Since ztOS 0.6 (line 1.7,
+ *           decision of x13alx of 2026-12-14: ecrire_heure=1 and RTC_SYSTOHC
+ *           kept) the launcher /usr/local/sbin/zrtc-b1lte passes 1 in the
+ *           real mode; the module default stays 0.
+ *           GUARD (0.6): the kernel's RTC_SYSTOHC tries again every second,
+ *           for ever, after any error but -ENODEV, and each try makes the RTC
+ *           core program the alarm again. After ZR_HEURE_ECHECS failed
+ *           set_time in a row (APM busy or silent, write not confirmed), the
+ *           time is no longer written until the next boot: -ENODEV, said
+ *           once. A success puts the count back to 0.
  *
  * WHITELIST (zr_permis, checked before any access, in every mode):
  *   read   RTC 0x00-0x12 ; PMIC INT1..INT7 (0x00-0x06, alarme mode and its
@@ -114,6 +122,7 @@ MODULE_PARM_DESC(ecrire_heure, "1: set_time writes SEC..YEAR then WUDR (default 
 #define ZR_SEQ_MIN	48		/* zacpm-b1lte uses 1..63 */
 #define ZR_SEQ_MAX	63
 #define ZR_LOCK		"zacpm-b1lte.lock"	/* /run/zacpm-b1lte.lock */
+#define ZR_HEURE_ECHECS	3		/* failed set_time in a row before giving up */
 
 #define ZR_F_READ	0
 #define ZR_F_UPDATE	2
@@ -171,6 +180,9 @@ struct zr {
 	unsigned int tempete;
 	unsigned long tempete_t;
 	bool refus_dit, fige_dit;
+	unsigned int heure_echecs;	/* failed set_time in a row */
+	bool heure_coupee_dit;
+	bool heure_muet;		/* set_time in progress: one summary line */
 	/* simulation (dry) */
 	u8 sim_rtc[0x1b], sim_pm[0x10], sim_top[3];
 	time64_t sim_decal;		/* counter = system time + sim_decal */
@@ -544,9 +556,14 @@ static int zr_xfer(struct zr *z, int f, int t, int reg, u8 val, u8 m, u8 *out)
 		dev_err(z->dev, "no answer from the APM (type %d reg 0x%02x): %d\n", t, reg, ret);
 		return ret;
 	}
-	if (f == ZR_F_UPDATE && !(t == ZR_T_RTC && reg == ZR_RTC_UPDATE && m == ZR_RUDR))
-		dev_info(z->dev, "written: type %d reg 0x%02x value 0x%02x mask 0x%02x (seq %u)\n",
-			 t, reg, val, m, z->seq);
+	if (f == ZR_F_UPDATE && !(t == ZR_T_RTC && reg == ZR_RTC_UPDATE && m == ZR_RUDR)) {
+		if (z->heure_muet)
+			dev_dbg(z->dev, "written: type %d reg 0x%02x value 0x%02x mask 0x%02x (seq %u)\n",
+				t, reg, val, m, z->seq);
+		else
+			dev_info(z->dev, "written: type %d reg 0x%02x value 0x%02x mask 0x%02x (seq %u)\n",
+				 t, reg, val, m, z->seq);
+	}
 	if ((r1 >> 24) & 0xff) {
 		dev_err(z->dev, "the APM returns %u (type %d reg 0x%02x)\n", (r1 >> 24) & 0xff, t, reg);
 		return -EIO;
@@ -571,6 +588,19 @@ static int zr_maj(struct zr *z, int t, int reg, u8 val, u8 m)
  * wait while it holds it, 5 s at most, as it does itself. /run was resolved
  * at probe (insmod's root); a kernel thread's root is not the system's.
  */
+static bool zr_occupe;
+module_param_named(occupe, zr_occupe, bool, 0444);
+MODULE_PARM_DESC(occupe, "Y while this module is in an APM operation (read by zacpm-b1lte)");
+
+/*
+ * 0.6 (shell 12, veille ; revue du shell 13, défaut 1, demandé par le
+ * shell 11) : the lock alone left a window (zacpm could take it between our
+ * look and our first command). Each side now posts its mark, THEN reads the
+ * other's: zacpm takes /run/zacpm-b1lte.lock, then reads occupe; we set
+ * occupe (with a full barrier), then look at the lock. Whoever sees the
+ * other backs off (100 ms, as zacpm), so both are never in channel 2 at
+ * once. occupe stays Y until zr_rend(), at the end of the operation.
+ */
 static int zr_verrou(struct zr *z)
 {
 	struct path p;
@@ -579,14 +609,24 @@ static int zr_verrou(struct zr *z)
 	if (z->mode == ZR_DRY)
 		return 0;
 	for (i = 0; i <= 50; i++) {
+		WRITE_ONCE(zr_occupe, true);
+		smp_mb();
 		if (vfs_path_lookup(z->run.dentry, z->run.mnt, ZR_LOCK, 0, &p))
-			return 0;
+			return 0;	/* no lock: ours until zr_rend() */
 		path_put(&p);
+		WRITE_ONCE(zr_occupe, false);
 		if (i < 50)
 			msleep(100);
 	}
 	dev_warn(z->dev, "/run/" ZR_LOCK " held for 5 s: given up\n");
 	return -EBUSY;
+}
+
+/* the end of an operation begun by zr_verrou(): zacpm may go */
+static void zr_rend(struct zr *z)
+{
+	smp_mb();
+	WRITE_ONCE(zr_occupe, false);
 }
 
 /* ---- time and alarm ---- */
@@ -622,6 +662,7 @@ static int zr_read_time(struct device *dev, struct rtc_time *tm)
 	ret = zr_verrou(z);
 	if (!ret)
 		ret = zr_heure(z, d);
+	zr_rend(z);
 	mutex_unlock(&z->lock);
 	if (ret)
 		return ret;
@@ -654,28 +695,45 @@ static int zr_set_time(struct device *dev, struct rtc_time *tm)
 	}
 	if (tm->tm_year < 126 || tm->tm_year > 199) {
 		dev_warn(dev, "set_time: year %d outside 2026-2099: nothing written\n", tm->tm_year + 1900);
-		return -EINVAL;
+		/* -ENODEV for the same reason as above: no retry every second */
+		return -ENODEV;
 	}
 	zr_code(tm, d);
 	mutex_lock(&z->lock);
+	if (z->heure_echecs >= ZR_HEURE_ECHECS) {
+		if (!z->heure_coupee_dit)
+			dev_err(dev, "set_time: %u failures in a row: THE TIME IS NO LONGER WRITTEN until the next boot (logged once)\n",
+				z->heure_echecs);
+		z->heure_coupee_dit = true;
+		mutex_unlock(&z->lock);
+		return -ENODEV;
+	}
 	ret = zr_verrou(z);
+	z->heure_muet = true;
 	for (i = 0; !ret && i < 7; i++)
 		ret = zr_maj(z, ZR_T_RTC, ZR_RTC_SEC + i, d[i], 0xff);
 	if (!ret)
 		ret = zr_maj(z, ZR_T_RTC, ZR_RTC_UPDATE, ZR_WUDR, ZR_WUDR);
+	z->heure_muet = false;
 	if (!ret) {
 		usleep_range(2000, 2200);
 		ret = zr_heure(z, l);
 	}
-	mutex_unlock(&z->lock);
-	if (ret)
-		return ret;
 	e = rtc_tm_to_time64(tm);
-	if (zr_decode(l, &lu) || abs(rtc_tm_to_time64(&lu) - e) > 2) {
+	if (!ret && (zr_decode(l, &lu) || abs(rtc_tm_to_time64(&lu) - e) > 2)) {
 		dev_err(dev, "set_time: read back %7ph: WRITE NOT CONFIRMED\n", l);
-		return -EIO;
+		ret = -EIO;
 	}
-	return 0;
+	if (ret) {
+		z->heure_echecs++;
+		dev_warn(dev, "set_time: failure %u of %u in a row (%d)\n", z->heure_echecs, ZR_HEURE_ECHECS, ret);
+	} else {
+		z->heure_echecs = 0;
+		dev_info(dev, "time written: %ptR UTC (SEC..YEAR %7ph, WUDR), read back %7ph\n", tm, d, l);
+	}
+	zr_rend(z);
+	mutex_unlock(&z->lock);
+	return ret;
 }
 
 /* time drift after an alarm write (the defect of rtc19.c:224-228): logged only */
@@ -784,6 +842,7 @@ static int zr_read_alarm(struct device *dev, struct rtc_wkalrm *a)
 		a->enabled = z->armee && z->irq_on;
 		a->pending = !!(s & ZR_RTCA0);
 	}
+	zr_rend(z);
 	mutex_unlock(&z->lock);
 	if (ret)
 		return ret;
@@ -819,6 +878,7 @@ static int zr_set_alarm(struct device *dev, struct rtc_wkalrm *a)
 		zr_controle_heure(z);
 	if (!ret)
 		ret = zr_masques(z, a->enabled);
+	zr_rend(z);
 	mutex_unlock(&z->lock);
 	return ret;
 }
@@ -846,6 +906,7 @@ static int zr_alarm_irq_enable(struct device *dev, unsigned int en)
 		if (!ret)
 			ret = zr_desarme(z);
 	}
+	zr_rend(z);
 	mutex_unlock(&z->lock);
 	return ret;
 }
@@ -906,6 +967,7 @@ static irqreturn_t zr_irq(int irq, void *data)
 			zr_masques(z, false);
 		}
 	}
+	zr_rend(z);
 	mutex_unlock(&z->lock);
 	if (a0) {
 		dev_info(z->dev, "alarm 0 received%s\n", z->mode == ZR_DRY ? " (simulation)" : "");
@@ -982,6 +1044,7 @@ static void zr_fin(struct zr *z)
 		zr_masques(z, false);
 		zr_desarme(z);
 	}
+	zr_rend(z);
 	mutex_unlock(&z->lock);
 }
 
@@ -1052,6 +1115,7 @@ static int zr_probe(struct platform_device *pdev)
 		ret = zr_verrou(z);
 		if (!ret)
 			ret = zr_canal(z);
+		zr_rend(z);
 		mutex_unlock(&z->lock);
 		if (ret)
 			return ret;
@@ -1060,6 +1124,7 @@ static int zr_probe(struct platform_device *pdev)
 	ret = zr_verrou(z);
 	if (!ret)
 		ret = zr_releve(z);
+	zr_rend(z);
 	mutex_unlock(&z->lock);
 	if (ret)
 		return ret;

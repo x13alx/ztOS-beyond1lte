@@ -1,0 +1,160 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0510 de ztMETRO (le shell : bordures
+gris clair, par core/ztedge.h).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0509.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, suite 1, lot 2), dans
+ztmetro.c, fichier du shell 4, avec son accord écrit (06-s04-pret.md,
+« Veille de 14:53 : demande du shell 5 ») : core/ztedge.h n'existe qu'à
+partir de 0500, après tous les correctifs 04xx du shell 4 ; le relevé des
+six bordures est le sien.
+- core/ztedge.h inclus ; six bordures passent au gris clair (ZT_EDGE_REST,
+  1,5 point), le texte et les glyphes restent blancs :
+  - draw_rounds : l'anneau des boutons ronds (zt_edge_ring) ;
+  - draw_sensorhub_fail : les deux boutons, dont « Reboot », qui était
+    rouge (décision de x13alx : jamais blanc ni rouge pour une bordure) ;
+  - draw_accents : le cadre de la bulle des lettres accentuées ;
+  - switcher_open : le bouton « tout fermer » ;
+  - draw_dialog : les boutons du dialogue (un, deux côte à côte, deux
+    l'un sous l'autre) ;
+  - shot_button : les boutons de la capture d'écran.
+- Pas touchés (des glyphes, pas des bordures, selon le relevé) : la loupe de
+  draw_search, les pastilles de draw_badges, la flèche de draw_pm_curtain.
+Essai : ztmetro compilé dans la racine arm64 sans options ;
+scripts/ztmetro-controles.d/0510-shell-bordures-gris-clair.sh.
+
+diff --git a/ztmetro.c b/ztmetro.c
+index 468d4b1..ddfde0e 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -302,6 +302,7 @@
+ #include <wlr/util/log.h>
+ #include <xkbcommon/xkbcommon.h>
+ #include "core/ztlang.h"	/* OmonullOS: the language drawn in */
++#include "core/ztedge.h"	/* ztOS (Galaxy S10) 0510: the edges, light grey (shell 5, shell 4's agreement) */
+ #include <poll.h>
+ #include "bt.h"		/* ztOS (Galaxy S10) 0412: zbt, from applis/commun (ZBT_DIR) */
+ #include "zc-pin.h"	/* ztOS (Galaxy S10) 0416: the PIN's asterisks, from applis/commun (ZC_DIR) */
+@@ -6092,10 +6093,10 @@ static void draw_rounds(struct zt_server *server) {
+ 		cairo_t *cr;
+ 		struct zt_buffer *buffer = zt_buffer_create(server, ROUND, ROUND, &cr);
+ 		double c = ROUND / 2.0;
++		/* ztOS 0510: the ring light grey; the glyph stays white */
++		zt_edge_ring(cr, c, c, c - 0.5, false);
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+ 		cairo_set_line_width(cr, 2);
+-		cairo_arc(cr, c, c, c - 1.5, 0, 2 * M_PI);
+-		cairo_stroke(cr);
+ 		if (k == 0) {
+ 			cairo_move_to(cr, c - 7, c);
+ 			cairo_line_to(cr, c + 7, c);
+@@ -9689,17 +9690,13 @@ static void draw_sensorhub_fail(struct zt_server *server) {
+ 
+ 	cairo_set_line_width(cr, 2.0);
+ 
+-	/* Reboot button */
+-	cairo_set_source_rgb(cr, 0.95, 0.2, 0.2);
+-	cairo_rectangle(cr, pad, btn_y1, content_w, btn_h);
+-	cairo_stroke(cr);
++	/* Reboot button (ztOS 0510: light grey, as every edge; no red, x13alx's decision) */
++	zt_edge_rect(cr, pad, btn_y1, content_w, btn_h, false);
+ 	cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+ 	draw_text(cr, "Reboot", FONT_SEMIBOLD, 16.0, pad, btn_y1, content_w, btn_h, true);
+ 
+ 	/* Continue Anyway button */
+-	cairo_set_source_rgb(cr, 0.7, 0.7, 0.7);
+-	cairo_rectangle(cr, pad, btn_y2, content_w, btn_h);
+-	cairo_stroke(cr);
++	zt_edge_rect(cr, pad, btn_y2, content_w, btn_h, false);
+ 	cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+ 	draw_text(cr, "Continue Anyway", FONT_REGULAR, 16.0, pad, btn_y2, content_w, btn_h, true);
+ 
+@@ -10095,10 +10092,7 @@ static void draw_accents(struct zt_server *server) {
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+ 		draw_text(cr, label, FONT_REGULAR, 28, i * cw, 0, cw, h, true);
+ 	}
+-	cairo_set_source_rgb(cr, 1, 1, 1);
+-	cairo_set_line_width(cr, 2);
+-	cairo_rectangle(cr, 1, 1, w - 2, h - 2);
+-	cairo_stroke(cr);
++	zt_edge_rect(cr, 0, 0, w, h, false);	/* ztOS 0510: light grey */
+ 	zt_buffer_show(server, &server->keypop_layer, buffer, cr, w, h);
+ 	server->keypop_x = (float)server->accent_x0;
+ 	server->keypop_y = (float)(server->height - NAV_H - server->osk_h + key->y - h);
+@@ -11255,10 +11249,8 @@ static void switcher_open(struct zt_server *server) {
+ 		 * edge, the word in the middle), drawn again in the language of now */
+ 		cairo_t *cr;
+ 		struct zt_buffer *buffer = zt_buffer_create(server, CLOSE_ALL_W, CLOSE_ALL_H, &cr);
++		zt_edge_rect(cr, 0, 0, CLOSE_ALL_W, CLOSE_ALL_H, false);	/* ztOS 0510: light grey */
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+-		cairo_set_line_width(cr, 2);
+-		cairo_rectangle(cr, 1, 1, CLOSE_ALL_W - 2, CLOSE_ALL_H - 2);
+-		cairo_stroke(cr);
+ 		draw_text(cr, "close all", FONT_SEMIBOLD, 17, 6, 0, CLOSE_ALL_W - 12, CLOSE_ALL_H, true);
+ 		/* (ztOS 0071: no "task killer" under it any more, x13alx's decision) */
+ 		zt_buffer_show(server, &server->close_all, buffer, cr, CLOSE_ALL_W, CLOSE_ALL_H);
+@@ -14504,42 +14496,37 @@ static void draw_dialog(struct zt_server *server) {
+ 	cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+ 	wrap_text(cr, server->dialog_text, FONT_REGULAR, 15.0, pad, text_y, content_w, false);
+ 
+-	/* Buttons: QPushButton style: 2px solid white border, transparent background, white text */
+-	cairo_set_line_width(cr, 2.0);
++	/* Buttons: an edge, transparent background, white text (ztOS 0510: the
++	 * edge light grey, core/ztedge.h, no longer 2 px of white) */
+ 	if (server->dialog_btn2[0]) {
+ 		if (stack_buttons) {
+ 			/* Button 1 */
+-			cairo_rectangle(cr, pad, btn_y, content_w, btn_h);
++			zt_edge_rect(cr, pad, btn_y, content_w, btn_h, false);
+ 			cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+-			cairo_stroke(cr);
+ 			draw_text(cr, server->dialog_btn1, FONT_REGULAR, 15.0, pad, btn_y, content_w, btn_h, true);
+ 
+ 			/* Button 2 */
+-			cairo_rectangle(cr, pad, btn_y + btn_h + 12.0, content_w, btn_h);
++			zt_edge_rect(cr, pad, btn_y + btn_h + 12.0, content_w, btn_h, false);
+ 			cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+-			cairo_stroke(cr);
+ 			draw_text(cr, server->dialog_btn2, FONT_REGULAR, 15.0, pad, btn_y + btn_h + 12.0, content_w, btn_h, true);
+ 		} else {
+ 			double btn_gap = 12.0;
+ 			double btn_w = (content_w - btn_gap) / 2.0;
+ 
+ 			/* Button 1 */
+-			cairo_rectangle(cr, pad, btn_y, btn_w, btn_h);
++			zt_edge_rect(cr, pad, btn_y, btn_w, btn_h, false);
+ 			cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+-			cairo_stroke(cr);
+ 			draw_text(cr, server->dialog_btn1, FONT_REGULAR, 15.0, pad, btn_y, btn_w, btn_h, true);
+ 
+ 			/* Button 2 */
+-			cairo_rectangle(cr, pad + btn_w + btn_gap, btn_y, btn_w, btn_h);
++			zt_edge_rect(cr, pad + btn_w + btn_gap, btn_y, btn_w, btn_h, false);
+ 			cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+-			cairo_stroke(cr);
+ 			draw_text(cr, server->dialog_btn2, FONT_REGULAR, 15.0, pad + btn_w + btn_gap, btn_y, btn_w, btn_h, true);
+ 		}
+ 	} else {
+ 		/* Single Button */
+-		cairo_rectangle(cr, pad, btn_y, content_w, btn_h);
++		zt_edge_rect(cr, pad, btn_y, content_w, btn_h, false);
+ 		cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+-		cairo_stroke(cr);
+ 		draw_text(cr, server->dialog_btn1, FONT_REGULAR, 15.0, pad, btn_y, content_w, btn_h, true);
+ 	}
+ 
+@@ -18918,10 +18905,8 @@ static void shot_picture(cairo_t *cr, cairo_surface_t *img, double x, double y,
+ }
+ 
+ static void shot_button(cairo_t *cr, const char *label, double x, double y, double w, double h) {
++	zt_edge_rect(cr, x, y, w, h, false);	/* ztOS 0510: light grey */
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	cairo_set_line_width(cr, 2);
+-	cairo_rectangle(cr, x + 1, y + 1, w - 2, h - 2);
+-	cairo_stroke(cr);
+ 	draw_text(cr, label, FONT_SEMIBOLD, 14, x + 4, y, w - 8, h, true);
+ }
+ 

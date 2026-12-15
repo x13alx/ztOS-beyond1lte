@@ -1,0 +1,34 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : l'heure du verrou ne descend
+plus quand une notification arrive. Lot 4 de la vague 2 (les relevés de ma
+lecture de ztmetro.c : les deux « D » sont déjà corrigés par 0403 et 0404 ;
+celui-ci était noté « Q », à voir par x13alx, et la consigne de la vague 2 dit
+de prendre la recommandation).
+
+LOCK_LIFT, la montée du bloc de l'heure quand des notifications attendent,
+valait NAV_H + 16 - 43 : 13 points avec la barre de navigation, mais -27 avec
+le trait (NAV_H 0) : l'heure descendait de 27 points à l'arrivée d'une
+notification et remontait avec la dernière partie. Elle ne va plus sous 0 :
+avec le trait, l'heure reste où elle est, la rangée des marques ayant déjà
+sa place sous la date (11 points entre la ligne de la date et les marques).
+Avec la barre, rien ne change (13).
+
+Essai : scripts/test-accueil-06.sh, dans l'essai de 0402 (4 essais : la
+levée avec la barre et avec le trait, les marques sous la date).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -8050,8 +8050,12 @@ static void retro_paint_lock(struct zt_server *server, cairo_t *cr) {
+  * where Windows Phone has it. With notifications waiting it is raised by
+  * LOCK_LIFT, so the row of marks under the date clears the bottom edge by the
+  * nav bar's height and a little over: the row ends 43 points under the date
+- * at rest, and NAV_H + 16 is the room wanted below it. */
+-#define LOCK_LIFT (NAV_H + 16 - 43)
++ * at rest, and NAV_H + 16 is the room wanted below it.
++ * ztOS (Galaxy S10) 0417: never below 0. With the line instead of the bar
++ * (NAV_H 0) it was -27: the clock went down when a notification came, and up
++ * again with the last one gone; it stays where it is now, the row having
++ * room under the date already. */
++#define LOCK_LIFT ((NAV_H + 16 - 43) > 0 ? (NAV_H + 16 - 43) : 0)
+ #define LOCK_CLOCK_Y(server) ((double)(server)->height - 280)	/* the clock layer's top */
+ #define LOCK_CLOCK_H 232.0	/* (ztOS 0409: 220, and room for the alarm line under the date) */
+ #define LOCK_NOTE_Y(server) ((double)(server)->height - 100)	/* the row layer's top */

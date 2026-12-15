@@ -1,0 +1,135 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0508 de ztMETRO (Paramètres : noms
+des appareils Bluetooth rendus sûrs avant d'être dessinés).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0507.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, vague 2, lot 5 : défaut de
+ma page trouvé pendant la revue croisée de zbt).
+- Un appareil donne le nom qu'il veut. Essayé sur un faux bluetoothd
+  (scripts/test-revue-zbt.sh, faux-bluez FAUX_CAS=noms) : un nom de 94 octets
+  suivi d'un « é » arrive coupé au milieu du caractère (zbt garde 95
+  octets) et Pango le signale à chaque dessin ; un retour à la ligne fait
+  passer le nom sur la ligne suivante ; U+202E fait lire « txt.exe » comme
+  « exe.txt ».
+- bt_safe() : caractères UTF-8 entiers seulement, caractères de contrôle
+  changés en espace, caractères qui changent le sens du texte retirés
+  (U+202A à U+202E, U+2066 à U+2069, U+200E, U+200F), 60 octets au plus
+  coupés sur une limite de caractère, « … » quand le nom était plus long.
+  Appliquée partout où un nom est dessiné ou mis dans un message : liste,
+  titre de la page de l'appareil, issues, demandes d'appairage.
+Essai : scripts/test-parametres-06.sh (rendu de la page avec les noms
+hostiles, sans avertissement de Pango).
+
+diff --git a/settings/btpage.h b/settings/btpage.h
+index 18b1d2c..c3e5239 100644
+--- a/settings/btpage.h
++++ b/settings/btpage.h
+@@ -128,9 +128,49 @@ static void bt_say(const char *about, const char *format, ...) {
+ 	zmc_redraw();
+ }
+ 
++/* ztOS 0508: a name as a device gives it is anyone's text, shown here only
++ * once made safe to draw: whole UTF-8 characters (zbt keeps 95 bytes and can
++ * cut one in two), no control character (a line break would draw over the
++ * next row), no character that turns the text's direction (U+202A to U+202E,
++ * U+2066 to U+2069, U+200E, U+200F: "txt.exe" shown as "exe.txt"), and at
++ * most 60 bytes, so that a "%.60s" never cuts a character either; "…" when
++ * it was longer. */
++static void bt_safe(const char *in, char *out, size_t size) {
++	const unsigned char *p = (const unsigned char *)(in ? in : "");
++	size_t at = 0, room = size < 61 ? size - 1 : 60;	/* (the "…" takes 3 bytes) */
++	bool cut = false;
++	while (*p) {
++		unsigned c = *p;
++		int n = c < 0x80 ? 0 : (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : -1;
++		if (n < 0) { p++; continue; }	/* a byte that starts nothing */
++		bool whole = true;
++		for (int i = 1; i <= n; i++) if ((p[i] & 0xc0) != 0x80) whole = false;
++		if (!whole) { p++; continue; }	/* a character cut short */
++		unsigned cp = n == 0 ? c : n == 1 ? (c & 0x1f) << 6 | (p[1] & 0x3f) :
++			n == 2 ? (c & 0x0f) << 12 | (p[1] & 0x3f) << 6 | (p[2] & 0x3f) :
++			(c & 0x07) << 18 | (p[1] & 0x3f) << 12 | (p[2] & 0x3f) << 6 | (p[3] & 0x3f);
++		if ((cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0x200e || cp == 0x200f) {
++			p += n + 1;
++			continue;
++		}
++		const unsigned char *from = p, space = ' ';
++		size_t len = (size_t)n + 1;
++		if (cp < 0x20 || cp == 0x7f || (cp >= 0x80 && cp < 0xa0)) { from = &space; len = 1; }
++		bool more = p[n + 1] != 0;	/* (room kept for the "…" while more follows) */
++		if (at + len + (more ? 3 : 0) > room) { cut = true; break; }
++		memcpy(out + at, from, len);
++		at += len;
++		p += n + 1;
++	}
++	if (cut) { memcpy(out + at, "\xe2\x80\xa6", 3); at += 3; }
++	out[at] = 0;
++}
++
+ static const char *bt_alias(const char *path) {
++	static char safe[64];
+ 	const struct zbt_appareil *a = bt.z && path ? zbt_trouver(bt.z, path) : NULL;
+-	return a ? a->alias : "";
++	bt_safe(a ? a->alias : "", safe, sizeof(safe));
++	return safe;
+ }
+ 
+ /* ---- zbt's callbacks (only from zbt_traiter) ---- */
+@@ -198,7 +238,7 @@ static void bt_on_request(void *u, const struct zbt_demande *d) {
+ 		bt.asking = true;
+ 		bt.ask = d->type;
+ 		snprintf(bt.ask_code, sizeof(bt.ask_code), "%s", d->code);
+-		snprintf(bt.ask_name, sizeof(bt.ask_name), "%s", d->appareil ? d->appareil->alias : "");
++		bt_safe(d->appareil ? d->appareil->alias : "", bt.ask_name, sizeof(bt.ask_name));	/* ztOS 0508 */
+ 		bt.typed[0] = 0;
+ 		bt.typing = d->type == ZBT_D_SAISIR_CODE || d->type == ZBT_D_SAISIR_PIN;
+ 		if (bt.typing) zmc_keyboard(true);
+@@ -274,8 +314,8 @@ static void bt_act(const char *path, bool forget) {
+ 		return;
+ 	}
+ 	char name[96];
+-	snprintf(name, sizeof(name), "%s", a->alias);
+-	snprintf(bt.acting, sizeof(bt.acting), "%s", a->alias);
++	bt_safe(a->alias, name, sizeof(name));	/* ztOS 0508 */
++	bt_safe(a->alias, bt.acting, sizeof(bt.acting));
+ 	enum zbt_issue r;
+ 	if (forget) {
+ 		r = zbt_oublier(bt.z, path);
+@@ -422,7 +462,9 @@ static double draw_bluetooth(cairo_t *cr) {
+ 		const struct zbt_appareil *a = list[i];
+ 		snprintf(bt.rows[i], sizeof(bt.rows[i]), "%s", a->chemin);
+ 		cairo_set_source_rgb(cr, 1, 1, 1);
+-		zmc_text_line(cr, a->alias, FONT_SEMILIGHT, 26, MARGIN, y, zmc.width - 2 * MARGIN);
++		char shown[64];
++		bt_safe(a->alias, shown, sizeof(shown));	/* ztOS 0508 */
++		zmc_text_line(cr, shown, FONT_SEMILIGHT, 26, MARGIN, y, zmc.width - 2 * MARGIN);
+ 		char line[160];
+ 		bt_row_detail(a, line, sizeof(line));
+ 		if (a->connecte) zmc_accent(cr);
+@@ -466,7 +508,9 @@ static double draw_bluetooth(cairo_t *cr) {
+ /* One device: what it is, and what can be done with it. */
+ static double draw_bt_device(cairo_t *cr) {
+ 	const struct zbt_appareil *a = bt.z && bt.sel[0] ? zbt_trouver(bt.z, bt.sel) : NULL;
+-	double y = zmc_header(cr, a ? a->alias : "device");
++	char title[64];
++	bt_safe(a ? a->alias : "", title, sizeof(title));	/* ztOS 0508 */
++	double y = zmc_header(cr, a ? title : "device");
+ 	if (bt_draw_unavailable(cr, &y)) return y;
+ 	if (!a) {
+ 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 02bce3b..b62af1a 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -141,6 +141,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-14 (0507): switches that set an owner's witness
+  *   (temoins.h, through ztos-temoin@.service and polkit): IPv6 on mobile data (cellular page),
+  *   sound during calls (ringtones + sounds); fast charging shown on the battery page, read only.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0508): Bluetooth device names made safe before they
++ *   are drawn (btpage.h, bt_safe): whole UTF-8 characters, no control or direction characters.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>

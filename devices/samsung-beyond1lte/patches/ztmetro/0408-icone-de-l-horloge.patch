@@ -1,0 +1,37 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : l'icône de l'Horloge. Demande
+du shell 23 (06-s23-pret.md, « Tuile vivante », point 1, et « Demandes au
+shell 4 », point 0).
+
+- apps/ztapps.c : le glyphe d'horloge de Windows Phone (Segoe UI Symbol
+  U+E121) était attaché à ztclock.desktop, une appli de l'amont qui n'existe
+  pas ; il va à zthorloge.desktop, l'Horloge de ztOS. La liste des applis,
+  les notifications de l'Horloge (« Horloge », retrouvée dans la liste) et la
+  tuile épinglée prennent ce glyphe. Sans la police Segoe (image publique),
+  rien ne change : l'icône de l'appli (zthorloge.svg).
+- ztmetro.c (app_symbol_name) : une tuile nommée « Horloge » prend le même
+  glyphe qu'une tuile « Clock ».
+
+Essai : scripts/test-accueil-06.sh, section 0408 (2 contrôles du texte) ;
+avec --compile, ztapps compilé dans la racine arm64 sans avertissement.
+
+--- a/apps/ztapps.c
++++ b/apps/ztapps.c
+@@ -644,7 +644,7 @@ static bool system_glyph(const char *id, char *key, size_t key_size) {
+ 		{ "ztfiles.desktop", "\xee\x86\x88", 0xe188 },
+ 		{ "superscan.desktop", "\xee\x84\xa8", 0xe128 },
+ 		{ "ztcalendar.desktop", "\xee\x85\xa3", 0xe163 },
+-		{ "ztclock.desktop", "\xee\x84\xa1", 0xe121 },
++		{ "zthorloge.desktop", "\xee\x84\xa1", 0xe121 },	/* ztOS 0408: the Clock (upstream named an app that is not there) */
+ 		{ "ztcalculator.desktop", "\xee\x87\x90", 0xe1d0 },
+ 		{ "ztdevices.desktop", "\xee\x88\x92", 0xe212 },
+ 		{ "ztsound.desktop", "\xee\x85\x9d", 0xe15d },
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -4462,6 +4462,7 @@ static const char *app_symbol_name(const char *label) {
+ 		{ "photos", "photos" }, { "files", "folder" }, { "superscan", "browser" },
+ 		{ "calendar", "calendar" }, { "clock", "clock" }, { "calculator", "calculator" },
+ 		{ "devices and services", "devices" },
++		{ "horloge", "clock" },	/* ztOS 0408: the Clock (zthorloge) by its French name */
+ 	};
+ 	char low[32];
+ 	size_t i = 0;

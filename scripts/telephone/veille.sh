@@ -30,7 +30,7 @@
 set -u
 OUT=$HOME/veille.txt
 HOOK=/usr/lib/systemd/system-sleep/zveille-b1lte
-SUMS_HOOK=303104d33e71551f7cb9a5fa170f3cada2087b649a15592f3ba6eba3f41b6f82
+SUMS_HOOK=51713e8f4bb65972beaedde32cda62ad348ad8dbb0644a3c94bfe7929dbc3bb6
 P=/sys/module/snd_zrn_abox_b1lte/parameters
 WDRV=/sys/bus/pci/drivers/brcmfmac/0000:01:00.0
 TDRV=/sys/bus/i2c/drivers/s6sy761/1-0048

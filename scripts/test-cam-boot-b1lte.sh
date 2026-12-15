@@ -36,6 +36,11 @@
 # G : les sources du noyau (KSRC) sans include/config ni include/generated,
 #     avant comme après E et F (conf tourne dans le dossier de sortie de
 #     l'essai, jamais dans les sources).
+# H : ztOS 0.6 (ligne 12, branche 06-camera) : CAM=1 avec les dtsi des rails
+#     (cam-alims, cam-avant-alims) ; choix_cam06 ; controle_dts_cam avec CU ;
+#     DTB de l'ultra grand-angle (cam-alims, cam-ugA, une horloge d'essai à
+#     la place de CIS_CLK3 du socle) relu par controle_dtb_cam06,
+#     controle_dtb_rails et, sans lui, controle_dtb_peric ; fautes refusées.
 # Variables : KSRC, CONF, DTS (DT relevé).
 set -uo pipefail
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -53,7 +58,7 @@ SAUTE() { echo "--  $*"; saute=$((saute+1)); }
 vrai() { local n=$1; shift; if "$@"; then OK "$n"; else KO "$n"; fi; }
 faux() { local n=$1; shift; if "$@"; then KO "$n"; else OK "$n"; fi; }
 
-sed -n '/^# >>> peric$/,/^# <<< peric$/p; /^# >>> cam$/,/^# <<< cam$/p' "$BB" > "$T/f.sh"
+sed -n '/^# >>> peric$/,/^# <<< peric$/p; /^# >>> essai-capteurs$/,/^# <<< essai-capteurs$/p; /^# >>> cam$/,/^# <<< cam$/p' "$BB" > "$T/f.sh"
 vrai "A0 fonctions tirées de build-boot (choix_cam, controle_dts_cam, controle_dtb_cam, dtb_sans_cam, controle_dtb_peric)" \
 	test "$(grep -cE '^(choix_cam|controle_dts_cam|controle_dtb_cam|dtb_sans_cam|controle_dtb_peric)\(\)' "$T/f.sh")" = 5
 # shellcheck source=/dev/null
@@ -62,10 +67,12 @@ vrai "A0 fonctions tirées de build-boot (choix_cam, controle_dts_cam, controle_
 # A
 cc() { choix_cam "$@" 2>/dev/null; }
 H=100000000
-vrai "A1 CAM vide ou 0, sans CAM_I2C_HZ : 0 (tous profils)" test "$(cc "" root 0)|$(cc 0 root 1)|$(cc 0 rescue1 0)" = "0|0|0"
-vrai "A2 CAM=1, root, PERIC=1, CAM_I2C_HZ : 1" test "$(cc 1 root 1 $H)|$(cc 1 root 1 1000000)|$(cc 1 root 1 400000000)" = "1|1|1"
-for c in "1 root 0 $H" "1 root '' $H" "1 rescue2c 1 $H" "1 flash 1 $H" "2 root 1 $H" "on root 1 $H" "01 root 1 $H" "' 1' root 1 $H" \
-	"1 root 1" "1 root 1 ''" "1 root 1 999999" "1 root 1 400000001" "1 root 1 0100000000" "1 root 1 +100000000" "1 root 1 1e8" "0 root 1 $H" "'' root 1 $H"; do
+K1='&cmu_top CLK_CIS_CLK1'
+vrai "A1 CAM vide ou 0, sans CAM_I2C_HZ ni SOCLE_CIS_CLK1 : 0 (tous profils)" test "$(cc "" root 0)|$(cc 0 root 1)|$(cc 0 rescue1 0)" = "0|0|0"
+vrai "A2 CAM=1, root, PERIC=1, CAM_I2C_HZ, SOCLE_CIS_CLK1 : 1" test "$(cc 1 root 1 $H "$K1")|$(cc 1 root 1 1000000 '&socle 9')|$(cc 1 root 1 400000000 "$K1")" = "1|1|1"
+for c in "1 root 0 $H '$K1'" "1 root '' $H '$K1'" "1 rescue2c 1 $H '$K1'" "1 flash 1 $H '$K1'" "2 root 1 $H '$K1'" "on root 1 $H '$K1'" "01 root 1 $H '$K1'" "' 1' root 1 $H '$K1'" \
+	"1 root 1" "1 root 1 '' '$K1'" "1 root 1 999999 '$K1'" "1 root 1 400000001 '$K1'" "1 root 1 0100000000 '$K1'" "1 root 1 +100000000 '$K1'" "1 root 1 1e8 '$K1'" "0 root 1 $H" "'' root 1 $H" \
+	"1 root 1 $H" "1 root 1 $H ''" "1 root 1 $H 'cmu_top CLK_CIS_CLK1'" "1 root 1 $H '&cmu_top'" "1 root 1 $H '&cmu_top 1; x'" "0 root 1 '' '$K1'"; do
 	eval "set -- $c"
 	faux "A3 choix_cam refuse « $c »" cc "$@"
 done
@@ -80,8 +87,22 @@ pb02() { printf '&soc {\n\ti2c@10920000 {\n\t\ts2mpb02: pmic@59 {\n\t\t};\n\t};\
 dts "$T/b1" exynos9820-beyond1lte-usb.dtsi; vrai "B1 CA=0 sans le dtsi : accepté" controle_dts_cam "$T/b1" x.dts 0
 dts "$T/b2" exynos9820-beyond1lte-cam.dtsi; faux "B2 CA=0 avec le dtsi : refusé" controle_dts_cam "$T/b2" x.dts 0 2>/dev/null
 faux "B3 CA=1 sans nœud du S2MPB02 : refusé" controle_dts_cam "$T/b2" x.dts 1 2>/dev/null
-mkdir -p "$T/b4"; pb02 "$T/b4"; dts "$T/b4" $PB exynos9820-beyond1lte-cam.dtsi
-vrai "B4 CA=1 avec le dtsi et le nœud du S2MPB02 : accepté" controle_dts_cam "$T/b4" x.dts 1
+AL="exynos9820-beyond1lte-cam-alims.dtsi exynos9820-beyond1lte-cam-avant-alims.dtsi"
+mkdir -p "$T/b4"; pb02 "$T/b4"; dts "$T/b4" $PB $AL exynos9820-beyond1lte-cam.dtsi
+vrai "B4 CA=1 avec le dtsi, ses rails et le nœud du S2MPB02 : accepté" controle_dts_cam "$T/b4" x.dts 1
+mkdir -p "$T/b8"; pb02 "$T/b8"; dts "$T/b8" $PB exynos9820-beyond1lte-cam-alims.dtsi exynos9820-beyond1lte-cam.dtsi
+faux "B8 CA=1 sans cam-avant-alims (LDO de la caméra avant) : refusé" controle_dts_cam "$T/b8" x.dts 1 2>/dev/null
+mkdir -p "$T/b9"; dts "$T/b9" exynos9820-beyond1lte-cam-alims.dtsi
+faux "B9 CA=0 CU=0 avec cam-alims : refusé" controle_dts_cam "$T/b9" x.dts 0 0 2>/dev/null
+mkdir -p "$T/b10"; pb02 "$T/b10"; dts "$T/b10" $PB exynos9820-beyond1lte-cam-alims.dtsi exynos9820-beyond1lte-cam-ugA.dtsi
+vrai "B10 CU=1 : cam-alims, cam-ugA et le nœud du S2MPB02 : accepté" controle_dts_cam "$T/b10" x.dts 0 1
+faux "B10 CU=0 avec cam-ugA : refusé" controle_dts_cam "$T/b10" x.dts 0 0 2>/dev/null
+mkdir -p "$T/b11"; pb02 "$T/b11"; dts "$T/b11" $PB exynos9820-beyond1lte-cam-ugA.dtsi
+faux "B11 CU=1 sans cam-alims : refusé" controle_dts_cam "$T/b11" x.dts 0 1 2>/dev/null
+mkdir -p "$T/b12"; dts "$T/b12" exynos9820-beyond1lte-cam-alims.dtsi exynos9820-beyond1lte-cam-ugA.dtsi
+faux "B12 CU=1 sans le nœud du S2MPB02 : refusé" controle_dts_cam "$T/b12" x.dts 0 1 2>/dev/null
+mkdir -p "$T/b13"; pb02 "$T/b13"; dts "$T/b13" $PB $AL exynos9820-beyond1lte-cam.dtsi exynos9820-beyond1lte-cam-ugA.dtsi
+vrai "B13 CA=1 et CU=1 ensemble (cam-alims une fois) : accepté" controle_dts_cam "$T/b13" x.dts 1 1
 mkdir -p "$T/b5"; pb02 "$T/b5"; cp "$T/b5/$PB" "$T/b5/exynos9820-beyond1lte-autre.dtsi"
 dts "$T/b5" $PB exynos9820-beyond1lte-autre.dtsi exynos9820-beyond1lte-cam.dtsi
 faux "B5 CA=1 avec deux nœuds du S2MPB02 : refusé" controle_dts_cam "$T/b5" x.dts 1 2>/dev/null
@@ -119,7 +140,12 @@ EOF
 			-x assembler-with-cpp "$d/exynos9820-beyond1lte.dts" > "$d/pp" 2> "$d/err" &&
 			dtc -q -I dts -O dtb -o "$o" "$d/pp" 2>> "$d/err"
 	}
-	P="#include \"$PB\"" I=$'#define CAM_I2C_HZ 100000000
+	# une horloge d'essai à la place du fournisseur du socle (CIS_CLK1, CIS_CLK3)
+	P="#include \"$PB\"" I=$'/ { essai_cis: clock-essai-cis { compatible = "fixed-clock"; #clock-cells = <1>; clock-frequency = <26000000>; }; };
+#include "exynos9820-beyond1lte-cam-alims.dtsi"
+#include "exynos9820-beyond1lte-cam-avant-alims.dtsi"
+#define CAM_I2C_HZ 100000000
+#define SOCLE_CIS_CLK1 &essai_cis 1
 #include "exynos9820-beyond1lte-cam.dtsi"'
 	if dtb "$T/c0.dtb" "$P"; then
 		OK "C0 DTB sans caméra compilé (cpp, dtc)"
@@ -134,8 +160,13 @@ EOF
 		faux "C3 controle_dtb_cam 0 refuse le nœud" controle_dtb_cam "$T/c1.dtb" 0 2>/dev/null
 		faux "C4 controle_dtb_peric refuse le DTB complet (consommateurs de PERIC)" controle_dtb_peric "$T/c1.dtb" 1 2>/dev/null
 		vrai "C4 dtb_sans_cam puis controle_dtb_peric 1 : accepté" eval 'dtb_sans_cam "$T/c1.dtb" "$T/s1.dtb" && controle_dtb_peric "$T/s1.dtb" 1'
-		vrai "C4 la copie sans caméra = le DTB sans caméra (même arbre décompilé)" \
-			cmp -s <(dtc -q -I dtb -O dts -s "$T/s1.dtb" | grep -v 'phandle = ') <(dtc -q -I dtb -O dts -s "$T/c0.dtb" | grep -v 'phandle = ')
+		# les rails restent sous le S2MPB02 (relus par controle_dtb_rails) : ôtés pour comparer
+		vrai "C4 la copie sans caméra (et sans les rails) = le DTB sans caméra (même arbre décompilé)" \
+			eval 'fdtput -r "$T/s1.dtb" /soc@0/i2c@10920000/pmic@59/regulators && fdtput -r "$T/s1.dtb" /clock-essai-cis && cmp -s <(dtc -q -I dtb -O dts -s "$T/s1.dtb" | grep -v "phandle = ") <(dtc -q -I dtb -O dts -s "$T/c0.dtb" | grep -v "phandle = ")'
+		vrai "C4 rails : les huit, tels que dans le DT relevé (controle_dtb_rails)" controle_dtb_rails "$T/c1.dtb" "buck2 ldo4 ldo8 ldo15 ldo5 ldo6 ldo13 ldo16"
+		faux "C4 rails : quatre attendus, huit présents : refusé" controle_dtb_rails "$T/c1.dtb" "buck2 ldo4 ldo8 ldo15" 2>/dev/null
+		faux "C4 rails : aucun attendu : refusé" controle_dtb_rails "$T/c1.dtb" "" 2>/dev/null
+		vrai "C4 rails : le DTB sans caméra n'en a aucun" controle_dtb_rails "$T/c0.dtb" ""
 	else KO "C2 DTB avec le dtsi"; cat "$T"/dt.*/err | head -10; fi
 	faux "C5 dtsi sans le nœud du S2MPB02 : erreur de dtc" dtb "$T/x.dtb" "$I"
 	faux "C5 dtsi sans CAM_I2C_HZ : erreur de cpp (#error)" dtb "$T/x.dtb" "$P" '#include "exynos9820-beyond1lte-cam.dtsi"'
@@ -168,8 +199,9 @@ EOF
 	cfaute "reset sur gpg2-6" '&cam_avant { reset-gpios = <&gpg2 6 0>; };'
 	cfaute "reset actif bas" '&cam_avant { reset-gpios = <&gpg2 5 1>; };'
 	cfaute "sélecteur sur gpg2-3" '&cam_avant { subcam-sel-gpios = <&gpg2 3 0>; };'
-	cfaute "un autre registre (BUCK du CMU)" '&cam_avant { reg = <0x1a24300c 0x4>, <0x1a241014 0x4>, <0x1a241814 0x4>; };'
-	cfaute "un registre plus grand" '&cam_avant { reg = <0x1a24300c 0x8>, <0x1a241014 0x4>, <0x1a241810 0x4>; };'
+	cfaute "un registre du CMU (Q-channel) dans le nœud" '&cam_avant { reg = <0x1a24300c 0x4>; };'
+	cfaute "horloge nommée autrement que mclk" '&cam_avant { clock-names = "cis1"; };'
+	cfaute "sans horloge" '&cam_avant { /delete-property/ clocks; /delete-property/ clock-names; };'
 	cfaute "status disabled" '&cam_avant { status = "disabled"; };'
 	cfaute "autre compatible" '&cam_avant { compatible = "samsung,sensor-module-3j1"; };'
 	cfaute "état de broches « default » (appliqué au probe)" '&cam_avant { pinctrl-names = "default", "mclk"; };'
@@ -179,12 +211,16 @@ EOF
 	cfaute "repos sans pull-down" '&cam_mclk_repos { samsung,pin-pud = <0>; };'
 	cfaute "MCLK sur gpc1-4" '&cam_mclk_fn { samsung,pins = "gpc1-4"; };'
 	cfaute "drive 3" '&cam_mclk_fn { samsung,pin-drv = <3>; };'
-	cfaute "S2MPB02 visé ailleurs" '&cam_avant { ztos,s2mpb02 = <&pinctrl_peric0>; };'
+	cfaute "dvdd vers LDO4 (rail de l'ultra grand-angle)" '&cam_avant { dvdd-supply = <&pb02_ldo4>; };'
+	cfaute "vddext vers LDO16" '&cam_avant { vddext-supply = <&pb02_ldo16>; };'
+	cfaute "ancien lien ztos,s2mpb02 en plus" '&cam_avant { ztos,s2mpb02 = <&s2mpb02>; };'
+	cfaute "avdd absent" '&cam_avant { /delete-property/ avdd-supply; };'
 	cfaute "S2MPB02 à 0x58" '&s2mpb02 { reg = <0x58>; };'
 	cfaute "une alimentation de plus" '&cam_avant { vdd-supply = <&s2mpb02>; };'
 	cfaute "un enfant" '&cam_avant { capteur@10 { reg = <0x10 0x4>; }; };'
 	cfaute "un autre état cam-* sous PERIC1" '&pinctrl_peric1 { cam-autre { samsung,pins = "gpc0-4"; samsung,pin-function = <2>; }; };'
-	cfaute "nœud ailleurs que camera@1a24300c" '/delete-node/ &cam_avant;' '&soc { camera@1a241014 { compatible = "ztos,beyond1lte-cam-avant"; }; };'
+	cfaute "nœud ailleurs que /camera-avant" '/delete-node/ &cam_avant;' '/ { camera-front { compatible = "ztos,beyond1lte-cam-avant"; }; };'
+	cfaute "ancien nœud camera@1a24300c sous /soc@0 en plus" '&soc { camera@1a24300c { compatible = "ztos,beyond1lte-cam-avant"; reg = <0x1a24300c 0x4>; }; };'
 	# I2C_CAM2 (camera-051)
 	cfaute "I2C_CAM2 : SPI 411" '&hsi2c_2 { interrupts = <GIC_SPI 411 IRQ_TYPE_LEVEL_HIGH>; };'
 	cfaute "I2C_CAM2 : reg d'un autre bus (0x10870000)" '&hsi2c_2 { reg = <0x10870000 0x1000>; };'
@@ -211,11 +247,84 @@ else
 	SAUTE "C DTB non compilé (dtc, fdtget, fdtput, cpp ou $KSRC/include absents ; KSRC)"
 fi
 
+# H : ultra grand-angle (CAM06=1, ztOS 0.6, ligne 12)
+g() { grep -qxF "$1" "$BB"; }
+c6() { choix_cam06 "$@" 2>/dev/null; }
+K='&cmu_top CLK_CIS_CLK3'
+vrai "H1 CAM06 vide ou 0, sans CAM_I2C1_HZ ni SOCLE_CIS_CLK3 : 0" test "$(c6 "" root 0 0)|$(c6 0 root 1 1)|$(c6 0 rescue1 0 0)" = "0|0|0"
+vrai "H2 CAM06=1, root, PERIC=1, FLASH=1, CAM_I2C1_HZ, SOCLE_CIS_CLK3 : 1" \
+	test "$(c6 1 root 1 1 $H "$K")|$(c6 1 root 1 1 1000000 '&socle_cmu 7')|$(c6 1 root 1 1 400000000 "$K")" = "1|1|1"
+for c in "1 root 0 1 $H '$K'" "1 root 1 0 $H '$K'" "1 flash 1 1 $H '$K'" "2 root 1 1 $H '$K'" "1 root 1 1 '' '$K'" "1 root 1 1 999999 '$K'" \
+	"1 root 1 1 0100000000 '$K'" "1 root 1 1 $H ''" "1 root 1 1 $H 'cmu_top CLK_CIS_CLK3'" "1 root 1 1 $H '&cmu_top'" \
+	"1 root 1 1 $H '&cmu_top CLK_CIS_CLK3; x'" "1 root 1 1 $H '&cmu_top <3>'" "0 root 1 1 $H ''" "0 root 1 1 '' '$K'"; do
+	eval "set -- $c"
+	faux "H3 choix_cam06 refuse « $c »" c6 "$@"
+done
+if command -v dtc >/dev/null && command -v fdtget >/dev/null && command -v fdtput >/dev/null && command -v cpp >/dev/null && [ -d "$KSRC/include/dt-bindings" ]; then
+	# une horloge d'essai à la place de CIS_CLK3 du socle (qui n'existe pas encore)
+	U=$'/ { essai_cis: clock-essai-cis { compatible = "fixed-clock"; #clock-cells = <1>; clock-frequency = <26000000>; }; };
+#include "exynos9820-beyond1lte-cam-alims.dtsi"
+#define CAM_I2C1_HZ 100000000
+#define SOCLE_CIS_CLK3 &essai_cis 3
+#include "exynos9820-beyond1lte-cam-ugA.dtsi"'
+	if dtb "$T/u1.dtb" "$P" "$U"; then
+		OK "H4 DTB de l'ultra grand-angle compilé (cpp, dtc)"
+		vrai "H5 controle_dtb_cam06 1 accepte (I2C_CAM1 à 100 MHz)" controle_dtb_cam06 "$T/u1.dtb" 1 $H
+		faux "H5 controle_dtb_cam06 1 refuse une autre horloge de I2C_CAM1" controle_dtb_cam06 "$T/u1.dtb" 1 99000000 2>/dev/null
+		faux "H5 controle_dtb_cam06 0 refuse le DTB" controle_dtb_cam06 "$T/u1.dtb" 0 2>/dev/null
+		vrai "H5 controle_dtb_cam06 0 accepte le DTB sans caméra" controle_dtb_cam06 "$T/c0.dtb" 0
+		vrai "H6 rails : buck2, ldo4, ldo8, ldo15 seulement" controle_dtb_rails "$T/u1.dtb" "buck2 ldo4 ldo8 ldo15"
+		faux "H6 rails : les huit attendus, quatre présents : refusé" controle_dtb_rails "$T/u1.dtb" "buck2 ldo4 ldo8 ldo15 ldo5 ldo6 ldo13 ldo16" 2>/dev/null
+		faux "H7 controle_dtb_peric refuse le DTB complet" controle_dtb_peric "$T/u1.dtb" 1 2>/dev/null
+		vrai "H7 dtb_sans_cam06 puis controle_dtb_peric 1 : accepté" eval 'dtb_sans_cam06 "$T/u1.dtb" "$T/us.dtb" && controle_dtb_peric "$T/us.dtb" 1'
+		vrai "H7 la copie sans l'ultra grand-angle (et sans les rails) = le DTB sans caméra" \
+			eval 'fdtput -r "$T/us.dtb" /soc@0/i2c@10920000/pmic@59/regulators && fdtput -r "$T/us.dtb" /clock-essai-cis && cmp -s <(dtc -q -I dtb -O dts -s "$T/us.dtb" | grep -v "phandle = ") <(dtc -q -I dtb -O dts -s "$T/c0.dtb" | grep -v "phandle = ")'
+	else KO "H4 DTB de l'ultra grand-angle"; cat "$T"/dt.*/err | tail -10; fi
+	faux "H8 cam-ugA sans SOCLE_CIS_CLK3 : erreur de cpp (#error)" dtb "$T/x.dtb" "$P" '#include "exynos9820-beyond1lte-cam-alims.dtsi"' '#define CAM_I2C1_HZ 100000000' '#include "exynos9820-beyond1lte-cam-ugA.dtsi"'
+	faux "H8 cam-ugA sans cam-alims (rails) : erreur de dtc" dtb "$T/x.dtb" "$P" '/ { essai_cis: clock-essai-cis { compatible = "fixed-clock"; #clock-cells = <1>; clock-frequency = <26000000>; }; };' \
+		'#define CAM_I2C1_HZ 100000000' '#define SOCLE_CIS_CLK3 &essai_cis 3' '#include "exynos9820-beyond1lte-cam-ugA.dtsi"'
+	ufaute() {	# ufaute DESCRIPTION LIGNES... : une faute ajoutée après cam-ugA
+		local q=$1; shift
+		dtb "$T/uf.dtb" "$P" "$U" "$@" || { KO "H9 faute non compilée : $q"; return; }
+		faux "H9 controle_dtb_cam06 (ou controle_dtb_rails) refuse : $q" \
+			eval 'controle_dtb_cam06 "$T/uf.dtb" 1 $H && controle_dtb_rails "$T/uf.dtb" "buck2 ldo4 ldo8 ldo15"' 2>/dev/null
+	}
+	ufaute "reset actif haut" '&cam_ug { reset-gpios = <&gpg0 3 0>; };'
+	ufaute "reset sur gpg0-2" '&cam_ug { reset-gpios = <&gpg0 2 1>; };'
+	ufaute "avdd vers LDO4" '&cam_ug { avdd-supply = <&pb02_ldo4>; };'
+	ufaute "une alimentation de plus" '&cam_ug { vddaf-supply = <&pb02_ldo15>; };'
+	ufaute "capteur à 0x10" '&cam_ug { reg = <0x10>; };'
+	ufaute "autre compatible" '&cam_ug { compatible = "samsung,s5k3j1"; };'
+	ufaute "deux voies" '&cam_ug_out { data-lanes = <1 2>; };'
+	ufaute "fréquence de liaison 1 GHz" '&cam_ug_out { link-frequencies = /bits/ 64 <1000000000>; };'
+	ufaute "MCLK en fonction 3" '&cam_mclk3_fn { samsung,pin-function = <3>; };'
+	ufaute "MCLK au repos sans pull-down" '&cam_mclk3_repos { samsung,pin-pud = <0>; };'
+	ufaute "I2C_CAM1 : broches gpc0-4/5 (I2C_CAM2)" '&cam1_i2c_fn { samsung,pins = "gpc0-4", "gpc0-5"; };'
+	ufaute "I2C_CAM1 : « default » en fonction 2" '&hsi2c_1 { pinctrl-0 = <&cam1_i2c_fn>; };'
+	ufaute "I2C_CAM1 : 1 MHz" '&hsi2c_1 { clock-frequency = <1000000>; };'
+	ufaute "I2C_CAM1 : SPI 412" '&hsi2c_1 { interrupts = <GIC_SPI 412 IRQ_TYPE_LEVEL_HIGH>; };'
+	ufaute "I2C_CAM1 : un second enfant" '&hsi2c_1 { autre@10 { reg = <0x10>; }; };'
+	ufaute "récepteur actif sans le socle" '&csis1 { status = "okay"; };'
+	ufaute "rail LDO15 toujours allumé" '&pb02_ldo15 { regulator-always-on; };'
+	ufaute "rail LDO4 à 1,1 V" '&pb02_ldo4 { regulator-min-microvolt = <1100000>; regulator-max-microvolt = <1100000>; };'
+	ufaute "rail BUCK1 (jamais)" '&s2mpb02 { regulators { buck1 { regulator-name = "B1"; }; }; };'
+	ufaute "rail allumé au démarrage" '&pb02_buck2 { regulator-boot-on; };'
+	ufaute "nœud usi@108700c0 (écrirait un mode)" '&soc { usi@108700c0 { compatible = "samsung,exynos850-usi"; reg = <0x108700c0 0x20>; }; };'
+else SAUTE "H4-H9 DTB non compilé (dtc, fdtget, fdtput, cpp ou $KSRC/include absents)"; fi
+vrai "H10 build-boot : choix de CAM06 après CAM, avec PE et FO ; ugA inclus après ses deux define ; relectures" \
+	eval "g 'CU=\$(choix_cam06 \"\${CAM06:-0}\" \"\$PROFILE\" \"\$PE\" \"\$FO\" \"\${CAM_I2C1_HZ:-}\" \"\${SOCLE_CIS_CLK3:-}\") || exit 1' && g 'controle_dtb_cam06 \"\$DTB\" \"\$CU\" \"\${CAM_I2C1_HZ:-}\" || exit 1' && g 'controle_dtb_flash \"\$DTB\" \"\$FO\" \"\${FLASH_I2C_HZ:-}\" \"\$RAILS\" || exit 1' && g '[ \"\$CU\" = 0 ] || { dtb_sans_cam06 \"\$DTBP\" \"\$WORK/sans-cam06.dtb\" \"\$HO\" || exit 1; DTBP=\$WORK/sans-cam06.dtb; }'"
+vrai "H11 build-boot : tables par mk-s5k-tables.py depuis setA.h de SAM (a412cfa), dans OUT/NOM.modules/firmware/ztos" \
+	eval "grep -qF 'python3 -I \"\$ROOT/scripts/mk-s5k-tables.py\" \"\$WORK/s5k3p9-setA.h\" \"\$WORK/s5k3p9-b1lte.bin\"' \"\$BB\" && grep -qF 'git -C \"\$SAM\" show a412cfa:drivers/media/platform/exynos/fimc-is2/sensor/module_framework/cis/fimc-is-cis-3p9-setA.h' \"\$BB\" && grep -qF 'cp \"\$WORK/s5k3p9-b1lte.bin\" \"\$WM/firmware/ztos/\"' \"\$BB\""
+vrai "H12 build-boot : zcam-s5k-b1lte contrôlé (dry=1, samsung,s5k3p9, dépendances du cœur V4L2 seulement)" \
+	eval "grep -qF 'modinfo -F parm \"\$WM/zcam-s5k-b1lte.ko\" | grep -q '\\''^dry:.*(default 1)'\\''' \"\$BB\" && grep -qF \"grep -qF 'Csamsung,s5k3p9'\" \"\$BB\" && grep -qx 'MODULE_PARM_DESC(dry, \"Log the power sequence and the sensor writes instead of making them (default 1)\");' \"\$B1/camera/zcam-s5k-b1lte.c\""
+vrai "H13 rails attendus : buck2, ldo4, ldo8, ldo15 avec CAM ou CAM06 ; ldo5, ldo6, ldo13, ldo16 avec CAM" \
+	eval "g '[ \"\$CA\$CU\" = 00 ] || RAILS=\"buck2 ldo4 ldo8 ldo15\"' && g '[ \"\$CA\" = 0 ] || RAILS=\"\$RAILS ldo5 ldo6 ldo13 ldo16\"'"
+
 # D : build-boot
 g() { grep -qxF "$1" "$BB"; }
-vrai "D1 dtsi inclus seulement avec CAM=1, puis controle_dts_cam" \
-	eval "g '[ \"\$CA\" = 0 ] || printf '\''#define CAM_I2C_HZ %s\\n#include \"exynos9820-beyond1lte-cam.dtsi\"\\n'\'' \"\$CAM_I2C_HZ\" >> \"\$E/\$DTS\"' && g 'controle_dts_cam \"\$E\" \"\$DTS\" \"\$CA\" || exit 1'"
-vrai "D2 choix de CAM après PERIC, avec PE et CAM_I2C_HZ" g 'CA=$(choix_cam "${CAM:-0}" "$PROFILE" "$PE" "${CAM_I2C_HZ:-}") || exit 1'
+vrai "D1 dtsi inclus seulement avec CAM=1 (et ses rails), puis controle_dts_cam avec CU" \
+	eval "g '[ \"\$CA\" = 0 ] || printf '\''#define CAM_I2C_HZ %s\\n#define SOCLE_CIS_CLK1 %s\\n#include \"exynos9820-beyond1lte-cam.dtsi\"\\n'\'' \"\$CAM_I2C_HZ\" \"\$SOCLE_CIS_CLK1\" >> \"\$E/\$DTS\"' && g '[ \"\$CA\" = 0 ] || printf '\''#include \"exynos9820-beyond1lte-cam-avant-alims.dtsi\"\\n'\'' >> \"\$E/\$DTS\"' && g '[ \"\$CA\$CU\" = 00 ] || printf '\''#include \"exynos9820-beyond1lte-cam-alims.dtsi\"\\n'\'' >> \"\$E/\$DTS\"' && g 'controle_dts_cam \"\$E\" \"\$DTS\" \"\$CA\" \"\$CU\" || exit 1'"
+vrai "D2 choix de CAM après PERIC, avec PE, CAM_I2C_HZ et SOCLE_CIS_CLK1" g 'CA=$(choix_cam "${CAM:-0}" "$PROFILE" "$PE" "${CAM_I2C_HZ:-}" "${SOCLE_CIS_CLK1:-}") || exit 1'
 vrai "D3 DTB relu : caméra et I2C_CAM2 à CAM_I2C_HZ, et PERIC sans la caméra" \
 	eval "g 'controle_dtb_cam \"\$DTB\" \"\$CA\" \"\${CAM_I2C_HZ:-}\" || exit 1' &&g '[ \"\$CA\" = 0 ] || { dtb_sans_cam \"\$DTB\" \"\$WORK/sans-cam.dtb\" \"\$HO\" \"\$BO\" || exit 1; DTBP=\$WORK/sans-cam.dtb; }' && g 'controle_dtb_peric \"\$DTBP\" \"\$PE\" \"\$HO\" \"\$FO\" \"\$BO\" \"\$VO\" || exit 1' && g 'DTBP=\$DTB'"
 vrai "D4 refus d'un changement d'option intégrée hors MEDIA_, VIDEO_, V4L2_" \
@@ -229,19 +338,18 @@ vrai "D5 blocs Kconfig IIO et V4L2 : profil root, pas les options d'essai" \
 vrai "D6 modules : dry=1, compatible, aucune dépendance ; hors de l'initramfs" \
 	eval "grep -qF \"grep -q '^dry:.*(default 1)'\" \"\$BB\" && grep -qF \"grep -qF 'Cztos,beyond1lte-cam-avant'\" \"\$BB\" && grep -qF 'i2c-algo-bit|/mc\\.ko|videodev|v4l2-|cam-avant' \"\$BB\""
 . <(sed -n 's/^\t\(CAM_MODS="[^"]*"\)$/\1/p' "$BB")
-vrai "D7 lot : mc, v4l2-dv-timings, videodev, v4l2-async, v4l2-fwnode, cam-avant-b1lte" \
-	test "${CAM_MODS:-}" = "mc.ko v4l2-dv-timings.ko videodev.ko v4l2-async.ko v4l2-fwnode.ko cam-avant-b1lte.ko"
+vrai "D7 lot : mc, v4l2-dv-timings, videodev, v4l2-async, v4l2-fwnode, puis cam-avant-b1lte (CAM=1) et zcam-s5k-b1lte (CAM06=1)" \
+	eval "test \"\${CAM_MODS:-}\" = 'mc.ko v4l2-dv-timings.ko videodev.ko v4l2-async.ko v4l2-fwnode.ko' && g '		CAM_MODS=\"\$CAM_MODS cam-avant-b1lte.ko\"' && g '		CAM_MODS=\"\$CAM_MODS zcam-s5k-b1lte.ko\"'"
 vrai "D8 le compatible du dtsi est celui du pilote" \
 	eval "grep -qF 'compatible = \"ztos,beyond1lte-cam-avant\";' \"\$B1/exynos9820-beyond1lte-cam.dtsi\" && grep -qF '{ .compatible = \"ztos,beyond1lte-cam-avant\" },' \"\$B1/camera/cam-avant-b1lte.c\""
-vrai "D9 noms du dtsi = ceux du pilote (reset, subcam-sel, repos, mclk, ztos,s2mpb02)" \
-	eval "grep -qF 'devm_gpiod_get(dev, \"reset\"' \"\$B1/camera/cam-avant-b1lte.c\" && grep -qF 'devm_gpiod_get(dev, \"subcam-sel\"' \"\$B1/camera/cam-avant-b1lte.c\" && grep -qF 'pinctrl_lookup_state(c->pins, \"repos\")' \"\$B1/camera/cam-avant-b1lte.c\" && grep -qF 'pinctrl_lookup_state(c->pins, \"mclk\")' \"\$B1/camera/cam-avant-b1lte.c\" && grep -qF '\"ztos,s2mpb02\"' \"\$B1/camera/cam-avant-b1lte.c\""
+vrai "D9 noms du dtsi = ceux du pilote (reset, subcam-sel, repos, mclk, cinq alimentations)" \
+	eval "grep -qF 'devm_gpiod_get(dev, \"reset\"' \"\$B1/camera/cam-avant-b1lte.c\" && grep -qF 'devm_gpiod_get(dev, \"subcam-sel\"' \"\$B1/camera/cam-avant-b1lte.c\" && grep -qF 'pinctrl_lookup_state(c->pins, \"repos\")' \"\$B1/camera/cam-avant-b1lte.c\" && grep -qF 'pinctrl_lookup_state(c->pins, \"mclk\")' \"\$B1/camera/cam-avant-b1lte.c\" && for a in vddext vddaf avdd dovdd dvdd; do grep -qE \"^[[:space:]]*\$a-supply = <&pb02_[a-z0-9]+>;\" \"\$B1/exynos9820-beyond1lte-cam.dtsi\" && grep -qF \"{ \\\"\$a\\\", \" \"\$B1/camera/cam-avant-b1lte.c\" || exit 1; done"
 vrai "D9 I2C_CAM2 : ztos,i2c, on_i2c et off_i2c dans le dtsi et dans le pilote" \
 	eval "grep -qF 'ztos,i2c = <&hsi2c_2>;' \"\$B1/exynos9820-beyond1lte-cam.dtsi\" && grep -qF 'pinctrl-names = \"default\", \"on_i2c\", \"off_i2c\";' \"\$B1/exynos9820-beyond1lte-cam.dtsi\" && grep -qF 'of_parse_phandle(dev->of_node, \"ztos,i2c\", 0)' \"\$B1/camera/cam-avant-b1lte.c\" && grep -qF 'pinctrl_lookup_state(c->bus_pins, \"on_i2c\")' \"\$B1/camera/cam-avant-b1lte.c\" && grep -qF 'pinctrl_lookup_state(c->bus_pins, \"off_i2c\")' \"\$B1/camera/cam-avant-b1lte.c\""
 vrai "D13 CAM=1 : I2C_EXYNOS5 en module et la ligne « #define CAM_I2C_HZ » exigés ; dtsi refusé sans CAM_I2C_HZ" \
-	eval "grep -qF 'for s in PINCTRL_EXYNOS=y GPIOLIB=y REGMAP_I2C=y I2C_EXYNOS5=m; do' \"\$BB\" && grep -qF 'grep -qx \"#define CAM_I2C_HZ \$CAM_I2C_HZ\" \"\$E/\$DTS\"' \"\$BB\" && grep -qx '#error \"CAM_I2C_HZ (I2C_CAM2_IPCLK_HZ read by camera.sh) is not defined\"' \"\$B1/exynos9820-beyond1lte-cam.dtsi\""
-vrai "D10 reg du dtsi = adresses du pilote (Q-channel, mux, diviseur)" \
-	test "$(grep -oE 'reg = <0x1a24300c 0x4>, <0x1a241014 0x4>, <0x1a241810 0x4>;' "$B1/exynos9820-beyond1lte-cam.dtsi")|$(grep -E '^#define CIS1_(QCH|MUX|DIV)[[:space:]]' "$B1/camera/cam-avant-b1lte.c" | awk '{print $3}' | paste -sd' ')" = \
-	"reg = <0x1a24300c 0x4>, <0x1a241014 0x4>, <0x1a241810 0x4>;|0x1a241014 0x1a241810 0x1a24300c"
+	eval "grep -qF 'for s in PINCTRL_EXYNOS=y GPIOLIB=y REGMAP_I2C=y I2C_EXYNOS5=m REGULATOR=y; do' \"\$BB\" && grep -qF 'grep -qx \"#define CAM_I2C_HZ \$CAM_I2C_HZ\" \"\$E/\$DTS\"' \"\$BB\" && grep -qx '#error \"CAM_I2C_HZ (I2C_CAM2_IPCLK_HZ read by camera.sh) is not defined\"' \"\$B1/exynos9820-beyond1lte-cam.dtsi\""
+vrai "D10 MCLK : l'horloge du socle dans le dtsi (SOCLE_CIS_CLK1, « mclk », #error sans elle) et dans le pilote ; aucun reg" \
+	test "$(grep -cxE '[[:space:]]*clocks = <SOCLE_CIS_CLK1>;|[[:space:]]*clock-names = "mclk";|#error "SOCLE_CIS_CLK1 \(CIS_CLK1 of the socle, 06-camera.md 3.1\) is not defined"' "$B1/exynos9820-beyond1lte-cam.dtsi")|$(sed -n '/cam_avant: camera-avant {/,/^\t};/p' "$B1/exynos9820-beyond1lte-cam.dtsi" | grep -c 'reg = ')|$(grep -c 'devm_clk_get(dev, "mclk")' "$B1/camera/cam-avant-b1lte.c")" = "3|0|1"
 if [ -f "$KSRC/drivers/media/Kconfig" ]; then
 	vrai "D11 cibles des modules présentes dans 7.3.7 (mc, v4l2-dv-timings, videodev, v4l2-async, v4l2-fwnode)" \
 		eval "grep -qx 'obj-\$(CONFIG_MEDIA_SUPPORT) += mc.o' \"\$KSRC/drivers/media/mc/Makefile\" && grep -qx 'obj-\$(CONFIG_VIDEO_DEV) += v4l2-dv-timings.o videodev.o' \"\$KSRC/drivers/media/v4l2-core/Makefile\" && grep -qx 'obj-\$(CONFIG_V4L2_ASYNC) += v4l2-async.o' \"\$KSRC/drivers/media/v4l2-core/Makefile\" && grep -qx 'obj-\$(CONFIG_V4L2_FWNODE) += v4l2-fwnode.o' \"\$KSRC/drivers/media/v4l2-core/Makefile\""

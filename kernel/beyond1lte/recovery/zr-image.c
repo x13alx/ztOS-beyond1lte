@@ -683,12 +683,17 @@ static int scenario(void)
 		check("volume up: one step back", su.scroll == 112);
 		key(ZR_EV_SELECT);
 		key(ZR_EV_DOWN);
-		check("power again: the keys move the focus again", !su.scrolling && su.scroll == 112 && su.hot[su.focus].id == 1);
+		check("power again: the keys move the focus again (to \"back\")", !su.scrolling && su.scroll == 112 && su.hot[su.focus].id == 2);
 	}
 	touch_id(12);
 	check("the crash tab is selected, from its top", su.tab == ZR_LOG_CRASH && su.scroll == 0);
-	touch_id(1);
-	check("copy over USB is asked of the system", trace[traced - 1] == ZR_ACT_COPY_LOGS);
+	{
+		int copy = 0;
+
+		for (int i = 0; i < su.hots; i++)
+			copy |= su.hot[i].id == 1;
+		check("no \"copy over USB\" any more on the logs screen (2026-12-14)", !copy);
+	}
 	touch_id(2);
 	touch_id(5);
 	check("reset opens the confirmation", su.screen == ZR_S_CONFIRM && !su.word[0]);

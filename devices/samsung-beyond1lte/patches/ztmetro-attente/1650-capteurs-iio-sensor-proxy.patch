@@ -1,0 +1,719 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0121 de ztMETRO (iio-sensor-proxy :
+rotation automatique et luminosité automatique). Numéro accordé par x13alx le
+2026-12-12.
+
+Licence : celle des fichiers modifiés, GPL-2.0-or-later (core/ztlight.h,
+nouveau, sous la même licence).
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12
+(docs/etudes/capteurs-06.md, 5c.4). S'applique après 0001 à 0115.
+- ztmetro.c : sd-bus (bus système, net.hadess.SensorProxy), appels
+  asynchrones seulement ; ClaimAccelerometer (avec /etc/ztos/rotation.on) et
+  ClaimLight (luminosité automatique) écran allumé, Release* écran éteint ;
+  nouvelle demande quand le proxy (re)vient (NameOwnerChanged) ;
+  AccelerometerOrientation remplace la lecture IIO de 0042 (rot_tick retiré ;
+  verrou et dessin de 0042 gardés) ; LightLevel (lux) par core/ztlight.h vers
+  le glissement de brightness-auto (light_goal, partagé) ; ligne de contrôle
+  light-auto on|off ; clé de configuration light_auto (on par défaut) ; une
+  main sur la luminosité l'éteint ; état dans $XDG_RUNTIME_DIR/ztmetro-light.
+- core/ztlight.h (nouveau, C pur) : courbe lux -> L* (table d'Android au
+  centre de ses paliers, crête 400 nits, plancher 18,03), lissage, délais
+  4 s / 8 s ; orientation du proxy -> enum zt_orient.
+- core/ztrotate.h : zt_rot_sample, zt_rot_decide, zt_rot_feed retirés (plus
+  utilisés) ; zt_rot_open gardé pour --render.
+- settings/ztsettings.c : l'interrupteur et le curseur disent light-auto à
+  ztMETRO ; l'état est lu dans ztmetro-light avant celui de sensord.
+- Makefile : libsystemd ; ztmetro dépend de core/ztlight.h.
+
+diff --git a/Makefile b/Makefile
+index 5cdf2b4..40100fc 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,5 +1,5 @@
+ # Builds on the phone itself (aarch64 Arch Linux ARM, wlroots 0.20).
+-PKGS = wlroots-0.20 wayland-server xkbcommon cairo pangocairo librsvg-2.0 gdk-pixbuf-2.0 pixman-1 libdrm egl glesv2
++PKGS = wlroots-0.20 wayland-server xkbcommon cairo pangocairo librsvg-2.0 gdk-pixbuf-2.0 pixman-1 libdrm egl glesv2 libsystemd
+ APP_PKGS = xkbcommon wayland-client wayland-egl egl glesv2 cairo pangocairo gdk-pixbuf-2.0
+ WP := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
+ XDG := $(WP)/stable/xdg-shell/xdg-shell.xml
+@@ -43,7 +43,7 @@ RETRO_DEPS = $(RETRO) core/zrnboard.h retro/dotmatrix.h retro/dm-launcher.h retr
+ DM_WRAP = retro/dm-wrap.c
+ DM_WRAP_LDFLAGS = -Wl,--wrap=cairo_fill,--wrap=cairo_fill_preserve,--wrap=cairo_stroke,--wrap=cairo_stroke_preserve,--wrap=cairo_paint
+ 
+-ztmetro: ztmetro.c core/ztrotate.h core/ztosver.h auth/prompt.c xdg-shell-protocol.h passcoded/passcode-proto.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS)
++ztmetro: ztmetro.c core/ztrotate.h core/ztlight.h core/ztosver.h auth/prompt.c xdg-shell-protocol.h passcoded/passcode-proto.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS)
+ 	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) $(IAL_FLAGS) \
+ 		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(LANG_SRC) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
+ 
+diff --git a/core/ztlight.h b/core/ztlight.h
+new file mode 100644
+index 0000000..ce758cd
+--- /dev/null
++++ b/core/ztlight.h
+@@ -0,0 +1,126 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * ztOS (Galaxy S10, beyond1lte) 0121: what ztMETRO makes of iio-sensor-proxy's
++ * readings. Plain C, no compositor, no D-Bus: built on the PC by
++ * scripts/test-capteurs-ztmetro.sh. Written for ztOS by x13alx, with Claude
++ * (Anthropic), 2026-12-12 (docs/etudes/capteurs-06.md, 5c.4 and 5d).
++ *
++ * - The light: lux to a brightness goal in tenths of a percent L* (what
++ *   `brightness-auto N` takes). The room's light in nits follows Samsung's
++ *   auto-brightness table at its bins' centres (data from framework-res, as
++ *   omonullos-beyondx's ztoscsf-sensord uses it), log-interpolated, then L*
++ *   of the panel's peak, never below the panel's own floor. The readings are
++ *   smoothed in log terms; the goal moves only when the room has been
++ *   different by 3 L* for 4 s (brighter) or 8 s (darker): a hand or a
++ *   shadow over the sensor does nothing.
++ * - The orientation: iio-sensor-proxy's AccelerometerOrientation (the edge
++ *   pointing up) to 0042's enum zt_orient (core/ztrotate.h).
++ */
++#ifndef ZTLIGHT_H
++#define ZTLIGHT_H
++
++#include <math.h>
++#include <stdbool.h>
++#include <string.h>
++
++#define ZT_LIGHT_PEAK_NITS	400.0	/* a model value: the panel is not measured */
++#define ZT_LIGHT_FLOOR_L	18.03	/* the panel's floor (BL_L_FLOOR) */
++#define ZT_LIGHT_SMOOTH		0.35	/* share of each reading taken (log lux) */
++#define ZT_LIGHT_STEP		30	/* tenths of L* the goal must move by */
++#define ZT_LIGHT_UP_MS		4000
++#define ZT_LIGHT_DOWN_MS	8000
++
++/* tenths of a percent L* for a room of `lux` */
++static inline int zt_light_permille(double lux) {
++	static const double pts[][2] = {	/* lux, nits */
++		{ 1, 10 }, { 7, 25 }, { 55, 110 }, { 700, 170 }, { 1400, 250 }, { 2500, 400 },
++	};
++	const int n = (int)(sizeof(pts) / sizeof(pts[0]));
++	double nits;
++	if (!(lux > pts[0][0])) {
++		nits = pts[0][1];
++	} else if (lux >= pts[n - 1][0]) {
++		nits = pts[n - 1][1];
++	} else {
++		int i = 1;
++		while (lux > pts[i][0]) {
++			i++;
++		}
++		double t = log(lux / pts[i - 1][0]) / log(pts[i][0] / pts[i - 1][0]);
++		nits = pts[i - 1][1] + t * (pts[i][1] - pts[i - 1][1]);
++	}
++	double l = 116.0 * cbrt(nits / ZT_LIGHT_PEAK_NITS) - 16.0;
++	l = l < ZT_LIGHT_FLOOR_L ? ZT_LIGHT_FLOOR_L : l > 100.0 ? 100.0 : l;
++	return (int)lround(l * 10.0);
++}
++
++struct zt_light {
++	double smooth;		/* log10(lux + 1), < 0 before the first reading */
++	int goal;		/* the last goal sent, -1 none (screen just on) */
++	int way;		/* the way the room pulls: -1, 0, 1 */
++	long long since_ms;	/* since when it pulls that way */
++};
++
++static inline void zt_light_reset(struct zt_light *s) {
++	s->smooth = -1.0;
++	s->goal = -1;
++	s->way = 0;
++	s->since_ms = 0;
++}
++
++/* The goal to send now, or -1. Called with each reading (lux >= 0) and from
++ * a timer while zt_light_waiting() (lux < 0: no new reading). */
++static inline int zt_light_feed(struct zt_light *s, double lux, long long now_ms) {
++	if (lux >= 0) {
++		double v = log10(lux + 1.0);
++		s->smooth = s->smooth < 0 ? v : s->smooth + (v - s->smooth) * ZT_LIGHT_SMOOTH;
++	}
++	if (s->smooth < 0) {
++		return -1;
++	}
++	int target = zt_light_permille(pow(10.0, s->smooth) - 1.0);
++	if (s->goal < 0) {	/* the first: straight there */
++		s->way = 0;
++		return s->goal = target;
++	}
++	int d = target - s->goal;
++	int way = d >= ZT_LIGHT_STEP ? 1 : d <= -ZT_LIGHT_STEP ? -1 : 0;
++	if (way != s->way) {
++		s->way = way;
++		s->since_ms = now_ms;
++	}
++	if (way && now_ms - s->since_ms >= (way > 0 ? ZT_LIGHT_UP_MS : ZT_LIGHT_DOWN_MS)) {
++		s->way = 0;
++		return s->goal = target;
++	}
++	return -1;
++}
++
++/* a change in the room is being timed: call zt_light_feed(-1) again soon */
++static inline bool zt_light_waiting(const struct zt_light *s) {
++	return s->way != 0;
++}
++
++/*
++ * AccelerometerOrientation (iio-sensor-proxy, after the mount matrix) to
++ * 0042's orientation: "left-up" is the left edge up, the phone on its right
++ * side; "right-up" the other. -1: no change ("bottom-up" is not supported,
++ * "undefined" is flat or moving).
++ */
++static inline int zt_orient_from_proxy(const char *o) {
++	if (!o) {
++		return -1;
++	}
++	if (strcmp(o, "normal") == 0) {
++		return ZT_ORIENT_UP;
++	}
++	if (strcmp(o, "right-up") == 0) {
++		return ZT_ORIENT_LEFT;
++	}
++	if (strcmp(o, "left-up") == 0) {
++		return ZT_ORIENT_RIGHT;
++	}
++	return -1;
++}
++
++#endif
+diff --git a/core/ztrotate.h b/core/ztrotate.h
+index 56a8b8f..b606fec 100644
+--- a/core/ztrotate.h
++++ b/core/ztrotate.h
+@@ -115,72 +115,8 @@ static bool zt_rot_open(struct zt_rot *r) {
+ 	return true;
+ }
+ 
+-/* One reading, in m/s^2 when the scale is known, turned by the mount matrix. */
+-static bool zt_rot_sample(const struct zt_rot *r, double a[3]) {
+-	static const char axis[3] = { 'x', 'y', 'z' };
+-	char path[400], buf[64];
+-	double raw[3];
+-	for (int i = 0; i < 3; i++) {
+-		snprintf(path, sizeof(path), "%s/in_accel_%c_raw", r->dir, axis[i]);
+-		if (!zt_rot_read_line(path, buf, sizeof(buf)) || sscanf(buf, "%lf", &raw[i]) != 1) {
+-			return false;
+-		}
+-		if (r->scale > 0) {
+-			raw[i] *= r->scale;
+-		}
+-	}
+-	for (int i = 0; i < 3; i++) {
+-		a[i] = r->mount[3 * i] * raw[0] + r->mount[3 * i + 1] * raw[1] + r->mount[3 * i + 2] * raw[2];
+-	}
+-	return true;
+-}
+-
+-/* What one reading says: an enum zt_orient, or -1 for no say. Without a
+- * scale, the size of the reading cannot be judged, only its direction. */
+-static int zt_rot_decide(const double a[3], bool scaled) {
+-	double g = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+-	if (g <= 0 || (scaled && (g < ZT_ROT_G_MIN || g > ZT_ROT_G_MAX))) {
+-		return -1;
+-	}
+-	double tilt = asin(fabs(a[2]) / g) * 180.0 / M_PI;
+-	if (tilt > ZT_ROT_FLAT_DEG) {
+-		return -1;
+-	}
+-	double round = atan2(a[0], a[1]) * 180.0 / M_PI;	/* 0 upright, +90 left side down */
+-	if (fabs(round) <= ZT_ROT_UP_DEG) {
+-		return ZT_ORIENT_UP;
+-	}
+-	if (round >= ZT_ROT_SIDE_MIN_DEG && round <= ZT_ROT_SIDE_MAX_DEG) {
+-		return ZT_ORIENT_LEFT;
+-	}
+-	if (round <= -ZT_ROT_SIDE_MIN_DEG && round >= -ZT_ROT_SIDE_MAX_DEG) {
+-		return ZT_ORIENT_RIGHT;
+-	}
+-	return -1;
+-}
+-
+-/* Feed one reading; true when the shell should turn to r->current. A new
+- * answer has to hold ZT_ROT_SETTLE_MS; no say keeps the clock running. */
+-static bool zt_rot_feed(struct zt_rot *r, const double a[3], long long now_ms) {
+-	int say = zt_rot_decide(a, r->scale > 0);
+-	if (say < 0) {
+-		return false;
+-	}
+-	if (say == r->current) {
+-		r->candidate = -1;
+-		return false;
+-	}
+-	if (say != r->candidate) {
+-		r->candidate = say;
+-		r->since_ms = now_ms;
+-		return false;
+-	}
+-	if (now_ms - r->since_ms < ZT_ROT_SETTLE_MS) {
+-		return false;
+-	}
+-	r->current = say;
+-	r->candidate = -1;
+-	return true;
+-}
++/* ztOS 0121: the readings, the decision and its delay are iio-sensor-proxy's
++ * now (AccelerometerOrientation, core/ztlight.h); zt_rot_open is kept for
++ * --render's look of the rotation lock tile. */
+ 
+ #endif
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index f887a46..bf0729c 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -1431,8 +1431,25 @@ static void perf_tell(const char *command) {
+ static bool light_sensor;
+ 
+ static void auto_load(void) {
+-	char line[64];
+-	FILE *f = fopen("/run/ztoscsf-sensors/status", "r");
++	char line[64], path[256];
++	/* ztOS 0121: the shell's, from iio-sensor-proxy, before sensord's */
++	FILE *f = fopen(runtime_file(path, sizeof(path), "ztmetro-light"), "r");
++	if (f) {
++		light_sensor = false;
++		app.autobrightness = false;
++		while (fgets(line, sizeof(line), f)) {
++			if (strncmp(line, "auto=", 5) == 0) {
++				app.autobrightness = strncmp(line + 5, "on", 2) == 0;
++			} else if (strncmp(line, "sensor=", 7) == 0) {
++				light_sensor = strncmp(line + 7, "yes", 3) == 0;
++			}
++		}
++		fclose(f);
++		if (light_sensor) {
++			return;
++		}
++	}
++	f = fopen("/run/ztoscsf-sensors/status", "r");
+ 	if (!f) f = fopen("/run/zrn-sensors/status", "r");
+ 	light_sensor = f != NULL;
+ 	app.autobrightness = false;	/* no daemon, no sensor */
+@@ -7553,6 +7570,11 @@ static void activate(int action, int arg) {
+ 		app.autobrightness = !app.autobrightness;
+ 		pipe_tell("/run/ztoscsf-sensord.ctl", app.autobrightness ? "auto on\n" : "auto off\n");
+ 		pipe_tell("/run/zrn-sensord.ctl", app.autobrightness ? "auto on\n" : "auto off\n");
++		{	/* ztOS 0121: the shell's own, from iio-sensor-proxy */
++			char ctl[256];
++			pipe_tell(runtime_file(ctl, sizeof(ctl), "ztmetro.ctl"),
++				app.autobrightness ? "light-auto on\n" : "light-auto off\n");
++		}
+ 		if (!app.autobrightness) {
+ 			config_save();	/* back to the level the slider shows */
+ 		}
+@@ -7783,6 +7805,8 @@ static void slide(int action, int value, bool done) {
+ 			/* a hand on the slider takes over from the light sensor */
+ 			app.autobrightness = false;
+ 			pipe_tell("/run/ztoscsf-sensord.ctl", "auto off\n");
++			char ctl[256];	/* ztOS 0121 */
++			pipe_tell(runtime_file(ctl, sizeof(ctl), "ztmetro.ctl"), "light-auto off\n");
+ 		}
+ 		/* live to the shell, which eases between these: a step every frame,
+ 		 * finer than a percent. The lifted position always goes */
+diff --git a/ztmetro.c b/ztmetro.c
+index 499916e..eaddc26 100644
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -223,6 +223,8 @@
+ #include <time.h>
+ #include <unistd.h>
+ #include "core/ztrotate.h"	/* ztOS 0042: the automatic rotation */
++#include "core/ztlight.h"	/* ztOS 0121: iio-sensor-proxy's light and orientation */
++#include <systemd/sd-bus.h>	/* ztOS 0121 */
+ #include "core/ztosver.h"	/* ztOS 0067: the boot screen's name line */
+ #include "core/ztos-hw.h"	/* ztOS 0113: hw_status_or_zbatt */
+ 
+@@ -1114,11 +1116,20 @@ struct zt_server {
+ 	bool shade_torch;
+ 	bool shade_rotation;	/* ztOS 0042: the rotation lock (the tile lit: locked upright) */
+ 	/* ztOS 0042: the automatic rotation, off unless the switch file and the
+-	 * hub's accelerometer are both there (core/ztrotate.h) */
++	 * hub's accelerometer are both there (0121: the accelerometer as
++	 * iio-sensor-proxy has it) */
+ 	bool rot_on;
+ 	int orient;		/* enum zt_orient: the way the shown app is turned */
+-	struct zt_rot rot;
+-	struct wl_event_source *rot_timer;
++	struct zt_rot rot;	/* 0121: rot.current only, the proxy's last answer */
++	/* ztOS 0121: iio-sensor-proxy, claimed while the screen is on */
++	bool rot_switch;	/* /etc/ztos/rotation.on, read at start */
++	bool light_auto;	/* config light_auto (on by default), Settings' switch */
++	bool light_sensor;	/* the proxy has an ambient light sensor */
++	struct zt_light light;
++	struct wl_event_source *light_timer;
++	sd_bus *sp_bus;
++	struct wl_event_source *sp_source, *sp_timer;
++	bool sp_accel, sp_light;	/* claimed (or asked) */
+ 	bool shade_airplane;
+ 	bool shade_location;
+ 	bool shade_notifs_cleared;
+@@ -3835,8 +3846,12 @@ static void pipe_tell(const char *path, const char *command);
+ 
+ /* A hand on a brightness control takes over from the light sensor: tell
+  * sensord to stop auto brightness, as the settings slider does. */
++static void light_auto_set(struct zt_server *server, bool on);	/* ztOS 0121 */
+ static void backlight_manual(void) {
+ 	pipe_tell("/run/ztoscsf-sensord.ctl", "auto off\n");
++	if (bl.server && bl.server->light_auto) {
++		light_auto_set(bl.server, false);	/* ztOS 0121: ours too */
++	}
+ }
+ 
+ /* ZTMETRO_CUTOUT=<w>x<h>[@left|@right]: a hole in the glass at the top, in the
+@@ -4020,6 +4035,8 @@ static void load_config(struct zt_server *server) {
+         } else if (strcmp(key, "media_volume") == 0) {
+             int n = atoi(value);
+             server->volume = (n < 0 ? 0 : n > 100 ? 100 : n) * VOLUME_MAX / 100;
++        } else if (strcmp(key, "light_auto") == 0) {	/* ztOS 0121 */
++			server->light_auto = strcmp(value, "off") != 0 && strcmp(value, "0") != 0;
+         } else if (strcmp(key, "haptics") == 0) {
+ 			server->haptics_enabled = strcmp(value, "off") != 0 && strcmp(value, "0") != 0;
+ 		} else if (strcmp(key, "haptic_strength") == 0) {
+@@ -11770,25 +11787,280 @@ static void rot_apply(struct zt_server *server, int orient) {
+ 	damage(server);
+ }
+ 
+-/* ztOS 0042: a reading every ZT_ROT_POLL_MS, only while an app is shown on a
+- * lit, unlocked screen with the lock off; the shell itself stays upright */
+-static int rot_tick(void *data) {
++/* ---- ztOS 0121: iio-sensor-proxy (docs/etudes/capteurs-06.md, 5d) ----
++ * On the system bus, net.hadess.SensorProxy: the accelerometer is claimed
++ * while the screen is on with /etc/ztos/rotation.on, the light while the
++ * screen is on with auto brightness; released as it goes dark (the hub then
++ * stops them). AccelerometerOrientation takes the place of 0042's own
++ * reading of IIO; LightLevel goes through core/ztlight.h to the same glide
++ * as `brightness-auto`. Asynchronous calls only: a proxy that is not there
++ * (yet) costs nothing, and its arrival (NameOwnerChanged) claims again. */
++#define SP_NAME	"net.hadess.SensorProxy"
++#define SP_PATH	"/net/hadess/SensorProxy"
++
++static struct zt_server *sp_server;
++static bool sp_busy;	/* inside sd_bus_process: the outer loop flushes */
++
++/* Settings reads this: auto=on|off, sensor=yes|no */
++static void light_status(struct zt_server *server) {
++	char path[256], tmp[264];
++	runtime_file(path, sizeof(path), "ztmetro-light");
++	snprintf(tmp, sizeof(tmp), "%s.new", path);
++	FILE *f = fopen(tmp, "w");
++	if (f) {
++		fprintf(f, "auto=%s\nsensor=%s\n", server->light_auto ? "on" : "off",
++			server->light_sensor ? "yes" : "no");
++		fclose(f);
++		rename(tmp, path);
++	}
++}
++
++/* the light sensor's goal, tenths of a percent: a slow glide (as `brightness-auto`) */
++static void light_goal(struct zt_server *server, int permille) {
++	server->shade_brightness = permille < 20 ? 2 : permille > 1000 ? 100 : (permille + 5) / 10;
++	if (bl.mode == BL_TABLE) {
++		ramp_goal(permille / 10.0, BL_AUTO_SPEED, true);
++	} else {
++		backlight_set(server->shade_brightness);
++	}
++	if (bl.mode != BL_TABLE || server->shade_open || server->shade_h > 0) {
++		damage(server);
++	}
++}
++
++static void sp_flush(struct zt_server *server);
++
++static void light_feed(struct zt_server *server, double lux) {
++	if (!server->light_auto || !server->screen_on) {
++		return;
++	}
++	int g = zt_light_feed(&server->light, lux, (long long)now_ms());
++	if (g >= 0) {
++		wlr_log(WLR_DEBUG, "light: %.0f lux -> brightness %d", lux, g);
++		light_goal(server, g);
++	}
++	if (server->light_timer) {
++		wl_event_source_timer_update(server->light_timer, zt_light_waiting(&server->light) ? 500 : 0);
++	}
++}
++
++static int light_tick(void *data) {
++	light_feed(data, -1.0);
++	return 0;
++}
++
++static int sp_reply(sd_bus_message *m, void *data, sd_bus_error *err) {
++	const char *what = data;
++	const sd_bus_error *e = sd_bus_message_get_error(m);
++	if (e) {
++		wlr_log(WLR_INFO, "sensors: %s: %s", what, e->message ? e->message : e->name);
++		/* not claimed: tried again when the proxy (re)appears */
++		if (strstr(what, "ClaimAccel")) sp_server->sp_accel = false;
++		if (strstr(what, "ClaimLight")) sp_server->sp_light = false;
++	}
++	return 0;
++}
++
++static void sp_call(struct zt_server *server, const char *method) {
++	int r = sd_bus_call_method_async(server->sp_bus, NULL, SP_NAME, SP_PATH, SP_NAME, method,
++		sp_reply, (void *)method, "");
++	if (r < 0) {
++		wlr_log(WLR_INFO, "sensors: %s: %s", method, strerror(-r));
++	}
++}
++
++static void sp_props(struct zt_server *server, sd_bus_message *m);
++
++static int sp_getall_done(sd_bus_message *m, void *data, sd_bus_error *err) {
++	if (!sd_bus_message_is_method_error(m, NULL)) {
++		sp_props(data, m);
++	}
++	return 0;
++}
++
++/* claims and releases to match the screen and the switches */
++static void sp_claims(struct zt_server *server) {
++	if (!server->sp_bus) {
++		return;
++	}
++	bool accel = server->screen_on && server->rot_switch;
++	bool light = server->screen_on && server->light_auto;
++	bool asked = false;
++	if (accel != server->sp_accel) {
++		server->sp_accel = accel;
++		sp_call(server, accel ? "ClaimAccelerometer" : "ReleaseAccelerometer");
++		asked |= accel;
++	}
++	if (light != server->sp_light) {
++		server->sp_light = light;
++		zt_light_reset(&server->light);
++		sp_call(server, light ? "ClaimLight" : "ReleaseLight");
++		asked |= light;
++	}
++	if (asked) {	/* the values in place now */
++		sd_bus_call_method_async(server->sp_bus, NULL, SP_NAME, SP_PATH,
++			"org.freedesktop.DBus.Properties", "GetAll", sp_getall_done, server, "s", SP_NAME);
++	}
++	sp_flush(server);
++}
++
++static void sensors_orient(struct zt_server *server, const char *o) {
++	int to = zt_orient_from_proxy(o);
++	if (to < 0) {
++		return;	/* flat, moving or upside down: as it is */
++	}
++	server->rot.current = to;
++	if (server->rot_on && !server->shade_rotation) {
++		rot_apply(server, to);
++	}
++}
++
++/* a{sv} of the proxy's properties (GetAll's answer, PropertiesChanged's 2nd) */
++static void sp_props(struct zt_server *server, sd_bus_message *m) {
++	const char *key, *o = NULL;
++	double lux = -1.0;
++	bool lux_unit = true;
++	if (sd_bus_message_enter_container(m, 'a', "{sv}") < 0) {
++		return;
++	}
++	while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
++		if (sd_bus_message_read(m, "s", &key) < 0) {
++			return;
++		}
++		int b = 0;
++		const char *t = NULL;
++		if (strcmp(key, "AccelerometerOrientation") == 0 &&
++				sd_bus_message_read(m, "v", "s", &t) >= 0) {
++			o = t;
++		} else if (strcmp(key, "LightLevel") == 0 && sd_bus_message_read(m, "v", "d", &lux) >= 0) {
++		} else if (strcmp(key, "LightLevelUnit") == 0 && sd_bus_message_read(m, "v", "s", &t) >= 0) {
++			lux_unit = strcmp(t, "lux") == 0;
++		} else if (strcmp(key, "HasAccelerometer") == 0 && sd_bus_message_read(m, "v", "b", &b) >= 0) {
++			bool on = server->rot_switch && b;
++			if (on != server->rot_on) {
++				wlr_log(WLR_INFO, "rotation: %s (iio-sensor-proxy)", on ? "automatic" : "off");
++				server->rot_on = on;
++				if (!on) {
++					rot_apply(server, ZT_ORIENT_UP);
++				}
++				draw_shade(server);
++				damage(server);
++			}
++		} else if (strcmp(key, "HasAmbientLight") == 0 && sd_bus_message_read(m, "v", "b", &b) >= 0) {
++			if (server->light_sensor != (bool)b) {
++				server->light_sensor = b;
++				light_status(server);
++			}
++		} else if (sd_bus_message_skip(m, "v") < 0) {
++			return;
++		}
++		if (sd_bus_message_exit_container(m) < 0) {
++			return;
++		}
++	}
++	sd_bus_message_exit_container(m);
++	if (o && server->sp_accel) {
++		sensors_orient(server, o);
++	}
++	if (lux >= 0 && lux_unit && server->sp_light) {
++		light_feed(server, lux);
++	}
++}
++
++static int sp_changed(sd_bus_message *m, void *data, sd_bus_error *err) {
++	const char *iface;
++	if (sd_bus_message_read(m, "s", &iface) >= 0 && strcmp(iface, SP_NAME) == 0) {
++		sp_props(data, m);
++	}
++	return 0;
++}
++
++/* the proxy came or went: claims are per connection, so start again */
++static int sp_owner(sd_bus_message *m, void *data, sd_bus_error *err) {
+ 	struct zt_server *server = data;
+-	wl_event_source_timer_update(server->rot_timer, ZT_ROT_POLL_MS);
+-	if (!server->screen_on || server->locked || server->shade_rotation ||
+-			!server->shown || !server->shown->mapped) {
++	const char *name, *old, *now;
++	if (sd_bus_message_read(m, "sss", &name, &old, &now) < 0 || strcmp(name, SP_NAME) != 0) {
+ 		return 0;
+ 	}
+-	double a[3];
+-	if (!zt_rot_sample(&server->rot, a)) {
+-		return 0;	/* gone or unreadable: stays as it is */
++	wlr_log(WLR_INFO, "sensors: iio-sensor-proxy %s", now[0] ? "there" : "gone");
++	server->sp_accel = server->sp_light = false;
++	if (!now[0] && server->light_sensor) {
++		server->light_sensor = false;
++		light_status(server);
++	}
++	sp_claims(server);
++	return 0;
++}
++
++static void sp_flush(struct zt_server *server) {
++	if (!server->sp_bus || sp_busy) {
++		return;
++	}
++	int r;
++	sp_busy = true;
++	while ((r = sd_bus_process(server->sp_bus, NULL)) > 0) {
+ 	}
+-	if (zt_rot_feed(&server->rot, a, (long long)now_ms())) {
+-		rot_apply(server, server->rot.current);
++	sp_busy = false;
++	if (r < 0 || sd_bus_flush(server->sp_bus) < 0) {
++		wlr_log(WLR_ERROR, "sensors: the system bus went away: no more sensors");
++		wl_event_source_remove(server->sp_source);
++		wl_event_source_remove(server->sp_timer);
++		server->sp_bus = sd_bus_flush_close_unref(server->sp_bus);
++		return;
+ 	}
++	uint64_t until;
++	if (sd_bus_get_timeout(server->sp_bus, &until) >= 0 && until != UINT64_MAX) {
++		struct timespec ts;
++		clock_gettime(CLOCK_MONOTONIC, &ts);
++		uint64_t now = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
++		wl_event_source_timer_update(server->sp_timer, until > now ? (int)((until - now) / 1000u) + 1 : 1);
++	}
++}
++
++static int sp_ready(int fd, uint32_t mask, void *data) {
++	sp_flush(data);
+ 	return 0;
+ }
+ 
++static int sp_timed_out(void *data) {
++	sp_flush(data);
++	return 0;
++}
++
++static void sensors_start(struct zt_server *server) {
++	sp_server = server;
++	server->rot_switch = access(ZT_ROT_SWITCH, F_OK) == 0;
++	light_status(server);	/* no sensor until the proxy says so */
++	server->light_timer = wl_event_loop_add_timer(server->loop, light_tick, server);
++	int r = sd_bus_open_system(&server->sp_bus);
++	if (r < 0) {
++		wlr_log(WLR_INFO, "sensors: no system bus (%s): no rotation, no auto brightness", strerror(-r));
++		server->sp_bus = NULL;
++		return;
++	}
++	sd_bus_match_signal_async(server->sp_bus, NULL, "org.freedesktop.DBus", "/org/freedesktop/DBus",
++		"org.freedesktop.DBus", "NameOwnerChanged", sp_owner, NULL, server);
++	sd_bus_match_signal_async(server->sp_bus, NULL, SP_NAME, SP_PATH,
++		"org.freedesktop.DBus.Properties", "PropertiesChanged", sp_changed, NULL, server);
++	server->sp_source = wl_event_loop_add_fd(server->loop, sd_bus_get_fd(server->sp_bus),
++		WL_EVENT_READABLE, sp_ready, server);
++	server->sp_timer = wl_event_loop_add_timer(server->loop, sp_timed_out, server);
++	wlr_log(WLR_INFO, "sensors: iio-sensor-proxy (rotation %s, auto brightness %s)",
++		server->rot_switch ? "switched on" : "off", server->light_auto ? "on" : "off");
++	sp_claims(server);
++}
++
++/* Settings' switch, or a hand on a brightness control (off) */
++static void light_auto_set(struct zt_server *server, bool on) {
++	if (on == server->light_auto) {
++		return;
++	}
++	server->light_auto = on;
++	config_keep_text("light_auto", on ? "on" : "off");
++	light_status(server);
++	sp_claims(server);
++}
++
+ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data) {
+ 	struct zt_server *server = wl_container_of(listener, server, new_xdg_toplevel);
+ 	struct wlr_xdg_toplevel *xdg_toplevel = data;
+@@ -13875,6 +14147,7 @@ static void screen_set_how(struct zt_server *server, bool on, bool ear) {
+ 		}
+ 	}
+ 	wlr_log(WLR_INFO, "screen %s%s", on ? "on" : "off", ear ? " (ear)" : "");
++	sp_claims(server);	/* ztOS 0121: the sensors only while it is lit */
+ 	if (!on && !ear) {
+ 		/* locked as it goes dark (lock() itself runs as it comes back on,
+ 		 * and waking is silent) */
+@@ -17311,15 +17584,10 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 		}
+ 	} else if (sscanf(line, "brightness-auto %d", &id) == 1) {
+ 		/* the light sensor's goal, tenths of a percent: a slow glide here */
+-		server->shade_brightness = id < 20 ? 2 : id > 1000 ? 100 : (id + 5) / 10;
+-		if (bl.mode == BL_TABLE) {
+-			ramp_goal(id / 10.0, BL_AUTO_SPEED, true);
+-		} else {
+-			backlight_set(server->shade_brightness);
+-		}
+-		if (bl.mode != BL_TABLE || server->shade_open || server->shade_h > 0) {
+-			damage(server);
+-		}
++		light_goal(server, id);	/* ztOS 0121: shared with iio-sensor-proxy's */
++	} else if (strncmp(line, "light-auto ", 11) == 0) {
++		/* ztOS 0121: Settings' "Automatically adjust brightness" */
++		light_auto_set(server, strncmp(line + 11, "on", 2) == 0);
+ 	} else if (sscanf(line, "brightness %d", &id) == 1) {
+ 		/* from an ambient light program or settings: 1..100 */
+ 		server->shade_brightness = id < 1 ? 1 : id > 100 ? 100 : id;
+@@ -21260,6 +21528,7 @@ int main(int argc, char *argv[]) {
+ 	for (int i = 0; i < 8; i++) {
+ 		server.shade_press[i] = 1.0f;
+ 	}
++	server.light_auto = true;	/* ztOS 0121: until the config says off */
+ 	load_config(&server);
+ 	/* The style, once for the whole session: ztmetro-session exports it from
+ 	 * the config as ZTRF_SHELL_STYLE; every app started from here inherits it.
+@@ -21458,15 +21727,12 @@ int main(int argc, char *argv[]) {
+ 	server.volume_repeat_timer = wl_event_loop_add_timer(server.loop, volume_repeat, &server);
+ 	server.volume_pip_timer = wl_event_loop_add_timer(server.loop, volume_pip, &server);
+ 	server.peek_timer = wl_event_loop_add_timer(server.loop, peek_timed_out, &server);
+-	/* ztOS 0042: the automatic rotation, only with its switch file and the
+-	 * hub's accelerometer; otherwise not even a timer */
++	/* ztOS 0042: the automatic rotation, only with its switch file and an
++	 * accelerometer; 0121: both, and the light, through iio-sensor-proxy */
+ 	server.orient = ZT_ORIENT_UP;
+-	server.rot_on = zt_rot_open(&server.rot);
+-	if (server.rot_on) {
+-		wlr_log(WLR_INFO, "rotation: automatic, %s", server.rot.dir);
+-		server.rot_timer = wl_event_loop_add_timer(server.loop, rot_tick, &server);
+-		wl_event_source_timer_update(server.rot_timer, ZT_ROT_POLL_MS);
+-	}
++	server.rot.current = ZT_ORIENT_UP;
++	zt_light_reset(&server.light);
++	sensors_start(&server);
+ 	server.live_fd = -1;
+ 	live_watch_start(&server);
+ 	server.net_timer = wl_event_loop_add_timer(server.loop, net_tick, &server);

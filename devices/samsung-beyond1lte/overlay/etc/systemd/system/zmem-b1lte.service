@@ -1,0 +1,15 @@
+# Galaxy S10 (beyond1lte), ztOS 0.6 ligne 14 : la zone réservée
+# sec-rdx-bootdev (173 Mio) rendue à Linux par zmem-b1lte.ko
+# (docs/versions/06-veille.md, partie M). Coupé par défaut : rien n'est
+# chargé sans le témoin /var/lib/ztos/memoire.on. Écrit pour ztOS beyond1lte
+# par x13alx, avec Claude (Anthropic), 2026-12-12. Activé par layer.sh (lien
+# dans multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zmem-b1lte (Galaxy S10) : zone sec-rdx-bootdev rendue à Linux
+ConditionPathExists=/var/lib/ztos/memoire.on
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/modprobe zmem-b1lte dry=0

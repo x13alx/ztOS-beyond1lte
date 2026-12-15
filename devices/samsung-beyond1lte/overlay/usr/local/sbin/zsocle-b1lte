@@ -1,0 +1,177 @@
+#!/bin/sh
+# zsocle-b1lte : met en marche le socle de ztOS 0.6 (Galaxy S10, beyond1lte) :
+# l'ACPM, puis le PMIC, la RTC et la DVFS tenus par le noyau
+# (docs/versions/06-socle.md, sections 0 bis, 5 et 12). Écrit pour ztOS
+# beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12.
+#
+#   zsocle-b1lte charger    au démarrage (zsocle-b1lte.service)
+#   zsocle-b1lte etat       ce qui est en marche, sans rien changer
+#
+# TÉMOIN (décision de x13alx du 2026-12-12, D3) : /var/lib/ztos/socle.on, dans
+# les données, comme console-serie.on. ABSENT PAR DÉFAUT : rien n'est chargé,
+# zacpm-b1lte garde l'ACPM comme en 0.5.2. Le fichier peut nommer des
+# pièces (sous-témoins), séparées par des blancs : acpm cmu pmic rtc dvfs ; vide,
+# il les demande toutes.
+#
+# UN SEUL PROPRIÉTAIRE : le noyau et zacpm-b1lte ne partagent pas la file de
+# l'ACPM, et tous les usages de zacpm-b1lte (tactile et codec : pmic ; heure :
+# rtc ; fréquences : dvfs) passent au noyau dans la même marche. D'où :
+#   - REFUS (code 2, rien chargé) si le témoin demande une pièce inconnue,
+#     une pièce pas encore écrite, ou un ensemble incomplet (acpm sans pmic,
+#     rtc et dvfs) ;
+#   - avant le premier module : le verrou de zacpm-b1lte
+#     (/run/zacpm-b1lte.lock) est pris et gardé, et la marque
+#     /run/zsocle-b1lte/acpm posée ; zacpm-b1lte refuse dès lors tout accès
+#     (code 5) ;
+#   - si le noyau ne prend pas l'ACPM : modules retirés, marque et verrou
+#     rendus, zacpm-b1lte reprend (code 1).
+# Les modules sont sur liste noire (/etc/modprobe.d/zsocle-b1lte.conf) : seul
+# ce script les charge, par leur nom. Sauf rtc_s5m, intégré au noyau : il ne
+# se lie qu'à la cellule « s2mps19-rtc » que sec_acpm crée ; « modprobe
+# rtc_s5m » ne fait rien, la pièce rtc vérifie la liaison.
+#
+# Variables d'ESSAI seulement (scripts/test-zsocle-b1lte.sh) : ZSOCLE_DIR,
+# ZSOCLE_RUN, ZSOCLE_SYS, ZSOCLE_MODPROBE, ZSOCLE_PAS.
+set -u
+DIR=${ZSOCLE_DIR:-/var/lib/ztos}
+TEMOIN=$DIR/socle.on
+# Sous-témoin d'écriture des fréquences (revue croisée du shell 13, défaut 4) :
+# avec lui, zt_cpufreq_exynos9820 et zt_g3d_exynos9820 sont chargés avec
+# ecrire=1 ; sans lui, ecrire=0 (simulation), et c'est dit fort : zgov-b1lte
+# ne tourne plus (un seul propriétaire), les fréquences restent celles de
+# S-Boot, le refroidissement par les fréquences est simulé.
+ECRIRE=$DIR/socle-ecrire.on
+RUNB=${ZSOCLE_RUN:-/run}
+RUN=$RUNB/zsocle-b1lte
+LOCK=$RUNB/zacpm-b1lte.lock
+SYS=${ZSOCLE_SYS:-/sys}
+MODPROBE=${ZSOCLE_MODPROBE:-modprobe}
+PAS=${ZSOCLE_PAS:-0.1}
+
+# pièces : modules dans l'ordre de chargement ; « - » = pas encore écrite
+PIECES="acpm cmu pmic rtc dvfs"
+REQUIS="acpm cmu pmic rtc dvfs"
+modules_de() {
+	case $1 in
+	acpm) echo "exynos_mailbox acpm_protocol" ;;	# S1 (S2 : horloges intégrées)
+	cmu) echo zt_cis_exynos9820 ;;			# horloges des capteurs (06-camera.md 3.1.1)
+	pmic) echo "sec_acpm s2mps19_ztos_regulator" ;;	# S3 (S4, sorties BUCK : si un usage le demande)
+	rtc) echo rtc_s5m ;;			# S5 : intégré (modprobe ne fait rien), sa cellule naît avec sec_acpm
+	dvfs) echo "zt_cpufreq_exynos9820 zt_g3d_exynos9820" ;;	# S6 : cœurs et G3D (ecrire=0 par défaut)
+	*) echo ? ;;
+	esac
+}
+
+say() { echo "zsocle: $*"; echo "zsocle: $*" > /dev/kmsg 2>/dev/null; return 0; }
+etat_ecrit() { mkdir -p "$RUN" && printf '%s\n' "$@" > "$RUN/etat"; }
+lie() {	# lie PILOTE : vrai si le pilote de plate-forme est lié à un appareil
+	for d in "$SYS"/bus/platform/drivers/$1/*; do
+		# un lien = un appareil lié (ex. firmware:power-management),
+		# sauf « module » ; « * » seul : dossier vide ou absent
+		case ${d##*/} in module|'*') ;; *) [ -L "$d" ] && return 0 ;; esac
+	done
+	return 1
+}
+acpm_liee() { lie exynos-acpm-protocol; }
+# pièce en place : ses pilotes liés (noms des pilotes dans exynos-acpm.c,
+# sec-acpm.c, s2mps19-ztos-regulator.c, rtc-s5m.c et zt_cpufreq_exynos9820.c)
+en_place() {
+	case $1 in
+	acpm) acpm_liee ;;
+	cmu) lie zt-cis-exynos9820 ;;
+	pmic) lie sec-pmic-acpm && lie s2mps19-ztos-regulator ;;
+	rtc) lie s5m-rtc ;;
+	dvfs) lie zt-cpufreq-exynos9820 && lie zt-g3d-exynos9820 ;;
+	*) return 0 ;;
+	esac
+}
+
+# demande : les pièces voulues par le témoin, ou code 2
+demande() {
+	w=$(tr -s ' \t\n' '   ' < "$TEMOIN" 2>/dev/null | sed 's/^ *//; s/ *$//')
+	[ -n "$w" ] || w=$PIECES
+	for p in $w; do
+		case " $PIECES " in *" $p "*) ;; *) say "piece inconnue « $p » dans $TEMOIN : rien n'est charge"; return 2 ;; esac
+	done
+	for r in $REQUIS; do
+		case " $w " in *" $r "*) ;; *) say "« $r » manque dans $TEMOIN : tous les usages de zacpm-b1lte passent au noyau ensemble ($REQUIS) ; rien n'est charge"; return 2 ;; esac
+	done
+	for p in $w; do
+		[ "$(modules_de "$p")" = - ] && { say "piece « $p » pas encore ecrite (06-socle.md) : rien n'est charge, zacpm-b1lte garde l'ACPM"; return 2; }
+	done
+	VOULU=$w
+	return 0
+}
+
+prend_verrou() {
+	n=0
+	while ! mkdir "$LOCK" 2>/dev/null; do
+		n=$((n + 1))
+		[ $n -gt 50 ] && { say "verrou de zacpm-b1lte tenu depuis 5 s ($LOCK) : rien n'est charge"; return 1; }
+		sleep "$PAS"
+	done
+	return 0
+}
+
+# rend : retire les modules chargés (ordre inverse), la marque et le verrou.
+# SAUF exynos_mailbox, qui reste lié : sa déliaison rend l'horloge pclk
+# (devm_clk_get_enabled), donc efface le bit 21 de la porte 0x1580205c ; en
+# mode manuel, la boîte aux lettres serait coupée sous zacpm-b1lte
+# (simulation W3, 06-socle.md section 13). Lié sans client, il n'écrit rien.
+rend() {
+	# rm_x, pas m : m est le module en cours de charger(), cité après rend
+	for rm_x in $CHARGES; do [ "$rm_x" = exynos_mailbox ] || R="$rm_x $R"; done
+	for rm_x in ${R:-}; do $MODPROBE -r "$rm_x" 2>/dev/null || say "retrait de $rm_x impossible"; done
+	case " $CHARGES " in *" exynos_mailbox "*) say "exynos_mailbox reste lie (son retrait couperait l'horloge de la boite aux lettres)" ;; esac
+	rm -f "$RUN/acpm"
+	rmdir "$LOCK" 2>/dev/null
+}
+
+charger() {
+	if [ ! -e "$TEMOIN" ]; then
+		say "socle eteint (pas de $TEMOIN) : zacpm-b1lte garde l'ACPM"
+		etat_ecrit "etat=eteint"
+		return 0
+	fi
+	demande || { etat_ecrit "etat=refuse"; return 2; }
+	prend_verrou || { etat_ecrit "etat=refuse-verrou"; return 1; }
+	mkdir -p "$RUN" && : > "$RUN/acpm"
+	say "verrou de zacpm-b1lte pris et garde ; pieces : $VOULU"
+	CHARGES= R=
+	for p in $VOULU; do
+		for m in $(modules_de "$p"); do
+			args=
+			case $m in zt_cpufreq_exynos9820|zt_g3d_exynos9820) [ -e "$ECRIRE" ] && args=ecrire=1 ;; esac
+			if ! $MODPROBE "$m" $args; then
+				say "chargement de $m impossible : retour a zacpm-b1lte"
+				rend; etat_ecrit "etat=echec" "module=$m"; return 1
+			fi
+			CHARGES="$CHARGES $m"
+		done
+		if ! en_place "$p"; then
+			say "piece $p : pilote lie a aucun appareil (exynos-acpm-protocol, sec-pmic-acpm, s2mps19-ztos-regulator, s5m-rtc ou zt-cpufreq-exynos9820) : retour a zacpm-b1lte"
+			rend; etat_ecrit "etat=echec" "piece=$p"; return 1
+		fi
+		say "piece $p en marche"
+	done
+	case " $VOULU " in
+	*" dvfs "*)
+		if [ -e "$ECRIRE" ]; then d=ecrire
+		else
+			d=simulation
+			say "ATTENTION : frequences en simulation (ecrire=0, pas de $ECRIRE) : zgov-b1lte arrete, frequences laissees par S-Boot, refroidissement par les frequences simule"
+		fi ;;
+	*) d=absent ;;
+	esac
+	etat_ecrit "etat=marche" "pieces=$VOULU" "dvfs=$d"
+	return 0
+}
+
+case ${1:-} in
+charger) charger ;;
+etat)
+	if [ -e "$TEMOIN" ]; then echo "temoin=$TEMOIN ($(tr -s ' \t\n' '   ' < "$TEMOIN"))"; else echo "temoin=absent"; fi
+	cat "$RUN/etat" 2>/dev/null || echo "etat=inconnu"
+	acpm_liee && echo "acpm=noyau" || echo "acpm=zacpm-b1lte" ;;
+*) echo "usage : zsocle-b1lte charger | etat" >&2; exit 2 ;;
+esac

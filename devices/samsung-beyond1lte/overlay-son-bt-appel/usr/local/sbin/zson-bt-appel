@@ -1,0 +1,171 @@
+#!/bin/bash
+# zson-bt-appel on|off|etat : un appel du modem dans un casque Bluetooth (HFP).
+# Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14,
+# branche 06-s14-son (lot 6). NÉ COUPÉ : dans la couche à part
+# overlay-son-bt-appel, que layer.sh ne pose pas.
+#
+# Appelé par zmodemd (root ; contrat : docs/versions/06-s14-pret.md, S15-4),
+# AVANT call=1 au pilote. PipeWire est à l'utilisateur de la session : le
+# script parle à son serveur par son dossier /run/user/<uid> (comme
+# scripts/telephone/parties-052/micro/micro.sh le trouve).
+#   on   rend 0 si un casque Bluetooth est connecté et que tout est posé ;
+#        sinon 1, rien n'est changé, et l'appel part à l'écouteur.
+#        1. la carte bluez_card.* passe au profil HFP (headset-head-unit-cvsd,
+#           ou -msbc à 16 kHz), la passerelle ouvre la liaison SCO ;
+#        2. la puce reçoit ses réglages I2S/PCM (commande fabricant 0xfc6d,
+#           les valeurs de libbt-vendor.so de Samsung) ;
+#        3. le pilote du son reçoit call_bt_rate puis call_speaker=2 ;
+#        4. du silence est joué vers le noeud du SCO déporté (bluez_output.*) :
+#           le noeud passe « running » et WirePlumber rend le SCO actif
+#           (create-offload-node.lua, set-offload-active), comme sur le
+#           PinePhone (tests/examples/bt-pinephone.lua) ;
+#   off  le silence arrêté, call_speaker=0, la carte rendue à a2dp-sink ;
+#        appelé APRÈS call=0.
+#   etat ce qui est posé.
+# Vague 2 (lot 2) : « voie on|off », SANS PipeWire, pour une passerelle HFP
+# à nous (docs/versions/06-s14-hfp-bouton.md) : elle tient la liaison de
+# commande avec le casque et ouvre elle-même la liaison SCO ; ici seulement
+# la puce (0xfc6d) et le pilote (call_bt_rate, call_speaker=2, ou 0). La
+# règle de l'image (53-zrn-bluetooth.conf, sans HFP) suffit alors.
+# Vague 2 (lot 1) : on et off marchent aussi PENDANT un appel (le casque
+# relié ou perdu en cours d'appel) : le pilote bascule à l'écriture de
+# call_speaker (2 : le casque ; 0 : l'écouteur).
+# Écritures matérielles : la seule est 0xfc6d vers la puce Bluetooth (règle
+# 11 : liste et sources dans le fichier « prêt »). Le reste passe par
+# PipeWire et le pilote du son (call_bt, né coupé lui aussi).
+set -u
+ZBA_SYS=${ZBA_SYS:-/sys/module/snd_zrn_abox_b1lte/parameters}
+ZBA_RUN=${ZBA_RUN:-/run/zson-bt-appel}
+ZBA_USER_RUN=${ZBA_USER_RUN:-}
+ZBA_PACTL=${ZBA_PACTL:-pactl}
+ZBA_PWCAT=${ZBA_PWCAT:-pw-cat}
+ZBA_HCI=${ZBA_HCI:-/usr/local/lib/ztos/zson-bt-hci}	# envoi d'une commande HCI
+# la passerelle HFP à nous (shell 16, zhfp) écrit ce témoin tant qu'elle tourne
+ZBA_PASSERELLE=${ZBA_PASSERELLE:-/run/zhfp/en-service}
+ZBA_RATE=${ZBA_RATE:-8000}
+ZBA_ATTENTE=${ZBA_ATTENTE:-5}
+
+# le serveur PipeWire de la session : le premier /run/user/*/pipewire-0
+if [ -z "$ZBA_USER_RUN" ]; then
+	for s in /run/user/*/pipewire-0; do [ -S "$s" ] && { ZBA_USER_RUN=${s%/pipewire-0}; break; }; done
+fi
+[ -z "$ZBA_USER_RUN" ] || export PIPEWIRE_RUNTIME_DIR=$ZBA_USER_RUN PULSE_RUNTIME_PATH=$ZBA_USER_RUN/pulse
+dit() { echo "zson-bt-appel: $*"; logger -t zson-bt-appel -- "$*" 2>/dev/null || true; }
+
+# carte : la première carte bluez_card.* qui a un profil HFP
+carte() {
+	$ZBA_PACTL list cards 2>/dev/null | awk '
+		/^Card #/ { nom = "" }
+		/^[[:space:]]*Name: bluez_card\./ { nom = $2 }
+		nom && /^[[:space:]]*headset-head-unit/ { print nom; exit }'
+}
+profil_hfp() {	# le profil HFP de la carte $1, au débit voulu
+	local voulu=headset-head-unit-cvsd p
+	[ "$ZBA_RATE" = 16000 ] && voulu=headset-head-unit-msbc
+	p=$($ZBA_PACTL list cards 2>/dev/null | awk -v c="$1" -v v="$voulu" '
+		/^[[:space:]]*Name: / { dans = ($2 == c) }
+		dans && /^[[:space:]]*headset-head-unit[a-z-]*:/ { sub(/^[[:space:]]*/, ""); sub(/:.*/, ""); l[$0] = 1 }
+		END { if (v in l) print v; else if ("headset-head-unit" in l) print "headset-head-unit" }')
+	echo "$p"
+}
+# octets de 0xfc6d (WRITE_I2SPCM_INTERFACE_PARAM) : mode 1 (I2S/PCM en marche),
+# rôle 0 (la puce esclave de l'horloge : UAIF3 est maître), débit 0 (8 kHz)
+# ou 1 (16 kHz), horloge 1 (256 kHz) ou 2 (512 kHz). Valeurs compilées dans
+# libbt-vendor.so de Samsung (.data 0x700c : 01 00 00 01 ; hw_sco_config :
+# horloge du mSBC = max(horloge, 2)).
+octets_fc6d() {
+	if [ "$ZBA_RATE" = 16000 ]; then echo "01 00 01 02"; else echo "01 00 00 01"; fi
+}
+
+on() {
+	local c p
+	# suite 1, lot 3 : quand la passerelle HFP à nous tourne, c'est elle qui
+	# tient le casque (voie on|off) ; la voie PipeWire ne s'en mêle pas
+	if [ -e "$ZBA_PASSERELLE" ]; then
+		dit "passerelle HFP en service ($ZBA_PASSERELLE) : elle pose la voie elle-même ; rien ici"
+		return 1
+	fi
+	case $ZBA_RATE in 8000|16000) ;; *) dit "débit $ZBA_RATE refusé (8000 ou 16000)"; return 1 ;; esac
+	[ -e "$ZBA_SYS/call_bt" ] && [ "$(cat "$ZBA_SYS/call_bt" 2>/dev/null)" = 1 ] ||
+		{ dit "pilote sans call_bt=1 : l'appel reste à l'écouteur"; return 1; }
+	c=$(carte)
+	[ -n "$c" ] || { dit "aucun casque HFP connecté : l'appel reste à l'écouteur"; return 1; }
+	p=$(profil_hfp "$c")
+	[ -n "$p" ] || { dit "$c sans profil HFP au débit $ZBA_RATE : l'appel reste à l'écouteur"; return 1; }
+	mkdir -p "$ZBA_RUN" || return 1
+	$ZBA_PACTL set-card-profile "$c" "$p" || { dit "$c : profil $p refusé"; return 1; }
+	echo "$c" > "$ZBA_RUN/carte"
+	# shellcheck disable=SC2046	# quatre octets
+	if ! "$ZBA_HCI" fc6d $(octets_fc6d); then
+		dit "0xfc6d refusé par la puce : retour à a2dp-sink, l'appel reste à l'écouteur"
+		$ZBA_PACTL set-card-profile "$c" a2dp-sink 2>/dev/null; rm -f "$ZBA_RUN/carte"; return 1
+	fi
+	if ! { echo "$ZBA_RATE" > "$ZBA_SYS/call_bt_rate" && echo 2 > "$ZBA_SYS/call_speaker"; } 2>/dev/null; then
+		dit "pilote : call_speaker=2 refusé : retour à a2dp-sink"
+		$ZBA_PACTL set-card-profile "$c" a2dp-sink 2>/dev/null; rm -f "$ZBA_RUN/carte"; return 1
+	fi
+	# le noeud du SCO déporté : bluez_output.<adresse>.<n>, de la carte
+	local n="" i
+	for i in $(seq "$ZBA_ATTENTE"); do
+		n=$($ZBA_PACTL list sinks short 2>/dev/null | awk -v a="${c#bluez_card.}" '$2 ~ "^bluez_output\\." a { print $2; exit }')
+		[ -n "$n" ] && break
+		sleep 1
+	done
+	[ -n "$n" ] || { dit "pas de noeud bluez_output pour $c en $ZBA_ATTENTE s : off"; off; return 1; }
+	setsid $ZBA_PWCAT --playback --raw --target "$n" --rate "$ZBA_RATE" --channels 1 --format s16 /dev/zero \
+		</dev/null >/dev/null 2>&1 &
+	echo $! > "$ZBA_RUN/silence"
+	dit "casque : $c, profil $p, $ZBA_RATE Hz, SCO déporté par $n"
+	return 0
+}
+
+off() {
+	local c
+	if [ -s "$ZBA_RUN/silence" ]; then kill "$(cat "$ZBA_RUN/silence")" 2>/dev/null; rm -f "$ZBA_RUN/silence"; fi
+	echo 0 > "$ZBA_SYS/call_speaker" 2>/dev/null || true
+	if [ -s "$ZBA_RUN/carte" ]; then
+		c=$(cat "$ZBA_RUN/carte")
+		$ZBA_PACTL set-card-profile "$c" a2dp-sink 2>/dev/null || dit "$c : retour à a2dp-sink refusé"
+		rm -f "$ZBA_RUN/carte"
+		dit "casque : $c rendu à a2dp-sink"
+	fi
+	return 0
+}
+
+# voie on [8000|16000] | off : la puce et le pilote seulement (la passerelle
+# a le SCO ; elle donne le débit du codec négocié avec le casque : CVSD 8000,
+# mSBC 16000). Suite 1, lot 3 : accord avec le shell 16,
+# docs/versions/06-s14-passerelle-hfp.md.
+voie_on() {
+	[ -z "${1:-}" ] || ZBA_RATE=$1
+	case $ZBA_RATE in 8000|16000) ;; *) dit "débit $ZBA_RATE refusé (8000 ou 16000)"; return 1 ;; esac
+	[ "$(cat "$ZBA_SYS/call_bt" 2>/dev/null)" = 1 ] || { dit "pilote sans call_bt=1 : voie refusée"; return 1; }
+	# shellcheck disable=SC2046	# quatre octets
+	"$ZBA_HCI" fc6d $(octets_fc6d) || { dit "0xfc6d refusé par la puce : voie refusée"; return 1; }
+	if ! { echo "$ZBA_RATE" > "$ZBA_SYS/call_bt_rate" && echo 2 > "$ZBA_SYS/call_speaker"; } 2>/dev/null; then
+		dit "pilote : call_speaker=2 refusé (hors séance ?) : voie refusée"; return 1
+	fi
+	dit "voie du casque posée, $ZBA_RATE Hz (sans PipeWire)"
+}
+voie_off() {
+	echo 0 > "$ZBA_SYS/call_speaker" 2>/dev/null || { dit "pilote : retour à l'écouteur refusé"; return 1; }
+	dit "voie du casque rendue (écouteur)"
+}
+
+etat() {
+	echo "pilote : call_bt=$(cat "$ZBA_SYS/call_bt" 2>/dev/null) call_speaker=$(cat "$ZBA_SYS/call_speaker" 2>/dev/null) call_bt_rate=$(cat "$ZBA_SYS/call_bt_rate" 2>/dev/null)"
+	echo "carte : $(cat "$ZBA_RUN/carte" 2>/dev/null || echo aucune) ; silence : $(cat "$ZBA_RUN/silence" 2>/dev/null || echo non)"
+}
+
+case ${1:-} in
+on) on ;;
+off) off ;;
+etat) etat ;;
+voie)
+	case ${2:-} in
+	on) voie_on "${3:-}" ;;
+	off) voie_off ;;
+	*) echo "usage : zson-bt-appel voie on [8000|16000] | voie off" >&2; exit 2 ;;
+	esac ;;
+*) echo "usage : zson-bt-appel on|off|etat|voie on|off" >&2; exit 2 ;;
+esac

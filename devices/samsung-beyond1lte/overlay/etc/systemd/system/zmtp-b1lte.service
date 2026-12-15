@@ -1,0 +1,19 @@
+# Galaxy S10 (beyond1lte), ztOS 0.6 : le mode USB du câble (charge seulement
+# ou transfert de fichiers), docs/versions/06-mtp.md. Suit le câble : au
+# débranchement, retour à « charge seulement » ; verrouillé par défaut à
+# chaque démarrage. Écrit pour ztOS beyond1lte par x13alx, avec Claude
+# (Anthropic), 2026-12-14 (shell 13).
+[Unit]
+Description=zmtp-b1lte (Galaxy S10) : mode USB du câble, charge seulement par défaut
+After=zboot-usb-gadget.service
+Wants=zboot-usb-gadget.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/zmtp-b1lte surveiller
+ExecStopPost=/usr/local/sbin/zmtp-b1lte charge
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

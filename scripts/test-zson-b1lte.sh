@@ -24,6 +24,8 @@
 # erreurs, mesures refusées), faux wpctl ; plafond de secours -24 dB (vol_cap
 # et 624), contrôle au plafond (720), volume de session 66 %, délais bornés ;
 # vol_max -96 ; alsactl neutralisé dans la fausse racine.
+# Modifié le 2026-12-14 (ztOS 0.6, shell 14) : vol_max de la couche à -48
+# (-6 dB) : contrôle au plafond 768.
 # Modifié le 2026-12-02 (ztOS 0.4.2, décision de x13alx) : un noyau autre que
 # celui de l'image ne charge rien, sans « bloque » ni « en-cours ».
 # Modifié le 2026-12-06 (ztOS 0.5, branche micro-05) : mic_mode passé à
@@ -58,6 +60,7 @@ cat > "$B/modprobe" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$Z/appels"
 [ "${FM_FAIL:-}" != "$1" ] || exit 1
+case " $* " in *" call_libre=1 "*) [ -z "${FM_REFUSE_CLES:-}" ] || exit 1 ;; esac
 case $1 in
 snd-zrn-abox-b1lte)
 	P=$Z/sys/module/snd_zrn_abox_b1lte/parameters
@@ -160,7 +163,7 @@ zs() {	# zs ARG : zson-b1lte dans le faux téléphone ; sortie dans $Z/sortie
 		ZS_OSREL=$Z/os-release ZS_MODPROBE=$B/modprobe ZS_AMIXER=$B/amixer ZS_SYNC=true \
 		ZS_ATTENTE=1 ZS_ATTENTE_DSP=1 ZS_KMSG=$Z/kmsg \
 		ZS_APLAY=$B/aplay ZS_TIMEOUT=$B/timeout ZS_WPCTL=$B/wpctl ZS_PAS=0 \
-		ZS_ATTENTE_CHARGE=3 ZS_ATTENTE_RUN=3 ZS_ATTENTE_CAL=3 ZS_ATTENTE_SESSION=3 ZS_ZTOS=$Z/ztos \
+		ZS_ATTENTE_CHARGE=3 ZS_ATTENTE_RUN=3 ZS_ATTENTE_CAL=3 ZS_ATTENTE_SESSION=3 ZS_ZTOS=$Z/ztos ZS_DONNEES=$Z/donnees ZS_PRET=$Z/pret \
 		ZS_LIB=$ZGLIB ZGARDE_BATT=$Z/zbatt ZGARDE_ATTENTE=0 \
 		bash "$ZS" "$@" > "$Z/sortie" 2>&1
 }
@@ -169,9 +172,10 @@ par() { cat "$Z/sys/module/snd_zrn_abox_b1lte/parameters/$1" 2>/dev/null; }
 MODS="soundcore|snd|snd-timer|snd-pcm|i2c-algo-bit|"
 APLAY="aplay -q -D hw:ZrnAboxB1lte,0 -t raw -f S16_LE -r 48000 -c 2 --period-size=1920 --buffer-size=7680 /dev/zero|"
 CAL="ecrit dsp_calibrate 23 (timeout 3)|ecrit dsp_calibrate_rcv 23 (timeout 3)|aplay arrêté|"
-VOL720="amixer -q -c ZrnAboxB1lte cset name=Speaker Playback Volume 720|"
+VOL768="amixer -q -c ZrnAboxB1lte cset name=Speaker Playback Volume 768|"
 VOL624="amixer -q -c ZrnAboxB1lte cset name=Speaker Playback Volume 624|"
-CHARGE="${MODS}snd-zrn-abox-b1lte mic_mode=1|$APLAY$CAL$VOL720"
+CLES="call_libre=1 vss_cp=1 call_mode=2 call_voies=1"	# son des appels, par défaut (0.6)
+CHARGE="${MODS}snd-zrn-abox-b1lte mic_mode=1 $CLES|$APLAY$CAL$VOL768"
 bloque_pour() {	# bloque_pour MOTIF : « bloque » posé avec ce motif, plus d'en-cours
 	[ -e "$Z/etat/bloque" ] && [ ! -e "$Z/etat/en-cours" ] && grep -q -- "$1" "$Z/etat/bloque" && grep -q -- "$1" "$Z/sortie"
 }
@@ -189,16 +193,16 @@ secours() {
 echo "--- zson-b1lte"
 neuf; zs charger
 [ "$(appels)" = "$CHARGE" ] &&
-	pass "chargement : cœur du son, pilote, silence, calibrage bot puis rcv à 23 °C, silence arrêté, contrôle 720 (-12 dB)" || fail "chargement : $(appels)"
+	pass "chargement : cœur du son, pilote, silence, calibrage bot puis rcv à 23 °C, silence arrêté, contrôle 768 (-6 dB)" || fail "chargement : $(appels)"
 [ -e "$Z/run/zson-b1lte.charge" ] && [ -e "$Z/etat/en-cours" ] && [ ! -e "$Z/etat/bloque" ] && grep -q "carte : 0 \[ZrnAboxB1lte \]: zrn-abox-b1lte - Galaxy S10" "$Z/sortie" &&
 	pass "son chargé, carte « Galaxy S10 », marque en-cours posée" || fail "état : $(cat "$Z/sortie")"
-grep -q "gains 17/17 (haut-parleurs) et 16 (écouteur), plafond vol_max -96" "$Z/sortie" &&
-	pass "options de la couche lues : gains 17/17/16, vol_max -96 (-12 dB, 0.4.1)" || fail "options : $(grep contrôles "$Z/sortie")"
+grep -q "gains 17/17 (haut-parleurs) et 16 (écouteur), plafond vol_max -48" "$Z/sortie" &&
+	pass "options de la couche lues : gains 17/17/16, vol_max -48 (-6 dB, 0.6)" || fail "options : $(grep contrôles "$Z/sortie")"
 grep -q "calibrage réussi : ok bot 6.0600 rcv 6.4300 ohms" "$Z/sortie" && grep -q " ok bot 6.0600 rcv 6.4300$" "$Z/run/zson-b1lte.calibrage" &&
-	[ "$(par vol_cap)" = -96 ] && ! grep -q ALERTE "$Z/sortie" &&
-	pass "calibrage réussi : 6,06 et 6,43 ohms notés, vol_cap laissé à -96, aucune alerte" || fail "réussite : $(cat "$Z/sortie")"
-grep -q "Speaker Playback Volume : 720 (plafond -96, soit -12 dB) ; vol_max -96, vol_cap -96" "$Z/sortie" &&
-	pass "contrôle au plafond dit : 720, -12 dB" || fail "plafond dit : $(grep Speaker "$Z/sortie")"
+	[ "$(par vol_cap)" = -48 ] && ! grep -q ALERTE "$Z/sortie" &&
+	pass "calibrage réussi : 6,06 et 6,43 ohms notés, vol_cap laissé à -48, aucune alerte" || fail "réussite : $(cat "$Z/sortie")"
+grep -q "Speaker Playback Volume : 768 (plafond -48, soit -6 dB) ; vol_max -48, vol_cap -48" "$Z/sortie" &&
+	pass "contrôle au plafond dit : 768, -6 dB" || fail "plafond dit : $(grep Speaker "$Z/sortie")"
 grep -q "zson-b1lte: son chargé" "$Z/kmsg" && [ "$(grep -c . "$Z/kmsg")" -ge 10 ] && pass "chaque étape aussi dans le journal du noyau ($(grep -c . "$Z/kmsg") lignes)" || fail "kmsg"
 zs interface-atteinte
 [ ! -e "$Z/etat/en-cours" ] && [ ! -e "$Z/etat/bloque" ] && grep -q "garde levée" "$Z/sortie" && pass "interface atteinte, protection chargée : garde levée" || fail "garde : $(cat "$Z/sortie")"
@@ -240,8 +244,8 @@ cas "CSPL_STATE 1 (réglage refusé)" "bot : résultat refusé" FC_BOT=cspl1
 cas "écouteur en erreur après un bas réussi" "rcv : dsp_calibrate_rcv en erreur" FC_RCV=eio
 grep -q "aplay arrêté" "$Z/appels" && pass "échec de l'écouteur : le silence est arrêté quand même" || fail "silence non arrêté : $(appels)"
 neuf; FC_BOT=busy1 zs charger; s=$?
-[ "$(grep -c '^ecrit dsp_calibrate ' "$Z/appels")" = 2 ] && [ "$(par vol_cap)" = -96 ] && grep -qF "$VOL720" <<<"$(appels)|" &&
-	pass "« occupé » une fois puis réussi : réessayé, 720, pas d'alerte" || fail "busy1 : $(appels)"
+[ "$(grep -c '^ecrit dsp_calibrate ' "$Z/appels")" = 2 ] && [ "$(par vol_cap)" = -48 ] && grep -qF "$VOL768" <<<"$(appels)|" &&
+	pass "« occupé » une fois puis réussi : réessayé, 768, pas d'alerte" || fail "busy1 : $(appels)"
 neuf; FC_BOT=busy zs charger
 [ "$(grep -c '^ecrit dsp_calibrate ' "$Z/appels")" = 4 ] && ! grep -q '^ecrit dsp_calibrate_rcv' "$Z/appels" &&
 	pass "« occupé » : 4 essais au plus (ZS_ATTENTE_CAL 3), l'écouteur pas essayé" || fail "busy : $(appels)"
@@ -249,11 +253,11 @@ neuf; FM_CAP=- FC_BOT=eio zs charger; s=$?
 [ "$s" = 0 ] && grep -q "ALERTE : calibrage raté : .* ET vol_cap -192 refusé par le pilote" "$Z/sortie" && grep -qF "$VOL624" <<<"$(appels)|" &&
 	[ -e "$Z/run/zson-b1lte.charge" ] && [ ! -e "$Z/etat/bloque" ] &&
 	pass "vol_cap refusé par le pilote : alerte, contrôle quand même à 624" || fail "vol_cap refusé : $(cat "$Z/sortie")"
-neuf; sed -i 's/vol_max=-96/vol_max=-48/' "$Z/zson.conf"; zs charger
-grep -qF "amixer -q -c ZrnAboxB1lte cset name=Speaker Playback Volume 768|" <<<"$(appels)|" && pass "vol_max -48 et calibrage réussi : contrôle 768 (-6 dB)" || fail "768 : $(appels)"
-neuf; sed -i 's/vol_max=-96/vol_max=-192/' "$Z/zson.conf"; FC_BOT=eio zs charger
+neuf; sed -i 's/vol_max=-48/vol_max=-96/' "$Z/zson.conf"; zs charger
+grep -qF "amixer -q -c ZrnAboxB1lte cset name=Speaker Playback Volume 720|" <<<"$(appels)|" && pass "vol_max -96 (palier de la 0.4.1) et calibrage réussi : contrôle 720 (-12 dB)" || fail "720 : $(appels)"
+neuf; sed -i 's/vol_max=-48/vol_max=-192/' "$Z/zson.conf"; FC_BOT=eio zs charger
 grep -qF "$VOL624" <<<"$(appels)|" && [ "$(par vol_cap)" = -192 ] && pass "vol_max -192 et échec : 624" || fail "-192 : $(appels)"
-neuf; sed -i 's/vol_max=-96/vol_max=-320/' "$Z/zson.conf"; FC_BOT=eio zs charger
+neuf; sed -i 's/vol_max=-48/vol_max=-320/' "$Z/zson.conf"; FC_BOT=eio zs charger
 grep -qF "amixer -q -c ZrnAboxB1lte cset name=Speaker Playback Volume 496|" <<<"$(appels)|" &&
 	pass "vol_max -320 (sous -24 dB) et échec : le plafond plus bas est gardé (496)" || fail "-320 : $(appels)"
 neuf; FA_FAIL=1 zs charger; s=$?
@@ -334,15 +338,15 @@ neuf; rm "$Z/mod/$KREL/extra/snd-zrn-abox-b1lte.ko"; controle "module absent : b
 neuf; rm "$Z/zson.conf"; controle "options absentes : bloque" "options absentes"
 for c in "gain_dual_bot=17 :gain_dual_bot :absente" "gain_handset_rcv=16 :gain_handset_rcv=21 :hors de 1 à 20" \
 		"gain_dual_rcv=17 :gain_dual_rcv=0 :hors de 1 à 20" "gain_dual_rcv=17 :gain_dual_rcv=17x :gain_dual_rcv « 17x »" \
-		"vol_max=-96 :vol_max=-40 :vol_max « -40 »" "vol_max=-96 :vol_max=0 :jamais au-dessus de -6 dB" \
-		"vol_max=-96 :vol_max=-817 :vol_max « -817 »" "vol_max=-96 :vol_max=--1 :vol_max « --1 »" \
-		"vol_max=-96 : :vol_max «  »" "amp_dsp=3:amp_dsp=3 dry=1:option dry=1"; do
+		"vol_max=-48 :vol_max=-40 :vol_max « -40 »" "vol_max=-48 :vol_max=0 :jamais au-dessus de -6 dB" \
+		"vol_max=-48 :vol_max=-817 :vol_max « -817 »" "vol_max=-48 :vol_max=--1 :vol_max « --1 »" \
+		"vol_max=-48 : :vol_max «  »" "amp_dsp=3:amp_dsp=3 dry=1:option dry=1"; do
 	a=${c%% :*}; r=${c#* :}; b=${r%% :*}; m=${r#* :}
 	[ "$a" != "amp_dsp=3:amp_dsp=3 dry=1:option dry=1" ] || { a=amp_dsp=3; b="amp_dsp=3 dry=1"; m="option dry=1"; }
 	neuf; sed -i "s/$a/$b/" "$Z/zson.conf"; controle "options « $a » devenu « $b » : bloque" "$m"
 done
 neuf; sed -i 's/^options/# options/' "$Z/zson.conf"; controle "ligne options en commentaire : bloque" "gain_dual_bot «  »"
-neuf; sed -i 's/vol_max=-96/vol_max=-96 dry=0/' "$Z/zson.conf"; zs charger
+neuf; sed -i 's/vol_max=-48/vol_max=-48 dry=0/' "$Z/zson.conf"; zs charger
 [ "$(appels)" = "$CHARGE" ] && pass "dry=0 écrit dans les options : accepté" || fail "dry=0 : $(cat "$Z/sortie")"
 
 # micros (ztOS 0.5) : mic_mode passé à modprobe, simulation par défaut
@@ -352,7 +356,7 @@ micro() {	# micro ATTENDU DESCRIPTION [cmdline] [fichiers micro.*…]
 	[ -z "$c" ] || echo "console=ttySAC0 root=LABEL=ZR_ARCH $c" > "$Z/cmdline"
 	for f in "$@"; do : > "$Z/ztos/micro.$f"; done
 	zs charger
-	if grep -qxF "snd-zrn-abox-b1lte mic_mode=$a" "$Z/appels" && grep -q "mic_mode=$a)" "$Z/sortie"; then
+	if grep -qxF "snd-zrn-abox-b1lte mic_mode=$a $CLES" "$Z/appels" && grep -q "mic_mode=$a)" "$Z/sortie"; then
 		pass "micros : $d -> mic_mode=$a"
 	else
 		fail "micros : $d : $(appels)"
@@ -369,6 +373,45 @@ micro 3 "/etc/ztos/micro.on (l'emporte sur micro.probe)" "" probe on
 micro 0 "micro.off l'emporte sur zboot.micro=on" "zboot.micro=on" off
 micro 2 "la ligne de commande passe avant micro.on" "zboot.micro=probe" on
 micro 3 "deux zboot.micro : le dernier" "zboot.micro=off zboot.micro=on"
+# son des appels (ztOS 0.6, shell 14) : ALLUMÉ par défaut (décision de x13alx
+# du 2026-12-14), coupé par zboot.son_appel=off ou son-appel.off, garde de
+# démarrage. CHARGE (plus haut) porte déjà les quatre clés.
+ZDON() { mkdir -p "$Z/donnees" "$Z/ztos"; }
+SANS="snd-zrn-abox-b1lte mic_mode=1"
+neuf; zs charger
+grep -qxF "$SANS $CLES" "$Z/appels" && [ -s "$Z/etat/appel-essai" ] && grep -q "son des appels : allumé (par défaut)" "$Z/sortie" && [ "$(cat "$Z/run/zson-b1lte.appel")" = allume ] &&
+	pass "son des appels par défaut : les quatre clés au pilote, marque appel-essai écrite avant, témoin « allume »" || fail "son des appels par défaut : $(appels) ; $(cat "$Z/sortie")"
+mkdir -p "$Z/run"; : > "$Z/run/zson-b1lte.charge"; zs interface-atteinte
+[ ! -e "$Z/etat/appel-essai" ] && [ ! -e "$Z/etat/appel-retenu" ] && grep -q "son des appels : interface atteinte" "$Z/sortie" &&
+	pass "interface atteinte : marque appel-essai retirée" || fail "interface atteinte : $(ls "$Z/etat") ; $(cat "$Z/sortie")"
+neuf; mkdir -p "$Z/etat"; echo "2026-12-14 10:00:00 son des appels" > "$Z/etat/appel-essai"; zs charger
+grep -qxF "$SANS" "$Z/appels" && [ -e "$Z/etat/appel-retenu" ] && [ ! -e "$Z/etat/appel-essai" ] && grep -q "retenu depuis 2026-12-14 10:00:00" "$Z/sortie" && [ -e "$Z/run/zson-b1lte.charge" ] &&
+	[ "$(cat "$Z/run/zson-b1lte.appel")" = "retenu 2026-12-14 10:00:00" ] &&
+	pass "marque appel-essai restée d'un démarrage : appel-retenu, pilote SANS les clés, le reste du son marche, témoin « retenu »" || fail "garde des appels : $(appels) ; $(cat "$Z/sortie")"
+: > "$Z/appels"; rm -f "$Z/run/zson-b1lte.charge" "$Z/etat/en-cours"; rm -rf "$Z/sys" "$Z/proc"; zs charger
+grep -qxF "$SANS" "$Z/appels" && [ -e "$Z/etat/appel-retenu" ] && [ ! -e "$Z/etat/appel-essai" ] &&
+	pass "appel-retenu tient aux démarrages suivants (jusqu'au rm par x13alx)" || fail "appel-retenu au démarrage suivant : $(appels) ; $(cat "$Z/sortie")"
+for ou in donnees ztos; do
+	neuf; ZDON; : > "$Z/$ou/son-appel.off"; zs charger
+	grep -qxF "$SANS" "$Z/appels" && [ ! -e "$Z/etat/appel-essai" ] && grep -q "coupé (son-appel.off)" "$Z/sortie" && [ "$(cat "$Z/run/zson-b1lte.appel")" = "coupe son-appel.off" ] &&
+		pass "son-appel.off ($ou) : coupé, pilote sans les clés, aucune marque, témoin « coupe »" || fail "son-appel.off ($ou) : $(appels)"
+done
+neuf; echo "console=ttySAC0 root=LABEL=ZR_ARCH zboot.son_appel=off" > "$Z/cmdline"; zs charger
+grep -qxF "$SANS" "$Z/appels" && [ ! -e "$Z/etat/appel-essai" ] && grep -q "coupé (zboot.son_appel=off)" "$Z/sortie" &&
+	pass "zboot.son_appel=off sur la ligne de commande : coupé" || fail "zboot.son_appel=off : $(appels)"
+neuf; echo "console=ttySAC0 zboot.son_appel=offx" > "$Z/cmdline"; zs charger
+grep -qxF "$SANS $CLES" "$Z/appels" && pass "zboot.son_appel=offx (pas le mot exact) : allumé" || fail "offx : $(appels)"
+neuf; ZDON; : > "$Z/donnees/son-appel.on"; zs charger
+grep -qxF "$SANS $CLES" "$Z/appels" && pass "son-appel.on (ancien témoin de la 0.6 en cours) : sans effet, allumé comme sans lui" || fail "son-appel.on : $(appels)"
+# le module refusé AVEC les clés (faux modprobe : FM_REFUSE_CLES) : rechargé sans
+neuf; FM_REFUSE_CLES=1 zs charger
+[ "$(grep -c '^snd-zrn-abox-b1lte' "$Z/appels")" = 2 ] && grep -qxF "$SANS $CLES" "$Z/appels" && grep -qxF "$SANS" "$Z/appels" &&
+	[ -e "$Z/etat/appel-retenu" ] && [ ! -e "$Z/etat/appel-essai" ] && [ ! -e "$Z/etat/bloque" ] && [ -e "$Z/run/zson-b1lte.charge" ] && grep -q "ALERTE : module refusé avec le son des appels" "$Z/sortie" &&
+	pass "module refusé avec les clés d'appel : rechargé sans elles, appel-retenu, le son de tous les jours marche, rien bloqué" || fail "refus avec les clés : $(appels) ; $(cat "$Z/sortie")"
+for k in seance_son=1 call_libre=1 vss_cp=1 call_mode=2 call_voies=1 fw_no_uf_report=1; do
+	neuf; echo "options snd-zrn-abox-b1lte $k" >> "$Z/zson.conf"; zs charger
+	[ "$(appels)" = "" ] && bloque_pour "option $k dans .* interdite" && pass "$k dans zson-b1lte.conf : refusé (bloque), rien chargé" || fail "$k dans la conf : $(appels) ; $(cat "$Z/sortie")"
+done
 neuf; echo "options snd-zrn-abox-b1lte mic_mode=3" >> "$Z/zson.conf"; zs charger
 [ "$(appels)" = "" ] && bloque_pour "mic_mode=3 dans .* interdite" && pass "mic_mode dans zson-b1lte.conf : refusé (bloque), rien chargé" ||
 	fail "mic_mode dans la conf : $(appels)"
@@ -379,9 +422,9 @@ grep -q "micros (prochain chargement) : probe 2" "$Z/sortie" && pass "etat : mod
 neuf; FM_FAIL=snd zs charger
 [ "$(appels)" = "soundcore|snd|" ] && bloque_pour "modprobe snd a échoué" && pass "modprobe snd refusé : arrêt, bloque" || fail "snd : $(appels)"
 neuf; FM_FAIL=snd-zrn-abox-b1lte zs charger
-[ "$(appels)" = "${MODS}snd-zrn-abox-b1lte mic_mode=1|" ] && bloque_pour "module refusé" && pass "pilote refusé : bloque (raison : module refusé)" || fail "pilote : $(appels)"
+[ "$(appels)" = "${MODS}snd-zrn-abox-b1lte mic_mode=1 $CLES|snd-zrn-abox-b1lte mic_mode=1|" ] && bloque_pour "même sans le son des appels" && pass "pilote refusé avec puis sans les clés d'appel : bloque (raison : module refusé)" || fail "pilote : $(appels)"
 neuf; FM_CARTE=- zs charger
-[ "$(appels)" = "${MODS}snd-zrn-abox-b1lte mic_mode=1|" ] && bloque_pour "carte absente" && [ ! -e "$Z/run/zson-b1lte.charge" ] &&
+[ "$(appels)" = "${MODS}snd-zrn-abox-b1lte mic_mode=1 $CLES|" ] && bloque_pour "carte absente" && [ ! -e "$Z/run/zson-b1lte.charge" ] &&
 	pass "carte absente après l'attente : bloque, ni silence, ni calibrage, ni amixer" || fail "carte : $(appels)"
 
 neuf; echo x > "$Z/etat/en-cours"; zs interface-atteinte
@@ -389,8 +432,8 @@ neuf; echo x > "$Z/etat/en-cours"; zs interface-atteinte
 neuf; zs charger; avant=$(cd "$Z" && find . -type f -exec sha256sum {} + | sort)
 zs etat
 apres=$(cd "$Z" && find . -type f ! -name sortie -exec sha256sum {} + | sort)
-[ "$(grep -v ' ./sortie$' <<<"$avant")" = "$apres" ] && grep -q "interrupteur : son permis" "$Z/sortie" && grep -q "vol_max : -96" "$Z/sortie" &&
-	grep -q "vol_cap : -96" "$Z/sortie" && grep -q "calibrage : .* ok bot 6.0600 rcv 6.4300" "$Z/sortie" &&
+[ "$(grep -v ' ./sortie$' <<<"$avant")" = "$apres" ] && grep -q "interrupteur : son permis" "$Z/sortie" && grep -q "vol_max : -48" "$Z/sortie" &&
+	grep -q "vol_cap : -48" "$Z/sortie" && grep -q "calibrage : .* ok bot 6.0600 rcv 6.4300" "$Z/sortie" &&
 	grep -q "module snd_zrn_abox_b1lte : chargé" "$Z/sortie" && pass "etat : résumé (plafonds, calibrage), rien écrit" || fail "etat : $(cat "$Z/sortie")"
 neuf; : > "$Z/etat/bloque"; echo "2026-11-24 10:00:00 contrôle : x" > "$Z/etat/bloque"; zs etat
 grep -q "garde : BLOQUÉ depuis 2026-11-24 10:00:00 contrôle : x" "$Z/sortie" && pass "etat : garde bloquée et sa raison" || fail "etat bloque"
@@ -416,6 +459,16 @@ neuf; zs charger; : > "$Z/appels"; FA_FAIL=1 zs session; s=$?
 [ "$s" = 0 ] && grep -q "non réglé par amixer" "$Z/sortie" && grep -q "set-volume" "$Z/appels" && pass "session : amixer en échec, dit, volume réglé quand même, code 0" || fail "session amixer : $s"
 neuf; : > "$Z/son.off"; echo 'x' > "$Z/etat/bloque"; zs session
 [ -z "$(appels)" ] && [ ! -e "$Z/etat/en-cours" ] && pass "session : jamais de modprobe (son coupé, bloqué)" || fail "session modprobe : $(appels)"
+# 0.6 : le signal « haut-parleurs prêts » pour le son de démarrage (shell 4)
+neuf; zs charger; zs session
+[ -s "$Z/pret" ] && [ ! -e "$Z/pret.neuf" ] && grep -q "Haut-parleurs sortie par défaut après 0 s : .*pret écrit" "$Z/sortie" &&
+	pass "session : signal zson-haut-parleurs.pret écrit quand Haut-parleurs est la sortie par défaut" || fail "signal : $(cat "$Z/sortie")"
+neuf; zs charger; echo vieux > "$Z/pret"; FW_SINK=zrn-ecouteur zs session
+[ ! -e "$Z/pret" ] && pass "session : pas de Haut-parleurs par défaut : pas de signal (celui d'une session d'avant retiré)" || fail "signal sans Haut-parleurs"
+neuf; zs charger; FW_FAIL=1 zs session
+[ -s "$Z/pret" ] && pass "session : volume non réglé : le signal est écrit quand même (la sortie est là)" || fail "signal, wpctl en échec"
+grep -q 'ZS_PRET=${ZS_PRET:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/zson-haut-parleurs.pret}' "$ZS" &&
+	pass "signal : \$XDG_RUNTIME_DIR/zson-haut-parleurs.pret (dossier de la session)" || fail "signal : chemin"
 [ "$(sed -n 's/^VOL_SESSION=\([0-9]*\)%$/\1/p' "$ZS")" = $((20 * 100 / 30)) ] &&
 	pass "66 % = 20 * 100 / 30, le calcul de ztMETRO (graduations vers wpctl)" || fail "VOL_SESSION"
 code=$(grep -v '^[[:space:]]*#' "$ZS")
@@ -459,8 +512,8 @@ PW=etc/pipewire/pipewire.conf.d/51-zrn-speakers.conf
 faute "gain 18 (celui du S10 5G)" 'sed -i "s/gain_dual_bot=17/gain_dual_bot=18/" "$R/$C"'
 faute "gain d'écouteur 17" 'sed -i "s/gain_handset_rcv=16/gain_handset_rcv=17/" "$R/$C"'
 faute "un quatrième gain" 'sed -i "s/amp_dsp=3/amp_dsp=3 gain_x=1/" "$R/$C"'
-faute "vol_max -40 (au-dessus de -6 dB)" 'sed -i "s/vol_max=-96/vol_max=-40/" "$R/$C"'
-faute "vol_max absent" 'sed -i "s/ vol_max=-96//" "$R/$C"'
+faute "vol_max -40 (au-dessus de -6 dB)" 'sed -i "s/vol_max=-48/vol_max=-40/" "$R/$C"'
+faute "vol_max absent" 'sed -i "s/ vol_max=-48//" "$R/$C"'
 faute "vol_max deux fois" 'sed -i "s/amp_dsp=3/amp_dsp=3 vol_max=-48/" "$R/$C"'
 faute "dry=1 dans les options" 'sed -i "s/amp_dsp=3/amp_dsp=3 dry=1/" "$R/$C"'
 faute "deux lignes options" 'echo "options snd-zrn-abox-b1lte vol_max=-48" >> "$R/$C"'
@@ -475,7 +528,7 @@ faute "autre commande de service" 'sed -i "s|zson-b1lte charger|zson-b1lte charg
 faute "script non exécutable" 'chmod 644 "$R/$SC"'
 faute "rmmod dans le script" 'echo "rmmod snd_zrn_abox_b1lte" >> "$R/$SC"'
 faute "devmem dans le script" 'echo "devmem 0x15861904" >> "$R/$SC"'
-faute "modprobe avec dry=" 'sed -i "s#\$ZS_MODPROBE \"\$MOD\" \"mic_mode=\$2\" ||#\$ZS_MODPROBE \"\$MOD\" \"mic_mode=\$2\" dry=1 ||#" "$R/$SC" && grep -q "mic_mode=\$2\" dry=1" "$R/$SC"'
+faute "modprobe avec dry=" 'sed -i "s#! \$ZS_MODPROBE \"\$MOD\" \"mic_mode=\$2\" \$appel; then#! \$ZS_MODPROBE \"\$MOD\" \"mic_mode=\$2\" dry=1 \$appel; then#" "$R/$SC" && grep -q "mic_mode=\$2\" dry=1" "$R/$SC"'
 faute "interrupteur zboot.son=off retiré" 'sed -i "/zboot/d" "$R/$SC" && ! grep -q zboot "$R/$SC"'
 faute "interrupteur son.off retiré" 'sed -i "/son\.off/d" "$R/$SC" && ! grep -q "son\.off" "$R/$SC"'
 faute "PipeWire sur hw:0,0" 'sed -i "s/hw:ZrnAboxB1lte,0/hw:0,0/" "$R/$PW"'
@@ -538,15 +591,18 @@ fi
 # 0.5.3 (053-son) : vss_cp redevient un paramètre de chargement, 0 par défaut,
 # refusé au sondage sans seance_son (test-son-appel-b1lte.sh le vérifie en détail)
 chk "vss_cp : paramètre de chargement, 0 par défaut" bash -c 'grep -qx "static int vss_cp;" "$1" && grep -qx "module_param(vss_cp, int, 0444);" "$1"' _ "$P"
-chk "vss_cp sans seance_son (0600, 0 par défaut) remis à 0 au sondage" \
+chk "vss_cp sans seance_son (0600, 0 par défaut) ni call_libre (0.6) remis à 0 au sondage" \
 	bash -c 'grep -qx "static bool seance_son;" "$1" && grep -qx "module_param(seance_son, bool, 0600);" "$1" &&
-		grep -qxF "	if (vss_cp && !READ_ONCE(seance_son)) {" "$1"' _ "$P"
+		grep -qxF "	if (vss_cp && !call_key()) {" "$1" && grep -qxF "	return READ_ONCE(seance_son) || call_libre;" "$1"' _ "$P"
 sans "plus d'amp_gain ni de dsp_gain" '\b(amp_gain|dsp_gain)\b'
 chk "dry à 0 par défaut, lecture seule" bash -c 'grep -qx "static int dry;" "$1" && grep -qx "module_param(dry, int, 0444);" "$1"' _ "$P"
 chk "amp_dsp=3 et amp_mask=3 par défaut" bash -c 'grep -q "^static int amp_dsp = 3;" "$1" && grep -q "^static int amp_mask = 3;" "$1"' _ "$P"
-chk "vol_max obligatoire, lecture seule, refus au-dessus de AMP_VOL_MAX (-48, -6 dB)" \
+# 0.6 (suite 2) : la borne passe par vol_max_haut(), AMP_VOL_MAX tant que
+# vol_0db vaut 0 (le défaut) ; test-son-vol0db-b1lte.sh essaie les deux cas
+chk "vol_max obligatoire, lecture seule, refus au-dessus de AMP_VOL_MAX (-48, -6 dB) sans vol_0db" \
 	bash -c 'grep -qx "static int vol_max = VOL_MAX_ABSENT;" "$1" && grep -qx "module_param(vol_max, int, 0444);" "$1" &&
-		grep -qF "vol_max < AMP_VOL_MIN || vol_max > AMP_VOL_MAX" "$1" && grep -qx "#define AMP_VOL_MAX		(-48)		/\* -6 dB; see the note on protection above \*/" "$1"' _ "$P"
+		grep -qF "vol_max < AMP_VOL_MIN || vol_max > vol_max_haut()" "$1" && grep -qF "return vol_0db ? AMP_VOL_MAX_DSP : AMP_VOL_MAX;" "$1" &&
+		grep -qx "static bool vol_0db;" "$1" && grep -qx "#define AMP_VOL_MAX		(-48)		/\* -6 dB; see the note on protection above \*/" "$1"' _ "$P"
 chk "volume : jamais au-dessus de vol_max ni de vol_cap (0.4.1), muet sans protection" \
 	grep -qF 'int v = a->dsp_routed ? min3(amp_volume + dsp_vol_boost, vol_max, READ_ONCE(vol_cap)) : AMP_VOL_MUTE;' "$P"
 chk "en-tête : ligne « Modified … 2026-11-26, ztOS 0.4.1: » (vol_cap)" \
@@ -574,7 +630,8 @@ chk "carte « Galaxy S10 », id ZrnAboxB1lte" \
 	bash -c 'grep -qF "\"ZrnAboxB1lte\", THIS_MODULE" "$1" && grep -qF "strscpy(card->shortname, \"Galaxy S10\"," "$1"' _ "$P"
 sans "plus de « Galaxy S10 5G » dans le code" '"Galaxy S10 5G'
 chk "retouche Calliope : empreinte de beyondx vide (refusée en 0.4)" grep -qx 'static const char calliope_dram_bx_sha256\[\] = "";' "$P"
-chk "appels refusés ; micros et codec selon mic_mode (0.5)" bash -c '[ "$(grep -c "return -EOPNOTSUPP;" "$1")" = 2 ] &&
+# 4 depuis la fusion de 06-son (0.6) : appels, micros, et les deux de la prise jack
+chk "appels refusés ; micros et codec selon mic_mode (0.5)" bash -c '[ "$(grep -c "return -EOPNOTSUPP;" "$1")" = 4 ] &&
 	[ "$(grep -c "ret = mic_allowed(" "$1")" = 2 ] && grep -qx "static int mic_mode = MIC_SIM;" "$1"' _ "$P"
 # les six SHA-256 du pilote = le tableau de docs/etudes/son-etude.md (3.2, point 6)
 doc=$(grep -oE '^   \| `cs35l40-[a-z0-9-]+\.(wmfw|bin)` \| `[0-9a-f]{64}` \|' docs/etudes/son-etude.md | tr -d '`| ' | sort)
@@ -732,5 +789,5 @@ codec_faute "zacpm-b1lte ne lit plus /etc/ztos" 'sed -i "s|^CODEC_CONF=/etc/ztos
 codec_faute "zacpm-b1lte ne lit plus les données" 'sed -i "s|^CODEC_DONNEES=/var/lib/ztos$|CODEC_DONNEES=/etc/ztos|" "$R/usr/bin/zacpm-b1lte"'
 codec_faute "codec.off dans /var/lib/ztos de l'image" 'mkdir -p "$R/var/lib/ztos" && : > "$R/var/lib/ztos/codec.off"'
 echo
-echo "$ok OK, $ko KO"
+echo "== $ok OK, $ko KO"	# 0.6 : la forme que tests-rapides.sh lit
 [ "$ko" = 0 ]

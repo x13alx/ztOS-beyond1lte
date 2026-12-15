@@ -84,7 +84,9 @@ zm() {	# zm ARG… : le lanceur sous dash, sortie dans $Z/sortie, code dans $Z/c
 }
 code() { cat "$Z/code"; }
 ins() { grep '^insmod ' "$Z/appels" | paste -sd'|'; }
-lance() { grep -c '^python3 ' "$Z/appels"; }
+lance() { grep -c '^python3 .* demon$' "$Z/appels"; }
+# panne : la cause publiée par le lanceur avant un arrêt franc (0.6), ou rien
+panne() { sed -n 's|^python3 -I /usr/local/lib/zmodemd/zmodemd.py panne ||p' "$Z/appels" | paste -sd'|'; }
 
 echo "--- L : le lanceur"
 dash -n "$LANCEUR" && pass "L syntaxe (dash)" || fail "L syntaxe"
@@ -103,31 +105,51 @@ neuf; echo "console=tty0 zboot.modem=off" > "$Z/cmdline"; zm demarrer reel
 neuf; echo "console=tty0 zboot.modem=offx" > "$Z/cmdline"; zm demarrer sim
 [ "$(lance)" = 1 ] && pass "L « zboot.modem=offx » n'est pas la coupure" || fail "L offx"
 neuf; part sda3 efs 40960 0; zm demarrer sim
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && [ "$(lance)" = 0 ] && grep -q 'efs sda3 lecture_seule=non' "$Z/sortie" &&
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && [ "$(lance)" = 0 ] && grep -q 'efs sda3 lecture_seule=non' "$Z/sortie" &&
 	pass "L efs inscriptible : refus, rien chargé" || fail "L efs ro : $(cat "$Z/sortie")"
 neuf; echo 1 > "$Z/sys/class/block/sda10/ro"; echo 0 > "$Z/ro/sda10"; zm demarrer sim
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && pass "L radio : ro du noyau sans getro : refus" || fail "L radio getro"
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && pass "L radio : ro du noyau sans getro : refus" || fail "L radio getro"
 neuf; part sda30 efs 40960; zm demarrer sim
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && grep -q '2 partition(s) PARTNAME=efs' "$Z/sortie" && pass "L deux partitions efs : refus (règle 12)" || fail "L deux efs"
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && grep -q '2 partition(s) PARTNAME=efs' "$Z/sortie" && pass "L deux partitions efs : refus (règle 12)" || fail "L deux efs"
 neuf; rm -rf "$Z/sys/class/block/sda12"; zm demarrer sim
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && pass "L cpefs absente : refus" || fail "L cpefs absente"
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && pass "L cpefs absente : refus" || fail "L cpefs absente"
 neuf; echo 102401 > "$Z/sys/class/block/sda10/size"; zm demarrer sim
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && grep -q 'radio (sda10) : 52429312 octets, attendu 52428800' "$Z/sortie" && pass "L radio d'une autre taille : refus" || fail "L taille"
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && grep -q 'radio (sda10) : 52429312 octets, attendu 52428800' "$Z/sortie" && pass "L radio d'une autre taille : refus" || fail "L taille"
 neuf; mkdir -p "$Z/sys/module/zrn_modem_b1lte/parameters"; echo Y > "$Z/sys/module/zrn_modem_b1lte/parameters/sim"
 for p in umts_boot0 umts_ipc0 umts_rfs0; do ln -s /dev/null "$Z/dev/$p"; done; zm demarrer sim
 [ "$(code)" = 0 ] && [ -z "$(ins)" ] && [ "$(lance)" = 1 ] && pass "L module déjà chargé en sim, demande sim : pas d'insmod, le démon" || fail "L déjà chargé"
 neuf; mkdir -p "$Z/sys/module/zrn_modem_b1lte/parameters"; echo Y > "$Z/sys/module/zrn_modem_b1lte/parameters/sim"; zm demarrer reel
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && [ "$(lance)" = 0 ] && grep -q 'jamais de rmmod' "$Z/sortie" &&
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && [ "$(lance)" = 0 ] && grep -q 'jamais de rmmod' "$Z/sortie" &&
 	pass "L chargé en sim, demande reel : refus, jamais de rmmod" || fail "L sim puis reel"
 neuf; : > "$Z/etat/chargement"; zm demarrer sim
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && grep -q "n'a pas abouti" "$Z/sortie" && pass "L marque restée : pas de nouvel essai" || fail "L marque"
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && grep -q "n'a pas abouti" "$Z/sortie" && pass "L marque restée : pas de nouvel essai" || fail "L marque"
 neuf; : > "$Z/insmod-refuse"; zm demarrer sim
-[ "$(code)" = 1 ] && [ -e "$Z/etat/chargement" ] && [ "$(lance)" = 0 ] && pass "L insmod en échec : marque gardée, pas de démon" || fail "L insmod refusé"
+[ "$(code)" = 3 ] && [ -e "$Z/etat/chargement" ] && [ "$(lance)" = 0 ] && pass "L insmod en échec : marque gardée, pas de démon" || fail "L insmod refusé"
 neuf; : > "$Z/sans-peripheriques"; zm demarrer sim
-[ "$(code)" = 1 ] && [ "$(lance)" = 0 ] && grep -q 'peripheriques absents apres 2 s : umts_boot0 umts_ipc0 umts_rfs0' "$Z/sortie" &&
+[ "$(code)" = 3 ] && [ "$(lance)" = 0 ] && grep -q 'peripheriques absents apres 2 s : umts_boot0 umts_ipc0 umts_rfs0' "$Z/sortie" &&
 	pass "L périphériques absents : refus après l'attente" || fail "L périphériques : $(tail -n 1 "$Z/sortie")"
 neuf; rm "$Z/mod/7.3.7-essai/extra/zrn-modem-b1lte.ko"; zm demarrer sim
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && grep -q 'BOOT sans MODEM=1' "$Z/sortie" && pass "L module absent : refus" || fail "L module absent"
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && grep -q 'BOOT sans MODEM=1' "$Z/sortie" && pass "L module absent : refus" || fail "L module absent"
+echo "--- P : arrêt franc, cause publiée (0.6, ligne 2.6)"
+neuf; part sda3 efs 40960 0; zm demarrer reel
+[ "$(code)" = 3 ] && [ "$(panne)" = partitions ] && pass "P efs inscriptible : code 3, modem_cause=partitions publiée" || fail "P partitions : $(code) $(panne)"
+neuf; : > "$Z/etat/chargement"; zm demarrer reel
+[ "$(code)" = 3 ] && [ "$(panne)" = module ] && pass "P marque de chargement : code 3, cause module" || fail "P module : $(code) $(panne)"
+neuf; : > "$Z/sans-peripheriques"; zm demarrer sim
+[ "$(code)" = 3 ] && [ "$(panne)" = peripheriques ] && pass "P périphériques absents : code 3, cause peripheriques" || fail "P périphériques : $(code) $(panne)"
+neuf; rm -rf "$Z/etat/nv"; : > "$Z/efs-ecrit"; zm demarrer reel
+[ "$(code)" = 3 ] && [ "$(panne)" = nv ] && pass "P empreinte de efs changée : code 3, cause nv" || fail "P nv : $(code) $(panne)"
+neuf; zm demarrer reel
+[ "$(code)" = 0 ] && [ -z "$(panne)" ] && pass "P démarrage réussi : aucune panne publiée" || fail "P réussi : $(panne)"
+neuf; : > "$Z/donnees/modem.off"; zm demarrer reel
+[ "$(code)" = 0 ] && [ -z "$(panne)" ] && pass "P modem.off : code 0, aucune panne publiée (coupure voulue)" || fail "P modem.off"
+grep -qx 'ARRET_FRANC=3' "$LANCEUR" && grep -qx 'ARRET_FRANC = 3' "$SRC/kernel/beyond1lte/modem/zmodemd/zmodemd.py" &&
+	pass "P le code d'arrêt franc est le même dans le lanceur et dans zmodemd (3)" || fail "P code d'arrêt franc"
+for c in partitions nv module peripheriques lanceur; do
+	grep -q "^CAUSES_DE_PANNE = .*'$c'" "$SRC/kernel/beyond1lte/modem/zmodemd/zmodemd.py" ||
+		sed -n '/^CAUSES_DE_PANNE = /,/)$/p' "$SRC/kernel/beyond1lte/modem/zmodemd/zmodemd.py" | grep -q "'$c'" || { fail "P cause $c inconnue de zmodemd"; c=; break; }
+done
+[ -n "$c" ] && pass "P les causes du lanceur sont dans CAUSES_DE_PANNE de zmodemd"
 neuf; zm demarrer; a=$(code); zm demarrer autre; b=$(code); zm; c=$(code)
 [ "$a:$b:$c" = 2:2:2 ] && [ ! -s "$Z/appels" ] && pass "L arguments manquants ou inconnus : code 2, rien" || fail "L arguments : $a $b $c"
 echo "--- N : copie de NV au premier démarrage (053-defauts, décision de x13alx du 2026-12-13)"
@@ -145,20 +167,20 @@ grep -q 'zboot| modem: pas de copie d.origine de NV' "$Z/kmsg" && pass "N dit au
 neuf; zm demarrer reel
 ! grep -q 'copie-nv\|verifie\|--setro' "$Z/appels" && [ "$(lance)" = 1 ] && pass "N copie déjà là : ni copie ni setro" || fail "N déjà là : $(appels)"
 sans_nv; : > "$Z/copie-refuse"; zm demarrer reel
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && ! grep -q ' demon$\| verifie ' "$Z/appels" && [ -e "$Z/etat/copie-nv" ] && grep -q 'copie-nv en echec (code 3) : modem arrete' "$Z/sortie" &&
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && ! grep -q ' demon$\| verifie ' "$Z/appels" && [ -e "$Z/etat/copie-nv" ] && grep -q 'copie-nv en echec (code 3) : modem arrete' "$Z/sortie" &&
 	pass "N copie-nv en échec : modem arrêté, marque gardée" || fail "N copie refusée : $(appels) ; $(tail -n 1 "$Z/sortie")"
 zm demarrer reel
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && [ "$(grep -c copie-nv "$Z/appels")" = 1 ] && grep -q "derniere copie de NV n'a pas abouti" "$Z/sortie" &&
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && [ "$(grep -c copie-nv "$Z/appels")" = 1 ] && grep -q "derniere copie de NV n'a pas abouti" "$Z/sortie" &&
 	pass "N marque restée : pas de nouvel essai au démarrage suivant" || fail "N marque : $(tail -n 1 "$Z/sortie")"
 sans_nv; : > "$Z/efs-ecrit"; zm demarrer reel
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && ! grep -q ' demon$\| verifie ' "$Z/appels" && grep -q 'EMPREINTE DE EFS CHANGEE' "$Z/sortie" && [ -e "$Z/etat/copie-nv" ] &&
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && ! grep -q ' demon$\| verifie ' "$Z/appels" && grep -q 'EMPREINTE DE EFS CHANGEE' "$Z/sortie" && [ -e "$Z/etat/copie-nv" ] &&
 	pass "N empreinte de efs changée : modem arrêté, rien d'autre" || fail "N empreinte : $(tail -n 1 "$Z/sortie")"
 sans_nv; : > "$Z/verifie-refuse"; zm demarrer reel
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && grep -q 'zmodemd verifie en echec : modem arrete' "$Z/sortie" && pass "N verifie en échec : modem arrêté" || fail "N verifie"
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && grep -q 'zmodemd verifie en echec : modem arrete' "$Z/sortie" && pass "N verifie en échec : modem arrêté" || fail "N verifie"
 sans_nv; : > "$Z/setro-refuse"; zm demarrer reel
-[ "$(code)" = 1 ] && [ -z "$(ins)" ] && ! grep -q copie-nv "$Z/appels" && grep -q 'blockdev --setro sda3 en echec' "$Z/sortie" && pass "N setro en échec : pas de copie, modem arrêté" || fail "N setro"
+[ "$(code)" = 3 ] && [ -z "$(ins)" ] && ! grep -q copie-nv "$Z/appels" && grep -q 'blockdev --setro sda3 en echec' "$Z/sortie" && pass "N setro en échec : pas de copie, modem arrêté" || fail "N setro"
 sans_nv; part sda30 efs 40960; zm demarrer reel
-[ "$(code)" = 1 ] && ! grep -q 'copie-nv\|--setro' "$Z/appels" && pass "N deux efs : refus avant toute copie (règle 12)" || fail "N deux efs"
+[ "$(code)" = 3 ] && ! grep -q 'copie-nv\|--setro' "$Z/appels" && pass "N deux efs : refus avant toute copie (règle 12)" || fail "N deux efs"
 sans_nv; : > "$Z/donnees/modem.off"; zm demarrer reel
 [ "$(code)" = 0 ] && [ ! -s "$Z/appels" ] && pass "N modem.off : pas de copie non plus" || fail "N modem.off"
 sans_nv; zm etat
@@ -208,7 +230,7 @@ racine() {	# comme la couche : surcouche, lanceur 755, zmodemd, module
 		"$R/usr/lib/modules/7.3.7-essai/extra" "$R/etc/ztos"
 	cp "$UNITE" "$R/etc/systemd/system/"
 	install -m755 "$LANCEUR" "$R/usr/local/sbin/zmodemd-b1lte"
-	for f in zmodemd.py zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py; do install -m644 "$K/modem/zmodemd/$f" "$R/usr/local/lib/zmodemd/"; done
+	for f in "$K"/modem/zmodemd/zmodem*.py "$K"/modem/zmodemd/zims_*.py; do install -m644 "$f" "$R/usr/local/lib/zmodemd/"; done
 	: > "$R/usr/lib/modules/7.3.7-essai/extra/zrn-modem-b1lte.ko"
 	ln -s /etc/systemd/system/zmodemd-b1lte@.service "$R/etc/systemd/system/multi-user.target.wants/zmodemd-b1lte@reel.service"
 	mkdir -p "$R/var/lib/ztos"
@@ -241,7 +263,10 @@ faute "modem.off dans l'image" ': > "$R/etc/ztos/modem.off"'
 faute "modem.off dans /var/lib/ztos de l'image" ': > "$R/var/lib/ztos/modem.off"'
 faute "une autre unité zmodemd" 'printf "[Service]\nExecStart=/bin/true\n" > "$R/$SD/zmodemd.service"'
 faute "coupure retirée de l'unité" 'sed -i "/^ConditionKernelCommandLine=/d" "$R/$U"'
-faute "relance automatique" 'sed -i "s/^Restart=no$/Restart=always/" "$R/$U"'
+faute "relance toujours" 'sed -i "s/^Restart=on-failure$/Restart=always/" "$R/$U"'
+faute "relance sur un arrêt franc" 'sed -i "s/^RestartPreventExitStatus=2 3$/RestartPreventExitStatus=2/" "$R/$U"'
+faute "relance bornée (failed au bout)" 'sed -i "/^StartLimitIntervalSec=0$/d" "$R/$U"'
+faute "plus de relance" 'sed -i "s/^Restart=on-failure$/Restart=no/" "$R/$U"'
 faute "module chargé par modules-load.d" 'mkdir -p "$R/etc/modules-load.d" && echo zrn-modem-b1lte > "$R/etc/modules-load.d/m.conf"'
 faute "options du module dans modprobe.d" 'mkdir -p "$R/usr/lib/modprobe.d" && echo "options zrn_modem_b1lte sim=0" > "$R/usr/lib/modprobe.d/m.conf"'
 faute "lanceur non exécutable" 'chmod 644 "$R/$S"'
@@ -255,6 +280,9 @@ faute "démon lancé sans -I" 'sed -i "s|exec \"\$PYTHON\" -I \"\$DEMON\" demon|
 faute "zmodemd différent du dépôt" 'echo "# x" >> "$R/usr/local/lib/zmodemd/zmodemd.py"'
 faute "un fichier de plus (cache)" 'mkdir "$R/usr/local/lib/zmodemd/__pycache__"'
 faute "zmodem_nv.py absent" 'rm "$R/usr/local/lib/zmodemd/zmodem_nv.py"'
+faute "zims_sip.py absent (VoLTE, 0.6)" 'rm "$R/usr/local/lib/zmodemd/zims_sip.py"'
+faute "zmodem_ims.py différent du dépôt" 'echo "# x" >> "$R/usr/local/lib/zmodemd/zmodem_ims.py"'
+faute "un fichier zims de plus" 'echo x > "$R/usr/local/lib/zmodemd/zims_autre.py"'
 faute "module absent" 'rm "$R/usr/lib/modules/7.3.7-essai/extra/zrn-modem-b1lte.ko"'
 faute "deux noyaux dans l'image" 'mkdir -p "$R/usr/lib/modules/7.3.6-autre/extra"'
 faute "modem.on de la 0.5.1 dans l'image" ': > "$R/etc/ztos/modem.on"'

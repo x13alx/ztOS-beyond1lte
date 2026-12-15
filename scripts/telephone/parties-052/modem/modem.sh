@@ -395,10 +395,10 @@ if [ "$CMD" = reprise ] || [ "$CMD" = tiroir ]; then
 	else
 		DEPUIS=$(date +%s)
 		dit ""
-		dit ">>> RETIRE le tiroir de la carte, attends 5 s, puis REMETS-le (la même carte). <<<"
-		vu() { dans_log 'tiroir de la carte : nouveau demarrage\|carte retiree apres avoir ete prete'; }
-		attend 180 vu || arret "T9 : ni tiroir ni carte retirée vus en 180 s"
-		ok "T9 : $(zlog | grep -E 'tiroir de la carte|carte retiree' | tail -n 1 | sed 's/^zmodemd: //')"
+		dit ">>> RETIRE le tiroir de la carte, attends 15 s, puis REMETS-le (la même carte). <<<"
+		vu() { dans_log 'tiroir de la carte : absente depuis .* nouveau demarrage du modem'; }
+		attend 180 vu || arret "T9 : pas de redémarrage par le tiroir vu en 180 s"
+		ok "T9 : $(zlog | grep -E 'tiroir de la carte : absente depuis' | tail -n 1 | sed 's/^zmodemd: //')"
 	fi
 	redemarre() { dans_log 'modem en ligne'; }
 	attend "$D_EN_LIGNE" redemarre || { montre_log 30; arret "T9 : modem pas de nouveau en ligne"; }

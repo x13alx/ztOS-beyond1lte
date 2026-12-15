@@ -1,0 +1,21 @@
+# ThreadSanitizer, applis/appareil : les bibliothèques du banc qui ne sont pas
+# instrumentées (TSan ne voit pas leurs verrous : fausses alertes sur malloc,
+# free, memcpy faits par elles, dont le fil « fontconfig » de pango). Même
+# liste que applis/commun/tests/tsan.supp du shell 6 (branche
+# 06-s06-communes), pas encore dans l'intégration. Ce qui reste passe par
+# notre code. Écrit pour ztOS (Galaxy S10) par x13alx, avec Claude
+# (Anthropic), 2026-12-14.
+called_from_lib:libglycin-2.so
+called_from_lib:libglib-2.0.so
+called_from_lib:libgio-2.0.so
+called_from_lib:libgobject-2.0.so
+called_from_lib:libpangoft2-1.0.so
+called_from_lib:libpango-1.0.so
+called_from_lib:libpangocairo-1.0.so
+called_from_lib:libfontconfig.so
+called_from_lib:libgdk_pixbuf-2.0.so
+race:libglycin-2.so
+race:libglib-2.0.so
+race:libpangoft2-1.0.so
+deadlock:cairo_scaled_font_glyph_extents
+deadlock:libcairo.so

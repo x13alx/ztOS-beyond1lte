@@ -1,0 +1,6 @@
+# ztOS 0.6, shell 22 : paquets du Store (applis/magasin, Flatpak par
+# utilisateur), dans l'image depuis la suite 4 (décision de x13alx du 2026-12-14,
+# après les planches). Pose des données : couche.d/40-s22-magasin.sh.
+flatpak
+xdg-desktop-portal
+xdg-desktop-portal-gtk

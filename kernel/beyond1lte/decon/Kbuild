@@ -3,3 +3,7 @@
 # --decon builds it against out-beyondx; loaded by hand while it is tested).
 # Added for OmonullOS, October 2026.
 obj-m += bx-decon.o
+# ztOS 0.6 (lot M5, 2026-12-14) : la sortie DisplayPort (DECON2) seulement
+# avec « make ... BX_DECON_DP=y », que build-boot passe avec zdp-b1lte et
+# drm_display_helper ; sans elle, l'écran seul, comme avant
+ccflags-$(BX_DECON_DP) += -DBX_DECON_DP

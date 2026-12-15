@@ -1,0 +1,304 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0501 de ztMETRO (Paramètres :
+page « sons système »).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132
+et 0500.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, lot 2), d'après
+docs/etudes/etude-06-interface.md, 5.4 : les sons système étaient réglés à
+trois endroits (sonneries + sons, thème, clavier) et quatre familles ne se
+réglaient pas du tout.
+- Nouvelle page PAGE_SOUNDS, « system sounds », ouverte depuis « ringtones +
+  sounds » (--render sounds). Elle réunit le son de notification et le son du
+  câble (ils étaient sur « ringtones + sounds »), le son de démarrage (il
+  était sous le thème) et les sons du clavier (ils étaient sur la page du
+  clavier) : déplacés, pas doublés.
+- Quatre interrupteurs neufs, un par famille, allumés par défaut : clés
+  lock_sound (verrouillage et déverrouillage), shutter_sound (capture d'écran
+  et déclencheur), battery_sound (batterie faible), ui_sounds (menus, copie,
+  bip du volume). Écrites « on » ou « off » ; lues comme key_sound.
+- Paramètres ne coupe rien lui-même : le shell demande chaque son à
+  ztos-sounds, il est le seul endroit qui décide. Sa part (ui_sound, fichier
+  du shell 4) est livrée en fragment :
+  docs/versions/06-s05-fragments/0501-shell-familles-de-sons.diff. Sans elle,
+  les quatre interrupteurs neufs sont gardés dans la config mais sans effet.
+- Les actions neuves sont à la fin de l'énumération : les numéros connus
+  hors de l'appli (ZT_OPEN_PICKER) ne bougent pas.
+- Textes neufs en français et en allemand.
+Essai : scripts/test-parametres-06.sh.
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index f216ccf..d57a2d4 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1818,3 +1818,11 @@
+ { "type the code, then unlock", "erst den Code eingeben, dann entsperren" },
+ { "%d attempts left", "%d Versuche übrig" },
+ { "The SIM asks for its PUK code. Unblocking it is not in ztOS yet.", "Die SIM verlangt ihre PUK. Das Entsperren gibt es in ztOS noch nicht." },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0501): the system sounds' page (Settings) ---- */
++{ "system sounds", "Systemtöne" },
++{ "notification, cable, startup, keyboard, lock", "Benachrichtigung, Kabel, Start, Tastatur, Sperre" },
++{ "Lock and unlock", "Sperren und Entsperren" },
++{ "Screenshot and camera shutter", "Screenshot und Kameraauslöser" },
++{ "Low battery", "Akku fast leer" },
++{ "Menus and copying", "Menüs und Kopieren" },
++{ "These sounds play at the ringer's volume, and not at all with the ringer at zero.", "Diese Töne werden in der Klingeltonlautstärke abgespielt, bei Lautstärke null gar nicht." },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 9dc9bf4..a23ebc0 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1839,3 +1839,11 @@
+ { "type the code, then unlock", "tapez le code, puis déverrouillez" },
+ { "%d attempts left", "%d essais restants" },
+ { "The SIM asks for its PUK code. Unblocking it is not in ztOS yet.", "La carte SIM demande son code PUK. Son déblocage n'est pas encore dans ztOS." },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0501): the system sounds' page (Settings) ---- */
++{ "system sounds", "sons système" },
++{ "notification, cable, startup, keyboard, lock", "notification, câble, démarrage, clavier, verrouillage" },
++{ "Lock and unlock", "Verrouillage" },
++{ "Screenshot and camera shutter", "Capture et déclencheur" },
++{ "Low battery", "Batterie faible" },
++{ "Menus and copying", "Menus et copie" },
++{ "These sounds play at the ringer's volume, and not at all with the ringer at zero.", "Ces sons sont joués au volume de la sonnerie, et pas du tout quand elle est à zéro." },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 41dcb73..90252cf 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -117,6 +117,12 @@
+  *   the photo preview's two round buttons, the passcode's empty boxes) are light grey, lighter
+  *   under the finger (core/ztedge.h), no longer white; the mark around the accent or the
+  *   palette chosen is not an edge and stays white.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0501): the system sounds have a page of their
++ *   own, "system sounds", opened from "ringtones + sounds": the notification's and the cable's
++ *   sounds, the boot sound (it was under the theme), the keyboard's sounds (they were on the
++ *   keyboard's page), and four switches the shell reads, one per family of sounds: lock and
++ *   unlock (lock_sound), the screenshot and the shutter (shutter_sound), the low battery
++ *   (battery_sound), and the interface's own (ui_sounds); all on by default.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -223,6 +229,7 @@ enum page {
+ 	PAGE_DEVOPTS,	/* ztOS 0076: the developer options, under "about" */
+ 	PAGE_MEASURES,	/* ztOS 0078: what zmesure-b1lte measures, live, read only */
+ 	PAGE_SIM_PIN,	/* ztOS (Galaxy S10) 0127: the card's PIN, alone (ztsettings --sim-pin) */
++	PAGE_SOUNDS,	/* ztOS 0501: the system sounds, under "ringtones + sounds" */
+ };
+ 
+ enum action {
+@@ -354,6 +361,11 @@ enum action {
+ 	ACT_CELL_SCAN,
+ 	ACT_CELL_NET,		/* arg: which network of the list */
+ 	ACT_SERIAL_CONSOLE,	/* ztOS 0114: the serial console, on or off */
++	/* ztOS 0501, after the others (as 0068 says): a family of system sounds, on or off */
++	ACT_LOCK_SOUND,
++	ACT_SHUTTER_SOUND,
++	ACT_BATTERY_SOUND,
++	ACT_UI_SOUNDS,
+ };
+ 
+ /* The kinds of touch that can be felt, each with a switch of its own; the
+@@ -447,6 +459,8 @@ static struct {
+ 
+ 	int key_height;
+ 	bool key_sound;
++	/* ztOS 0501: the other families of system sounds; the shell reads them */
++	bool lock_sound, shutter_sound, battery_sound, ui_sounds;
+ 	int kb_layout;		/* ztOS 0007: 0 by the language, 1 AZERTY, 2 QWERTY */
+ 	int media_vol;
+ 	int ring_vol;
+@@ -495,6 +509,7 @@ static struct {
+ 	.network_mode = 0,
+ 	.key_height = 56,
+ 	.key_sound = true,
++	.lock_sound = true, .shutter_sound = true, .battery_sound = true, .ui_sounds = true,	/* ztOS 0501 */
+ 	.media_vol = 80,
+ 	.ring_vol = 70,
+ 	.vibrate_ring = true,
+@@ -1272,6 +1287,14 @@ static void config_load(void) {
+             app.key_height = n < 42 ? 42 : n > 72 ? 72 : n;
+         } else if (strcmp(key, "key_sound") == 0) {
+             app.key_sound = strcmp(val, "off") != 0 && strcmp(val, "0") != 0;
++		} else if (strcmp(key, "lock_sound") == 0) {	/* ztOS 0501: on unless "off" or "0", as key_sound */
++			app.lock_sound = strcmp(val, "off") != 0 && strcmp(val, "0") != 0;
++		} else if (strcmp(key, "shutter_sound") == 0) {
++			app.shutter_sound = strcmp(val, "off") != 0 && strcmp(val, "0") != 0;
++		} else if (strcmp(key, "battery_sound") == 0) {
++			app.battery_sound = strcmp(val, "off") != 0 && strcmp(val, "0") != 0;
++		} else if (strcmp(key, "ui_sounds") == 0) {
++			app.ui_sounds = strcmp(val, "off") != 0 && strcmp(val, "0") != 0;
+ 		} else if (strcmp(key, "keyboard_layout") == 0) {
+ 			app.kb_layout = !strcmp(val, "azerty") ? 1 : !strcmp(val, "qwerty") ? 2 : 0;
+         } else if (strcmp(key, "ring_volume") == 0) {
+@@ -1494,8 +1517,9 @@ static uint64_t shell_sum(const char *path) {
+ 
+ static void config_save(void) {
+ 	static const int timeouts[] = { 30, 60, 180, 300, 0 };
+-	/* ztOS 0045: + clock, clock_ampm, date_order; 0049: + cable_sound, notify_sound, boot_sound */
+-	enum { N_KEYS = 34 + N_HAPTIC_GROUPS };
++	/* ztOS 0045: + clock, clock_ampm, date_order; 0049: + cable_sound, notify_sound, boot_sound;
++	 * 0501: + lock_sound, shutter_sound, battery_sound, ui_sounds */
++	enum { N_KEYS = 38 + N_HAPTIC_GROUPS };
+ 	struct { const char *key; char value[300]; bool written; } keys[N_KEYS] = {
+ 		{ .key = "accent" }, { .key = "columns" }, { .key = "haptics" },
+ 		{ .key = "brightness" }, { .key = "timeout" },
+@@ -1558,6 +1582,15 @@ static void config_save(void) {
+ 	keys[33 + N_HAPTIC_GROUPS].key = "boot_sound";
+ 	snprintf(keys[33 + N_HAPTIC_GROUPS].value, 32, "%s",
+ 		BOOT_SOUNDS[app.boot_sound % N_CHOICES(BOOT_SOUNDS)].key);
++	{
++		/* ztOS 0501: a family of system sounds each, on or off */
++		static const char *const families[] = { "lock_sound", "shutter_sound", "battery_sound", "ui_sounds" };
++		const bool on[] = { app.lock_sound, app.shutter_sound, app.battery_sound, app.ui_sounds };
++		for (int i = 0; i < 4; i++) {
++			keys[34 + i + N_HAPTIC_GROUPS].key = families[i];
++			snprintf(keys[34 + i + N_HAPTIC_GROUPS].value, 32, "%s", on[i] ? "on" : "off");
++		}
++	}
+ 	keys[30 + N_HAPTIC_GROUPS].key = "date_order";
+ 	snprintf(keys[30 + N_HAPTIC_GROUPS].value, 32, "%s", DATE_ORDER_KEYS[app.date_order % 4]);
+ 	snprintf(keys[0].value, 32, "%s", ACCENTS[app.accent].name);
+@@ -3974,13 +4007,7 @@ static double draw_theme(cairo_t *cr) {
+ 	/* OmonullOS: the app in front, drawn in the camera hole (screenshots only) */
+ 	static const char *const pills[] = { "Outline with icon", "Icon only", "Dot and name", "Off" };
+ 	y = picker(cr, y, "App name at the camera", pills, 4, app.pill_style, ACT_PILL_STYLE);
+-	{
+-		/* ztOS 0049: the boot sound (instead of the end-of-boot chime) */
+-		const char *names[3];
+-		for (int i = 0; i < N_CHOICES(BOOT_SOUNDS); i++) names[i] = BOOT_SOUNDS[i].name;
+-		y = picker(cr, y, "Boot sound", names, N_CHOICES(BOOT_SOUNDS),
+-			app.boot_sound % N_CHOICES(BOOT_SOUNDS), ACT_BOOT_SOUND);
+-	}
++	/* (ztOS 0501: the boot sound is on the "system sounds" page) */
+ 	y = draw_wall_row(cr, y);
+ 
+ 	/* OmonullOS: the rest of the Commons wallpapers, downloaded on request
+@@ -5647,18 +5674,10 @@ static double draw_audio(cairo_t *cr) {
+ 	}
+ 	y += 14;
+ 
+-	/* ztOS 0049: the notification's and the cable's sounds, lists as the
+-	 * ringtone's (the boot sound is under the theme) */
++	/* ztOS 0501: every system sound is on a page of its own (0049 had the
++	 * notification's and the cable's here, the boot sound under the theme) */
+ 	y = audio_section(cr, y, "sounds");
+-	{
+-		const char *names[3];
+-		for (int i = 0; i < N_CHOICES(NOTIFY_SOUNDS); i++) names[i] = NOTIFY_SOUNDS[i].name;
+-		y = picker(cr, y, "Notification sound", names, N_CHOICES(NOTIFY_SOUNDS),
+-			app.notify_sound % N_CHOICES(NOTIFY_SOUNDS), ACT_NOTIFY_SOUND);
+-		for (int i = 0; i < N_CHOICES(CABLE_SOUNDS); i++) names[i] = CABLE_SOUNDS[i].name;
+-		y = picker(cr, y, "Cable sound", names, N_CHOICES(CABLE_SOUNDS),
+-			app.cable_sound % N_CHOICES(CABLE_SOUNDS), ACT_CABLE_SOUND);
+-	}
++	y = zmc_entry(cr, y, "system sounds", "notification, cable, startup, keyboard, lock", ACT_OPEN_PAGE, PAGE_SOUNDS);
+ 	y += 14;
+ 
+ 	/* the vibration: when, which pattern, and a way to feel it */
+@@ -5699,6 +5718,35 @@ static double draw_audio(cairo_t *cr) {
+ 	return y + 66;
+ }
+ 
++/* ztOS (Galaxy S10), 2026-12-14 (0501): the system sounds, all in one place.
++ * The three chosen in a list are 0049's (heard as they are picked). A switch
++ * turns a whole family off: the shell, which asks ztos-sounds for every one
++ * of them, is the one place that decides (its ui_sound); nothing is asked of
++ * ztos-sounds here but "reload" for a sound chosen. */
++static double draw_sounds(cairo_t *cr) {
++	double y = zmc_header(cr, "system sounds");
++	const char *names[3];
++	for (int i = 0; i < N_CHOICES(NOTIFY_SOUNDS); i++) names[i] = NOTIFY_SOUNDS[i].name;
++	y = picker(cr, y, "Notification sound", names, N_CHOICES(NOTIFY_SOUNDS),
++		app.notify_sound % N_CHOICES(NOTIFY_SOUNDS), ACT_NOTIFY_SOUND);
++	for (int i = 0; i < N_CHOICES(CABLE_SOUNDS); i++) names[i] = CABLE_SOUNDS[i].name;
++	y = picker(cr, y, "Cable sound", names, N_CHOICES(CABLE_SOUNDS),
++		app.cable_sound % N_CHOICES(CABLE_SOUNDS), ACT_CABLE_SOUND);
++	for (int i = 0; i < N_CHOICES(BOOT_SOUNDS); i++) names[i] = BOOT_SOUNDS[i].name;
++	y = picker(cr, y, "Boot sound", names, N_CHOICES(BOOT_SOUNDS),
++		app.boot_sound % N_CHOICES(BOOT_SOUNDS), ACT_BOOT_SOUND);
++	y += 8;
++	y = zmc_switch(cr, y, "Keyboard sounds", app.key_sound, ACT_KEY_SOUND);
++	y = zmc_switch(cr, y, "Lock and unlock", app.lock_sound, ACT_LOCK_SOUND);
++	y = zmc_switch(cr, y, "Screenshot and camera shutter", app.shutter_sound, ACT_SHUTTER_SOUND);
++	y = zmc_switch(cr, y, "Low battery", app.battery_sound, ACT_BATTERY_SOUND);
++	y = zmc_switch(cr, y, "Menus and copying", app.ui_sounds, ACT_UI_SOUNDS);
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "These sounds play at the ringer's volume, and not at all with the ringer at zero.",
++		FONT_REGULAR, 12.5, MARGIN, y + 4, zmc.width - 2 * MARGIN);
++	return y + 44;
++}
++
+ static double draw_battery(cairo_t *cr) {
+ 	double y = zmc_header(cr, "battery saver");
+ 
+@@ -6270,7 +6318,7 @@ static double draw_keyboard(cairo_t *cr) {
+     zmc_slider(cr, MARGIN, y, zmc.width - 2 * MARGIN,
+         (app.key_height - 42) * 100 / 30, height, ACT_KEY_HEIGHT);
+     y += 76;
+-    y = zmc_switch(cr, y, "Keyboard sounds", app.key_sound, ACT_KEY_SOUND);
++	/* (ztOS 0501: the keyboard's sounds are on the "system sounds" page) */
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	zmc_text(cr, "Vibrate on touch and typing", FONT_SEMILIGHT, 21, MARGIN, y, 0);
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+@@ -7139,6 +7187,7 @@ static double render_page_content(cairo_t *cr, int p) {
+ 	case PAGE_MOBILE: return draw_mobile(cr);
+ 	case PAGE_SIM_PIN: return draw_sim_pin(cr);	/* ztOS 0127 */
+ 	case PAGE_AUDIO: return draw_audio(cr);
++	case PAGE_SOUNDS: return draw_sounds(cr);	/* ztOS 0501 */
+ 	case PAGE_BATTERY: return draw_battery(cr);
+ 	case PAGE_CPU: return draw_cpu(cr);
+ 	case PAGE_VM: return draw_vm(cr);
+@@ -7834,6 +7883,22 @@ static void activate(int action, int arg) {
+ 		app.key_sound = !app.key_sound;
+ 		config_save();
+ 		break;
++	case ACT_LOCK_SOUND:	/* ztOS 0501: the shell reads them as they are saved (SIGHUP) */
++		app.lock_sound = !app.lock_sound;
++		config_save();
++		break;
++	case ACT_SHUTTER_SOUND:
++		app.shutter_sound = !app.shutter_sound;
++		config_save();
++		break;
++	case ACT_BATTERY_SOUND:
++		app.battery_sound = !app.battery_sound;
++		config_save();
++		break;
++	case ACT_UI_SOUNDS:
++		app.ui_sounds = !app.ui_sounds;
++		config_save();
++		break;
+ 	case ACT_NAV_SIZE_CYCLE:
+ 		app.nav_size_idx = arg;
+ 		break;
+@@ -8303,6 +8368,11 @@ static bool back(void) {
+ 		zmc_go(PAGE_AUDIO, -1);
+ 		return true;
+ 	}
++	if (zmc.page == PAGE_SOUNDS) {	/* ztOS 0501: under "ringtones + sounds"; the sound heard ends */
++		ringtone_stop();
++		zmc_go(PAGE_AUDIO, -1);
++		return true;
++	}
+ 	if (zmc.page == PAGE_WALL_PREVIEW) {	/* ztOS 0111: nothing chosen (the timer is taken again) */
+ 		wall_preview_close();
+ 		return true;
+@@ -8332,7 +8402,7 @@ static bool back(void) {
+ }
+ 
+ static void arrived(int page) {
+-	if (page != PAGE_AUDIO) ringtone_stop();
++	if (page != PAGE_AUDIO && page != PAGE_SOUNDS) ringtone_stop();
+     if (page == PAGE_DATE) { date_focus = -1; date_job(false); }
+ 	if (page == PAGE_MAIN || page == PAGE_APPS) {
+ 		hub_tab = page;	/* swiped to: where back returns to from under it */
+@@ -8436,7 +8506,7 @@ static const struct zmc_app settings = {
+ /* Pages by name: --render PAGE, and `ztsettings PAGE` (Hyperscan opens one). */
+ static const struct { const char *name; enum page page; } pages[] = {
+ 	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "app", PAGE_APP_DETAIL }, { "app-logs", PAGE_APP_LOGS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "display", PAGE_DISPLAY },
+-	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "sim-pin", PAGE_SIM_PIN }, { "audio", PAGE_AUDIO },
++	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "sim-pin", PAGE_SIM_PIN }, { "audio", PAGE_AUDIO }, { "sounds", PAGE_SOUNDS },
+ 	{ "ringtones", PAGE_RINGTONES },	/* ztOS 0065 */
+ 	{ "wallpaper-preview", PAGE_WALL_PREVIEW }, { "lock-wallpaper-preview", PAGE_WALL_PREVIEW },	/* ztOS 0111 (render) */
+ 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },

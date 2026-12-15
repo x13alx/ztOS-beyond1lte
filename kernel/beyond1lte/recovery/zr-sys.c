@@ -391,6 +391,7 @@ void zr_sys_init(struct zr_sys *s, const char *root, const char *system, const c
 	char text[128], *end;
 
 	memset(s, 0, sizeof(*s));
+	s->usb_state = -2;	/* read from the hook when first asked */
 	put(s->root, sizeof(s->root), root ? root : "");
 	put(s->system, sizeof(s->system), system ? system : "");
 	put(s->state, sizeof(s->state), state ? state : "");
@@ -1092,8 +1093,8 @@ static void console_set(struct zr_sys *s, int on)
 /*
  * Restart and power off go straight to the kernel, which writes the mode the
  * boot loader reads (reboot-mode node of our device tree: "recovery",
- * "download"). The USB shell and the copy of the logs are done by the
- * recovery image's own scripts, in /etc/zrecovery.
+ * "download"). The USB shell is done by the recovery image's own script,
+ * /etc/zrecovery/usb-shell, and read again after each change.
  */
 static pid_t hook_start(const struct zr_sys *s, const char *name, const char *arg)
 {
@@ -1109,12 +1110,117 @@ static pid_t hook_start(const struct zr_sys *s, const char *name, const char *ar
 	return pid;
 }
 
-static void hook(const struct zr_sys *s, const char *name, const char *arg)
+/* the hook's exit code; 127: it could not be started (absent), -1: no process */
+static int hook(const struct zr_sys *s, const char *name, const char *arg)
 {
 	const pid_t pid = hook_start(s, name, arg);
+	int status;
 
-	if (pid > 0)
-		waitpid(pid, NULL, 0);
+	if (pid <= 0 || waitpid(pid, &status, 0) != pid)
+		return -1;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+/*
+ * 2026-12-14. The USB shell as its hook says: "usb-shell etat" gives 0 open,
+ * 5 closed; anything else (127: no hook in this image) is "not available".
+ * After a change, the state is read again: the switch shows what is, and a
+ * change that did not take is said on its row.
+ */
+static int usb_read(const struct zr_sys *s)
+{
+	const int code = hook(s, "usb-shell", "etat");
+
+	return code == 0 ? 1 : code == 5 ? 0 : -1;
+}
+
+static void usb_set(struct zr_sys *s, int on)
+{
+	const int code = hook(s, "usb-shell", on ? "on" : "off");
+
+	s->usb_state = usb_read(s);
+	s->usb_failed = code != 0 || s->usb_state != on;
+}
+
+static int sys_usb(void *ctx, int *failed)
+{
+	struct zr_sys *s = ctx;
+
+	if (s->usb_state == -2)
+		s->usb_state = s->dry ? s->usb_hint : usb_read(s);
+	*failed = s->usb_failed;
+	return s->usb_state;
+}
+
+/*
+ * 2026-12-14. A reinstallation started from the PC (installer-depuis-pc.sh
+ * runs the hook over the USB shell): the hook holds /run/zrecovery.encours
+ * and has written "PID MODE" in /run/zrecovery.mode before anything else.
+ * Ours is our child (job_pid); any other living one is from the PC. Its end
+ * is read in the journal of the work: "== reinstall termine" after its start.
+ */
+static int ext_alive(long pid)
+{
+	char path[64];
+	struct stat st;
+
+	snprintf(path, sizeof(path), "/proc/%ld", pid);
+	return pid > 0 && !stat(path, &st);
+}
+
+static void ext_watch(struct zr_sys *s)
+{
+	char text[128], mode[32], path[256];
+	long pid = 0;
+	struct stat st;
+
+	if (s->job_state == ZR_JOB_RUNNING && s->ext_pid > 0) {
+		char *log, *start, *end;
+		long n;
+
+		/* tests (dry): the hook "lives" as long as its lock is there */
+		snprintf(path, sizeof(path), "%s/run/zrecovery.encours", s->root);
+		if (s->dry ? !stat(path, &st) : ext_alive(s->ext_pid))
+			return;
+		/* gone: how it ended, from the journal of the work */
+		log = malloc(1 << 20);
+		n = log ? slurp(s->root, "/run/zrecovery-travail.log", log, 1 << 20) : 0;
+		start = end = NULL;
+		for (char *p = log; n > 0 && (p = strstr(p, "== reinstall ")); p++) {
+			if (!strncmp(p, "== reinstall termine", 20))
+				end = p;
+			else
+				start = p;
+		}
+		s->job_state = end && (!start || end > start) ? ZR_JOB_DONE : ZR_JOB_FAILED;
+		s->ext_pid = 0;
+		free(log);
+		return;
+	}
+	if (s->job_state == ZR_JOB_RUNNING)
+		return;		/* our own action: nothing else can hold the line */
+	snprintf(path, sizeof(path), "%s/run/zrecovery.encours", s->root);
+	if (stat(path, &st) || !S_ISDIR(st.st_mode))
+		return;
+	if (slurp(s->root, "/run/zrecovery.mode", text, sizeof(text)) <= 0 ||
+	    sscanf(text, "%ld %31s", &pid, mode) != 2 || pid <= 0 || pid == s->job_pid)
+		return;
+	if (!s->dry && !ext_alive(pid))
+		return;		/* a lock left by a hook that died: nothing to follow */
+	s->ext_pid = pid;
+	s->ext_mode = !strcmp(mode, "garder-donnees") ? 1 : 2;
+	s->job_kind = 1;
+	s->job_state = ZR_JOB_RUNNING;
+	s->console_read = 0;	/* the data may change: read again afterwards */
+	s->nv_read = 0;
+}
+
+static int sys_job_from_pc(void *ctx)
+{
+	struct zr_sys *s = ctx;
+
+	ext_watch(s);
+	return s->ext_mode;
 }
 
 /*
@@ -1134,6 +1240,8 @@ static void job_start(struct zr_sys *s, enum zr_action action)
 	s->console_failed = 0;
 	s->nv_read = 0;		/* and the copy of NV */
 	s->job_kind = action != ZR_ACT_RESET;
+	s->ext_pid = 0;
+	s->ext_mode = 0;	/* this one is ours */
 	s->job_pid = action == ZR_ACT_RESET ? hook_start(s, "reset", NULL) :
 		     hook_start(s, "reinstall", action == ZR_ACT_REINSTALL_FRESH ? "effacer-donnees" : "garder-donnees");
 	s->job_state = s->job_pid > 0 ? ZR_JOB_RUNNING : ZR_JOB_FAILED;
@@ -1149,8 +1257,8 @@ static void job_cancel(struct zr_sys *s)
 	char path[256];
 	FILE *f;
 
-	if (s->job_state != ZR_JOB_RUNNING || !s->job_kind)
-		return;
+	if (s->job_state != ZR_JOB_RUNNING || !s->job_kind || s->ext_pid > 0)
+		return;		/* started from the PC: not this screen's to call off */
 	snprintf(path, sizeof(path), "%s/run/zrecovery.annuler", s->root);
 	f = fopen(path, "w");
 	if (f) {
@@ -1166,6 +1274,7 @@ static enum zr_job sys_job(void *ctx, char *line, size_t size)
 	int status;
 
 	line[0] = 0;
+	ext_watch(s);		/* a reinstallation from the PC, started or ended */
 	if (s->job_state == ZR_JOB_RUNNING && s->job_pid > 0 && waitpid((pid_t)s->job_pid, &status, WNOHANG) == s->job_pid) {
 		/* code 3 of the reinstallation: called off before anything was written */
 		s->job_state = !WIFEXITED(status) ? ZR_JOB_FAILED : !WEXITSTATUS(status) ? ZR_JOB_DONE :
@@ -1187,7 +1296,7 @@ static void sys_action(void *ctx, enum zr_action action)
 	static const char *const names[] = {
 		[ZR_ACT_RESTART] = "restart", [ZR_ACT_POWEROFF] = "poweroff", [ZR_ACT_DOWNLOAD] = "download",
 		[ZR_ACT_USB_SHELL_ON] = "usb-shell on", [ZR_ACT_USB_SHELL_OFF] = "usb-shell off",
-		[ZR_ACT_COPY_LOGS] = "copy-logs", [ZR_ACT_RESET] = "reset", [ZR_ACT_REINSTALL] = "reinstall garder-donnees",
+		[ZR_ACT_RESET] = "reset", [ZR_ACT_REINSTALL] = "reinstall garder-donnees",
 		[ZR_ACT_REINSTALL_FRESH] = "reinstall effacer-donnees", [ZR_ACT_CANCEL] = "cancel",
 		[ZR_ACT_CONSOLE_ON] = "console on", [ZR_ACT_CONSOLE_OFF] = "console off",
 	};
@@ -1209,6 +1318,19 @@ static void sys_action(void *ctx, enum zr_action action)
 		}
 		if (action == ZR_ACT_CONSOLE_ON || action == ZR_ACT_CONSOLE_OFF)
 			s->console_read = 0;	/* read again from the sample tree */
+		if (action == ZR_ACT_USB_SHELL_ON || action == ZR_ACT_USB_SHELL_OFF) {
+			/* tests: ZR_ESSAI_USB=absent (no hook) or refus (the hook fails) */
+			const char *e = getenv("ZR_ESSAI_USB");
+			const int on = action == ZR_ACT_USB_SHELL_ON;
+
+			if (s->usb_state == -2)
+				s->usb_state = s->usb_hint;
+			if (e && !strcmp(e, "absent"))
+				s->usb_state = -1;
+			else if (!e || strcmp(e, "refus"))
+				s->usb_state = on;
+			s->usb_failed = s->usb_state != on;
+		}
 		return;
 	}
 	switch (action) {
@@ -1224,9 +1346,10 @@ static void sys_action(void *ctx, enum zr_action action)
 		sync();
 		syscall(SYS_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_RESTART2, "download");
 		break;
-	case ZR_ACT_USB_SHELL_ON: hook(s, "usb-shell", "on"); break;
-	case ZR_ACT_USB_SHELL_OFF: hook(s, "usb-shell", "off"); break;
-	case ZR_ACT_COPY_LOGS: hook(s, "copy-logs", NULL); break;
+	case ZR_ACT_USB_SHELL_ON:
+	case ZR_ACT_USB_SHELL_OFF:
+		usb_set(s, action == ZR_ACT_USB_SHELL_ON);
+		break;
 	case ZR_ACT_RESET:
 	case ZR_ACT_REINSTALL:
 	case ZR_ACT_REINSTALL_FRESH:
@@ -1257,6 +1380,8 @@ void zr_sys_ops(struct zr_sys *s, struct zr_ops *ops)
 	ops->data = sys_data;
 	ops->worklog = sys_worklog;
 	ops->console = sys_console;
+	ops->usb = sys_usb;
+	ops->job_from_pc = sys_job_from_pc;
 	ops->ctx = s;
 	ops->info = sys_info;
 	ops->version = s->version[0] ? s->version : NULL;

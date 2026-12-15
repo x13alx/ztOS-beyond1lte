@@ -1,0 +1,163 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-12, ztOS 0.6
+#
+# zchgnoyau-b1lte : le chargeur de la MAX77705 (0x69) par le noyau (module
+# max77705-chargeur-b1lte, ligne 2 de la 0.6, docs/versions/06-charge.md,
+# section 8) au démarrage.
+#
+#   zchgnoyau-b1lte charger     (zchgnoyau-b1lte.service, avant zchg-b1lte)
+#   zchgnoyau-b1lte etat
+#
+# Coupure de démarrage (décision de x13alx du 2026-12-12, Q2) : la ligne de
+# commande est figée (CMDLINE_FORCE) et /etc est en lecture seule en forme B ;
+# le témoin est donc dans les données, /var/lib/ztos, comme bt.on et
+# micro.off. Mode, dans l'ordre :
+#   off  /var/lib/ztos/chgnoyau.off (l'emporte TOUJOURS), ou pas de
+#        /var/lib/ztos/chgnoyau.on (DÉFAUT) : rien n'est chargé, zchg tient le
+#        chargeur comme en 0.5.x ;
+#   on   /var/lib/ztos/chgnoyau.on, sans chgnoyau.off : le module en
+#        mode=reel, SEULEMENT si l'image est prête (ci-dessous) ;
+#   sim  /var/lib/ztos/chgnoyau.sim, sans chgnoyau.off ni chgnoyau.on
+#        (0.6, lot L5, 2026-12-14, shell 13) : le module en mode=dry, à
+#        côté de zchg. Il lit la puce, applique ses règles en simulation
+#        (« SIMULE »), n'écrit rien ; zchg reste le seul à écrire et force
+#        ses accès à 0x69 (i2cget -f) tant que le module est en dry. Pas
+#        besoin de l'image prête ; jamais la prise.
+#
+# Un seul propriétaire par puce : une fois le module lié à 0x69, i2c-dev
+# refuse l'adresse (EBUSY) à tout script qui lit ou écrit le chargeur par
+# I2C. Depuis le 2026-12-12 (passage en une fois, 06-charge.md section 10),
+# zchg, zbatt, zbatt-pub, wdt-pet (donc zboot-guards), zcharge et le crochet
+# de veille du BOOT passent par le module quand il est là. L'image le dit par
+# le fichier ZT_PRET (/usr/local/lib/ztos/chgnoyau-pret), posé par layer.sh,
+# qui vérifie ces scripts ; sans lui, « on » est refusé et rien n'est chargé.
+#
+# Jamais sur un BOOT d'essai (zboot.essai=…, zboot.veille=essai). Sans le
+# nœud charger@69 dans le DT (BOOT construit sans MAX77705_CHG=1) ou sans le
+# module de CE noyau : rien. Le mode dry du module (son défaut) se prend à la
+# main en séance (modprobe max77705-chargeur-b1lte), jamais ici.
+#
+# Aucune écriture matérielle ici (ni devmem, ni i2c) ; celles du module en
+# mode reel sont listées dans docs/versions/06-charge.md, section 4.
+#
+# Variables (tests) : ZT_CMDLINE, ZT_DONNEES, ZT_PRET, ZT_SYS, ZT_DT,
+# ZT_MODULES, ZT_KREL, ZT_MODPROBE, ZT_KMSG, ZT_DTP.
+#
+# LA PRISE (0.6, ligne 3 ; 06-charge.md, 11.7) : avec le même témoin, et
+# seulement si le BOOT a été construit avec MAX77705_PRISE=1 (module et nœud
+# typec@25), max77705-prise-b1lte est chargé APRÈS le chargeur, TOUJOURS EN
+# mode=dry (sa valeur par défaut) : ses commandes (PD, AFC) ne partent pas
+# tant que x13alx n'a pas donné son accord (règle 11, 06-charge.md 11.5). zchg lit
+# alors la prise dans ses fichiers.
+set -u
+ZT_CMDLINE=${ZT_CMDLINE:-/proc/cmdline}
+ZT_DONNEES=${ZT_DONNEES:-/var/lib/ztos}
+ZT_PRET=${ZT_PRET:-/usr/local/lib/ztos/chgnoyau-pret}
+ZT_SYS=${ZT_SYS:-/sys}
+ZT_DT=${ZT_DT:-/sys/firmware/devicetree/base/soc@0/i2c@15d60000/charger@69}
+ZT_DTP=${ZT_DTP:-/sys/firmware/devicetree/base/soc@0/i2c@15d60000/typec@25}
+ZT_MODULES=${ZT_MODULES:-/usr/lib/modules}
+ZT_KREL=${ZT_KREL:-$(uname -r)}
+ZT_MODPROBE=${ZT_MODPROBE:-modprobe}
+ZT_KMSG=${ZT_KMSG:-/dev/kmsg}
+M=max77705_chargeur_b1lte
+MP=max77705_prise_b1lte
+MS=zsondes_b1lte
+
+dit() { echo "zchgnoyau-b1lte: $*"; echo "zchgnoyau-b1lte: $*" > "$ZT_KMSG" 2>/dev/null || true; }
+arg() { tr ' ' '\n' < "$ZT_CMDLINE" 2>/dev/null | sed -n "s/^zboot\\.$1=//p" | tail -n 1; }
+
+# mode : off ou on (« off » l'emporte toujours)
+mode() {
+	if [ -e "$ZT_DONNEES/chgnoyau.off" ]; then echo off; return; fi
+	if [ -e "$ZT_DONNEES/chgnoyau.on" ]; then echo on; return; fi
+	if [ -e "$ZT_DONNEES/chgnoyau.sim" ]; then echo sim; else echo off; fi
+}
+essai() { [ -n "$(arg essai)" ] || [ "$(arg veille)" = essai ]; }
+par() { cat "$ZT_SYS/module/$M/parameters/$1" 2>/dev/null || echo absent; }
+
+# prise : le module de la prise, en dry, s'il est dans ce BOOT
+prise() {
+	[ -e "$ZT_MODULES/$ZT_KREL/extra/max77705-prise-b1lte.ko" ] ||
+		{ dit "prise : pas de max77705-prise-b1lte.ko (BOOT sans MAX77705_PRISE=1) : zchg lit 0x25 par I2C"; return 0; }
+	[ -d "$ZT_DTP" ] || { dit "prise : pas de noeud typec@25 dans le DT : rien n'est charge"; return 0; }
+	[ ! -d "$ZT_SYS/module/$MP" ] || { dit "prise : module deja charge : rien n'est fait"; return 0; }
+	if $ZT_MODPROBE max77705-prise-b1lte; then
+		dit "prise : module charge, mode dry (aucune commande envoyee) ; zchg lit la prise dans ses fichiers"
+	else
+		dit "prise : modprobe refuse (code $?) : zchg lit 0x25 par I2C"
+	fi
+}
+
+# zone_bat : vrai si la zone thermique de la batterie de zsondes existe
+zone_bat() {
+	local z
+	for z in "$ZT_SYS"/class/thermal/thermal_zone*/type; do
+		[ -e "$z" ] && [ "$(cat "$z" 2>/dev/null)" = sonde-bat-thermal ] && return 0
+	done
+	return 1
+}
+# sondes : zsondes-b1lte en mode reel, sa zone de la batterie présente ; sinon
+# REFUS (code 1) : le chargeur n'est pas chargé, zchg tient le chargeur
+sondes() {
+	if [ -d "$ZT_SYS/module/$MS" ]; then
+		[ "$(cat "$ZT_SYS/module/$MS/parameters/mode" 2>/dev/null)" = reel ] ||
+			{ dit "REFUSE : zsondes-b1lte deja charge, mais pas en reel : le chargeur ne lirait aucune temperature ; zchg tient le chargeur"; return 1; }
+	else
+		[ -e "$ZT_MODULES/$ZT_KREL/extra/zsondes-b1lte.ko" ] ||
+			{ dit "REFUSE : pas de zsondes-b1lte.ko (BOOT construit avec SONDES=1 ?) : le chargeur ne lirait aucune temperature ; zchg tient le chargeur"; return 1; }
+		$ZT_MODPROBE zsondes-b1lte mode=reel ||
+			{ dit "REFUSE : modprobe zsondes-b1lte mode=reel refuse (code $?) ; zchg tient le chargeur"; return 1; }
+	fi
+	zone_bat || { dit "REFUSE : pas de zone sonde-bat-thermal apres zsondes-b1lte : zchg tient le chargeur"; return 1; }
+	dit "sondes : zsondes-b1lte en reel, zone de la batterie presente"
+}
+
+charger() {
+	if [ "$(mode)" = off ]; then
+		dit "desactive (defaut, ou $ZT_DONNEES/chgnoyau.off) : rien n'est charge, zchg tient le chargeur"; exit 0
+	fi
+	if essai; then dit "BOOT d'essai : rien n'est charge ici (les seances prennent le module)"; exit 0; fi
+	[ -e "$ZT_MODULES/$ZT_KREL/extra/max77705-chargeur-b1lte.ko" ] ||
+		{ dit "rien a charger : pas de max77705-chargeur-b1lte.ko pour le noyau $ZT_KREL (BOOT construit avec MAX77705_CHG=1 ?)"; exit 0; }
+	[ -d "$ZT_DT" ] || { dit "rien a charger : pas de noeud charger@69 dans le DT (BOOT construit avec MAX77705_CHG=1 ?)"; exit 0; }
+	[ ! -d "$ZT_SYS/module/$M" ] || { dit "module deja charge (mode $(par mode)) : rien n'est fait"; exit 0; }
+	if [ "$(mode)" = sim ]; then
+		if $ZT_MODPROBE max77705-chargeur-b1lte; then
+			dit "SIMULATION ($ZT_DONNEES/chgnoyau.sim) : module charge, mode $(par mode) (aucune ecriture) ; zchg tient le chargeur"
+		else
+			dit "modprobe (simulation) refuse (code $?) : zchg tient le chargeur"
+		fi
+		exit 0
+	fi
+	[ -e "$ZT_PRET" ] ||
+		{ dit "REFUSE : $ZT_DONNEES/chgnoyau.on pose, mais l'image n'est pas prete ($ZT_PRET absent : zchg et les scripts lisent encore 0x69) ; rien n'est charge, zchg tient le chargeur"; exit 0; }
+	# les sondes d'abord (0.6, vague 2, lot 2 ; revue du shell 11, R13-2) :
+	# le chargeur en reel lit ses températures dans les zones de
+	# zsondes-b1lte, qui n'existent qu'en mode reel ; sans elles, sa règle
+	# « sondes illisibles » couperait la charge pour toujours
+	sondes || exit 0
+	dit "MODE REEL ($ZT_DONNEES/chgnoyau.on) : le noyau tient le chargeur (0x69)"
+	if $ZT_MODPROBE max77705-chargeur-b1lte mode=reel; then
+		dit "module charge : $([ "$(par mode)" = reel ] && echo "mode reel" || echo "mode $(par mode) (journalctl -k | grep max77705-chargeur)")"
+	else
+		dit "modprobe mode=reel refuse (code $?) : le chargeur reste a S-Boot et a zchg"
+	fi
+	prise
+	exit 0
+}
+
+etat() {
+	echo "mode : $(mode)$(essai && echo ' (BOOT d'"'"'essai : rien au demarrage)')"
+	echo "image prete : $([ -e "$ZT_PRET" ] && echo oui || echo "non ($ZT_PRET absent)")"
+	echo "noeud du DT : $([ -d "$ZT_DT" ] && echo present || echo absent)"
+	echo "module : $([ -d "$ZT_SYS/module/$M" ] && echo "charge, mode $(par mode)" || echo "pas charge")"
+	echo "prise : $([ -d "$ZT_SYS/module/$MP" ] && echo "module charge (dry)" || echo "pas chargee") ; noeud typec@25 $([ -d "$ZT_DTP" ] && echo present || echo absent)"
+}
+
+case ${1:-} in
+charger) charger ;;
+etat) etat ;;
+*) echo "usage : zchgnoyau-b1lte charger | etat" >&2; exit 2 ;;
+esac

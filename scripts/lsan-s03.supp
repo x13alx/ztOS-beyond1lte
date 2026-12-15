@@ -1,0 +1,11 @@
+# ztOS 0.6, shell 3 : LeakSanitizer, ce qui n'est pas à nous (scripts/sanitizers-s03.sh).
+# Les caches de fontconfig et de pango vivent jusqu'à la fin du programme :
+# ce sont leurs mémoires, pas des fuites de notre code. Une fuite dont la
+# pile d'allocation passe par notre code mais naît dans ces bibliothèques est
+# aussi tue : c'est le prix de cette suppression, dit ici.
+leak:libfontconfig.so
+leak:libpangoft2-1.0.so
+leak:libpango-1.0.so
+leak:libharfbuzz.so
+leak:libglib-2.0.so
+leak:libgobject-2.0.so

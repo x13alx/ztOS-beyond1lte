@@ -1,0 +1,26 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 2200 de ztMETRO (icônes des applis Flatpak installées par utilisateur).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après les correctifs de numéro inférieur (plages des
+shells 1 à 21), sans en dépendre : il ne touche que ce qu'il cite.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s22-fichiers, ztOS 0.6, shell 22, plage 2200-2299 ; docs/etudes/etude-06-logiciels-magasin.md,
+section 7.1, « Dans ztMETRO »).
+- apps/ztapps.c lit déjà les .desktop de ~/.local/share/flatpak/exports/share/applications,
+  mais icons_index ne parcourait que /var/lib/flatpak/exports/share/icons : une
+  appli installée avec --user avait sa tuile sans icône (écart 1 de l'étude).
+- Le dossier d'icônes de l'utilisateur est parcouru, juste après ~/.local/share/icons.
+--- a/apps/ztapps.c
++++ b/apps/ztapps.c
+@@ -185,6 +185,9 @@ static void icons_index(void) {
+ 	const char *home = getenv("HOME");
+ 	snprintf(path, sizeof(path), "%s/.local/share/icons", home ? home : "");
+ 	icons_walk(path, "", 0);
++	/* ztOS 2200: the icons of the Flatpak apps installed for the user */
++	snprintf(path, sizeof(path), "%s/.local/share/flatpak/exports/share/icons", home ? home : "");
++	icons_walk(path, "", 0);
+ 	icons_walk("/usr/share/icons", "", 0);
+ 	icons_walk("/usr/local/share/icons", "", 0);
+ 	icons_walk("/var/lib/flatpak/exports/share/icons", "", 0);

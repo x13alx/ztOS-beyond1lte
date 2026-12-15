@@ -31,6 +31,13 @@
 #                                        gnss=0 par défaut, table contre le DT
 #   test-flash-b1lte.sh                  pilote du flash (K3) : dry, simulation
 #                                        contre un faux S2MPB02
+#   test-s2mpb02-alims-b1lte.sh          alimentations de l'ultra grand-angle (0.6) :
+#                                        régulateurs du S2MPB02, dry, simulation
+#   test-zcam-s5k-b1lte.sh               capteur S5K3P9 (0.6) : dry, DT, générateur
+#                                        des tables, objet sur 7.3.7
+#   test-zcam-csis-b1lte.sh              récepteur CSIS1 (0.6) : dry, DT, modèles, objet
+#   test-seance-cam.sh                   partie « cam » de la séance 052g : faux
+#                                        devmem, domaine éteint jamais lu
 #   test-camera-k1.sh                    lectures de K1 contre un faux devmem
 #                                        (2026-12-06, branche camera-05)
 #   test-gph-verrou-b1lte.sh             verrou de gph0 entre le son et le
@@ -115,7 +122,17 @@ SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 OUT=${OUT:-$SRC/releves/tests-rapides}
 die() { echo "tests-rapides: $*" >&2; exit 1; }
 [ "$(id -u)" != 0 ] || die "à lancer SANS root"
-[ $# = 0 ] || die "aucune option (usage : scripts/tests-rapides.sh)"
+# ztOS 0.6 (lot O0, 2026-12-14) : --lot NOM ne lance que les essais du
+# fragment scripts/tests-rapides.d/NOM.liste (le travail d'un shell sur son
+# lot) ; sans option, tout : la liste ci-dessous, puis tous les fragments.
+LOT=
+case $# in
+0) ;;
+2) [ "$1" = --lot ] && [[ $2 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || die "usage : scripts/tests-rapides.sh [--lot NOM]"
+	LOT=$2
+	[ -f "$SRC/scripts/tests-rapides.d/$LOT.liste" ] || die "pas de fragment scripts/tests-rapides.d/$LOT.liste" ;;
+*) die "usage : scripts/tests-rapides.sh [--lot NOM]" ;;
+esac
 
 # nom|script|option
 ESSAIS=(
@@ -132,6 +149,11 @@ ESSAIS=(
 	"correctif-hub|test-correctif-hub.sh|"
 	"hub|test-hub-b1lte.sh|"
 	"flash|test-flash-b1lte.sh|"
+	"s2mpb02-alims|test-s2mpb02-alims-b1lte.sh|"
+	"zcam-s5k|test-zcam-s5k-b1lte.sh|"
+	"seance-cam|test-seance-cam.sh|"
+	"zcam-csis|test-zcam-csis-b1lte.sh|"
+	"tables-cam|test-tables-cam-b1lte.sh|"
 	"rotation|test-rotation-b1lte.sh|"
 	"essai-capteurs|test-essai-capteurs-b1lte.sh|"
 	"camera-k1|test-camera-k1.sh|"
@@ -165,12 +187,33 @@ ESSAIS=(
 	"pre-root-sysdata|test-pre-root-sysdata-b1lte.sh|"
 	"mkrecovery|test-mkrecovery-b1lte.sh|"
 	"verdict-052|test-verdict-052.sh|"
+	"fragments|test-fragments-b1lte.sh|"
 )
+# ztOS 0.6 (lot O0) : les fragments des lots, scripts/tests-rapides.d/<lot>.liste,
+# mêmes lignes « nom|script|option » (docs/versions/06-shells/fragments.md).
+# Refus d'une ligne mal formée, d'un script hors de scripts/ ou d'un nom pris.
+[ -z "$LOT" ] || ESSAIS=()
+for f in "$SRC"/scripts/tests-rapides.d/${LOT:-*}.liste; do
+	[ -e "$f" ] || continue
+	while IFS= read -r l || [ -n "$l" ]; do
+		l=${l%$'\r'}
+		case $l in "" | "#"*) continue ;; esac
+		[[ $l =~ ^[a-z0-9]+(-[a-z0-9]+)*\|[A-Za-z0-9._-]+\.sh\|(--[a-z0-9-]+)?$ ]] || die "${f##*/} : ligne refusée : « $l »"
+		for e in "${ESSAIS[@]}"; do
+			[ "${e%%|*}" != "${l%%|*}" ] || die "${f##*/} : le nom « ${l%%|*} » est déjà pris"
+		done
+		ESSAIS+=("$l")
+	done < "$f"
+done
+[ "${#ESSAIS[@]}" -gt 0 ] || die "aucun essai dans le fragment $LOT"
 mkdir -p "$OUT"
 # test-controles-couche-b1lte : chaque fois que layer.sh change (en-tête)
-COUCHE_SHA=$(sha256sum < "$SRC/devices/samsung-beyond1lte/layer.sh" | cut -d' ' -f1)
+# 0.6 : layer.sh ET ses fragments (couche.d/), et fragments-b1lte.sh
+COUCHE_SHA=$(cat "$SRC/devices/samsung-beyond1lte/layer.sh" "$SRC/scripts/fragments-b1lte.sh" "$SRC"/devices/samsung-beyond1lte/couche.d/*.sh 2>/dev/null | sha256sum | cut -d' ' -f1)
 COUCHE_REF=$OUT/controles-couche.layer.sha256
-if [ "$(cat "$COUCHE_REF" 2>/dev/null)" = "$COUCHE_SHA" ]; then
+if [ -n "$LOT" ]; then
+	:	# --lot : les essais du lot seulement
+elif [ "$(cat "$COUCHE_REF" 2>/dev/null)" = "$COUCHE_SHA" ]; then
 	echo "== controles-couche : layer.sh inchangé depuis son dernier passage réussi ($(cut -c1-16 "$COUCHE_REF")), sauté"
 else
 	ESSAIS+=("controles-couche|test-controles-couche-b1lte.sh|")

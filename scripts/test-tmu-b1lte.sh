@@ -154,7 +154,7 @@ s/<0x10022048 0x8>/<0x1002204c 0x8>/
 s/#thermal-sensor-cells = <1>;/#thermal-sensor-cells = <1>;\n\t\tinterrupts = <0 478 0>;/
 0,/polling-delay = <1000>;/s//polling-delay = <0>;/
 s/type = "critical";/type = "hot";/
-s/^\t\t\t\tlittle-critique {/\t\t\t\tlittle-passif { temperature = <83000>; hysteresis = <5000>; type = "passive"; };\n\t\t\t\tlittle-critique {/
+s/^\t\t\t\tlittle_critique: little-critique {/\t\t\t\tlittle-passif { temperature = <83000>; hysteresis = <5000>; type = "passive"; };\n\t\t\t\tlittle_critique: little-critique {/
 s/^\t\tisp-thermal {/\t\tsoc-thermal { polling-delay = <1000>; polling-delay-passive = <0>; thermal-sensors = <\&zt_tmu 0>; trips { soc-critique { temperature = <115000>; hysteresis = <5000>; type = "critical"; }; }; };\n\t\tisp-thermal {/
 PIEGES
 	egal "E9 pièges du TMU refusés (critique, passif, passif G3D, capteur, bloc, porte, interruption, relevé, type, point en plus, zone en plus)" "$np" "$n"

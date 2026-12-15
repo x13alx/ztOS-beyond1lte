@@ -1,0 +1,8 @@
+# Essais rapides du shell 2 (lots rapides, Messages) : nom|script|option
+# (releve-06-reference et visuels-vitrine sont aussi dans s01-demandes.liste,
+# sous leur nom : ici, préfixés s02- pour ne pas prendre le même nom)
+s02-releve-06-reference|test-releve-06-reference.sh|
+s02-visuels-vitrine|test-visuels-vitrine.sh|
+messages-s02|test-messages-s02.sh|
+s02-sans-qt|test-s02-sans-qt.sh|
+s02-messages-tuile|test-s02-messages-tuile.sh|

@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte) : les sondes de température de la batterie, du
+ * chargeur et de la prise USB, lues par le noyau sur l'ADC du SoC. Lot L3 de
+ * la 0.6 (docs/versions/06-sondes.md). Pilote :
+ * kernel/beyond1lte/chargeur/zsondes-b1lte.c, module, mode=dry par défaut.
+ *
+ * Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14.
+ * À inclure par scripts/build-boot-b1lte.sh sous une option (SONDES=1,
+ * profil root) : fragment livré au shell 1, docs/versions/06-s13-pret.md.
+ *
+ * Valeurs de l'arbre d'origine (releves/06-live.dts, hors de Git) :
+ * - ADC : « adc@15C40000 », reg 0x15c40000 0x100 (l.12609-12611). Notre
+ *   nœud a son propre « compatible » : la variante « samsung,exynos-adc-v3 »
+ *   n'existe pas dans Linux 7.3.7, et « samsung,exynos7-adc » ne lit pas le
+ *   même registre (en-tête du pilote). Pas d'interruption (INT_EN jamais
+ *   écrit), pas d'horloge nommée (la porte est ouverte ; voir le pilote).
+ * - cellule de thermal-sensors : 0 batterie (canal 4), 1 chargeur (canal 3),
+ *   2 prise USB (canal 1) ; canaux l.15926-15927, tables l.15761-15766,
+ *   dans le pilote.
+ *
+ * Zones. Les noms tiennent dans THERMAL_NAME_LENGTH (20).
+ * - sonde-bat-thermal : point critique à 60 °C, hystérésis 2 °C, relevé
+ *   toutes les 5 s : les valeurs de « batterie-thermal »
+ *   (exynos9820-beyond1lte-max77705.dtsi, décision de x13alx du 2026-12-13),
+ *   mais sur la VRAIE température. C'est la correction de fond.
+ * - sonde-chg-thermal, sonde-usb-thermal : pas de point, pas de relevé
+ *   périodique ; lues à la demande (le chargeur du noyau au lot L5, les
+ *   relevés). Les seuils de charge (prise à 70 °C, chargeur à 46 et 50 °C)
+ *   sont des règles de charge, pas des arrêts du téléphone : lot L5.
+ *
+ * La zone « batterie-thermal » (jauge, figée à 27,8 °C) n'est pas touchée
+ * ici : tant que le module n'est pas chargé en mode=reel, rien ne change.
+ * Son retrait est une ligne du dtsi de la MAX77705, à faire quand cette
+ * zone-ci aura été mesurée sur le téléphone.
+ */
+
+&soc {
+	zt_sondes: adc@15c40000 {
+		compatible = "ztos,exynos9820-sondes";
+		reg = <0x15c40000 0x100>;
+		#thermal-sensor-cells = <1>;
+	};
+};
+
+/ {
+	thermal-zones {
+		sonde-bat-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <5000>;
+			thermal-sensors = <&zt_sondes 0>;
+			trips {
+				sonde-bat-critique {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+
+		sonde-chg-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&zt_sondes 1>;
+		};
+
+		sonde-usb-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&zt_sondes 2>;
+		};
+	};
+};

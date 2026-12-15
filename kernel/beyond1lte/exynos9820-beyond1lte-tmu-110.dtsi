@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte), ztOS 0.6: the CRITICAL trip of the five SoC
+ * thermal zones at 110 degrees instead of 115 (question Q10 of
+ * docs/versions/06-s11-pret.md; docs/versions/06-socle.md sections 21 and
+ * 24). Included by scripts/build-boot-b1lte.sh with TMU110=1, after
+ * exynos9820-beyond1lte-tmu.dtsi. x13alx's decision of 2026-12-14 (1:30 pm):
+ * 110 degrees, so TMU110 defaults to 1 whenever TMU=1; TMU110=0 keeps 115
+ * (going back, on request).
+ *
+ * Why: S-Boot leaves the TMU's level 7 (the hardware shutdown,
+ * THERM_TRIP_EN) at the same code, 375, in every sensor, computed with the
+ * calibration of sensor 0. With each sensor's own calibration, the chip cuts
+ * the power at 113.1 degrees (TOP sensors 4, 5, 7, 8: LITTLE, MID, BIG) and
+ * 114.0 (SUB: G3D, ISP), before the kernel's critical trip at 115: the
+ * orderly shutdown of the kernel never happens (scripts/sim-tmu-seuils.sh,
+ * on the registers read on this phone on 2026-12-14). At 110 the kernel
+ * shuts down first, everywhere, 3.1 degrees below the lowest hardware stop
+ * (about one second at full load: ~3 degrees/s, zthermal's header). 110 is
+ * also B0's critical trip (pulpoff/linux-beyond0lte e4852ec3,
+ * mobian/uboot/exynos9820-tmu.dtsi). No register is written: only the
+ * kernel's own threshold changes. Hysteresis and passive trips unchanged.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-14.
+ */
+
+&big_critique {
+	temperature = <110000>;
+};
+
+&mid_critique {
+	temperature = <110000>;
+};
+
+&little_critique {
+	temperature = <110000>;
+};
+
+&g3d_critique {
+	temperature = <110000>;
+};
+
+&isp_critique {
+	temperature = <110000>;
+};

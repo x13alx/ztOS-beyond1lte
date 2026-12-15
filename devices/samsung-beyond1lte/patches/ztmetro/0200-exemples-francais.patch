@@ -1,0 +1,168 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0200 de ztMETRO (exemples des
+rendus en français : Téléphone, Messages, Contacts).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(0.6, shell 2, plage 0200-0299), demande de x13alx du 2026-12-14 : les
+exemples des rendus (--render) venaient de beyondx, avec des noms, des
+numéros et un opérateur réel du Sri Lanka (« Dialog ») ; ils deviennent des
+exemples français inventés.
+- Seuls les blocs --render de main changent (et un commentaire de
+  ztmessages.c qui citait deux de ces exemples) : rien de ce que l'appli
+  fait hors du rendu n'est touché.
+- Numéros dans les tranches que l'ARCEP réserve aux œuvres de fiction
+  (06 39 98 xx xx, 01 99 00 xx xx) : aucun abonné ne les a.
+- Messages : textes en français, accents, espace insécable et signe moins
+  compris (le texte des gens n'est jamais traduit : il reste en français
+  dans toutes les langues). Les expéditeurs à lettres (« Forfait »,
+  « Banque1 », « Boutique1 ») n'existent pas ; « Banque1 » et « Boutique1 »
+  ne partagent qu'un chiffre, comme « Bank1 » et « Shop1 » avant eux
+  (same_number). Le texte cingalais de « Shop1 » essayait une écriture
+  complexe : il est remplacé par du français accentué (le rendu des
+  écritures complexes n'est plus essayé par ces exemples).
+- Contacts : deux noms contiennent « an », comme avant, pour la page de
+  recherche (« an » tapé) ; le troisième garde un second numéro, une
+  adresse (example.com) et un identifiant de compte.
+
+--- a/contacts/ztcontacts.c
++++ b/contacts/ztcontacts.c
+@@ -766,17 +766,19 @@
+ 	contacts_load();
+ 	store_stamp = contact_store_stamp();
+ 	if (argc == 4 && !strcmp(argv[1], "--render")) {
+-		/* a few invented people to draw, when there are none: only for looking at the pages */
++		/* a few invented people to draw, when there are none: only for looking at the pages.
++		 * ztOS (Galaxy S10) 0200: invented French people, numbers in the ranges ARCEP
++		 * keeps for fiction (06 39 98, 01 99 00); two of them hold "an" (the search page) */
+ 		if (n_contacts == 0) {
+-			static const char *const sample[][2] = { { "Amara Perera", "0771234567" },
+-				{ "Anil", "0712223334" }, { "Dilani Fernando", "+94779876543" },
+-				{ "Kasun", "0765556667" }, { "Nimal Silva", "0114445556" } };
++			static const char *const sample[][2] = { { "Léa Moreau", "0639981201" },
++				{ "Antoine", "0639985566" }, { "Jeanne Rolland", "+33639981234" },
++				{ "Hugo", "0639984455" }, { "Inès Fabre", "0199007788" } };
+ 			for (int i = 0; i < 5; i++) {
+ 				snprintf(contacts[i].name, sizeof(contacts[i].name), "%s", sample[i][0]);
+ 				snprintf(contacts[i].mobile, sizeof(contacts[i].mobile), "%s", sample[i][1]);
+ 			}
+-			snprintf(contacts[2].other, sizeof(contacts[2].other), "0112345678");
+-			snprintf(contacts[2].email, sizeof(contacts[2].email), "dilani@example.com");
++			snprintf(contacts[2].other, sizeof(contacts[2].other), "0199001234");
++			snprintf(contacts[2].email, sizeof(contacts[2].email), "jeanne.rolland@example.com");
+ 			snprintf(contacts[2].uid, sizeof(contacts[2].uid), "g:people/c1");
+ 			n_contacts = 5;
+ 		}
+--- a/messages/ztmessages.c
++++ b/messages/ztmessages.c
+@@ -147,8 +147,8 @@
+ 	return x->at < y->at ? -1 : x->at > y->at;
+ }
+ 
+-/* A sender with letters in it (a bank, an operator) is its whole name: "Bank1"
+- * and "Shop1" share only a digit. same_number looks at digits alone. */
++/* A sender with letters in it (a bank, an operator) is its whole name: "Banque1"
++ * and "Boutique1" share only a digit. same_number looks at digits alone. */
+ static bool has_letters(const char *s) {
+ 	for (; *s; s++) {
+ 		if (!isdigit((unsigned char)*s) && !strchr("+ ()-.", *s)) return true;
+@@ -1335,19 +1335,22 @@
+ 		return 0;
+ 	}
+ 	if (argc == 4 && !strcmp(argv[1], "--render")) {
+-		/* made-up messages: only for looking at the pages */
++		/* made-up messages: only for looking at the pages. ztOS (Galaxy S10)
++		 * 0200: invented, in French (people's words are never translated, so
++		 * they stay French in every language); numbers in the ranges ARCEP
++		 * keeps for fiction; senders with letters, none of them a real one */
+ 		static const struct { enum state state; int ago; const char *number, *text; } made[] = {
+-			{ M_IN, 7200, "0771234567", "Are you coming to the office today?" },
+-			{ M_SENT, 7000, "0771234567", "Yes, around ten. Do you need anything from the shop on the way?" },
+-			{ M_IN, 6800, "0771234567", "Bread, if they have it" },
+-			{ M_SENT, 300, "0771234567", "Got it" },
+-			{ M_PENDING, 20, "0771234567", "On my way" },
+-			{ M_FAILED, 10, "0771234567", "See you soon" },
+-			{ M_IN, 90000, "Dialog", "Your data bundle has been activated. Dial #678# to check the balance." },
+-			{ M_FAILED, 200000, "0712223334", "Call me when you can" },
+-			{ M_DRAFT, 150000, "0712223334", "I will call you back tonight" },
+-			{ M_IN, 400000, "Bank1", "Your statement is ready." },
+-			{ M_IN, 500000, "Shop1", "\xe0\xb6\xb4\xe0\xb7\x8a\xe2\x80\x8d\xe0\xb6\xbb\xe0\xb6\xb4\xe0\xb7\x8f sale, 20% off" },
++			{ M_IN, 7200, "0639981201", "Tu passes au bureau aujourd'hui ?" },
++			{ M_SENT, 7000, "0639981201", "Oui, vers dix heures. Il te faut quelque chose à la boulangerie en passant ?" },
++			{ M_IN, 6800, "0639981201", "Une baguette, s'il en reste" },
++			{ M_SENT, 300, "0639981201", "C'est noté" },
++			{ M_PENDING, 20, "0639981201", "J'arrive" },
++			{ M_FAILED, 10, "0639981201", "À tout à l'heure" },
++			{ M_IN, 90000, "Forfait", "Votre forfait est renouvelé : 100 Go jusqu'au 14 janvier." },
++			{ M_FAILED, 200000, "0639985566", "Rappelle-moi quand tu peux" },
++			{ M_DRAFT, 150000, "0639985566", "Je te rappelle ce soir" },
++			{ M_IN, 400000, "Banque1", "Votre relevé de compte est disponible." },
++			{ M_IN, 500000, "Boutique1", "Soldes d'été : \xe2\x88\x92" "20\xc2\xa0% sur le rayon crèmerie, œufs et pâtés compris" },
+ 		};
+ 		sample = true;
+ 		for (size_t i = 0; i < sizeof(made) / sizeof(made[0]); i++) {
+@@ -1360,12 +1363,12 @@
+ 		qsort(messages, (size_t)n_messages, sizeof(messages[0]), by_time);
+ 		group();
+ 		zmc_config_style();	/* for what the app itself draws differently */
+-		snprintf(with, sizeof(with), "0771234567");
++		snprintf(with, sizeof(with), "0639981201");
+ 		/* "draft": the conversation with a long message being typed */
+ 		if (!strcmp(argv[2], "draft")) {
+ 			focus = 0;
+-			snprintf(draft, sizeof(draft), "This one is long enough to need more than a single text message, so the box grows and the count shows the parts: "
+-				"two of them, here, and it keeps on going for a good while yet, past four lines of the box, so that only the end of it shows.");
++			snprintf(draft, sizeof(draft), "Celui-ci est assez long pour demander plus d'un seul message, alors la case grandit et le compteur montre les parties : "
++				"deux ici, et il continue encore un bon moment, au-delà de quatre lignes de la case, pour qu'on n'en voie plus que la fin.");
+ 		}
+ 		int page = !strcmp(argv[2], "thread") || !strcmp(argv[2], "draft") ? P_THREAD : !strcmp(argv[2], "new") ? P_NEW : P_THREADS;
+ 		return zmc_render_png(&messaging, page, 664, argv[3]);
+--- a/phone/ztphone.c
++++ b/phone/ztphone.c
+@@ -1440,16 +1440,18 @@
+ 	contacts_load();
+ 	speed_load();
+ 	if (argc == 4 && !strcmp(argv[1], "--render")) {
+-		/* made-up calls: only for looking at the pages */
++		/* made-up calls: only for looking at the pages. ztOS (Galaxy S10)
++		 * 0200: invented French people, numbers in the ranges ARCEP keeps for
++		 * fiction (06 39 98, 01 99 00): nobody answers them */
+ 		static const struct { const char *type; int ago; const char *number; long lasted; } made[] = {
+-			{ "missed", 1800, "0771234567", 0 }, { "out", 9000, "0112345678", 95 },
+-			{ "in", 90000, "0771234567", 312 }, { "out", 200000, "0712223334", 0 },
++			{ "missed", 1800, "0639981201", 0 }, { "out", 9000, "0199004567", 95 },
++			{ "in", 90000, "0639981201", 312 }, { "out", 200000, "0639985566", 0 },
+ 		};
+ 		sample = true;
+-		snprintf(contacts[0].name, sizeof(contacts[0].name), "Amara Perera");
+-		snprintf(contacts[0].mobile, sizeof(contacts[0].mobile), "0771234567");
+-		snprintf(contacts[1].name, sizeof(contacts[1].name), "Dilan Silva");
+-		snprintf(contacts[1].mobile, sizeof(contacts[1].mobile), "0771239999");
++		snprintf(contacts[0].name, sizeof(contacts[0].name), "Léa Moreau");
++		snprintf(contacts[0].mobile, sizeof(contacts[0].mobile), "0639981201");
++		snprintf(contacts[1].name, sizeof(contacts[1].name), "Antoine Girard");
++		snprintf(contacts[1].mobile, sizeof(contacts[1].mobile), "0639981277");
+ 		n_contacts = 2;
+ 		for (size_t i = 0; i < 4; i++) {
+ 			snprintf(calls[i].type, sizeof(calls[i].type), "%s", made[i].type);
+@@ -1458,15 +1460,15 @@
+ 			calls[i].duration = made[i].lasted;
+ 		}
+ 		n_calls = 4;
+-		snprintf(digits, sizeof(digits), "0771");
+-		snprintf(entry, sizeof(entry), "0771234567");
++		snprintf(digits, sizeof(digits), "0639");
++		snprintf(entry, sizeof(entry), "0639981201");
+ 		/* ztOS (Galaxy S10) 0120: "call-incoming", the call page of a call coming in */
+ 		bool coming_in = !strcmp(argv[2], "call-incoming");
+ 		int page = !strcmp(argv[2], "keypad") ? P_KEYPAD : !strcmp(argv[2], "call") || coming_in ? P_CALL :
+ 			!strcmp(argv[2], "entry") ? P_ENTRY : !strcmp(argv[2], "speed") ? P_SPEED : !strcmp(argv[2], "contacts") ? P_CONTACTS : P_HISTORY;
+ 		if (page == P_CALL) {
+ 			snprintf(state, sizeof(state), coming_in ? "incoming" : "active");
+-			snprintf(number, sizeof(number), "0771234567");
++			snprintf(number, sizeof(number), "0639981201");
+ 			answered_at = coming_in ? 0 : time(NULL) - 83;
+ 		}
+ 		return zmc_render_png(&phone, page, 664, argv[3]);

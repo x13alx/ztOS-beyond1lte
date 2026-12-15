@@ -1,0 +1,20 @@
+# ThreadSanitizer : bibliothèques non instrumentées du banc, dont TSan ne
+# voit pas les verrous (fausses alertes sur malloc, free, memcpy appelés
+# par elles). Ce qui reste passe par notre code (lot V2-3 du shell 6).
+called_from_lib:libglycin-2.so
+called_from_lib:libglib-2.0.so
+called_from_lib:libgio-2.0.so
+called_from_lib:libgobject-2.0.so
+called_from_lib:libpangoft2-1.0.so
+called_from_lib:libpango-1.0.so
+called_from_lib:libpangocairo-1.0.so
+called_from_lib:libfontconfig.so
+called_from_lib:libgdk_pixbuf-2.0.so
+race:libglycin-2.so
+race:libglib-2.0.so
+race:libpangoft2-1.0.so
+# cairo prend et rend son verrou de police à l'intérieur de ses fonctions ; TSan
+# en manque le relâchement et croit à une inversion avec zmc_list_lock. cairo
+# ne rappelle jamais notre code en le tenant : pas d'interblocage possible.
+deadlock:cairo_scaled_font_glyph_extents
+deadlock:libcairo.so

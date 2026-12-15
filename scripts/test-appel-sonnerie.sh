@@ -186,7 +186,7 @@ NS
 	for l in fr de; do
 		# (les données d'exemple du rendu, nom et numéro, ne se traduisent pas)
 		sed -n 's/^ztlang: missing "\(.*\)"$/\1/p' "$T/missing-call-incoming-$l" |
-			grep -vxF -e 'Amara Perera' -e '0771234567' | sort -u > "$T/manque-$l" || true
+			grep -vxF -e 'Léa Moreau' -e '0639981201' | sort -u > "$T/manque-$l" || true
 		check "rendu call-incoming ($l) : aucun texte sans traduction" test ! -s "$T/manque-$l"
 		sed "s/^/    [manque $l] /" "$T/manque-$l"
 	done

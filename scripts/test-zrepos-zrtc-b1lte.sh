@@ -27,6 +27,17 @@ ZT=$O/usr/local/sbin/zrtc-b1lte
 L=$SRC/devices/samsung-beyond1lte/layer.sh
 T=$(mktemp -d)
 trap 'rm -rf "${T:?}"' EXIT
+# ztOS 0.6, shell 12 (ecrire_heure=1) : layer.sh est un fichier carrefour,
+# tenu par le shell 1. Tant qu'il n'a pas reçu le fragment
+# docs/versions/06-s12-fragments/layer-horloge.patch, le test l'applique à
+# une copie et travaille sur elle.
+FRAG=$SRC/docs/versions/06-s12-fragments/layer-horloge.patch
+if ! grep -qF "'h=\$(heure)'" "$L"; then
+	cp "$L" "$T/layer.sh"
+	patch -s "$T/layer.sh" "$FRAG" || { echo "fragment layer-horloge.patch non applicable à layer.sh"; exit 1; }
+	L=$T/layer.sh
+	echo "(layer.sh sans le fragment du shell 12 : test sur une copie corrigée)"
+fi
 ok=0 ko=0
 pass() { echo "OK  $*"; ok=$((ok + 1)); }
 fail() { echo "KO  $*"; ko=$((ko + 1)); }
@@ -104,7 +115,15 @@ neuf; zr tenu; vrai "B10 tenu sans marque : rien" test ! -s "$T/t/sortie"
 
 echo "--- C : zrtc-b1lte"
 neuf; zt charger; egal "C1 sans rtc.on : mode=dry, ecrire_heure=0" "zrtc-b1lte mode=dry ecrire_heure=0" "$(mp)"
-neuf; : > "$T/t/ztos/rtc.on"; zt charger; egal "C2 rtc.on : mode=alarme, ecrire_heure=0" "zrtc-b1lte mode=alarme ecrire_heure=0" "$(mp)"
+neuf; : > "$T/t/ztos/rtc.on"; zt charger; egal "C2 rtc.on : mode=alarme, ecrire_heure=1 (0.6 : le noyau écrit l'heure)" "zrtc-b1lte mode=alarme ecrire_heure=1" "$(mp)"
+vrai "C2 et le journal le dit" grep -q "ecrire_heure=1 (le noyau ecrit l'heure : RTC_SYSTOHC)" "$T/t/sortie"
+neuf; : > "$T/t/ztos/rtc.on"; : > "$T/t/ztos/heure.off"; zt charger; egal "C2b heure.off : mode=alarme, ecrire_heure=0" "zrtc-b1lte mode=alarme ecrire_heure=0" "$(mp)"
+vrai "C2b et le journal le dit" grep -q "ecrire_heure=0 (.*heure.off ou zboot.heure=off : l'heure reste ecrite par zclock-b1lte)" "$T/t/sortie"
+neuf "zboot.heure=off"; : > "$T/t/ztos/rtc.on"; zt charger; egal "C2c zboot.heure=off : mode=alarme, ecrire_heure=0" "zrtc-b1lte mode=alarme ecrire_heure=0" "$(mp)"
+neuf "zboot.heure=on"; : > "$T/t/ztos/rtc.on"; : > "$T/t/ztos/heure.off"; zt charger; egal "C2d heure.off l'emporte sur la ligne de commande" "zrtc-b1lte mode=alarme ecrire_heure=0" "$(mp)"
+neuf "zboot.heure=2"; : > "$T/t/ztos/rtc.on"; zt charger; egal "C2e zboot.heure=2 : aucune autre valeur que 0 ou 1 ne part" "zrtc-b1lte mode=alarme ecrire_heure=1" "$(mp)"
+neuf; : > "$T/t/ztos/rtc.on"; zt etat; vrai "C2f etat : heure écrite par le noyau" grep -qx "heure : ecrite par le noyau au chargement reel" "$T/t/sortie"
+neuf; : > "$T/t/ztos/heure.off"; zt etat; vrai "C2g etat : heure coupée" grep -qx "heure : coupee (heure.off ou zboot.heure=off)" "$T/t/sortie"
 neuf; : > "$T/t/ztos/rtc.on"; : > "$T/t/ztos/rtc.off"; zt charger; egal "C3 rtc.off l'emporte : rien de chargé" "" "$(mp)"
 neuf "zboot.rtc=off"; : > "$T/t/ztos/rtc.on"; zt charger; egal "C4 zboot.rtc=off : rien de chargé" "" "$(mp)"
 neuf "zboot.rtc=dry"; : > "$T/t/ztos/rtc.on"; zt charger; egal "C5 zboot.rtc=dry l'emporte sur rtc.on" "zrtc-b1lte mode=dry ecrire_heure=0" "$(mp)"
@@ -114,7 +133,8 @@ neuf; : > "$T/t/ztos/rtc.on"; rmdir "$T/t/dt"; zt charger; egal "C8 pas de nœud
 vrai "C8 et le journal le dit" grep -q "pas de noeud rtc@203c000" "$T/t/sortie"
 neuf; : > "$T/t/ztos/rtc.on"; rm "$T/t/mods/$K/extra/zrtc-b1lte.ko"; zt charger; egal "C9 module absent : rien de chargé" "" "$(mp)"
 neuf; : > "$T/t/ztos/rtc.on"; mkdir -p "$T/t/sys/module/zrtc_b1lte"; zt charger; egal "C10 module déjà chargé : rien de fait" "" "$(mp)"
-vrai "C11 ecrire_heure=1 nulle part dans le script" bash -c '! grep -q "ecrire_heure=1" "$1"' _ "$ZT"
+vrai "C11 ecrire_heure=1 jamais en dur dans le code (seulement \$h, de heure())" bash -c '! grep -v "^[[:space:]]*#" "$1" | grep -q "ecrire_heure=1"' _ "$ZT"
+neuf; : > "$T/t/ztos/heure.off"; zt charger; egal "C12 simulation : ecrire_heure=0, avec ou sans heure.off" "zrtc-b1lte mode=dry ecrire_heure=0" "$(mp)"
 
 echo "--- D : layer.sh"
 sed -n '/^# >>> controles-couche$/,/^# <<< controles-couche$/p' "$L" > "$T/f.sh"
@@ -161,7 +181,13 @@ p=$(piege m10); rm "$p/etc/systemd/system/graphical.target.wants/zrepos-b1lte-ok
 p=$(piege m11); sed -i '/^ConditionPathExists/d' "$p/etc/systemd/system/zrepos-b1lte.service"; att non "D2 piège : unité sans la coupure repos.off" controle_repos "$p"
 p=$(piege m12); echo 'options zrepos-b1lte dry=0 cpus=0xfe' > "$p/etc/modprobe.d/x.conf"; att non "D2 piège : options du module dans modprobe.d" controle_repos "$p"
 s=usr/local/sbin/zrtc-b1lte
-p=$(piege t1); sed -i 's/mode=alarme ecrire_heure=0; then/mode=alarme ecrire_heure=1; then/' "$p/$s"; att non "D3 piège : ecrire_heure=1" controle_rtc "$p"
+p=$(piege t1); sed -i 's/mode=alarme "ecrire_heure=$h"; then/mode=alarme ecrire_heure=1; then/' "$p/$s"; att non "D3 piège : ecrire_heure=1 en dur" controle_rtc "$p"
+p=$(piege t1b); sed -i 's/mode=dry ecrire_heure=0 ||/mode=dry "ecrire_heure=$h" ||/' "$p/$s"; att non "D3 piège : ecrire_heure=\$h en simulation" controle_rtc "$p"
+p=$(piege t1c); sed -i 's/then echo 0; else echo 1; fi/then echo 1; else echo 1; fi/' "$p/$s"; att non "D3 piège : coupure heure.off sans effet" controle_rtc "$p"
+p=$(piege t1d); sed -i 's/ || \[ "$(arg heure)" = off \]; then echo 0/; then echo 0/' "$p/$s"; att non "D3 piège : coupure zboot.heure=off retirée" controle_rtc "$p"
+p=$(piege t1e); sed -i 's/^\th=$(heure)$/\th=$(heure); h=1/' "$p/$s"; att non "D3 piège : h posé une deuxième fois" controle_rtc "$p"
+p=$(piege t1f); : > "$p/etc/ztos/heure.off"; att non "D3 piège : heure.off dans l'image" controle_rtc "$p"
+p=$(piege t1g); sed -i 's/mode=alarme "ecrire_heure=$h"; then/mode=alarme "ecrire_heure=$hh"; then/' "$p/$s"; att non "D3 piège : une autre variable que h" controle_rtc "$p"
 p=$(piege t2); sed -i '/rtc.off" \]; then echo off/d' "$p/$s"; att non "D3 piège : coupure rtc.off retirée" controle_rtc "$p"
 p=$(piege t3); echo '$ZT_MODPROBE zrtc-b1lte mode=rudr ecrire_heure=0' >> "$p/$s"; att non "D3 piège : un troisième chargement" controle_rtc "$p"
 p=$(piege t4); echo 'hwclock --systohc' >> "$p/$s"; att non "D3 piège : hwclock dans le script" controle_rtc "$p"

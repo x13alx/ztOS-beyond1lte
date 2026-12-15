@@ -146,6 +146,8 @@ chmod 755 "$R/usr/local/bin/zlowbatt" "$R/usr/local/bin/ztmetro-session"
 # 2) : garde de chaleur de la batterie et contrôle de zthermal
 dans_R "$R/usr/local/sbin/zchaleur-b1lte"
 chmod 755 "$R/usr/local/sbin/zchaleur-b1lte"
+# la demande d'installation depuis le PC (shell 11) : l'overlay est copié en 0644
+chmod 755 "$R/usr/local/sbin/zrecovery-installation"
 # Wi-Fi au démarrage (ztOS 0.3) : zwlan-b1lte (charge l'hôte PCIe puis
 # brcmfmac), zwifi-join (Paramètres > Wi-Fi, correctif 0007) et zwifi-signal (les barres de la barre d'état), posés par la
 # surcouche, exécutables ici
@@ -162,13 +164,15 @@ dans_R "$R/usr/local/sbin/zvib-b1lte"
 chmod 755 "$R/usr/local/sbin/zvib-b1lte"
 # modem (ztOS 0.5.2, décision de x13alx du 2026-12-12 : zmodemd dans l'image) :
 # zmodemd-b1lte (le lanceur) et zmodemd@.service, posés par la surcouche ;
-# zmodemd (kernel/beyond1lte/modem/zmodemd, cinq fichiers, zmodem_sms.py depuis 053-sms) dans
+# zmodemd (kernel/beyond1lte/modem/zmodemd : zmodem*.py, et depuis la 0.6 la
+# VoLTE, zmodem_ims.py et zims_*.py ; née coupée, témoin volte.on) dans
 # /usr/local/lib/zmodemd. ARRÊTÉ par défaut : l'unité n'a pas de [Install],
 # rien ne la lie (controle_modem) ; elle se démarre à la main pour une séance.
 dans_R "$R/usr/local/sbin/zmodemd-b1lte" "$R/usr/local/lib/zmodemd"
 chmod 755 "$R/usr/local/sbin/zmodemd-b1lte"
 install -d -m755 "$R/usr/local/lib/zmodemd"
-for f in zmodemd.py zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py; do
+for f in "$K"/modem/zmodemd/zmodem*.py "$K"/modem/zmodemd/zims_*.py; do
+	f=${f##*/}
 	install -m644 "$K/modem/zmodemd/$f" "$R/usr/local/lib/zmodemd/$f"
 done
 # l'heure (ztOS 0.4.1, décision de x13alx, 2026-11-26) : 50-zb1lte-heure, posé
@@ -199,6 +203,13 @@ chmod 644 "$R/etc/ztos/clock.on"
 mkdir -p "$R/etc/systemd/system/sysinit.target.wants" "$R/etc/systemd/system/multi-user.target.wants"
 ln -sfT /etc/systemd/system/zclock-b1lte.service "$R/etc/systemd/system/sysinit.target.wants/zclock-b1lte.service"
 ln -sfT /etc/systemd/system/zclock-b1lte-sync.path "$R/etc/systemd/system/multi-user.target.wants/zclock-b1lte-sync.path"
+# la demande d'installation depuis le PC (shell 11, zrecovery-installation) ne
+# vaut que pour le redémarrage qui la suit : si ztOS démarre, son témoin
+# /var/lib/ztos/recovery-usb.demande est retiré tôt (revue U7b du shell 13,
+# 2026-12-14). L'unité vient de l'overlay ; seul son lien est posé ici.
+dans_R "$R/etc/systemd/system/zrecovery-demande-efface.service" "$R/etc/systemd/system/sysinit.target.wants"
+[ -f "$R/etc/systemd/system/zrecovery-demande-efface.service" ] || die "zrecovery-demande-efface.service absente de l'overlay"
+ln -sfT /etc/systemd/system/zrecovery-demande-efface.service "$R/etc/systemd/system/sysinit.target.wants/zrecovery-demande-efface.service"
 # la DVFS (voie A de docs/etudes/etude-dvfs.md, décision de x13alx du 2026-12-03) :
 # zgov-b1lte, posé par la surcouche avec son unité, lié dans
 # multi-user.target.wants. Le service reste COUPÉ (ConditionPathExists) sans
@@ -225,6 +236,42 @@ ln -sfT /etc/systemd/system/zgov-b1lte.service "$R/etc/systemd/system/multi-user
 dans_R "$R/usr/local/sbin/zenergie-b1lte" "$R/etc/systemd/system/multi-user.target.wants"
 chmod 755 "$R/usr/local/sbin/zenergie-b1lte"
 ln -sfT /etc/systemd/system/zenergie-b1lte.service "$R/etc/systemd/system/multi-user.target.wants/zenergie-b1lte.service"
+# mémoire réservée (0.6, ligne 1.6 ; shell 12, lot 2) :
+# zmem-b1lte.service, posé par la surcouche, lié dans multi-user.target.wants ;
+# COUPÉ (ConditionPathExists) sans /var/lib/ztos/memoire.on, que l'image ne
+# pose jamais (données, à la main, accord de x13alx). Le module vient de
+# build-b1lte-image.sh --modules (BOOT du profil root).
+dans_R "$R/etc/systemd/system/multi-user.target.wants"
+[ -f "$R/etc/systemd/system/zmem-b1lte.service" ] || { echo "zmem-b1lte.service absent de la surcouche" >&2; exit 1; }
+ln -sfT /etc/systemd/system/zmem-b1lte.service "$R/etc/systemd/system/multi-user.target.wants/zmem-b1lte.service"
+# chien de garde du SoC au noyau (0.6, ligne 1.5, marche V1 ; shell 12, lot 2) :
+# zchien-b1lte (passage de main de wdt-pet au pilote s3c2410_wdt puis à
+# systemd), son unité liée dans multi-user.target.wants, COUPÉE
+# (ConditionPathExists) sans /var/lib/ztos/chien.on, que l'image ne pose
+# jamais (données, à la main, accord de x13alx). Le pilote est sur liste noire
+# (/etc/modprobe.d/zchien-b1lte.conf, surcouche) : sans elle, udev le
+# chargerait d'après le DT et sa sonde arrêterait le chien de garde d'uniLoader.
+dans_R "$R/usr/local/sbin/zchien-b1lte" "$R/etc/systemd/system/multi-user.target.wants" "$R/etc/modprobe.d/zchien-b1lte.conf"
+chmod 755 "$R/usr/local/sbin/zchien-b1lte"
+[ -f "$R/etc/systemd/system/zchien-b1lte.service" ] || { echo "zchien-b1lte.service absent de la surcouche" >&2; exit 1; }
+[ "$(grep -v '^#' "$R/etc/modprobe.d/zchien-b1lte.conf")" = "blacklist s3c2410_wdt" ] || { echo "zchien-b1lte.conf : la liste noire de s3c2410_wdt absente ou accompagnée" >&2; exit 1; }
+! grep -rlE '^[[:space:]]*(options|install|alias)[[:space:]]+s3c2410[_-]wdt' "$R/etc/modprobe.d" "$R/usr/lib/modprobe.d" 2>/dev/null | grep -q . ||
+	{ echo "s3c2410_wdt : une ligne options, install ou alias dans modprobe.d" >&2; exit 1; }
+[ ! -e "$R/var/lib/ztos/chien.on" ] && [ ! -e "$R/var/lib/ztos/memoire.on" ] || { echo "témoin chien.on ou memoire.on posé dans l'image" >&2; exit 1; }
+ln -sfT /etc/systemd/system/zchien-b1lte.service "$R/etc/systemd/system/multi-user.target.wants/zchien-b1lte.service"
+# veille légère (0.6, ligne 1.7 ; shell 12, lot 3) : zveille (binaire compilé
+# par build-b1lte-image.sh), son unité liée dans multi-user.target.wants,
+# COUPÉE (ConditionPathExists) sans /var/lib/ztos/veille.on, que l'image ne
+# pose jamais (données, à la main, accord de x13alx). Le crochet de veille
+# (kernel/beyond1lte/zveille-b1lte.sh) en /usr/local/lib/zveille/crochet :
+# appelé par zveille seulement, jamais par systemd-sleep.
+dans_R "$R/usr/local/lib/zveille" "$R/usr/local/lib/zveille/crochet"
+install -Dm755 "$K/zveille-b1lte.sh" "$R/usr/local/lib/zveille/crochet"
+[ -f "$R/etc/systemd/system/zveille-b1lte.service" ] || { echo "zveille-b1lte.service absent de la surcouche" >&2; exit 1; }
+[ ! -e "$R/var/lib/ztos/veille.on" ] || { echo "témoin veille.on posé dans l'image" >&2; exit 1; }
+[ ! -e "$R/usr/lib/systemd/system-sleep/zveille-b1lte" ] && [ ! -e "$R/etc/systemd/system-sleep/zveille-b1lte" ] ||
+	{ echo "crochet de veille posé dans system-sleep" >&2; exit 1; }
+ln -sfT /etc/systemd/system/zveille-b1lte.service "$R/etc/systemd/system/multi-user.target.wants/zveille-b1lte.service"
 # GPU (ztOS 0.4) : zgpu-b1lte (charge panfrost selon le mode, surveille le
 # G3D), posé par la surcouche, exécutable ici
 dans_R "$R/usr/local/sbin/zgpu-b1lte"
@@ -290,7 +337,8 @@ done
 # le repos et la RTC (ztOS 0.5.1, décision de x13alx du 2026-12-07, après les
 # séances conformes du même jour) : zrepos-b1lte (C2 réel sur le cœur 2,
 # masque 0x04 écrit dans le script, garde anti-boucle commune) et zrtc-b1lte
-# (/dev/rtc0 et son alarme, ecrire_heure=0 toujours), posés par la surcouche
+# (/dev/rtc0 et son alarme ; depuis la 0.6, ecrire_heure=1 en mode réel :
+# l'heure est écrite par le noyau, coupure heure.off), posés par la surcouche
 # avec leurs unités. /etc/ztos/repos.on et /etc/ztos/rtc.on posés ici, vides :
 # sans eux, les deux modules restent en simulation. Coupure sans rien
 # reconstruire : /etc/ztos/repos.off, zboot.repos=off ou =dry ;
@@ -1419,9 +1467,12 @@ controle_repos() {
 # controle_rtc RACINE (ztOS 0.5.1, 2026-12-07) : la RTC du PMIC par le noyau.
 # - /usr/local/sbin/zrtc-b1lte : un vrai fichier, mode 755 ; dans son code
 #   (hors commentaires) : les coupures (rtc.off lu avant tout, zboot.rtc), le
-#   refus sur un BOOT d'essai, deux chargements seulement, mode=dry et
-#   mode=alarme, tous deux avec ecrire_heure=0, et jamais ecrire_heure=1 ; ni
-#   devmem, ni i2c, ni /dev/mem, ni rmmod, ni hwclock ;
+#   refus sur un BOOT d'essai, deux chargements seulement : mode=dry avec
+#   ecrire_heure=0, et mode=alarme avec ecrire_heure=$h, où h vient de
+#   heure() : 1 (ztOS 0.6, ligne 1.7, décision de x13alx du 2026-12-14 : le noyau
+#   écrit l'heure), 0 avec /etc/ztos/heure.off ou zboot.heure=off ; aucune
+#   autre valeur de ecrire_heure dans le code ; ni devmem, ni i2c, ni
+#   /dev/mem, ni rmmod, ni hwclock ; /etc/ztos/heure.off absent de l'image ;
 # - zrtc-b1lte.service (« charger », après zclock-b1lte) : un vrai fichier,
 #   coupé par rtc.off, lié dans multi-user.target.wants ;
 # - rtc.on : controle_marche ; /etc/modprobe.d/zrtc-b1lte.conf : la liste noire
@@ -1431,11 +1482,14 @@ controle_rtc() {
 	[ -f "$z" ] && [ ! -L "$z" ] && [ "$(stat -c %a "$z")" = 755 ] || return 1
 	code=$(grep -v '^[[:space:]]*#' "$z") || return 1
 	for m in 'if [ -e "$ZT_ZTOS/rtc.off" ]; then echo off; return; fi' 'm=$(arg rtc)' 'if essai; then' \
-		'$ZT_MODPROBE zrtc-b1lte mode=dry ecrire_heure=0 ||' 'if $ZT_MODPROBE zrtc-b1lte mode=alarme ecrire_heure=0; then'; do
+		'$ZT_MODPROBE zrtc-b1lte mode=dry ecrire_heure=0 ||' 'if $ZT_MODPROBE zrtc-b1lte mode=alarme "ecrire_heure=$h"; then' \
+		'if [ -e "$ZT_ZTOS/heure.off" ] || [ "$(arg heure)" = off ]; then echo 0; else echo 1; fi' 'h=$(heure)'; do
 		grep -qF -- "$m" <<<"$code" || return 1
 	done
 	[ "$(grep -c '\$ZT_MODPROBE ' <<<"$code")" = 2 ] || return 1
-	! grep -qE 'ecrire_heure=[^0]|ecrire_heure=0[^; ]' <<<"$code" || return 1
+	! grep -qE 'ecrire_heure=[^0$]|ecrire_heure=0[^; ]|ecrire_heure=\$[^h]|ecrire_heure=\$h[^" ]' <<<"$code" || return 1
+	[ "$(grep -oE '(^|[^[:alnum:]_])h=' <<<"$code" | wc -l)" = 1 ] || return 1
+	[ ! -e "$1/etc/ztos/heure.off" ] && [ ! -L "$1/etc/ztos/heure.off" ] || return 1
 	! grep -qiE 'devmem|i2c|/dev/mem|rmmod|hwclock' <<<"$code" || return 1
 	f=$d/zrtc-b1lte.service
 	[ -f "$f" ] && [ ! -L "$f" ] || return 1
@@ -1773,7 +1827,8 @@ controle_bt() {
 # de x13alx du 2026-12-12) : le modem démarre EN RÉEL au démarrage, modem.off
 # l'emporte toujours.
 # - zmodemd-b1lte@.service : ExecStart=… demarrer %i, la coupure
-#   ConditionKernelCommandLine=!zboot.modem=off, Restart=no, [Install] avec
+#   ConditionKernelCommandLine=!zboot.modem=off, la relance de la 0.6
+#   (Restart=on-failure, jamais sur les codes 2 et 3), [Install] avec
 #   WantedBy=multi-user.target ; le seul lien d'une unité zmodemd* dans
 #   etc/systemd et usr/lib/systemd : multi-user.target.wants/
 #   zmodemd-b1lte@reel.service vers l'unité ; aucune ligne active de
@@ -1796,7 +1851,9 @@ controle_modem() {
 	[ -f "$u" ] && [ ! -L "$u" ] || return 1
 	grep -qx 'ExecStart=/usr/local/sbin/zmodemd-b1lte demarrer %i' "$u" || return 1
 	grep -qx 'ConditionKernelCommandLine=!zboot.modem=off' "$u" || return 1
-	grep -qx 'Restart=no' "$u" || return 1
+	# 0.6 (shell 15) : relance seulement si le processus meurt, jamais sur un
+	# arrêt franc (code 3) ni une faute d'argument (code 2), sans limite
+	[ "$(grep -E '^(Restart|StartLimit)' "$u" | paste -sd' ')" = 'StartLimitIntervalSec=0 Restart=on-failure RestartSec=5 RestartSteps=6 RestartMaxDelaySec=300 RestartPreventExitStatus=2 3' ] || return 1
 	[ "$(sed -n '/^\[Install\]$/,$p' "$u" | grep -v '^[[:space:]]*\(#\|$\)' | paste -sd' ')" = '[Install] WantedBy=multi-user.target' ] || return 1
 	w=$1/etc/systemd/system/multi-user.target.wants/zmodemd-b1lte@reel.service
 	l=$(find "$1/etc/systemd" "$1/usr/lib/systemd" -name 'zmodemd*' 2>/dev/null | LC_ALL=C sort | paste -sd' ')
@@ -1830,9 +1887,12 @@ controle_modem() {
 	[ -n "$l" ] && [ -n "$n" ] && [ -n "$w" ] && [ -n "$c" ] && [ -n "$m" ] &&
 		[ "$l" -lt "$n" ] && [ "$n" -lt "$w" ] && [ "$w" -lt "$c" ] && [ "$c" -lt "$m" ] || return 1
 	! grep -qE '(^|[;&|[:space:]])(rmmod|dd|mkfs[.a-z0-9]*)[[:space:]]+[[:alnum:]_$"/-]|--setrw' <<<"$code" || return 1
+	# 0.6 : exactement les fichiers du dépôt (zmodem*.py, zims_*.py), rien de plus
+	d=$(cd "$2/modem/zmodemd" 2>/dev/null && LC_ALL=C ls -d zmodem*.py zims_*.py | paste -sd' ') || return 1
+	case " $d " in *" zmodemd.py "*" zmodem_ims.py "*|*" zmodem_ims.py "*" zmodemd.py "*) ;; *) return 1 ;; esac
 	l=$(cd "$z" 2>/dev/null && LC_ALL=C ls -A | paste -sd' ') || return 1
-	[ "$l" = "zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py zmodemd.py" ] || return 1
-	for f in zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py zmodemd.py; do
+	[ "$l" = "$d" ] || return 1
+	for f in $d; do
 		cmp -s "$z/$f" "$2/modem/zmodemd/$f" || return 1
 	done
 	n=0
@@ -2098,6 +2158,56 @@ controle_console_serie() {
 		grep -qF -- "$n" <<<"$code" || return 1
 	done
 }
+# controle_tables_cam RACINE (ztOS 0.6, ligne 12, branche 06-camera,
+# docs/versions/06-camera.md section 8) : les tables de registres de l'ultra
+# grand-angle (S5K3P9). Elles ne sont pas un micrologiciel du téléphone (rien
+# de VENDOR, que zvendor-firmware copie dans /run/ztos/firmware) : elles sont
+# faites à la construction par scripts/mk-s5k-tables.py depuis l'en-tête GPL
+# de Samsung fimc-is-cis-3p9-setA.h (noyau a412cfa, empreinte épinglée),
+# jamais prises dans Git, et vont dans l'image, en lecture seule, là où
+# request_firmware() les trouve sans réglage : /usr/lib/firmware/ztos/.
+# - Sans zcam-s5k-b1lte.ko dans l'image (aujourd'hui) : ni
+#   /usr/lib/firmware/ztos, ni fichier de provenance, ni s5k3p9* ailleurs
+#   dans /usr/lib/firmware, /etc ou /usr/local.
+# - Avec lui (une fois, dans extra/) : /usr/lib/firmware/ztos est un vrai
+#   dossier qui ne contient que s5k3p9-b1lte.bin, fichier ordinaire en 644 ;
+#   conteneur ZTS5K exact (en-tête : magie, modèle 0x3109, révision 0xa101,
+#   trois tables, 0 ; chaque table annonce 1 à 4096 entrées de 5 octets ; la
+#   taille est exactement celle annoncée), comme zcam_tables_check() ;
+# - provenance : /usr/share/licenses/ztos-camera/s5k3p9-b1lte.source,
+#   fichier ordinaire, exactement les six lignes écrites par
+#   build-boot-b1lte.sh, la source et son empreinte épinglée, et l'empreinte
+#   des tables installées ;
+# - nulle part ailleurs dans /usr/lib/firmware, /etc ou /usr/local.
+controle_tables_cam() {
+	local r=$1 d=$1/usr/lib/firmware/ztos s=$1/usr/share/licenses/ztos-camera/s5k3p9-b1lte.source f m i o n
+	m=$(find "$r/usr/lib/modules" -path '*/extra/zcam-s5k-b1lte.ko' 2>/dev/null | wc -l)
+	if [ ! -e "$d" ] && [ ! -L "$d" ]; then
+		[ "$m" = 0 ] && [ ! -e "$s" ] && [ ! -L "$s" ] || return 1
+		[ -z "$(find "$r/usr/lib/firmware" "$r/etc" "$r/usr/local" -name 's5k3p9*' 2>/dev/null | head -n 1)" ]
+		return
+	fi
+	[ "$m" = 1 ] || return 1
+	f=$d/s5k3p9-b1lte.bin
+	[ -d "$d" ] && [ ! -L "$d" ] && [ "$(find "$d" -mindepth 1 | wc -l)" = 1 ] || return 1
+	[ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %a "$f")" = 644 ] || return 1
+	[ "$(od -An -tx1 -N16 "$f" | tr -d ' \n')" = 5a5453354b000001093101a103000000 ] || return 1
+	o=16
+	for i in 1 2 3; do
+		n=$(od -An -tu4 -j "$o" -N4 "$f" | tr -d ' \n')
+		[[ $n =~ ^[1-9][0-9]{0,3}$ ]] && [ "$n" -le 4096 ] || return 1
+		o=$((o + 4 + 5 * n))
+	done
+	[ "$(stat -c %s "$f")" = "$o" ] || return 1
+	[ -f "$s" ] && [ ! -L "$s" ] || return 1
+	[ "$(cat "$s")" = "ztOS : tables de registres du S5K3P9 (ultra grand-angle), faites par scripts/mk-s5k-tables.py
+source : Samsung Electronics, noyau Exynos 9820 (GPL-2.0), commit a412cfa
+fichier : drivers/media/platform/exynos/fimc-is2/sensor/module_framework/cis/fimc-is-cis-3p9-setA.h
+sha256 de la source : 59e9e8cb37226cf3b25400e3180f6a0ab8d96ceada3164a0b3fa5a89156afac5
+sha256 des tables : $(sha256sum "$f" | cut -d' ' -f1)
+licence : GPL-2.0, celle de la source" ] || return 1
+	[ "$(find "$r/usr/lib/firmware" "$r/etc" "$r/usr/local" -name 's5k3p9*' 2>/dev/null)" = "$f" ]
+}
 # <<< controles-couche
 controle_watchdog "$R/etc/systemd/system.conf.d" ||
 	die "un RuntimeWatchdogSec actif reste dans /etc/systemd/system.conf.d"
@@ -2221,7 +2331,7 @@ controle_codec "$R" ||
 controle_repos "$R" ||
 	die "repos : zrepos-b1lte ou ses unités absents, modifiés ou non activés, masque autre que 0x04, coupures (repos.off, zboot.repos), refus sur un BOOT d'essai ou garde retirés, accès matériel direct, /etc/ztos/repos.on absent (ou lien, non vide, pas en 644), autre fichier /etc/ztos/repos.*, ou module chargé ailleurs"
 controle_rtc "$R" ||
-	die "RTC : zrtc-b1lte ou son unité absents, modifiés ou non activés, coupures (rtc.off, zboot.rtc) ou refus sur un BOOT d'essai retirés, ecrire_heure autre que 0, accès matériel direct, /etc/ztos/rtc.on absent (ou lien, non vide, pas en 644), autre fichier /etc/ztos/rtc.*, ou module chargé ailleurs"
+	die "RTC : zrtc-b1lte ou son unité absents, modifiés ou non activés, coupures (rtc.off, zboot.rtc) ou refus sur un BOOT d'essai retirés, ecrire_heure autre que 0 (simulation) ou \$h de heure() (réel), coupure heure.off retirée ou posée dans l'image, accès matériel direct, /etc/ztos/rtc.on absent (ou lien, non vide, pas en 644), autre fichier /etc/ztos/rtc.*, ou module chargé ailleurs"
 # le mode d'énergie (lot 4, 2026-12-04) : zenergie-b1lte, sans accès au matériel
 controle_energie "$R" ||
 	die "mode d'énergie : zenergie-b1lte ou son unité absents, modifiés ou non activés, accès au matériel, unité non privée de périphériques ou de capacités, mode posé dans l'image, ou zrnperfd présent"
@@ -2289,3 +2399,12 @@ cat > "$f" <<'SHELLSUDO'
 @USER@ ALL=(root) NOPASSWD: /usr/bin/systemctl stop zrn-sensorhub.service ztoscsf-sensorhub.service zrnsensord.service ztoscsf-sensord.service
 SHELLSUDO
 [ ! -e "$R/usr/local/libexec/ztos-waydroid-recover" ] || die "ztos-waydroid-recover dans l'image"
+
+# --- ztOS 0.6 (lot O0, 2026-12-14) : les fragments des lots ---
+# couche.d/NN-<lot>.sh : pose_<lot> puis controle_<lot>, dans l'ordre des
+# noms (scripts/fragments-b1lte.sh, lu par build-b1lte-image.sh ; règles :
+# docs/versions/06-shells/fragments.md). Ce fichier n'est plus touché que par
+# le shell d'intégration ; un lot nouveau s'écrit dans son fragment.
+# L'appel est SEUL sur sa ligne : « set -e » reste en service dans les poses.
+declare -F fragments_couche_poser > /dev/null || die "fragments-b1lte.sh non lu avant layer.sh"
+fragments_couche_poser "$DEVSRC" "$R"

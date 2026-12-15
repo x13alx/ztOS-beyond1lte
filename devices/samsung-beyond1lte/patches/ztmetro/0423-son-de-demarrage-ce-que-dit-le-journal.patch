@@ -1,0 +1,58 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-15 : le son de démarrage, ce
+que le journal dit. Suite du shell 4 du 15 décembre, 3 h 05 (constat de
+x13alx : pas de son de démarrage au premier démarrage après une installation,
+image d comprise, alors qu'elle porte 0421).
+
+Deux cas où le son ne s'entend pas étaient muets dans les journaux, ce qui
+empêche de trancher la cause sur le relevé du premier démarrage :
+
+- ztMETRO (ztmetro.c, boot_sound_ready) : « boot sound: played » dit
+  maintenant depuis combien de millisecondes le logo est parti, et le volume
+  de la sonnerie ; à zéro, « none heard (ring at zero) » (ui_sound ne
+  l'envoie pas, comme avant).
+- ztos-sounds (sounds/ztos-sounds.c, tap) : un son demandé sans échantillon
+  chargé (fichier absent, ou pas un WAV qu'il lit) était jeté en silence ;
+  il est dit une fois par son : « sound N asked for, none loaded: not
+  played ». Rien d'autre ne change : le son est toujours jeté.
+
+Aucun changement de comportement ; le relevé demandé au shell 1
+(06-s04-pret.md, « SON DE DÉMARRAGE (2) ») lit ces lignes.
+
+--- a/sounds/ztos-sounds.c
++++ b/sounds/ztos-sounds.c
+@@ -386,7 +386,14 @@ static void tap(pa_mainloop_api *a,pa_io_event *event,int socket_fd,pa_io_event_
+   }
+   // ztOS 0049: Settings changed a choice: read them again, the files with them
+   if(received==6 && !memcmp(packet,"reload",6)){load_choices();continue;}
+-  if(received!=2 || packet[0]>=SOUNDS || packet[1]>100 || !packet[1] || !sounds[packet[0]].pcm)continue;
++  if(received!=2 || packet[0]>=SOUNDS || packet[1]>100 || !packet[1])continue;
++  if(!sounds[packet[0]].pcm) {
++   // ztOS 0423: a sound asked for with none loaded (its file missing, or not a
++   // WAV this reads) is said once, not dropped in silence
++   static bool told[SOUNDS];
++   if(!told[packet[0]]){told[packet[0]]=true;fprintf(stderr,"ztos-sounds: sound %u asked for, none loaded: not played\n",(unsigned)packet[0]);}
++   continue;
++  }
+   memcpy(recent[count%VOICES],packet,2);count++;
+  }
+  if(!count || pa_context_get_state(context)!=PA_CONTEXT_READY)return;
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -15208,7 +15208,16 @@ static enum boot_did boot_sound_ready(struct zt_server *server, uint32_t now) {
+ 		wlr_log(WLR_INFO, "boot sound: sounds ready %u ms after the logo: none", now - server->boot_done_ms);
+ 		return BOOT_TOO_LATE;
+ 	}
+-	wlr_log(WLR_INFO, "boot sound: played (%s)", server->boot_done_ms ? "logo gone" : "logo up");
++	/* ztOS 0423: the delay and the ring volume said, for the readings of the
++	 * first boot after an install (no sound heard while this said "played") */
++	if (server->boot_done_ms) {
++		wlr_log(WLR_INFO, "boot sound: played (logo gone %u ms ago), ring volume %d%s",
++			now - server->boot_done_ms, server->ring_volume,
++			server->ring_volume ? "" : ": none heard (ring at zero)");
++	} else {
++		wlr_log(WLR_INFO, "boot sound: played (logo up), ring volume %d%s", server->ring_volume,
++			server->ring_volume ? "" : ": none heard (ring at zero)");
++	}
+ 	ui_sound(server, UIS_BOOT);
+ 	return BOOT_PLAYED;
+ }

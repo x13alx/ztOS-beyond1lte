@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Galaxy S10 (beyond1lte): the DisplayPort link controller (USB-C alt mode),
+ * for zdp-b1lte (kernel/beyond1lte/dp) behind bx-decon's DECON2 output.
+ *
+ * Written for ztOS by x13alx, with Claude (Anthropic), 2026-12-12, ztOS 0.6
+ * (line 13; docs/versions/06-gpu-video.md section 10).
+ *
+ * Values: our own read of the phone (releves/06-live.dts l.8541-8556:
+ * displayport@130B0000, reg 0x130b0000, SPI 0xf8 = 248, dp,aux_sw_oe gpg1-6,
+ * dp,sbu_sw_sel gpg4-0, dp,usb_con_sel gpg0-4; banks l.1552-1589),
+ * cross-checked with pulpoff/linux-beyond0lte e4852ec
+ * (mobian/uboot/exynos9820.dtsi l.1238-1248, exynos9820-beyond0lte.dts
+ * l.144-176 and l.539-558: the same pins on the S10e; aux-en active low
+ * there, to be confirmed at marche D3 with the switch's datasheet or
+ * Samsung's displayport_drv.c).
+ *
+ * NOT included by any profile until:
+ *  - the base ("socle", 06-socle) provides &cmu_top with
+ *    CLK_GOUT_CMU_FSYS0_DPGTC (contract, 06-gpu-video.md 3.2);
+ *  - the PHY's own supplies (S2MPS19 LDO10/11/12) are known on (read at
+ *    marche D1; switched, if ever needed, by the PMIC's driver).
+ * The DP instance of the USB/DP combo PHY is <&usbdrd_phy 2>, given by our
+ * noyau-06/0002 to phy-exynos5-usbdrd only when this file gives the PHY its
+ * PMA (reg-names below). The USB path stays byte for byte the same: proven
+ * by scripts/test-sim-phy-usb.sh (06-gpu-video.md section 12).
+ * The node is DISABLED here; zdp-b1lte starts in dry=1 and bx-decon in
+ * dp_dry=1 even once it is enabled. The pins have no "default" state: the
+ * driver core applies none at probe, zdp-b1lte selects "actif" at power on.
+ */
+
+/*
+ * The combo PHY's three blocks (releves/06-live.dts l.11941: phy 0x10b00000
+ * 0x200, PMA 0x10ae0000 0x2800, PCS 0x10af0000 0x800; same in
+ * pulpoff/linux-beyond0lte e4852ec mobian/uboot/exynos9820.dtsi l.1216-1219),
+ * and the USB lane pair (gpg0-4, read only, shared with zdp-b1lte).
+ */
+&usbdrd_phy {
+	reg = <0x10b00000 0x200>, <0x10af0000 0x800>, <0x10ae0000 0x2800>;
+	reg-names = "phy", "pcs", "pma";
+	samsung,phy-port-gpios = <&gpg0 4 GPIO_ACTIVE_HIGH>;
+};
+
+&pinctrl_peric0 {
+	/* the SBU switch's enable and polarity, outputs, no pull */
+	zdp_pins_actif: zdp-actif-pins {
+		samsung,pins = "gpg1-6", "gpg4-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+};
+
+&soc {
+	zdp: displayport@130b0000 {
+		compatible = "samsung,exynos9820-dp";
+		reg = <0x130b0000 0x10000>;
+		interrupts = <GIC_SPI 248 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cmu_top CLK_GOUT_CMU_FSYS0_DPGTC>;
+		clock-names = "gtc";
+		phys = <&usbdrd_phy 2>;
+		phy-names = "dp";
+		aux-en-gpios = <&gpg1 6 GPIO_ACTIVE_LOW>;
+		sbu-sel-gpios = <&gpg4 0 GPIO_ACTIVE_HIGH>;
+		port-gpios = <&gpg0 4 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "actif";
+		pinctrl-0 = <&zdp_pins_actif>;
+		status = "disabled";
+	};
+};

@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-14, ztOS 0.6 (shell 5)
+#
+# ztos-temoin ACTION : pose ou retire UN témoin de /var/lib/ztos, pour un
+# interrupteur de Paramètres (correctif 0507 de ztMETRO). Lancé seulement par
+# ztos-temoin@ACTION.service, que polkit laisse démarrer à la session active
+# (50-ztos-temoins.rules) pour les quatre actions ci-dessous, et elles seules.
+#
+# Chaque témoin est celui que son shell propriétaire a défini, avec son sens :
+#   donnees-ipv6-on   pose   donnees-ipv6.on  (shell 15, zmodemd : double pile IPv4v6)
+#   donnees-ipv6-off  retire donnees-ipv6.on
+#   son-appel-on      retire son-appel.off    (shell 14, zson-b1lte : son des appels,
+#   son-appel-off     pose   son-appel.off     allumé par défaut, coupé par ce témoin)
+# Rien d'autre : un autre mot est refusé (code 2), aucun chemin n'est pris
+# de l'argument. Un témoin de l'image (/etc/ztos) n'est jamais touché : il
+# l'emporte, Paramètres le dit.
+set -eu
+D=${ZT_DONNEES:-/var/lib/ztos}
+case ${1:-} in
+donnees-ipv6-on) mkdir -p "$D" && : > "$D/donnees-ipv6.on" ;;
+donnees-ipv6-off) rm -f "$D/donnees-ipv6.on" ;;
+son-appel-on) rm -f "$D/son-appel.off" ;;
+son-appel-off) mkdir -p "$D" && : > "$D/son-appel.off" ;;
+*) echo "ztos-temoin : action inconnue : ${1:-(rien)}" >&2; exit 2 ;;
+esac
+sync -f "$D" 2> /dev/null || sync
+echo "ztos-temoin : $1"

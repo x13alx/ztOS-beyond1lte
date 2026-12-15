@@ -1,0 +1,50 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 2201 de ztMETRO (la session donne son écran à D-Bus et à systemd utilisateur).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après les correctifs de numéro inférieur (plages des
+shells 1 à 21), sans en dépendre : il ne touche que ce qu'il cite.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s22-fichiers, ztOS 0.6, shell 22, plage 2200-2299 ; docs/etudes/etude-06-logiciels-magasin.md,
+section 7.1, « Dans ztMETRO »).
+- ztmetro pose WAYLAND_DISPLAY, XDG_SESSION_TYPE et XDG_CURRENT_DESKTOP pour
+  ses enfants seulement. Ce que D-Bus ou systemd utilisateur lancent (les
+  portails de bureau, dont Flatpak a besoin) ne connaissait pas l'écran
+  (écart 3 de l'étude).
+- ztmetro.c : après ces setenv, dbus-update-activation-environment --systemd
+  pour ces trois variables et XDG_DATA_DIRS. Pas en fenêtre sur un autre
+  bureau (g_nested).
+- ztmetro-session : le dossier d'export Flatpak de l'utilisateur entre dans
+  XDG_DATA_DIRS (xdg-open trouve ainsi un navigateur installé par Flatpak).
+--- a/ztmetro-session
++++ b/ztmetro-session
+@@ -16,4 +16,12 @@ style=$(sed -n 's/^[[:space:]]*style[[:s
+ case "$style" in dotmatrix|1) style=dotmatrix ;; *) style=metro ;; esac
+ export ZTRF_SHELL_STYLE=$style
+ systemctl --user set-environment ZTRF_SHELL_STYLE=$style >/dev/null 2>&1 || true
++# ztOS 2201: the apps Flatpak installed for the user are applications of the
++# session (xdg-open finds a browser installed that way).
++flat=${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share
++case ":${XDG_DATA_DIRS:=/usr/local/share:/usr/share}:" in
++*":$flat:"*) ;;
++*) XDG_DATA_DIRS=$flat:$XDG_DATA_DIRS ;;
++esac
++export XDG_DATA_DIRS
+ exec /usr/local/bin/ztmetro >"$log" 2>&1
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -21615,6 +21637,13 @@ int main(int argc, char *argv[]) {
+ 	setenv("QT_QPA_PLATFORM", "wayland", false);
+ 	setenv("GDK_BACKEND", "wayland", false);
+ 	setenv("MOZ_ENABLE_WAYLAND", "1", false);
++	/* ztOS 2201: what D-Bus and systemd start for the session (the desktop
++	 * portals) must know the display too. Not from a window on another
++	 * desktop: that session's environment is not ours to change. */
++	if (!g_nested) {
++		run_detached("/bin/sh", "-c", "exec dbus-update-activation-environment --systemd "
++			"WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_DATA_DIRS", NULL);
++	}
+ 	/* greetd starts us with no locale, which is plain ASCII: btop refuses to
+ 	 * run at all then, and foot and others fall back with a warning */
+ 	const char *lang = getenv("LANG");

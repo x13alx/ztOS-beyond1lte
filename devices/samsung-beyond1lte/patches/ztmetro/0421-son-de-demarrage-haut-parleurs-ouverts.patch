@@ -1,0 +1,182 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : le son de démarrage joué
+quand les haut-parleurs sont prêts. Défaut de la 0.6.0 (pas de son de
+démarrage), cause trouvée par le shell 1 (06-s01-pret.md, « SON DE
+DÉMARRAGE ») ; suite du shell 4 de 20 h 25 ; signal donné par le shell 14
+(06-s14-pret.md, « Pour le shell 4 (son de démarrage) »).
+
+ztMETRO demandait bien le son (« boot sound: played (logo up) »), mais
+ztos-sounds disait « sounds-ready » dès que son flux était accepté par
+PipeWire (PA_STREAM_READY), avant que zrn-speakers soit la sortie par défaut
+et ouverte : le son partait dans une sortie pas encore là, ou dans la carte
+en train de s'ouvrir, et se perdait. Les relevés du shell 14 montrent que la
+sortie par défaut arrive tard.
+
+- ztos-sounds (sounds/ztos-sounds.c) : « sounds-ready » quand trois choses
+  sont vraies : la sortie par défaut est zrn-speakers ; elle est ouverte (en
+  marche ou au repos ; suspendue, un instant de silence du flux l'ouvre
+  d'abord) ; la session de zson-b1lte l'a dit, par son témoin
+  $XDG_RUNTIME_DIR/zson-haut-parleurs.pret (écrit après le volume de
+  départ ; regardé toutes les 200 ms pendant l'attente). Le serveur et les
+  sorties sont suivis par l'abonnement qu'il avait déjà. Au plus 15 s (la
+  garde que conseille le shell 14) : sans haut-parleurs prêts (un casque par
+  défaut, un autre appareil), il le dit quand même, les sons comme avant.
+  Le journal dit pourquoi.
+- ztmetro.c : BOOT_SOUND_LATE_MS passe de 5 à 20 s (le son de démarrage est
+  joué si le logo est là, ou parti depuis moins que cela), pour la garde.
+
+Essai : scripts/test-accueil-06.sh, section 0421 (9 essais de logique sur
+les fonctions extraites, avec une doublure de libpulse et un témoin de banc ;
+1 contrôle du texte) ; avec --compile, ztos-sounds compilé avec la vraie
+libpulse.
+
+--- a/sounds/ztos-sounds.c
++++ b/sounds/ztos-sounds.c
+@@ -13,6 +13,10 @@
+ //   phone/ does not give is made in memory, the standard DTMF pair, 150 ms (no file, no
+ //   rights); the files in phone/ still come first. Without the media download (erased by
+ //   each installation), ztphone's keypad was silent.
++// Modified for ztOS (Galaxy S10), 2026-12-14 (0421): "sounds-ready" once the loudspeakers
++//   are the default sink and open, and zson's session has said so (zson-haut-parleurs.pret),
++//   or after 15 s; no longer as soon as the stream is: the boot sound of the 0.6.0 was
++//   played into a sink not yet there or not yet open.
+ #define _GNU_SOURCE
+ #include <pulse/pulseaudio.h>
+ #include <errno.h>
+@@ -201,9 +205,83 @@ static void tell_ready(void) {
+   close(out);
+  }
+ }
++// ztOS (Galaxy S10) 0421, found by the shell 1 on the 0.6.0 (no boot sound):
++// the stream was ready (PipeWire took it) before the loudspeakers were: the
++// default sink not yet zrn-speakers, or that sink still closed (suspended:
++// the A-Box opened by the first sound, whose start was lost). "sounds-ready"
++// now waits for both: the default sink is SPEAKERS and it is open (running
++// or idle), opened by a moment of silence from this stream if it was
++// suspended; READY_GUARD_MS at most, after which it is said anyway (a phone
++// without that sink, a headset as the default: the sounds as before). Told
++// again by the subscription (server and sinks) while waiting. And the sound
++// shell's word (14): zson-b1lte's session writes SPEAKERS_READY in
++// $XDG_RUNTIME_DIR once the loudspeakers are the default sink and their
++// starting volume is set; looked for every RETRY_MS while waiting. Its
++// guard is 15 s (the default sink can come late: shell 14's readings).
++#define SPEAKERS "zrn-speakers"
++#define SPEAKERS_READY "zson-haut-parleurs.pret"
++#define READY_GUARD_MS 15000
++#define RETRY_MS 200
++static bool ready_wanted;
++static pa_time_event *guard_event, *retry_event;
++static char ready_path[256];	/* $XDG_RUNTIME_DIR/SPEAKERS_READY */
++static void ready_say(const char *why) {
++ if(!ready_wanted)return;
++ ready_wanted=false;
++ if(guard_event){api->time_free(guard_event);guard_event=NULL;}
++ if(retry_event){api->time_free(retry_event);retry_event=NULL;}
++ fprintf(stderr,"ztos-sounds: sounds-ready (%s)\n",why);
++ tell_ready();
++}
++static void ready_guard(pa_mainloop_api *a,pa_time_event *event,const struct timeval *tv,void *data) {
++ a->time_free(event);guard_event=NULL;
++ ready_say("the loudspeakers not ready after 15 s");
++}
++static void ready_try(void);
++static void ready_retry(pa_mainloop_api *a,pa_time_event *event,const struct timeval *tv,void *data) {
++ a->time_free(event);retry_event=NULL;
++ ready_try();
++}
++// a moment of silence from this stream: the sink opens for it
++static void ready_wake(void) {
++ if(!stream || pa_stream_get_state(stream)!=PA_STREAM_READY)return;
++ last_tap=now_ms();
++ struct timeval due=after_ms(IDLE_MS);
++ if(idle_event)api->time_restart(idle_event,&due);else idle_event=api->time_new(api,&due,idle,NULL);
++ if(corked) {
++  corked=false;pa_operation *op=pa_stream_cork(stream,0,NULL,NULL);
++  if(op)pa_operation_unref(op);
++ }
++}
++static void ready_sink(pa_context *c,const pa_sink_info *info,int eol,void *data) {
++ if(eol || !info || !ready_wanted)return;
++ if(info->state==PA_SINK_SUSPENDED){ready_wake();return;}	/* told again as it opens */
++ if(info->state!=PA_SINK_RUNNING && info->state!=PA_SINK_IDLE)return;
++ if(access(ready_path,F_OK)!=0) {
++  /* the sound shell has not said so yet: looked for again shortly */
++  if(!retry_event){struct timeval tv=after_ms(RETRY_MS);retry_event=api->time_new(api,&tv,ready_retry,NULL);}
++  return;
++ }
++ ready_say("the loudspeakers open, and zson says so");
++}
++static void ready_server(pa_context *c,const pa_server_info *info,void *data) {
++ if(!ready_wanted || !info || !info->default_sink_name || strcmp(info->default_sink_name,SPEAKERS))return;
++ pa_operation *op=pa_context_get_sink_info_by_name(c,SPEAKERS,ready_sink,NULL);
++ if(op)pa_operation_unref(op);
++}
++static void ready_try(void) {
++ if(!ready_wanted || !context || pa_context_get_state(context)!=PA_CONTEXT_READY)return;
++ pa_operation *op=pa_context_get_server_info(context,ready_server,NULL);
++ if(op)pa_operation_unref(op);
++}
++static void ready_begin(void) {
++ ready_wanted=true;
++ if(!guard_event){struct timeval tv=after_ms(READY_GUARD_MS);guard_event=api->time_new(api,&tv,ready_guard,NULL);}
++ ready_try();
++}
+ static void stream_state(pa_stream *s,void *data) {
+  pa_stream_state_t state=pa_stream_get_state(s);
+- if(state==PA_STREAM_READY && s==stream)tell_ready();
++ if(state==PA_STREAM_READY && s==stream)ready_begin();	/* ztOS 0421 */
+  if(state==PA_STREAM_FAILED || state==PA_STREAM_TERMINATED) {
+   pa_stream_set_state_callback(s,NULL,NULL);pa_stream_set_write_callback(s,NULL,NULL);
+   if(stream==s)stream=NULL;
+@@ -258,6 +336,11 @@ static void scan_due(pa_mainloop_api *a,pa_time_event *event,const struct timeva
+  if(pa_context_get_state(context)==PA_CONTEXT_READY)scan();
+ }
+ static void subscription(pa_context *c,pa_subscription_event_type_t type,uint32_t index,void *data) {
++ pa_subscription_event_type_t facility=type&PA_SUBSCRIPTION_EVENT_FACILITY_MASK;
++ if(facility==PA_SUBSCRIPTION_EVENT_SERVER || facility==PA_SUBSCRIPTION_EVENT_SINK) {
++  ready_try();	/* ztOS 0421: the default sink, or its state, changed */
++  return;
++ }
+  if(!scan_event){struct timeval tv=after_ms(30);scan_event=api->time_new(api,&tv,scan_due,NULL);}
+ }
+ static void reconnect(pa_mainloop_api *a,pa_time_event *event,const struct timeval *tv,void *data);
+@@ -265,7 +348,8 @@ static void state(pa_context *c,void *data) {
+  pa_context_state_t s=pa_context_get_state(c);
+  if(s==PA_CONTEXT_READY) {
+   create_stream();pa_context_set_subscribe_callback(c,subscription,NULL);
+-  pa_operation *op=pa_context_subscribe(c,PA_SUBSCRIPTION_MASK_SINK_INPUT,NULL,NULL);
++  pa_operation *op=pa_context_subscribe(c,PA_SUBSCRIPTION_MASK_SINK_INPUT|
++   PA_SUBSCRIPTION_MASK_SINK|PA_SUBSCRIPTION_MASK_SERVER,NULL,NULL);	/* ztOS 0421: and the loudspeakers */
+   if(op)pa_operation_unref(op);
+   reported=-1;scan();
+  } else if(s==PA_CONTEXT_FAILED || s==PA_CONTEXT_TERMINATED) {
+@@ -297,7 +381,7 @@ static void tap(pa_mainloop_api *a,pa_io_event *event,int socket_fd,pa_io_event_
+   if(!received){
+    reported=-1;if(pa_context_get_state(context)==PA_CONTEXT_READY)scan();
+    // ztOS 0049: a shell started again (its ztos-sounds found us here) hears we are ready
+-   if(stream && pa_stream_get_state(stream)==PA_STREAM_READY)tell_ready();
++   if(stream && pa_stream_get_state(stream)==PA_STREAM_READY)ready_begin();	/* ztOS 0421 */
+    continue;
+   }
+   // ztOS 0049: Settings changed a choice: read them again, the files with them
+@@ -407,6 +491,7 @@ int main(void) {
+  const char *runtime=getenv("XDG_RUNTIME_DIR");if(!runtime)return 1;
+  snprintf(socket_path,sizeof(socket_path),"%s/ztos-sounds.sock",runtime);
+  snprintf(ctl_path,sizeof(ctl_path),"%s/ztmetro.ctl",runtime);
++ snprintf(ready_path,sizeof(ready_path),"%s/%s",runtime,SPEAKERS_READY);	// ztOS 0421
+  const char *home=getenv("HOME");	// ztOS 0049: Settings' choices
+  if(home && home[0])snprintf(choices_path,sizeof(choices_path),"%s/.config/ztmetro/config",home);
+  fd=socket(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);if(fd<0)return 1;
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -15030,8 +15030,10 @@ static void cable_check(struct zt_server *server) {
+  * answer (ztos-sounds says it again after PipeWire comes back: not a boot).
+  * With "boot_sound = none" nothing here: the chime plays as the logo goes,
+  * as before 0049 (and only then).
++ * ztOS 0421: 20 s instead of 5: ztos-sounds now says "sounds-ready" only once
++ * the loudspeakers are ready, up to 15 s later than it did (its guard).
+  */
+-#define BOOT_SOUND_LATE_MS	5000
++#define BOOT_SOUND_LATE_MS	20000
+ 
+ enum boot_did { BOOT_PLAYED, BOOT_NONE_CHOSEN, BOOT_TOO_LATE, BOOT_ALREADY };
+ 

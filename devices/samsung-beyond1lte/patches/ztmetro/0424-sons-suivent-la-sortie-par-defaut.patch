@@ -1,0 +1,200 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-15 : les sons de l'interface
+suivent la sortie par défaut, et reviennent après un échec. Suite du shell
+4 du 15 décembre, 3 h 45 (constat de x13alx : certains démarrages, ni son de
+démarrage ni son des touches pour toute la session, jusqu'au redémarrage
+suivant).
+
+ztos-sounds crée son flux une fois, dès que PipeWire répond, sans cible :
+il va à la sortie par défaut de ce moment-là. Si zrn-speakers n'est pas
+encore là, il va ailleurs (l'écouteur, une boucle vers les haut-parleurs,
+ou rien). Et rien ne le déplaçait ensuite : WirePlumber ne restaure aucune
+cible ici (52-zrn-sortie.conf, du shell 14). Un flux en échec n'était refait
+qu'au son suivant, dont le début était perdu. Aucune de ces étapes n'était
+dite dans le journal.
+
+- Le flux suit la sortie par défaut : à chaque changement du serveur ou
+  d'une sortie (abonnement déjà là depuis 0421), s'il joue sur une autre
+  sortie que celle par défaut, il y est déplacé
+  (pa_context_move_sink_input_by_name), un déplacement à la fois. Un
+  déplacement refusé : le flux est refait. Une sortie refusée n'est pas
+  retentée tant qu'elle reste la sortie par défaut : pas de boucle.
+- Un flux en échec, ou qui ne se connecte pas : refait après 1 s, puis
+  après un délai doublé à chaque nouvel échec, 30 s au plus ; retour à 1 s
+  dès qu'un flux est prêt.
+- Journal : la sortie où le flux est prêt, chaque déplacement (demandé,
+  accepté, refusé), chaque échec avec sa raison (pa_strerror), la perte de
+  PipeWire.
+
+Le son de démarrage (0421, 0423) ne change pas : un flux refait redemande
+« sounds-ready », et ztMETRO ne le joue qu'une fois.
+
+--- a/sounds/ztos-sounds.c
++++ b/sounds/ztos-sounds.c
+@@ -17,6 +17,10 @@
+ //   are the default sink and open, and zson's session has said so (zson-haut-parleurs.pret),
+ //   or after 15 s; no longer as soon as the stream is: the boot sound of the 0.6.0 was
+ //   played into a sink not yet there or not yet open.
++// Modified for ztOS (Galaxy S10), 2026-12-15 (0424): the stream follows the default sink
++//   (moved, or made again if a move is refused), is made again after a failure (1 s, then
++//   up to 30 s), and says each step: some boots, it stayed for the whole session on a
++//   sink that played nothing.
+ #define _GNU_SOURCE
+ #include <pulse/pulseaudio.h>
+ #include <errno.h>
+@@ -269,11 +273,80 @@ static void ready_server(pa_context *c,const pa_server_info *info,void *data) {
+  pa_operation *op=pa_context_get_sink_info_by_name(c,SPEAKERS,ready_sink,NULL);
+  if(op)pa_operation_unref(op);
+ }
++// ztOS (Galaxy S10) 0424, x13alx's finding of 2026-12-15 (some boots, no sound
++// from the shell for the whole session, back at the next boot): the stream
++// went to the default sink of its start, and stayed there. Started before
++// zrn-speakers was there, it was linked to what was default then (the
++// earpiece's loopback, itself without its loudspeakers) and nothing moved it:
++// WirePlumber restores no target here (52-zrn-sortie.conf). This client now
++// follows the default sink itself: each time the server or a sink changes,
++// a stream on another sink is moved to the default one; a move refused, the
++// stream is made again. Each step said in the journal.
++static char stream_sink[128];	/* the sink the stream plays on, as PipeWire says */
++static char refused_sink[128];	/* a default sink a move was refused to: not tried again
++				   while it stays the default (no loop of streams made again) */
++static bool move_pending;	/* a move asked for, its answer not yet come */
++static void stream_drop(void);
++static void create_stream(void);
++static void follow_moved(pa_context *c,int success,void *data) {
++ char *to=data;
++ move_pending=false;
++ if(success) {
++  snprintf(stream_sink,sizeof(stream_sink),"%s",to);
++  *refused_sink=0;
++  fprintf(stderr,"ztos-sounds: stream moved to %s (the default sink)\n",to);
++ } else {
++  fprintf(stderr,"ztos-sounds: stream not moved to %s (%s): made again\n",to,pa_strerror(pa_context_errno(c)));
++  snprintf(refused_sink,sizeof(refused_sink),"%s",to);
++  stream_drop();create_stream();
++ }
++ free(to);
++}
++static void follow_default(pa_context *c,const pa_server_info *info) {
++ if(!info || !info->default_sink_name || !*info->default_sink_name)return;
++ if(!stream || pa_stream_get_state(stream)!=PA_STREAM_READY || !strcmp(info->default_sink_name,stream_sink))return;
++ if(!strcmp(info->default_sink_name,refused_sink))return;	/* refused once: made again already */
++ if(move_pending)return;	/* one move at a time; the next event looks again */
++ char *to=strdup(info->default_sink_name);
++ if(!to)return;
++ fprintf(stderr,"ztos-sounds: stream on %s, default sink %s: moved\n",*stream_sink?stream_sink:"(none)",to);
++ pa_operation *op=pa_context_move_sink_input_by_name(c,pa_stream_get_index(stream),to,follow_moved,to);
++ if(op){move_pending=true;pa_operation_unref(op);}else free(to);
++}
++static void server_seen(pa_context *c,const pa_server_info *info,void *data) {
++ follow_default(c,info);	/* ztOS 0424 */
++ ready_server(c,info,data);
++}
+ static void ready_try(void) {
+- if(!ready_wanted || !context || pa_context_get_state(context)!=PA_CONTEXT_READY)return;
+- pa_operation *op=pa_context_get_server_info(context,ready_server,NULL);
++ if(!context || pa_context_get_state(context)!=PA_CONTEXT_READY)return;	/* ztOS 0424: also to follow the default sink */
++ pa_operation *op=pa_context_get_server_info(context,server_seen,NULL);
+  if(op)pa_operation_unref(op);
+ }
++// ztOS 0424: a stream that failed is made again shortly, not at the next
++// sound only (whose start was lost): after 1 s, then twice as long each time
++// it fails again, 30 s at most; back to 1 s once a stream is ready.
++#define AGAIN_FIRST_MS 1000
++#define AGAIN_MAX_MS 30000
++static pa_time_event *again_event;
++static int again_ms=AGAIN_FIRST_MS;
++static void stream_again(pa_mainloop_api *a,pa_time_event *event,const struct timeval *tv,void *data) {
++ a->time_free(event);again_event=NULL;
++ if(!stream && context && pa_context_get_state(context)==PA_CONTEXT_READY) {
++  fprintf(stderr,"ztos-sounds: stream made again\n");
++  create_stream();
++ }
++}
++static void stream_again_later(void) {
++ if(again_event)return;
++ struct timeval tv=after_ms(again_ms);
++ again_event=api->time_new(api,&tv,stream_again,NULL);
++ again_ms=again_ms*2>AGAIN_MAX_MS?AGAIN_MAX_MS:again_ms*2;
++}
++static void stream_moved(pa_stream *s,void *data) {
++ const char *name=pa_stream_get_device_name(s);
++ snprintf(stream_sink,sizeof(stream_sink),"%s",name?name:"");
++ fprintf(stderr,"ztos-sounds: stream now on %s\n",*stream_sink?stream_sink:"(none)");
++}
+ static void ready_begin(void) {
+  ready_wanted=true;
+  if(!guard_event){struct timeval tv=after_ms(READY_GUARD_MS);guard_event=api->time_new(api,&tv,ready_guard,NULL);}
+@@ -281,11 +354,25 @@ static void ready_begin(void) {
+ }
+ static void stream_state(pa_stream *s,void *data) {
+  pa_stream_state_t state=pa_stream_get_state(s);
++ if(state==PA_STREAM_READY && s==stream) {
++  /* ztOS 0424: where it plays, said; the default sink followed from now on */
++  const char *name=pa_stream_get_device_name(s);
++  snprintf(stream_sink,sizeof(stream_sink),"%s",name?name:"");
++  fprintf(stderr,"ztos-sounds: stream ready on %s\n",*stream_sink?stream_sink:"(none)");
++  again_ms=AGAIN_FIRST_MS;
++ }
+  if(state==PA_STREAM_READY && s==stream)ready_begin();	/* ztOS 0421 */
+  if(state==PA_STREAM_FAILED || state==PA_STREAM_TERMINATED) {
++  bool ours=stream==s;
++  /* ztOS 0424: said, and made again shortly while PipeWire is there */
++  fprintf(stderr,"ztos-sounds: stream %s (%s)\n",state==PA_STREAM_FAILED?"failed":"ended",
++   context?pa_strerror(pa_context_errno(context)):"no context");
+   pa_stream_set_state_callback(s,NULL,NULL);pa_stream_set_write_callback(s,NULL,NULL);
++  pa_stream_set_moved_callback(s,NULL,NULL);
+   if(stream==s)stream=NULL;
+   pa_stream_unref(s);memset(voices,0,sizeof(voices));corked=true;
++  *stream_sink=0;
++  if(ours && context && pa_context_get_state(context)==PA_CONTEXT_READY)stream_again_later();
+  }
+ }
+ static void create_stream(void) {
+@@ -299,10 +386,23 @@ static void create_stream(void) {
+  pa_proplist_free(props);if(!stream)return;
+  pa_stream_set_write_callback(stream,write_audio,NULL);
+  pa_stream_set_state_callback(stream,stream_state,NULL);corked=true;
++ pa_stream_set_moved_callback(stream,stream_moved,NULL);	/* ztOS 0424 */
+  if(pa_stream_connect_playback(stream,NULL,&attr,PA_STREAM_START_CORKED|PA_STREAM_ADJUST_LATENCY,NULL,NULL)<0) {
+-  pa_stream_set_state_callback(stream,NULL,NULL);pa_stream_unref(stream);stream=NULL;
++  fprintf(stderr,"ztos-sounds: stream not connected (%s)\n",pa_strerror(pa_context_errno(context)));	/* ztOS 0424 */
++  pa_stream_set_state_callback(stream,NULL,NULL);pa_stream_set_moved_callback(stream,NULL,NULL);
++  pa_stream_unref(stream);stream=NULL;
++  stream_again_later();	/* ztOS 0424 */
+  }
+ }
++// ztOS 0424: this stream let go on purpose (a move refused): no callback is
++// left to see it end, and it is made again at once by the caller
++static void stream_drop(void) {
++ if(!stream)return;
++ pa_stream_set_state_callback(stream,NULL,NULL);pa_stream_set_write_callback(stream,NULL,NULL);
++ pa_stream_set_moved_callback(stream,NULL,NULL);
++ pa_stream_disconnect(stream);pa_stream_unref(stream);stream=NULL;
++ memset(voices,0,sizeof(voices));corked=true;*stream_sink=0;
++}
+ static void tell_audio(void) {
+  int value=playing>0;if(value==reported)return;
+  int out=open(ctl_path,O_WRONLY|O_NONBLOCK|O_CLOEXEC);
+@@ -338,7 +438,7 @@ static void scan_due(pa_mainloop_api *a,pa_time_event *event,const struct timeva
+ static void subscription(pa_context *c,pa_subscription_event_type_t type,uint32_t index,void *data) {
+  pa_subscription_event_type_t facility=type&PA_SUBSCRIPTION_EVENT_FACILITY_MASK;
+  if(facility==PA_SUBSCRIPTION_EVENT_SERVER || facility==PA_SUBSCRIPTION_EVENT_SINK) {
+-  ready_try();	/* ztOS 0421: the default sink, or its state, changed */
++  ready_try();	/* ztOS 0421: the default sink, or its state, changed; 0424: followed */
+   return;
+  }
+  if(!scan_event){struct timeval tv=after_ms(30);scan_event=api->time_new(api,&tv,scan_due,NULL);}
+@@ -353,10 +453,13 @@ static void state(pa_context *c,void *data) {
+   if(op)pa_operation_unref(op);
+   reported=-1;scan();
+  } else if(s==PA_CONTEXT_FAILED || s==PA_CONTEXT_TERMINATED) {
++  fprintf(stderr,"ztos-sounds: PipeWire lost (%s): connected again in 2 s\n",pa_strerror(pa_context_errno(c)));	/* ztOS 0424 */
+   if(stream) {
+    pa_stream_set_state_callback(stream,NULL,NULL);pa_stream_set_write_callback(stream,NULL,NULL);
++   pa_stream_set_moved_callback(stream,NULL,NULL);	/* ztOS 0424 */
+    pa_stream_disconnect(stream);pa_stream_unref(stream);stream=NULL;
+   }
++  *stream_sink=0;*refused_sink=0;move_pending=false;	/* ztOS 0424 */
+   memset(voices,0,sizeof(voices));corked=true;
+   pa_context_set_state_callback(c,NULL,NULL);scanning=again=false;playing=0;tell_audio();
+   struct timeval tv=after_ms(2000);api->time_new(api,&tv,reconnect,NULL);

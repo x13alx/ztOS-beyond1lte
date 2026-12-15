@@ -412,7 +412,7 @@ if grep -q '^controle_dtb_max77705()' "$T/mo-fn.sh" && grep -q '^choix_max77705(
 	done <<'PIEGES'
 s/maxim,rsns-microohm = <5000>;/maxim,rsns-microohm = <10000>;/
 s/maxim,rsns-microohm = <5000>;//
-s/^\tpmic@66 {/\tpmic: pmic@66 {/;s/reg = <0x36>;/reg = <0x36>;\n\t\tinterrupt-parent = <\&pmic>;\n\t\tinterrupts = <2>;/
+s/reg = <0x36>;/reg = <0x36>;\n\t\tinterrupt-parent = <\&max77705_coeur>;\n\t\tinterrupts = <2>;/
 s/^};$/};\n\&hsi2c_cmgp3 { charger@69 { compatible = "maxim,max77705-charger"; reg = <0x69>; }; };/
 s/^};$/};\n\&hsi2c_cmgp3 { typec@25 { compatible = "maxim,max77705-typec"; reg = <0x25>; }; };/
 s/#interrupt-cells = <1>;/#interrupt-cells = <1>;\n\t\thaptic { compatible = "maxim,max77705-haptic"; status = "disabled"; };/

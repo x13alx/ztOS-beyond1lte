@@ -1,0 +1,78 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : Power et les touches de
+volume coupent une alarme qui sonne. Demande du shell 23 (06-s23-pret.md,
+« Demandes au shell 4 »).
+
+Pendant que la page de sonnerie couvre le verrou (0406), Power et volume
+envoient « quiet » au socket $XDG_RUNTIME_DIR/zalarmd.sock (une ligne, sans
+attendre la réponse ; zalarmd seul décide de ce qui sonne). Ils n'éteignent
+pas l'écran, n'ouvrent pas le menu marche/arrêt, ne changent pas le volume ;
+une pression allume l'écran, la page de sonnerie reste. Après « quiet »,
+l'écran peut de nouveau s'éteindre tout seul (0406). Pendant un appel, les
+touches restent celles de l'appel (l'alarme attend, 0406).
+
+Essai : scripts/test-accueil-06.sh, section 0407 (9 essais de logique sur le
+code extrait, avec une vraie prise Unix à la place de zalarmd).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -18916,10 +18916,60 @@ static void bixby_key_event(struct zt_server *server, bool pressed) {
+ 	}
+ }
+ 
++/* ztOS (Galaxy S10) 0407: while an alarm rings (its page over the lock,
++ * 0406), power and the volume keys quiet it, as on Windows Phone: "quiet" to
++ * zalarmd, one line on its socket, no answer waited for (zalarmd alone
++ * decides what rings). They neither sleep the screen nor open the power menu,
++ * nor change the volume; a press wakes the screen, and the page stays. */
++static void alarm_quiet(struct zt_server *server) {
++	struct sockaddr_un a = { .sun_family = AF_UNIX };
++	char path[sizeof(a.sun_path) + 16];
++	runtime_file(path, sizeof(path), "zalarmd.sock");
++	if (strlen(path) >= sizeof(a.sun_path)) return;
++	memcpy(a.sun_path, path, strlen(path) + 1);
++	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++	if (fd < 0) return;
++	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0 &&
++			send(fd, "quiet\n", 6, MSG_NOSIGNAL) == 6) {
++		wlr_log(WLR_INFO, "alarm: quiet sent to zalarmd");
++		server->alarm_quieted = true;
++	} else {
++		wlr_log(WLR_ERROR, "alarm: quiet not sent to %s: %s", path, strerror(errno));
++	}
++	close(fd);
++}
++
++/* true: the key was the alarm's, it goes no further */
++static bool alarm_key(struct zt_server *server, uint32_t key, bool pressed) {
++	if (!server->alarm_over_lock ||
++			(key != KEY_POWER && key != KEY_VOLUMEUP && key != KEY_VOLUMEDOWN)) {
++		return false;
++	}
++	if (pressed) {
++		alarm_quiet(server);
++		if (!server->screen_on) {
++			screen_set(server, true);
++		}
++		activity(server);
++	}
++	/* nothing of a press that began before stays: no menu, no sleep, no step */
++	server->pwr_down = false;
++	server->pwr_ignore = false;
++	wl_event_source_timer_update(server->pwr_timer, 0);
++	server->volup_down = false;
++	server->volup_first = false;
++	server->volume_repeat_by = 0;
++	wl_event_source_timer_update(server->volume_repeat_timer, 0);
++	return true;
++}
++
+ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
+ 	struct zt_keyboard *keyboard = wl_container_of(listener, keyboard, key);
+ 	struct zt_server *server = keyboard->server;
+ 	struct wlr_keyboard_key_event *event = data;
++	if (alarm_key(server, event->keycode, event->state == WL_KEYBOARD_KEY_STATE_PRESSED)) {
++		return;	/* 0407 */
++	}
+ 	if (event->keycode == KEY_POWER) {
+ 		/* the power key wakes the screen on its press and sleeps it on a
+ 		 * short press's release; held, the power menu; with the menu up it

@@ -6,8 +6,10 @@
 [Unit]
 Description=zrn-passcoded : le code de l'écran de verrouillage (coffre LUKS2)
 # Rien n'est demandé tant que la personne n'a pas choisi un code dans
-# Paramètres. Le shell déverrouille d'un glissement si ce service ne tourne pas
-# ou ne répond pas. Secours : root sur la console série (ttyGS0),
+# Paramètres. Sans code, le shell déverrouille d'un glissement ; avec un code
+# (témoin /var/lib/zrn-passcode/set), jamais sans la réponse de ce service, même
+# s'il ne tourne pas ou ne répond pas (0.6, correctif 0418). Secours : root sur
+# la console série (ttyGS0),
 # « sudo zrn-passcode recover ».
 Documentation=file:///usr/local/share/doc/ztos/zrn-passcode.md
 
@@ -17,7 +19,10 @@ ExecStart=/usr/local/sbin/zrn-passcoded
 Restart=on-failure
 RestartSec=1
 StateDirectory=zrn-passcode
-StateDirectoryMode=0700
+# ztOS 0.6 (shell 4, revue du shell 26, R1) : 0711, pour que le shell atteigne
+# le seul témoin /var/lib/zrn-passcode/set (0644) sans rien lister ; état et
+# coffre restent en 0600
+StateDirectoryMode=0711
 UMask=0077
 # Argon2id prend 64 Mio par vérification ; de la marge, et jamais de clé en swap
 MemoryMax=256M

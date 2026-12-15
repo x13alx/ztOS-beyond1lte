@@ -1,0 +1,323 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0507 de ztMETRO (Paramètres :
+réglages des pièces nouvelles de la 0.6, par le témoin de leur propriétaire).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0506.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, vague 2, lot 4).
+- Nouveau settings/temoins.h. Deux interrupteurs, chacun n'écrit que le
+  témoin prévu par le shell propriétaire :
+  - « IPv6 sur les données mobiles » (page mobile) : donnees-ipv6.on dans
+    /var/lib/ztos (shell 15, zmodemd ; coupé par défaut) ;
+  - « son pendant les appels » (sonneries + sons) : son-appel.off dans
+    /var/lib/ztos (shell 14, zson-b1lte ; allumé par défaut, coupé par ce
+    témoin, lu au démarrage). Sous l'interrupteur : ce que zson-b1lte a fait
+    à ce démarrage (/run/zson-b1lte.appel : activé, désactivé, retenu).
+- Paramètres n'écrit rien lui-même : il démarre ztos-temoin@ACTION.service
+  (quatre actions), que polkit permet à la session active, comme la console
+  série (0114). Fichiers hors ztMETRO, à poser par la couche : ztos-temoin et
+  son unité (overlay/), la règle 50-ztos-temoins.rules (polkit/), le
+  fragment couche.d/62-s05-temoins.sh. Essai : scripts/test-ztos-temoin.sh.
+- Un témoin de l'image (/etc/ztos) l'emporte : l'interrupteur le dit et ne
+  fait rien.
+- Charge rapide : pas de témoin chez son propriétaire (shell 13 : rapide=1 à
+  la main, en séance, accord de x13alx D13). La page batterie dit seulement ce
+  que fait le pilote de la prise ; témoin demandé au shell 13.
+- Format 12/24 h : déjà là (0045), rien à faire.
+- La page « pièces de la 0.6 » (0506) lit maintenant le son des appels dans
+  /run/zson-b1lte.appel : allumé par défaut, il paraissait « absent ».
+- Textes en français et en allemand.
+Essai : scripts/test-parametres-06.sh (rendus mobile, audio, battery,
+dev-pieces).
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index 64ae6d3..f9c77c0 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1955,3 +1955,19 @@
+ { "%smodules: %d of %d loaded", "%sModule: %d von %d geladen" },
+ { "%smode: %s", "%sModus: %s" },
+ { "%s%s: %s", "%s%s: %s" },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0507): switches by witness (temoins.h) ---- */
++{ "IPv6 on mobile data", "IPv6 bei mobilen Daten" },
++{ "Being tested: the network also gives this phone an IPv6 address. Takes effect when mobile data next connects.", "Im Test: Das Netz gibt dem Telefon auch eine IPv6-Adresse. Wirkt bei der nächsten Verbindung der mobilen Daten." },
++{ "Sound during calls", "Ton während Anrufen" },
++{ "Takes effect at the next restart. Turn it off if a call ever stops the phone from starting.", "Wirkt beim nächsten Neustart. Schalten Sie es aus, falls ein Anruf das Telefon je am Starten hindert." },
++{ "Not changed (journal: ztos-temoin).", "Nicht geändert (Journal: ztos-temoin)." },
++{ "Set by the system image: it cannot be changed here.", "Vom Systemabbild festgelegt: hier nicht änderbar." },
++{ "At this start: not known.", "Bei diesem Start: unbekannt." },
++{ "At this start: on.", "Bei diesem Start: an." },
++{ "At this start: held back, because a start with it did not finish.", "Bei diesem Start: zurückgehalten, weil ein Start damit nicht zu Ende kam." },
++{ "At this start: off.", "Bei diesem Start: aus." },
++{ "Fast charging", "Schnellladen" },
++{ "not available: the USB-C port's driver is not in this system", "nicht verfügbar: Der Treiber des USB-C-Anschlusses ist nicht in diesem System" },
++{ "on (9 V)", "an (9 V)" },
++{ "off: still being tested", "aus: noch im Test" },
++{ "at this start", "bei diesem Start" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 3cb9f56..f91516e 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1975,3 +1975,19 @@
+ { "%smodules: %d of %d loaded", "%smodules : %d sur %d chargés" },
+ { "%smode: %s", "%smode : %s" },
+ { "%s%s: %s", "%s%s : %s" },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0507): switches by witness (temoins.h) ---- */
++{ "IPv6 on mobile data", "IPv6 sur les données mobiles" },
++{ "Being tested: the network also gives this phone an IPv6 address. Takes effect when mobile data next connects.", "En essai : le réseau donne aussi une adresse IPv6 au téléphone. Prend effet à la prochaine connexion des données mobiles." },
++{ "Sound during calls", "Son pendant les appels" },
++{ "Takes effect at the next restart. Turn it off if a call ever stops the phone from starting.", "Prend effet au prochain redémarrage. Désactivez-le si un appel empêche un jour le téléphone de démarrer." },
++{ "Not changed (journal: ztos-temoin).", "Pas changé (journal : ztos-temoin)." },
++{ "Set by the system image: it cannot be changed here.", "Fixé par l'image du système : non modifiable ici." },
++{ "At this start: not known.", "À ce démarrage : inconnu." },
++{ "At this start: on.", "À ce démarrage : activé." },
++{ "At this start: held back, because a start with it did not finish.", "À ce démarrage : retenu, car un démarrage avec lui n'est pas allé au bout." },
++{ "At this start: off.", "À ce démarrage : désactivé." },
++{ "Fast charging", "Charge rapide" },
++{ "not available: the USB-C port's driver is not in this system", "non disponible : le pilote de la prise USB-C n'est pas dans ce système" },
++{ "on (9 V)", "activée (9 V)" },
++{ "off: still being tested", "désactivée : encore en essai" },
++{ "at this start", "à ce démarrage" },
+diff --git a/settings/piecespage.h b/settings/piecespage.h
+index d36497a..9cdbf41 100644
+--- a/settings/piecespage.h
++++ b/settings/piecespage.h
+@@ -44,7 +44,8 @@ static const struct piece PIECES[] = {
+ 	{ "USB-C port, fast charging (shell 13)", NULL,
+ 	  { "max77705_prise_b1lte" }, "max77705_prise_b1lte",
+ 	  "/sys/module/max77705_prise_b1lte/parameters/rapide", "fast charging", true },
+-	{ "Call sound (shell 14)", "son-appel", { NULL }, NULL, NULL, NULL, false },
++	/* on by default (x13alx, 2026-12-14): son-appel.off turns it off; zson-b1lte says what it did */
++	{ "Call sound (shell 14)", "son-appel", { NULL }, NULL, "/run/zson-b1lte.appel", "at this start", true },
+ 	{ "Calls on a Bluetooth headset (shells 14, 16)", NULL, { NULL }, NULL,
+ 	  "/etc/wireplumber/wireplumber.conf.d/54-zrn-bluetooth-appel.conf", "call profile set up", false },
+ 	{ "IPv6 on mobile data (shell 15)", "donnees-ipv6", { NULL }, NULL, NULL, NULL, false },
+@@ -107,7 +108,8 @@ static double draw_dev_pieces(cairo_t *cr) {
+ 			if (proof && p->proof_value) zmc_read_file(path, value, sizeof(value));
+ 		}
+ 		/* a proof that is a value (a switch of the module, of the driver) counts if it says yes */
+-		bool proof_yes = p->proof_value ? value[0] == '1' || value[0] == 'Y' || value[0] == 'y' : proof;
++		bool proof_yes = p->proof_value ? value[0] == '1' || value[0] == 'Y' || value[0] == 'y' ||
++			!strncmp(value, "allume", 6) : proof;	/* (0507: zson-b1lte's word) */
+ 		char mode[40] = "";
+ 		if (p->mode_module) {
+ 			char path[200];
+diff --git a/settings/temoins.h b/settings/temoins.h
+new file mode 100644
+index 0000000..333ab8c
+--- /dev/null
++++ b/settings/temoins.h
+@@ -0,0 +1,132 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * temoins: the switches of Settings that turn a piece of ztOS 0.6 on or off
++ * by its witness file, the one its owner defined. Included by ztsettings.c
++ * after app_script() and btpage.h.
++ *
++ * Added for ztOS (Galaxy S10), 2026-12-14 (0507), with Claude (Anthropic).
++ *  - IPv6 on mobile data: /var/lib/ztos/donnees-ipv6.on (shell 15, zmodemd:
++ *    the dual stack starts only with it), off by default.
++ *  - Sound during calls: /var/lib/ztos/son-appel.off (shell 14, zson-b1lte:
++ *    on by default since x13alx's decision of 2026-12-14, turned off by it;
++ *    read at boot, so it takes effect at the next restart). What zson-b1lte
++ *    did at this boot is in /run/zson-b1lte.appel.
++ * Settings never writes there itself (it runs as the person): it starts
++ * ztos-temoin@<action>.service, which polkit lets the active session start
++ * for these four actions only (50-ztos-temoins.rules), as the serial console
++ * does (0114). A witness of the image (/etc/ztos) wins: the switch says so and
++ * does nothing.
++ * Fast charging has no witness yet (shell 13 sets rapide=1 by hand, in a
++ * session): the battery page only says what the port's driver does.
++ */
++#ifndef TEMOINS_H
++#define TEMOINS_H
++
++enum { WIT_IPV6, WIT_CALL, N_WIT };
++
++static const struct {
++	const char *file;		/* the witness, as its owner named it */
++	bool on_if_there;		/* .on: the piece is on with it; .off: off with it */
++	const char *unit_on, *unit_off;	/* what turns the piece on, or off */
++} WITS[N_WIT] = {
++	[WIT_IPV6] = { "donnees-ipv6.on", true,
++		"ztos-temoin@donnees-ipv6-on.service", "ztos-temoin@donnees-ipv6-off.service" },
++	[WIT_CALL] = { "son-appel.off", false,
++		"ztos-temoin@son-appel-on.service", "ztos-temoin@son-appel-off.service" },
++};
++
++static struct {
++	int fd, which;
++	pid_t pid;
++	char buf[256];
++	size_t len;
++	bool failed[N_WIT];
++} wit = { .fd = -1, .which = -1 };
++
++static bool wit_there(const char *dir, int i) {
++	char path[256];
++	snprintf(path, sizeof(path), ZT_HW_ROOT "%s/%s", dir, WITS[i].file);
++	return access(path, F_OK) == 0;
++}
++
++/* set in the image: the switch cannot change it */
++static bool wit_fixed(int i) {
++	return wit_there("/etc/ztos", i);
++}
++
++static bool wit_on(int i) {
++	bool there = wit_there("/var/lib/ztos", i) || wit_fixed(i);
++	return WITS[i].on_if_there ? there : !there;
++}
++
++static void wit_ready(int fd, void *data) {
++	(void)data;
++	ssize_t r = read(fd, wit.buf + wit.len, sizeof(wit.buf) - 1 - wit.len);
++	if (r > 0) {
++		wit.len += (size_t)r;
++		if (wit.len < sizeof(wit.buf) - 1) return;	/* more to come */
++	}
++	zmc_watch_fd(fd, NULL, NULL);
++	close(fd);
++	int status = 0;
++	pid_t got = waitpid(wit.pid, &status, 0);
++	if (wit.which >= 0) {
++		wit.failed[wit.which] = got != wit.pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0;
++	}
++	wit.fd = -1;
++	wit.which = -1;
++	zmc_busy(false);
++	zmc_redraw();	/* what is shown is the file, read again */
++}
++
++static void wit_toggle(int i) {
++	if (i < 0 || i >= N_WIT || wit.fd >= 0 || wit_fixed(i)) return;	/* busy, or the image's */
++	char *argv[] = { "systemctl", "start", (char *)(wit_on(i) ? WITS[i].unit_off : WITS[i].unit_on), NULL };
++	wit.len = 0;
++	wit.failed[i] = false;
++	wit.fd = app_script(argv, &wit.pid);
++	if (wit.fd < 0) {
++		wit.failed[i] = true;
++		zmc_redraw();
++		return;
++	}
++	wit.which = i;
++	zmc_watch_fd(wit.fd, wit_ready, NULL);
++	zmc_busy(true);
++	zmc_redraw();
++}
++
++/* the switch, then why it is as it is, small */
++static double wit_draw(cairo_t *cr, double y, int i, const char *title, int action, const char *note) {
++	y = zmc_switch(cr, y, title, wit_on(i), action);
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	const char *why = wit.which == i ? "changing..." :
++		wit.failed[i] ? "Not changed (journal: ztos-temoin)." :
++		wit_fixed(i) ? "Set by the system image: it cannot be changed here." : note;
++	return y + zmc_text(cr, why, FONT_REGULAR, 12.5, MARGIN, y - 8, zmc.width - 2 * MARGIN) + 10;
++}
++
++/* the sound during calls, as zson-b1lte left it at this boot */
++static double wit_draw_call_now(cairo_t *cr, double y) {
++	char now[120];
++	zmc_read_file(ZT_HW_ROOT "/run/zson-b1lte.appel", now, sizeof(now));
++	const char *says = !now[0] ? "At this start: not known." :
++		!strncmp(now, "allume", 6) ? "At this start: on." :
++		!strncmp(now, "retenu", 6) ? "At this start: held back, because a start with it did not finish." :
++		"At this start: off.";
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	return y + zmc_text(cr, says, FONT_REGULAR, 12.5, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
++}
++
++/* fast charging: what the USB-C port's driver does, read only (no witness yet) */
++static double wit_draw_fast_charge(cairo_t *cr, double y) {
++	char rapide[16] = "";
++	bool loaded = access(ZT_HW_ROOT "/sys/module/max77705_prise_b1lte", F_OK) == 0;
++	if (loaded) zmc_read_file(ZT_HW_ROOT "/sys/module/max77705_prise_b1lte/parameters/rapide", rapide, sizeof(rapide));
++	y = zmc_field(cr, y, "Fast charging",
++		!loaded ? "not available: the USB-C port's driver is not in this system" :
++		rapide[0] == 'Y' || rapide[0] == '1' ? "on (9 V)" : "off: still being tested");
++	return y;
++}
++
++#endif
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 1f19b06..02bce3b 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -138,6 +138,9 @@
+  *   ":" Settings puts in, the pad having none) and a Bluetooth pairing's six-digit code.
+  * Modified for ztOS (Galaxy S10), 2026-12-14 (0506): "pieces of 0.6" under the developer options
+  *   (piecespage.h): each piece born turned off, its witness, its module, read only.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0507): switches that set an owner's witness
++ *   (temoins.h, through ztos-temoin@.service and polkit): IPv6 on mobile data (cellular page),
++ *   sound during calls (ringtones + sounds); fast charging shown on the battery page, read only.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -394,6 +397,9 @@ enum action {
+ 	ACT_BT_ANSWER,		/* a pairing's request: arg 1 yes, 0 no */
+ 	ACT_BT_CODE_FIELD,
+ 	ACT_BT_UNNAMED,		/* devices with no name: shown or hidden */
++	/* ztOS 0507 (temoins.h) */
++	ACT_WIT_IPV6,
++	ACT_WIT_CALL,
+ };
+ 
+ /* The kinds of touch that can be felt, each with a switch of its own; the
+@@ -4289,6 +4295,7 @@ static int wifi_menu_items(const struct network *n, const char *items[3]) {
+ 
+ /* ---- Bluetooth: btpage.h, on zbt (ztOS 0503; it was bluetoothctl here) ---- */
+ #include "btpage.h"
++#include "temoins.h"	/* ztOS 0507 */
+ 
+ static double draw_wifi(cairo_t *cr) {
+ 	double y = zmc_header(cr, "Wi-Fi");
+@@ -4875,6 +4882,10 @@ static double draw_mobile(cairo_t *cr) {
+ 			zmc.width - 2 * MARGIN) + 20;
+ 	}
+ 	y = draw_cell_selection(cr, y);	/* ztOS 0068 */
++	/* ztOS 0507: shell 15's dual stack, by its witness */
++	y = wit_draw(cr, y, WIT_IPV6, "IPv6 on mobile data", ACT_WIT_IPV6,
++		"Being tested: the network also gives this phone an IPv6 address. Takes effect when mobile data next "
++		"connects.");
+ 
+ 	snprintf(value, sizeof(value), "%s%s", apn_field[0], apn_field[1][0] ? ZT_(", with a user name") : "");
+ 	y = zmc_entry(cr, y, "access point", value, ACT_OPEN_PAGE, PAGE_APN);
+@@ -5484,6 +5495,10 @@ static double draw_audio(cairo_t *cr) {
+ 	 * notification's and the cable's here, the boot sound under the theme) */
+ 	y = audio_section(cr, y, "sounds");
+ 	y = zmc_entry(cr, y, "system sounds", "notification, cable, startup, keyboard, lock", ACT_OPEN_PAGE, PAGE_SOUNDS);
++	/* ztOS 0507: shell 14's sound during calls, by its witness */
++	y = wit_draw(cr, y, WIT_CALL, "Sound during calls", ACT_WIT_CALL,
++		"Takes effect at the next restart. Turn it off if a call ever stops the phone from starting.");
++	y = wit_draw_call_now(cr, y);
+ 	y += 14;
+ 
+ 	/* the vibration: when, which pattern, and a way to feel it */
+@@ -5591,8 +5606,9 @@ static double draw_battery(cairo_t *cr) {
+ 	zmc_text(cr, "Battery information", FONT_REGULAR, 13, MARGIN, y, 0);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	zmc_text(cr, dev()->battery, FONT_REGULAR, 15, MARGIN, y + 20, 0);
+-
+-	return y + 60;
++	y += 60;
++	y = wit_draw_fast_charge(cr, y);	/* ztOS 0507 */
++	return y + 10;
+ }
+ 
+ static double draw_cpu(cairo_t *cr) {
+@@ -7398,6 +7414,12 @@ static void activate(int action, int arg) {
+ 	case ACT_BT_DETAIL: case ACT_BT_ANSWER: case ACT_BT_CODE_FIELD: case ACT_BT_UNNAMED:	/* ztOS 0503 */
+ 		bt_activate(action, arg);
+ 		break;
++	case ACT_WIT_IPV6:	/* ztOS 0507 */
++		wit_toggle(WIT_IPV6);
++		break;
++	case ACT_WIT_CALL:
++		wit_toggle(WIT_CALL);
++		break;
+ 	case ACT_WIFI_RADIO:
+ 		if (app.wifi_on) {
+ 			if (system("nmcli radio wifi off 2>/dev/null &") != 0) {}

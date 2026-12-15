@@ -1,0 +1,127 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0514 de ztMETRO (Paramètres : l'aperçu
+du fond d'écran ouvert par la Galerie, « ztsettings --wallpaper start|lock
+CHEMIN »).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0513.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, suite de 20 h 50), sur la
+demande de x13alx de 20 h 40 (essais de l'image b) : « définir comme fond
+d'écran » depuis la Galerie passe par l'aperçu de Paramètres (représentation
+de l'écran d'accueil, valider ou annuler), au lieu d'appliquer directement.
+- « ztsettings --wallpaper start CHEMIN » (Accueil) ou « … lock CHEMIN »
+  (écran de verrouillage) : la page d'aperçu de 0111 s'ouvre seule sur cette
+  photo. Pour l'Accueil, les tuiles par-dessus ; pour le verrouillage, l'heure
+  et la date.
+  - « apply » choisit la photo : wall_choose, la clé start_wallpaper ou
+    lock_wallpaper, comme depuis la grille. Puis Paramètres se ferme.
+  - « cancel » ou retour : rien n'est choisi, Paramètres se ferme.
+- Chemin refusé (code 2, rien ne s'ouvre) s'il n'est pas absolu, s'il fait
+  plus de 255 octets, ou s'il n'est pas un fichier ordinaire lisible.
+- La photo est faite au premier dessin, quand la taille de l'écran est connue
+  (wall_preview_start, tiré de wall_preview_open), sur le fil de 0111.
+- Le côté Galerie est au shell 25 : appeler cette entrée au lieu de
+  gal_fond_poser (docs/versions/06-s05-pret.md, « Pour le shell 25 »).
+Essai : compilé en arm64 sans options ; chemins refusés essayés en arm64 ;
+banc test-parametres-06.sh.
+
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 5ad1899..83b671e 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -3271,6 +3271,10 @@ static unsigned wall_preview_gen;	/* the photo now looked at; an older one's is
+ static int wall_preview_jobs;		/* photos still being made */
+ static bool wall_preview_sync;		/* --render: made at once, while drawing */
+ static GAsyncQueue *wall_preview_done;
++/* ztOS 0514: "ztsettings --wallpaper start|lock PATH", from the Gallery (x13alx,
++ * 2026-12-14): its photo in this preview, apply or cancel, then Settings
++ * leaves; the photo is made at the first frame (the screen's size known) */
++static bool wall_direct, wall_direct_asked;
+ 
+ struct wall_preview_job {
+ 	unsigned gen;
+@@ -3313,10 +3317,8 @@ static bool wall_preview_take(void) {
+ 	return got;
+ }
+ 
+-static void wall_preview_open(int k) {
+-	if (k < 0 || k >= n_walls) return;
+-	wall_preview_k = k;
+-	snprintf(wall_preview_path, sizeof(wall_preview_path), "%s", walls[k]);
++/* the photo of wall_preview_path made on a thread (ztOS 0514: its own part) */
++static void wall_preview_start(void) {
+ 	if (wall_preview_img) cairo_surface_destroy(wall_preview_img);
+ 	wall_preview_img = NULL;
+ 	wall_preview_gen++;
+@@ -3331,6 +3333,13 @@ static void wall_preview_open(int k) {
+ 	wall_kick();
+ }
+ 
++static void wall_preview_open(int k) {
++	if (k < 0 || k >= n_walls) return;
++	wall_preview_k = k;
++	snprintf(wall_preview_path, sizeof(wall_preview_path), "%s", walls[k]);
++	wall_preview_start();
++}
++
+ /* Only the worker touches compressed images and disk. The UI receives a
+  * finished immutable surface through the queue, then uploads it on first draw. */
+ struct wall_result {
+@@ -3692,6 +3701,10 @@ static double draw_wallpapers(cairo_t *cr) {
+ /* the photo looked at, covering x, y, w, h: the one made at the screen's
+  * pixels, else the grid's thumbnail meanwhile (grey if neither is made) */
+ static void wall_preview_photo(cairo_t *cr, double x, double y, double w, double h) {
++	if (wall_direct && !wall_direct_asked && !wall_preview_sync) {	/* ztOS 0514: the Gallery's photo */
++		wall_direct_asked = true;
++		wall_preview_start();
++	}
+ 	if (!wall_preview_img && wall_preview_sync && wall_preview_path[0]) {
+ 		int pw, ph;
+ 		wall_preview_size(&pw, &ph);
+@@ -3857,6 +3870,10 @@ static void wall_preview_close(void) {
+ 	if (wall_preview_img) cairo_surface_destroy(wall_preview_img);
+ 	wall_preview_img = NULL;
+ 	wall_preview_k = -1;
++	if (wall_direct) {	/* ztOS 0514: opened by the Gallery, back to it */
++		zmc_quit();
++		return;
++	}
+ 	if (wall_cat_open >= 0) {
+ 		uint32_t now = zmc_now_ms();
+ 		wall_open_at = now + WALL_TURN_MS;
+@@ -8527,6 +8544,24 @@ int main(int argc, char **argv) {
+ 		pin_only = true;
+ 		return zmc_run(&pin_app, PAGE_SIM_PIN);
+ 	}
++	/* ztOS 0514: "--wallpaper start|lock PATH", the Gallery's "set as
++	 * wallpaper": this preview first, nothing chosen without apply. The path is
++	 * whole, a file that can be read; else nothing opens (2) */
++	if (argc == 4 && strcmp(argv[1], "--wallpaper") == 0) {
++		bool lock = strcmp(argv[2], "lock") == 0;
++		struct stat st;
++		if ((!lock && strcmp(argv[2], "start") != 0) || argv[3][0] != '/' ||
++				strlen(argv[3]) >= sizeof(wall_preview_path) ||
++				stat(argv[3], &st) != 0 || !S_ISREG(st.st_mode) || access(argv[3], R_OK) != 0) {
++			fprintf(stderr, "ztsettings: --wallpaper start|lock PATH: a whole path to a photo that can be read\n");
++			return 2;
++		}
++		app.wall_target = lock ? 2 : 1;
++		snprintf(wall_preview_path, sizeof(wall_preview_path), "%s", argv[3]);
++		wall_preview_k = -1;
++		wall_direct = true;
++		return zmc_run(&settings, PAGE_WALL_PREVIEW);
++	}
+ 	if (argc == 2 && page_named(argv[1]) >= 0) {
+ 		int page = page_named(argv[1]);
+ 		if (page == PAGE_APP_DETAIL || page == PAGE_APP_LOGS) page = PAGE_INSTALLED_APPS;	/* (without its id) */
+@@ -8535,7 +8570,7 @@ int main(int argc, char **argv) {
+ 		return zmc_run(&settings, page);
+ 	}
+ 	if (argc > 1) {
+-		fprintf(stderr, "usage: ztsettings [PAGE] [app ID] [--render PAGE FILE]\n");
++		fprintf(stderr, "usage: ztsettings [PAGE] [app ID] [--wallpaper start|lock PATH] [--render PAGE FILE]\n");
+ 		return 2;
+ 	}
+ 	return zmc_run(&settings, PAGE_MAIN);

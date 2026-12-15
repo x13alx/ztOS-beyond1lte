@@ -1,0 +1,3 @@
+# Galaxy S10 (beyond1lte) : la prise USB-C de la MAX77705 (0x25), module hors
+# arbre (0.6, ligne 3, docs/versions/06-charge.md, section 11).
+obj-m += max77705-prise-b1lte.o

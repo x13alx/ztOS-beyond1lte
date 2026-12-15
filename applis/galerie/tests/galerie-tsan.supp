@@ -1,0 +1,24 @@
+# Galerie de ztOS : ce que ThreadSanitizer ne peut pas juger, en plus de
+# applis/commun/tests/tsan.supp (shell 6). Écrit pour ztOS (Galaxy S10) par
+# x13alx, avec Claude (Anthropic), 2026-12-14.
+#
+# Les fils internes de libmpv, de ffmpeg et de zimg (la mise à l'échelle de
+# mpv), et gdk-pixbuf : non instrumentés.
+called_from_lib:libmpv.so
+called_from_lib:libavcodec.so
+called_from_lib:libavformat.so
+called_from_lib:libavutil.so
+called_from_lib:libswscale.so
+called_from_lib:libzimg.so
+called_from_lib:libgdk_pixbuf-2.0.so
+race:zimg_filter_graph_process
+# Les verrous internes de libmpv : créés et pris dans libmpv (non instrumentée),
+# relâchés à travers l'intercepteur quand video_ouvrir pose ses rappels ;
+# TSan croit voir relâcher un verrou qu'il n'a pas vu prendre.
+mutex:video_ouvrir
+# Même chose dans libass (sous-titres de mpv) et libx264 (la mire vidéo que
+# l'essai écrit par libmpv) : non instrumentées.
+mutex:libass.so
+mutex:libx264.so
+called_from_lib:libass.so
+called_from_lib:libx264.so

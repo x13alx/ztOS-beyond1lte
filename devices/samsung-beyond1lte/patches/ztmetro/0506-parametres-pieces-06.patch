@@ -1,0 +1,342 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0506 de ztMETRO (Paramètres : page
+« pièces de la 0.6 » dans les options pour les développeurs).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0505.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, vague 2, lot 3), pour les
+séances sur le téléphone.
+- Nouveau settings/piecespage.h : une ligne par pièce née coupée (socle,
+  sondes, interruptions de la puce d'alimentation, chargeur, prise et charge
+  rapide, son des appels, casque, IPv6, hub de capteurs, proximité,
+  caméras), son état en un mot (coupée, simulation, activée, en marche,
+  chargée pas activée, absente) et, en petit, comment c'est su : le témoin
+  (/var/lib/ztos puis /etc/ztos ; « .off » l'emporte, puis « .on », puis
+  « .sim »), les modules chargés (/sys/module), le mode du module, la preuve.
+- Témoins, modules et preuves relevés dans les fichiers « prêt » des
+  shells 11 à 16 (le 12 pour les caméras) du 2026-12-14.
+- Lecture seule : rien n'est écrit, chargé ni lancé. Relue toutes les 2 s
+  tant qu'elle est ouverte (le minuteur unique de l'appli).
+- Textes en français et en allemand.
+Essai : scripts/test-parametres-06.sh (rendu dev-pieces sur de faux témoins).
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index 165b106..64ae6d3 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1924,3 +1924,34 @@
+ { "Exynos 9820 (%d cores), %s", "Exynos 9820 (%d Kerne), %s" },
+ /* ---- ztOS (Galaxy S10), 2026-12-14 (0505): the developer options page title, short ---- */
+ { "developers", "Entwickler" },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0506): the pieces of 0.6 (piecespage.h) ---- */
++{ "pieces of 0.6", "Teile von 0.6" },
++{ "what this BOOT and this image carry, and what is turned on", "was dieser BOOT und dieses Abbild enthalten und was eingeschaltet ist" },
++{ "Each piece was born turned off. Read now, nothing is changed: its witness file, its kernel module, and what it shows once it works.", "Jedes Teil ist ausgeschaltet entstanden. Jetzt gelesen, nichts wird geändert: seine Kennungsdatei, sein Kernelmodul und was es zeigt, sobald es funktioniert." },
++{ "Base: clocks, power, GPU (shell 11)", "Basis: Takte, Versorgung, GPU (Shell 11)" },
++{ "Battery and heat probes (shell 13)", "Akku- und Wärmesonden (Shell 13)" },
++{ "Power chip interrupts (shell 13)", "Interrupts des Power-Chips (Shell 13)" },
++{ "Charger (shell 13)", "Ladegerät (Shell 13)" },
++{ "USB-C port, fast charging (shell 13)", "USB-C-Anschluss, Schnellladen (Shell 13)" },
++{ "Call sound (shell 14)", "Anrufton (Shell 14)" },
++{ "Calls on a Bluetooth headset (shells 14, 16)", "Anrufe über ein Bluetooth-Headset (Shells 14, 16)" },
++{ "IPv6 on mobile data (shell 15)", "IPv6 bei mobilen Daten (Shell 15)" },
++{ "Sensor hub (shell 16)", "Sensor-Hub (Shell 16)" },
++{ "Proximity at the ear (shell 16)", "Näherung am Ohr (Shell 16)" },
++{ "Cameras (shell 12)", "Kameras (Shell 12)" },
++{ "power manager answers", "Energieverwaltung antwortet" },
++{ "fast charging", "Schnellladen" },
++{ "call profile set up", "Anrufprofil eingerichtet" },
++{ "light read", "Licht gelesen" },
++{ "ear detection", "Ohrerkennung" },
++{ "a camera device", "ein Kameragerät" },
++{ "turned off", "ausgeschaltet" },
++{ "turned on", "eingeschaltet" },
++{ "turned on, module absent", "eingeschaltet, Modul fehlt" },
++{ "simulation", "Simulation" },
++{ "loaded, not turned on", "geladen, nicht eingeschaltet" },
++{ "absent or turned off", "fehlt oder ausgeschaltet" },
++{ "witness: %s", "Kennung: %s" },
++{ "%smodules: %d of %d loaded", "%sModule: %d von %d geladen" },
++{ "%smode: %s", "%sModus: %s" },
++{ "%s%s: %s", "%s%s: %s" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index b998ab6..3cb9f56 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1944,3 +1944,34 @@
+ { "Exynos 9820 (%d cores), %s", "Exynos 9820 (%d cœurs), %s" },
+ /* ---- ztOS (Galaxy S10), 2026-12-14 (0505): the developer options page title, short ---- */
+ { "developers", "développeurs" },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0506): the pieces of 0.6 (piecespage.h) ---- */
++{ "pieces of 0.6", "pièces de la 0.6" },
++{ "what this BOOT and this image carry, and what is turned on", "ce que ce BOOT et cette image portent, et ce qui est en marche" },
++{ "Each piece was born turned off. Read now, nothing is changed: its witness file, its kernel module, and what it shows once it works.", "Chaque pièce est née coupée. Lu à l'instant, rien n'est changé : son témoin, son module du noyau, et ce qu'elle montre quand elle fonctionne." },
++{ "Base: clocks, power, GPU (shell 11)", "Socle : horloges, alimentations, GPU (shell 11)" },
++{ "Battery and heat probes (shell 13)", "Sondes de batterie et de chaleur (shell 13)" },
++{ "Power chip interrupts (shell 13)", "Interruptions de la puce d'alimentation (shell 13)" },
++{ "Charger (shell 13)", "Chargeur (shell 13)" },
++{ "USB-C port, fast charging (shell 13)", "Prise USB-C, charge rapide (shell 13)" },
++{ "Call sound (shell 14)", "Son des appels (shell 14)" },
++{ "Calls on a Bluetooth headset (shells 14, 16)", "Appels sur un casque Bluetooth (shells 14, 16)" },
++{ "IPv6 on mobile data (shell 15)", "IPv6 sur les données mobiles (shell 15)" },
++{ "Sensor hub (shell 16)", "Hub de capteurs (shell 16)" },
++{ "Proximity at the ear (shell 16)", "Proximité à l'oreille (shell 16)" },
++{ "Cameras (shell 12)", "Appareils photo (shell 12)" },
++{ "power manager answers", "le gestionnaire d'alimentation répond" },
++{ "fast charging", "charge rapide" },
++{ "call profile set up", "profil d'appel posé" },
++{ "light read", "lumière lue" },
++{ "ear detection", "détection de l'oreille" },
++{ "a camera device", "un périphérique de caméra" },
++{ "turned off", "coupée" },
++{ "turned on", "activée" },
++{ "turned on, module absent", "activée, module absent" },
++{ "simulation", "simulation" },
++{ "loaded, not turned on", "chargée, pas activée" },
++{ "absent or turned off", "absente ou coupée" },
++{ "witness: %s", "témoin : %s" },
++{ "%smodules: %d of %d loaded", "%smodules : %d sur %d chargés" },
++{ "%smode: %s", "%smode : %s" },
++{ "%s%s: %s", "%s%s : %s" },
+diff --git a/settings/piecespage.h b/settings/piecespage.h
+new file mode 100644
+index 0000000..d36497a
+--- /dev/null
++++ b/settings/piecespage.h
+@@ -0,0 +1,160 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * piecespage: "pieces of 0.6", under the developer options. Each piece of
++ * ztOS 0.6 that was born turned off (its BOOT option, its witness file, its
++ * module in "dry" mode), and where it is now, read from the witness files and
++ * /sys. Included by ztsettings.c after devpages.h.
++ *
++ * Added for ztOS (Galaxy S10), 2026-12-14 (0506), with Claude (Anthropic), for
++ * the sessions on the phone: one look says which pieces this BOOT and this
++ * image carry, which are turned on, which only simulate.
++ *
++ * Read only: nothing here writes, starts or loads anything. The witnesses are
++ * the owners' (each shell's "prêt" file): looked for in /var/lib/ztos (the
++ * person's data, where a session puts them), then in /etc/ztos (the image);
++ * ".off" first (it always wins), then ".on", then ".sim" or ".simulation".
++ * A module's mode is its own parameter, as the module says it (dry, reel).
++ *
++ * ZT_HW_ROOT is empty on the phone; the test puts fake files under it.
++ */
++#ifndef PIECESPAGE_H
++#define PIECESPAGE_H
++
++struct piece {
++	const char *name;		/* what it is, in words */
++	const char *witness;		/* "socle" for socle.on/.off/.sim; NULL: it has none */
++	const char *modules[3];		/* as /sys/module names them (dashes become underscores) */
++	const char *mode_module;	/* the one whose parameters/mode is shown, or NULL */
++	const char *proof;		/* a file that exists only once the piece works, or NULL */
++	const char *proof_word;		/* what that file says, in words */
++	bool proof_value;		/* show the file's first line, not only that it is there */
++};
++
++/* From the shells' "prêt" files of 2026-12-14 (shells 11 to 16, and 12 for the cameras). */
++static const struct piece PIECES[] = {
++	{ "Base: clocks, power, GPU (shell 11)", "socle",
++	  { "zt_cpufreq_exynos9820", "zt_g3d_exynos9820", "zrtc_b1lte" }, NULL,
++	  "/run/zsocle-b1lte/acpm", "power manager answers", false },
++	{ "Battery and heat probes (shell 13)", NULL,
++	  { "zsondes_b1lte" }, "zsondes_b1lte", NULL, NULL, false },	/* (/run/zsonde is the user-space probe's, not this) */
++	{ "Power chip interrupts (shell 13)", "topsys",
++	  { "max77705_topsys_b1lte" }, NULL, NULL, NULL, false },
++	{ "Charger (shell 13)", "chgnoyau",
++	  { "max77705_chargeur_b1lte" }, "max77705_chargeur_b1lte", NULL, NULL, false },
++	{ "USB-C port, fast charging (shell 13)", NULL,
++	  { "max77705_prise_b1lte" }, "max77705_prise_b1lte",
++	  "/sys/module/max77705_prise_b1lte/parameters/rapide", "fast charging", true },
++	{ "Call sound (shell 14)", "son-appel", { NULL }, NULL, NULL, NULL, false },
++	{ "Calls on a Bluetooth headset (shells 14, 16)", NULL, { NULL }, NULL,
++	  "/etc/wireplumber/wireplumber.conf.d/54-zrn-bluetooth-appel.conf", "call profile set up", false },
++	{ "IPv6 on mobile data (shell 15)", "donnees-ipv6", { NULL }, NULL, NULL, NULL, false },
++	{ "Sensor hub (shell 16)", "hub", { "bcm4775_shub", "zshub" }, NULL,
++	  "/run/ztoscsf-sensors/light", "light read", false },
++	{ "Proximity at the ear (shell 16)", NULL, { NULL }, NULL,
++	  "/sys/bus/i2c/devices/1-0048/ear_detect", "ear detection", true },
++	{ "Cameras (shell 12)", NULL, { "zcam_s5k_b1lte", "zcam_csis_b1lte", "cam_avant_b1lte" }, NULL,
++	  "/dev/video0", "a camera device", false },
++};
++#define N_PIECES (int)(sizeof(PIECES) / sizeof(PIECES[0]))
++
++/* the witness of `base`: "off", "on", "simulation", or NULL (none) */
++static const char *piece_witness(const char *base, char *where, size_t size) {
++	static const char *const dirs[] = { ZT_HW_ROOT "/var/lib/ztos", ZT_HW_ROOT "/etc/ztos" };
++	static const struct { const char *ext, *says; } kinds[] = {
++		{ "off", "off" }, { "on", "on" }, { "sim", "simulation" }, { "simulation", "simulation" },
++	};
++	where[0] = 0;
++	if (!base) return NULL;
++	for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
++		for (size_t d = 0; d < 2; d++) {
++			char path[256];
++			snprintf(path, sizeof(path), "%s/%s.%s", dirs[d], base, kinds[k].ext);
++			if (access(path, F_OK) == 0) {
++				snprintf(where, size, "%s.%s (%s)", base, kinds[k].ext, d == 0 ? "/var/lib/ztos" : "/etc/ztos");
++				return kinds[k].says;
++			}
++		}
++	}
++	return NULL;
++}
++
++static bool piece_module(const char *name) {
++	char path[160];
++	snprintf(path, sizeof(path), ZT_HW_ROOT "/sys/module/%s", name);
++	return access(path, F_OK) == 0;
++}
++
++static double draw_dev_pieces(cairo_t *cr) {
++	double y = zmc_header(cr, "pieces of 0.6");
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "Each piece was born turned off. Read now, nothing is changed: its witness file, its kernel "
++		"module, and what it shows once it works.", FONT_REGULAR, 13, MARGIN, y, zmc.width - 2 * MARGIN) + 16;
++	for (int i = 0; i < N_PIECES; i++) {
++		const struct piece *p = &PIECES[i];
++		char where[96], line[400], value[120];
++		const char *witness = piece_witness(p->witness, where, sizeof(where));
++		int loaded = 0, wanted = 0;
++		for (int m = 0; m < 3 && p->modules[m]; m++) {
++			wanted++;
++			loaded += piece_module(p->modules[m]);
++		}
++		bool proof = false;
++		value[0] = 0;
++		if (p->proof) {
++			char path[256];
++			snprintf(path, sizeof(path), "%s%s", ZT_HW_ROOT, p->proof);
++			proof = access(path, F_OK) == 0;
++			if (proof && p->proof_value) zmc_read_file(path, value, sizeof(value));
++		}
++		/* a proof that is a value (a switch of the module, of the driver) counts if it says yes */
++		bool proof_yes = p->proof_value ? value[0] == '1' || value[0] == 'Y' || value[0] == 'y' : proof;
++		char mode[40] = "";
++		if (p->mode_module) {
++			char path[200];
++			snprintf(path, sizeof(path), ZT_HW_ROOT "/sys/module/%s/parameters/mode", p->mode_module);
++			zmc_read_file(path, mode, sizeof(mode));
++		}
++		/* the line in large type: where the piece is, in one word or two; a module
++		 * in "dry" writes nothing, whatever else says */
++		const char *state = witness && !strcmp(witness, "off") ? "turned off" :
++			!strcmp(mode, "dry") ? "simulation" :
++			proof_yes ? "working" :
++			witness && !strcmp(witness, "on") ? (loaded || !wanted ? "turned on" : "turned on, module absent") :
++			witness ? "simulation" :
++			loaded ? "loaded, not turned on" : "absent or turned off";
++		y = zmc_field(cr, y, p->name, state);
++		/* and how it is known, small */
++		size_t at = 0;
++		line[0] = 0;
++		if (p->witness) {
++			at += (size_t)snprintf(line + at, sizeof(line) - at, ZT_("witness: %s"),
++				witness ? where : ZT_("none"));
++		}
++		if (wanted && at < sizeof(line)) {
++			at += (size_t)snprintf(line + at, sizeof(line) - at, ZT_("%smodules: %d of %d loaded"),
++				at ? " · " : "", loaded, wanted);
++		}
++		if (mode[0] && at < sizeof(line)) {
++			at += (size_t)snprintf(line + at, sizeof(line) - at, ZT_("%smode: %s"), at ? " · " : "", mode);
++		}
++		if (p->proof && at < sizeof(line)) {
++			const char *v = !proof ? ZT_("no") : p->proof_value ? (value[0] == '1' || value[0] == 'Y' ? ZT_("on") :
++				value[0] == '0' || value[0] == 'N' ? ZT_("off") : value) : ZT_("yes");
++			at += (size_t)snprintf(line + at, sizeof(line) - at, ZT_("%s%s: %s"), at ? " · " : "", ZT_(p->proof_word), v);
++		}
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		y += zmc_text(cr, line, FONT_REGULAR, 12, MARGIN, y - 8, zmc.width - 2 * MARGIN) + 14;
++	}
++	return y + 20;
++}
++
++/* while the page is open: read again every 2 s (the app's one timer) */
++static void pieces_tick(void) {
++	if (zmc.page != PAGE_DEV_PIECES) {
++		zmc_every(0, NULL);
++		return;
++	}
++	zmc_redraw();
++}
++
++#endif
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 1f84cb6..1f19b06 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -136,6 +136,8 @@
+  * Modified for ztOS (Galaxy S10), 2026-12-14 (0504): the boxes that take digits say so to the
+  *   shell's keyboard (0305, 0401: its number pad): the SIM card's PIN, the date, the time (whose
+  *   ":" Settings puts in, the pad having none) and a Bluetooth pairing's six-digit code.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0506): "pieces of 0.6" under the developer options
++ *   (piecespage.h): each piece born turned off, its witness, its module, read only.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -249,6 +251,7 @@ enum page {
+ 	PAGE_DEV_HARDWARE,
+ 	PAGE_DEV_JOURNAL,
+ 	PAGE_BT_DEVICE,	/* ztOS 0503: one Bluetooth device (btpage.h) */
++	PAGE_DEV_PIECES,	/* ztOS 0506: the pieces of 0.6 and where they are (piecespage.h) */
+ };
+ 
+ enum action {
+@@ -1497,6 +1500,7 @@ static void perf_tell(const char *command) {
+ #include "boostpage.h"
+ #include "passcodepage.h"	/* ztOS 0021 */
+ #include "devpages.h"	/* ztOS 0502 */
++#include "piecespage.h"	/* ztOS 0506 */
+ 
+ /* Auto brightness is sensord's: it has the light sensor. Without its status
+  * the phone has no light sensor to go by (the J5), and nothing is offered. */
+@@ -6889,6 +6893,8 @@ static double draw_devopts(cairo_t *cr) {
+ 	y = zmc_entry(cr, y, "hardware", "what this kernel drives, and what it does not", ACT_OPEN_PAGE, PAGE_DEV_HARDWARE);
+ 	y = zmc_entry(cr, y, "logs", "the journal, the kernel's and the shell's, as they are written",
+ 		ACT_OPEN_PAGE, PAGE_DEV_JOURNAL);
++	y = zmc_entry(cr, y, "pieces of 0.6", "what this BOOT and this image carry, and what is turned on",
++		ACT_OPEN_PAGE, PAGE_DEV_PIECES);	/* ztOS 0506 */
+ 	y = zmc_entry(cr, y, "developer tests", "slow motion, animation speed, touches", ACT_OPEN_PAGE, PAGE_DEV);
+ 	y = zmc_entry(cr, y, "resource monitor", "processor, memory, network and storage, live",
+ 		ACT_OPEN_PAGE, PAGE_MONITOR);
+@@ -7000,6 +7006,7 @@ static double render_page_content(cairo_t *cr, int p) {
+ 	case PAGE_DEV_SENSORS: return draw_dev_sensors(cr);
+ 	case PAGE_DEV_HARDWARE: return draw_dev_hardware(cr);
+ 	case PAGE_DEV_JOURNAL: return draw_dev_journal(cr);
++	case PAGE_DEV_PIECES: return draw_dev_pieces(cr);	/* ztOS 0506 */
+ 	case PAGE_BATTERY: return draw_battery(cr);
+ 	case PAGE_CPU: return draw_cpu(cr);
+ 	case PAGE_VM: return draw_vm(cr);
+@@ -8092,6 +8099,10 @@ static bool back(void) {
+ 		zmc_go(PAGE_DEVOPTS, -1);
+ 		return true;
+ 	}
++	if (zmc.page == PAGE_DEV_PIECES) {	/* ztOS 0506 */
++		zmc_go(PAGE_DEVOPTS, -1);
++		return true;
++	}
+ 	if (devp_page(zmc.page)) {	/* ztOS 0502: the log's reader ends with its page */
+ 		devp_log_stop();
+ 		zmc_go(PAGE_DEVOPTS, -1);
+@@ -8234,6 +8245,7 @@ static void arrived(int page) {
+ 	}
+ 	if (devp_page(page)) devp_arrived(page);	/* ztOS 0502 */
+ 	else devp_log_stop();
++	if (page == PAGE_DEV_PIECES) zmc_every(2000, pieces_tick);	/* ztOS 0506 */
+ 	/* ztOS 0021: the hub's line and the page from the daemon; a wait counts down */
+ 	if (page == PAGE_MAIN || page == PAGE_PASSCODE) pc_refresh();
+ 	if (page == PAGE_PASSCODE || page == PAGE_PASSCODE_ENTRY) zmc_every(1000, pc_tick);
+@@ -8273,7 +8285,7 @@ static const struct { const char *name; enum page page; } pages[] = {
+ 	{ "monitor", PAGE_MONITOR },	/* ztOS 0031 */
+ 	{ "language", PAGE_LANGUAGE },	/* ztOS (Galaxy S10), 0005: for the language's renders */
+ 	{ "perf", PAGE_PERF }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "devopts", PAGE_DEVOPTS } /* ztOS 0076 */,
+-	{ "dev-system", PAGE_DEV_SYSTEM }, { "dev-sensors", PAGE_DEV_SENSORS }, { "dev-hardware", PAGE_DEV_HARDWARE }, { "dev-journal", PAGE_DEV_JOURNAL },	/* ztOS 0502 */
++	{ "dev-system", PAGE_DEV_SYSTEM }, { "dev-sensors", PAGE_DEV_SENSORS }, { "dev-hardware", PAGE_DEV_HARDWARE }, { "dev-journal", PAGE_DEV_JOURNAL }, { "dev-pieces", PAGE_DEV_PIECES },	/* ztOS 0502 */
+  { "measures", PAGE_MEASURES } /* ztOS 0078 */, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET }, { "wifihidden", PAGE_WIFI_HIDDEN },{ "password", PAGE_PASSWORD }, { "navigation", PAGE_NAVIGATION },
+ 	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY },	/* ztOS 0021 */
+ 	{ "lock-wallpapers", PAGE_WALLS },	/* ztOS 0027: the lock screen's picker (render) */

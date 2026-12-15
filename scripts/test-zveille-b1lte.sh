@@ -36,6 +36,10 @@
 #     unbind après ztouch off, avant le chien de garde ; post : bind en
 #     dernier ; pas lié : rien ; unbind ou bind en échec : réarmement fait ;
 #     simulation : « ecrirait » ; aucun modprobe ; afc traité comme reel
+#   K 0.6 (2026-12-12) : chien de garde du SoC au noyau (s3c2410_wdt lié) :
+#     jamais écrit ici, quel que soit le mode ; avec « legere » dans
+#     /var/lib/ztos/veille.on en plus, MODE=veille (tactile, Wi-Fi,
+#     chargeur réels) ; témoin sans pilote lié : simulation, comme en 0.5
 set -u
 cd "$(dirname "$0")/.."
 REPO=$PWD
@@ -102,7 +106,7 @@ cat > "$T/bin/modprobe" <<EOS
 echo "M \$*" >> $T/seq
 EOS
 chmod +x "$T"/bin/*
-sed -e "s#/proc/cmdline#$T/cmdline#; s#> /dev/kmsg#>> $T/kmsg#; s#/run/#$T/run/#g; s#/sys/bus#$T/sys/bus#; s#/usr/local/bin/ztouch#$T/bin/ztouch#" "$V" > "$T/v.sh"
+sed -e "s#/proc/cmdline#$T/cmdline#; s#> /dev/kmsg#>> $T/kmsg#; s#/run/#$T/run/#g; s#/sys/bus#$T/sys/bus#; s#/usr/local/bin/ztouch#$T/bin/ztouch#; s#/var/lib/ztos/#$T/var/lib/ztos/#g" "$V" > "$T/v.sh"
 
 reset() {	# reset <cmdline> : chien de garde d'uniLoader, chargeur de S-Boot
 	echo "console=tty0 $1" > "$T/cmdline"
@@ -253,7 +257,27 @@ chk '! ccl "$L zboot.veille=essai" "" && ! ccl "$L zboot.veille=on" "" && ! ccl 
 chk '! ccl "$L" essai && ! ccl "$L zboot.veille=essai zboot.veille=essai" essai && ! ccl "$L zboot.veille=on" essai' "H ligne : VEILLE=essai sans zboot.veille, en double ou autre valeur refusés"
 chk 'grep -q "^controle_veille_cmdline \"\$CMDLINE\" \"\$VE\" || exit 1" "$BB" && grep -q "^VE=\$(choix_veille \"\${VEILLE:-}\" \"\$PROFILE\" \"\$NAME\") || exit 1$" "$BB" && grep -q "^\[ -z \"\$VE\" \] || CMDLINE=\"\$CMDLINE zboot.veille=\$VE\"" "$BB"' "H build-boot-b1lte.sh appelle choix_veille et controle_veille_cmdline"
 chk 'grep -q "^for t in sleep suspend hibernate hybrid-sleep suspend-then-hibernate; do$" "$IMG" && grep -q "ln -sfT /dev/null \"\$S/\$t.target\"" "$IMG"' "H build-b1lte-image.sh masque toujours suspend.target"
-chk '! grep -rq "zveille" "$REPO/devices" "$IMG"' "H crochet installé nulle part (devices, image)"
+# la ligne est dans layer.sh, ou, tant que le shell 1 ne l'a pas appliqué, dans notre fragment
+chk 'grep -qF "install -Dm755 \"\$K/zveille-b1lte.sh\" \"\$R/usr/local/lib/zveille/crochet\"" "$REPO/devices/samsung-beyond1lte/layer.sh" "$REPO/docs/versions/06-s12-fragments/carrefours-veille.patch" && ! grep -rqE "(install|cp|ln|mv)[[:space:]][^#]*system-sleep" "$REPO/devices" "$IMG"' "H crochet posé par la couche pour zveille seulement (0.6), jamais posé dans system-sleep (la garde qui le vérifie le nomme)"
+
+echo "### K : 0.6, chien de garde du SoC au noyau (s3c2410_wdt lié)"
+lie() { mkdir -p "$T/sys/bus/platform/drivers/s3c2410-wdt/10050000.watchdog"; }
+temoin() { mkdir -p "$T/var/lib/ztos"; echo "$1" > "$T/var/lib/ztos/veille.on"; }
+reset "zboot.chg=dry"; rm -rf "${T:?}/sys/bus/platform/drivers/s3c2410-wdt" "${T:?}/var"; lie; temoin legere
+hook pre suspend
+chk '[ "$(seql)" = "Z off|I 0x69 0xbd 0x0d|" ] && [ "$(kmsg "veille\[veille\]")" -ge 1 ] && [ "$(kmsg "pre : chien de garde du SoC au noyau")" = 1 ] && [ ! -e "$T/run/zveille.wdt" ]' "K1 témoin et pilote lié, pre : ztouch off et chargeur réels, chien de garde du SoC jamais écrit (vu : $(seql))"
+: > "$T/seq"; hook post suspend
+chk '[ "$(seql)" = "I 0x69 0xbd 0x0d|Z on|" ] && [ "$(kmsg "post : chien de garde du SoC au noyau")" = 1 ] && [ "$(cat "$T/r/0x10050000")" = 0x0000ff39 ]' "K1 post : chargeur puis ztouch on, WTCON intact (vu : $(seql))"
+reset "zboot.chg=dry"; rm -rf "${T:?}/sys/bus/platform/drivers/s3c2410-wdt" "${T:?}/var"; lie
+hook pre suspend
+chk '[ ! -s "$T/seq" ] && [ "$(kmsg "veille\[dry\]")" -ge 1 ] && [ "$(kmsg "pre : chien de garde du SoC au noyau")" = 1 ]' "K2 pilote lié sans témoin : simulation, chien de garde du SoC laissé au noyau"
+reset "zboot.chg=dry"; rm -rf "${T:?}/sys/bus/platform/drivers/s3c2410-wdt" "${T:?}/var"; temoin legere
+hook pre suspend
+chk '[ ! -s "$T/seq" ] && [ "$(kmsg "veille\[dry\]")" -ge 1 ] && [ "$(kmsg "ecrirait 0x10050000 <- 0x0000ff18")" = 1 ]' "K3 témoin sans pilote lié : simulation (comme en 0.5)"
+reset "zboot.chg=dry zboot.veille=essai"; rm -rf "${T:?}/sys/bus/platform/drivers/s3c2410-wdt" "${T:?}/var"; lie
+hook pre suspend
+chk '! grep -q "^D " "$T/seq" && [ "$(kmsg "veille\[essai\]")" -ge 1 ]' "K4 essai avec pilote lié : chien de garde du SoC jamais écrit"
+rm -rf "${T:?}/sys/bus/platform/drivers/s3c2410-wdt" "${T:?}/var"
 
 echo "### syntaxe"
 chk 'dash -n "$V"' "dash -n kernel/beyond1lte/zveille-b1lte.sh"

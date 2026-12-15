@@ -41,13 +41,13 @@ vrai() {	# vrai DESCRIPTION COMMANDE… : la commande doit réussir
 
 # ---------------------------------------------------------------- 1. VERSION
 echo "== 1. VERSION et scripts/version.sh"
-vrai "VERSION du dépôt : image 0.5.3.3 alpha, noyau 0.5.3, BOOT #114 (2026-12-13 ; 0.5.3.3 : page du PIN, fin d.appel sans son, décision de x13alx)" \
-	bash -c '[ "$(grep -v "^#" "$1" | grep -v "^$")" = "$(printf "ZTOS_VERSION=0.5.3.3\nZTOS_STAGE=alpha\nZTOS_NOYAU=0.5.3\nZTOS_BOOT=114")" ]' _ "$SRC/VERSION"
-vrai "valeurs calculées (0.5.3.3 alpha, 0.5.3.3-alpha, noyau -ztos0.5.3-beyond1lte, BOOT 114)" bash -c '
+vrai "VERSION du dépôt : image 0.6.0 alpha, noyau 0.6.0, BOOT #119 (2026-12-14 : BOOT de la 0.6, TMU110=1)" \
+	bash -c '[ "$(grep -v "^#" "$1" | grep -v "^$")" = "$(printf "ZTOS_VERSION=0.6.0\nZTOS_STAGE=alpha\nZTOS_NOYAU=0.6.0\nZTOS_BOOT=119")" ]' _ "$SRC/VERSION"
+vrai "valeurs calculées (0.6.0 alpha, 0.6.0-alpha, noyau -ztos0.6.0-beyond1lte, BOOT 119)" bash -c '
 	. "$1/scripts/version.sh" &&
-	[ "$ZTOS_PRETTY" = "0.5.3.3 alpha" ] && [ "$ZTOS_VERSION_ID" = "0.5.3.3-alpha" ] &&
-	[ "$ZTOS_KSUFFIX" = "-ztos0.5.3-beyond1lte" ] && [ "$ZTOS_VERSION" = 0.5.3.3 ] && [ "$ZTOS_STAGE" = alpha ] &&
-	[ "$ZTOS_NOYAU" = 0.5.3 ] && [ "$ZTOS_BOOT" = 114 ]' _ "$SRC"
+	[ "$ZTOS_PRETTY" = "0.6.0 alpha" ] && [ "$ZTOS_VERSION_ID" = "0.6.0-alpha" ] &&
+	[ "$ZTOS_KSUFFIX" = "-ztos0.6.0-beyond1lte" ] && [ "$ZTOS_VERSION" = 0.6.0 ] && [ "$ZTOS_STAGE" = alpha ] &&
+	[ "$ZTOS_NOYAU" = 0.6.0 ] && [ "$ZTOS_BOOT" = 119 ]' _ "$SRC"
 v() {	# v NOM CONTENU : un fichier VERSION d'essai
 	printf '%b' "$2" > "$T/V.$1"; echo "$T/V.$1"
 }
@@ -248,8 +248,8 @@ for a in "" etat2 creer effacer "creer-userdata x" ecrire-userdata console conso
 done
 vrai "recovery : zdata, mke2fs et crochets contrôlés dans build-boot (profil recovery seulement, zdata sans mode réel par défaut)" \
 	bash -c 'grep -qxF "	[ \"\$PROFILE\" = recovery ] && [ -n \"\$ZDATA\" ] || { echo \"zdata, mke2fs, zsha256 ou crochets hors du profil recovery\" >&2; exit 1; }" "$1" &&
-		grep -qF "grep -qxF '"'"'etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1) MODE=\$1 ;;'"'"' \"\$zd\"" "$1" &&
-		grep -qxF "etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1) MODE=\$1 ;;" "$2" &&
+		grep -qF "grep -qxF '"'"'etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1|usb-etat:1|usb-effacer:1) MODE=\$1 ;;'"'"' \"\$zd\"" "$1" &&
+		grep -qxF "etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1|usb-etat:1|usb-effacer:1) MODE=\$1 ;;" "$2" &&
 		grep -qF "[ \"\$(strings -a \"\$BB\" | grep -cx blkdiscard)\" -ge 1 ] ||" "$1" &&
 		grep -qF "echo \"recovery : zdata, mke2fs et crochets absents\"" "$1" &&
 		grep -qF "echo \"recoveryram : zufs, zflash, zdata, mke2fs ou crochets present\"" "$1"' \
@@ -332,8 +332,8 @@ done
 vrai "recovery : rescue-ui = zrecovery-ui.sh, qui lance zufs (sans argument) AVANT zsysver et zrecovery ; ni pre-root, zsuper, zverrou ni zdecon" \
 	bash -c 'grep -qxF "		grep -qxF \"file /etc/zboot/rescue-ui \$B1LTE/zrecovery-ui.sh 0755 0 0\" \"\$LIST\" &&" "$1" &&
 		grep -qF "{ echo \"\$PROFILE : pre-root, zsuper, zverrou ou zdecon present\" >&2; exit 1; }" "$1" &&
-		[ "$(grep -v "^[[:space:]]*#" "$2" | head -n 2)" = "if /bin/zufs > /run/zufs-recovery.log 2>&1; then
-	/bin/zsysver /run/zr-systeme > /run/zsysver.log 2>&1" ] &&
+		[ "$(grep -v "^[[:space:]]*#" "$2" | head -n 1)" = "if /bin/zufs > /run/zufs-recovery.log 2>&1; then" ] &&
+		grep -v "^[[:space:]]*#" "$2" | grep -qxF "	/bin/zsysver /run/zr-systeme > /run/zsysver.log 2>&1" &&
 		grep -qxF "		echo \"file /bin/zsysver \$B1LTE/zsysver-b1lte.sh 0755 0 0\" >> \"\$LIST\"" "$1" &&
 		grep -qF "{ echo \"recovery : zsysver-b1lte.sh n'"'"'est pas la lecture seule attendue\" >&2; exit 1; }" "$1" &&
 		[ "$(grep -c "/bin/zufs" "$2")" = 1 ] && ! grep -v "^[[:space:]]*#" "$2" | grep -qE "zufs (root|flash|system|lock)"' \
@@ -589,6 +589,20 @@ d=$(fabrique somme); echo "autre" > "$d/brcmfmac.ko"
 attendu non "module changé après SHA256SUMS" cm "$d"
 d=$(fabrique couvre); grep -v kernel.build "$d/SHA256SUMS" > "$d/S" && mv "$d/S" "$d/SHA256SUMS"
 attendu non "SHA256SUMS sans kernel.build" cm "$d"
+# 0.6 (2026-12-14) : module du modem avec pktproc exigé ; dossier de relevés refusé
+modem() {	# modem NOM CONTENU : dossier correct avec zrn-modem-b1lte.ko de ce contenu
+	local d; d=$(fabrique "$1")
+	printf '%s\n' "$2" > "$d/zrn-modem-b1lte.ko"
+	echo "extra/zrn-modem-b1lte.ko" >> "$d/modules.order"
+	echo "$KR SMP preempt mod_unload aarch64" > "$T/m/faux-$1/zrn-modem-b1lte.ko.vermagic"
+	(cd "$d" && sha256sum $KO_LIST zrn-modem-b1lte.ko $IDX_LIST kernel.release kernel.build boot.sha256 > SHA256SUMS)
+	echo "$d"
+}
+attendu oui "module du modem avec pktproc : accepté" cm "$(modem mpk 'zrn pktproc : en-tete')"
+attendu non "module du modem sans pktproc (images a, b, c) : refusé" cm "$(modem msans 'zrn modem')"
+d=$(fabrique rel); mkdir -p "$T/releves/phase2d"; mv "$d" "${d%.modules}.img" "${d%.modules}.kernel" "$T/releves/phase2d/"
+mv "$T/m/faux-rel" "$T/m/faux-rel.tmp" && mv "$T/m/faux-rel.tmp" "$T/m/faux-rel"
+attendu non "dossier de relevés comme source des modules : refusé" cm "$T/releves/phase2d/rel.modules"
 d=$(fabrique vermagic); echo "7.1.0-zboot-b1-wlan SMP preempt mod_unload aarch64" > "$T/m/faux-vermagic/cfg80211.ko.vermagic"
 attendu non "un module d'un autre noyau (vermagic)" cm "$d"
 d=$(fabrique prefixe); echo "${KR}x SMP preempt" > "$T/m/faux-prefixe/brcmfmac.ko.vermagic"

@@ -1,0 +1,34 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0511 de ztMETRO (Paramètres : la
+ligne Bluetooth de l'accueil traduite, le nom de l'appareil rendu sûr).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0510.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, suite 2), vu sur les rendus
+des planches à 600 points.
+- bt_summary (la ligne « Bluetooth » de l'accueil et de la colonne)
+  écrivait « connected to %s » : aucune table ne l'a (elles ont
+  « connected to %.60s ») ; en français, la ligne restait en anglais.
+- Le nom de l'appareil connecté y passait tel que bluetoothd le donne :
+  bt_safe (0508) maintenant, comme partout ailleurs sur la page.
+Essai : rendus des planches (docs/versions/06-s05-rendus/).
+
+diff --git a/settings/btpage.h b/settings/btpage.h
+index c3e5239..fe8659f 100644
+--- a/settings/btpage.h
++++ b/settings/btpage.h
+@@ -298,7 +298,11 @@ static void bt_summary(char *out, size_t size) {
+ 	} else if (!bt.e.allume) {
+ 		snprintf(out, size, "off");
+ 	} else if (bt.e.connectes) {
+-		snprintf(out, size, ZT_("connected to %s"), bt.e.nom_connecte);
++		/* ztOS 0511: the name made safe (bt_safe), and a format the tables
++		 * have ("connected to %s" had no translation) */
++		char name[64];
++		bt_safe(bt.e.nom_connecte, name, sizeof(name));
++		snprintf(out, size, ZT_("connected to %.60s"), name);
+ 	} else {
+ 		snprintf(out, size, "on");
+ 	}

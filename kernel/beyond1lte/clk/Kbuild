@@ -1,0 +1,2 @@
+# ztOS beyond1lte : les horloges des capteurs (CMU_CMU, CIS_CLKn), module hors arbre ; clk-exynos9820-ztos.c est intégré au noyau par scripts/patch-clk-exynos9820-ztos.py
+obj-m += zt_cis_exynos9820.o

@@ -135,6 +135,21 @@
  *    Samsung's Audio Mode and Sound Type), runs only with seance_son=1 and
  *    vss_cp=1; call_mode=1 logs the same list of actions, in the same order,
  *    one function for both (call_run).
+ * Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-14, ztOS 0.6 (branch 06-s14-son):
+ *  - 06-son merged (the jack in simulation, codec_vote, codec_screen);
+ *  - call_libre (0444, 0 by default): what seance_son allows (vss_cp=1,
+ *    call_mode=2, and of ipc the three VSS messages only), for an image
+ *    after the session; set by zson-b1lte, never by modprobe.d;
+ *  - call_voies (0444, 0 by default): around a call, what beyondx's
+ *    zcall-uplink.sh does from user space with zpoke, here in the driver
+ *    (one owner a chip): the downlink's route and rate converter, the
+ *    microphones, the uplink's sources and converters, the VSS's microphone
+ *    input; the order of zcell.py's call_audio; the speaker in a call
+ *    (call_speaker, live). Simulated by call_mode=1 like the rest. See
+ *    "the call's routes" in the call section;
+ *  - mic_gain_hp: the microphones' gain in a call on the speaker;
+ *  - fw_no_uf_report: the S10's own calliope_dram.bin as the reference, and
+ *    off by default.
  */
 #include <crypto/sha2.h>
 #include <linux/delay.h>
@@ -193,6 +208,25 @@ static const u32 core_power[2] = { 0x2d80, 0x2e00 };
 #define  ABOX_SPUS_CTRL0	0x0200
 #define  ABOX_SPUS_CTRL1	0x0204
 #define  ABOX_SPUS_SBANK_RDMA0	0x0220
+#define  ABOX_SPUS_CTRL5	0x0214	/* abox_soc.h l.112: each stream's ASRC id */
+#define  ABOX_SPUS_SBANK_RDMA4	0x0230	/* abox_soc.h l.114-116: 0x220 + 4 x 4 */
+#define  ABOX_SPUS_ASRC(id)	(0x2000 + 0x100 * (id))	/* abox_soc.h l.453-463 */
+#define   ASRC_IS_PARA0		0x10
+#define   ASRC_IS_PARA1		0x14
+#define   ASRC_OS_PARA0		0x18
+#define   ASRC_OS_PARA1		0x1c
+#define   ASRC_FILTER_CTRL	0x2c
+/* ztOS 0.6, call_bt: UAIF3, the Bluetooth chip's PCM pins (relevé 06-live.dts
+ * l.498-504 aud-i2s3_bus gpb2-0..3 function 2, l.8103-8115 abox-uaif@18c50530,
+ * l.16710-16719 uaif3 format i2s; abox_soc.h l.307-308; cmucal-sfr.c l.91,
+ * l.360, l.3407 DIVRATIO 9 bits) */
+#define  ABOX_UAIF3_CTRL0	0x0530
+#define  ABOX_UAIF3_CTRL1	0x0534
+#define  ABOX_SIFS2_CNT		0x0298	/* ABOX_SPUS_CTRL_SIFS_CNT(2): 0x290 + 2 x 4 */
+#define   QCH_BCLK_UAIF3	BIT(5)	/* enum qchannel ABOX_BCLK_UAIF3 (abox.h l.163) */
+#define  CMU_MUX_UAIF3		0x1018
+#define  CMU_DIV_UAIF3		0x1838
+#define  GPB2_CON		0x0040	/* GPB0 0x00, GPB1 0x20 (this driver) */
 #define  ABOX_SPUS_CTRL_FC1	0x0218
 #define  ABOX_SIFS0_CNT		0x0290
 #define  ABOX_SIFS1_CNT		0x0294
@@ -305,6 +339,8 @@ static const u32 core_power[2] = { 0x2d80, 0x2e00 };
 #define  ABOX_SET_MODE		0x50	/* param1: enum audio_mode, 0 NORMAL, 2 IN_CALL */
 #define  ABOX_SET_TYPE		0x60	/* param1: enum sound_type, 0 VOICE, 1 SPEAKER */
 #define  ABOX_START_VSS		0xa0	/* stock's modem notifier, when the CP is online */
+#define  ABOX_STOP_VSS		0xa1	/* abox_ipc.h l.295: the CP exits */
+#define  ABOX_RESET_VSS		0xa2	/* abox_ipc.h l.296: the CP resets */
 #define  ABOX_REPORT_COMPONENT	0xc0
 #define  ABOX_UPDATE_COMPONENT_CONTROL 0xc1
 #define  SET_SIFS0_RATE		1
@@ -315,6 +351,10 @@ static const u32 core_power[2] = { 0x2d80, 0x2e00 };
 #define  SET_SIFM3_FORMAT	0x17
 #define  SET_SIFM0_RATE		5	/* enum ABOX_CONFIGMSG, abox_ipc.h l.223 */
 #define  SET_SIFM0_FORMAT	0x14	/* abox_ipc.h l.237 */
+#define  SET_SIFM1_RATE		6	/* abox_ipc.h l.224 */
+#define  SET_SIFM1_FORMAT	0x15	/* abox_ipc.h l.238 */
+#define  SET_SIFS2_RATE		3	/* abox_ipc.h l.221 */
+#define  SET_SIFS2_FORMAT	0x12	/* abox_ipc.h l.235 */
 #define  PCM_PLTDAI_OPEN	11
 #define  PCM_PLTDAI_CLOSE	12
 #define  PCM_PLTDAI_HW_PARAMS	14
@@ -945,6 +985,40 @@ static void rt_for_call(bool on)
 	}
 }
 
+/* ==== 0.6, attente du graphe : début ==== */
+/*
+ * ztOS 0.6, call_voies: the realtime graph must have run for a second before
+ * Audio Mode IN_CALL. beyondx's zcell.py (b05e159, call_audio l.386-401,
+ * graph_steady l.365-384): sent while WDMA3 and RDMA7 were paused (the
+ * ringtone just gone) or 0.3 s after they started, IN_CALL faulted the DSP on
+ * the first call of a boot. WDMA3's CTRL0 bit 0 (zcell reads 0x18c53300),
+ * steady for 1 s, 4 s at most. Returns the milliseconds waited.
+ */
+static unsigned int call_graph_wait(void)
+{
+	unsigned long t0 = jiffies, since = 0;
+	bool steady = false;
+
+	while (time_before(jiffies, t0 + 4 * HZ)) {
+		if (readl(sfr + ABOX_WDMA(3)) & BIT(0)) {
+			if (!since)
+				since = jiffies | 1;
+			if (time_after_eq(jiffies, since + HZ)) {
+				steady = true;
+				break;
+			}
+		} else {
+			since = 0;
+		}
+		msleep(100);
+	}
+	if (!steady)
+		pr_warn(ZLOG "call: the realtime graph is NOT steady after %u ms\n",
+			jiffies_to_msecs(jiffies - t0));
+	return jiffies_to_msecs(jiffies - t0);
+}
+/* ==== 0.6, attente du graphe : fin ==== */
+
 /* ==== chemin d'appel : début (scripts/test-son-appel-b1lte.sh compile cette
  * section seule, avec gcc, hors du noyau) ====
  *
@@ -982,18 +1056,392 @@ static void rt_for_call(bool on)
  */
 static int call_mode;
 module_param(call_mode, int, 0444);
-MODULE_PARM_DESC(call_mode, "0 calls refused (default), 1 simulation (logged, nothing sent), 2 real (needs seance_son=1 and vss_cp=1)");
+MODULE_PARM_DESC(call_mode, "0 calls refused (default), 1 simulation (logged, nothing sent), 2 real (needs vss_cp=1 and seance_son=1 or call_libre=1)");
 static int call_speaker;
-module_param(call_speaker, int, 0644);
 /* call_mode 1: the simulated call's state (read-only: call_sim) */
 static bool call_sim;
 module_param(call_sim, bool, 0444);
-MODULE_PARM_DESC(call_speaker, "the call's output: 0 earpiece (default), 1 speaker");
+
+/*
+ * ztOS 0.6 (06-s14-son). call_libre (0444, set at load only, 0 by default):
+ * the image's key, once the session with x13alx has passed. With it, as with
+ * seance_son: vss_cp=1 maps the CP's VSS, call_mode=2 runs, and the ipc
+ * parameter takes the three VSS messages Samsung's modem notifier sends
+ * (START, STOP, RESET) and nothing else. zson-b1lte gives it, behind its own
+ * option and its boot guard (the mapping has hung boots at beyondx); it is
+ * refused in modprobe.d.
+ */
+static bool call_libre;
+module_param(call_libre, bool, 0444);
+MODULE_PARM_DESC(call_libre, "1: vss_cp=1, call_mode=2 and the VSS messages of ipc without seance_son (the image, after the session)");
+
+static bool call_key(void)
+{
+	return READ_ONCE(seance_son) || call_libre;
+}
+
+/*
+ * The call's routes (call_voies, 0444, set at load only, 0 by default).
+ * Read in full before writing: beyondx b05e159 audio/beyondx/zcall-uplink.sh,
+ * rootfs/overlay-beyondx/etc/zcall.env (the settings in service: ZCALL_RDMA4,
+ * ZCALL_ASRC, ZCALL_NSRC_ASRC, and ZCALL_MIC by default) and zcell.py's
+ * call_audio (the order); the registers against Samsung's abox_soc.h.
+ * beyondx's call has sound only with what that script does around call=1,
+ * by zpoke from user space. Here the driver does it, with the same values:
+ *
+ *  before Audio Mode: the realtime streams and UAIF1 started and steady for
+ *    a second (call_graph_wait);
+ *  after Sound Type, before the call's DMAs open:
+ *   1 SPUS_CTRL0: stream 4 (RDMA4) out to SIFS0, bits 24:20 cleared, bit 21;
+ *   2 SPUS_SBANK_RDMA4: bits 29:20 cleared, 512 << 16 (the value this driver
+ *     gives RDMA0's bank, too);
+ *   3 the SPUS rate converter SPUS_CTRL5 bits 3:0 name for stream 4, 32 kHz
+ *     in, 48 kHz out, as Samsung's asrc_config_sync: CTRL keeps bits 19:8
+ *     and gets 0x00900000 | 0xfc, IS_PARA0 0x18000, IS_PARA1 0x1333,
+ *     OS_PARA0 0x10000, OS_PARA1 0xccc, FILTER_CTRL bit 6;
+ *   4 SPUS_CTRL0 bit 20: stream 4 through its converter;
+ *   5 the microphones (codec, UAIF0) at the call's gain, mic_tone as set;
+ *   6 ROUTE_CTRL1 bits 7:0 = 0x88: NSRC0 and NSRC1 take UAIF0 (0x11, SIFS0,
+ *     beyondx's stand-in, if the microphones did not start);
+ *   7 SPUM_CTRL0: bits 7 and 11 cleared (SIFM0, SIFM1 to their WDMAs), bits
+ *     4 and 8 set (NSRC0 and NSRC1 through their converters);
+ *   8 SET_SIFM0_RATE 48000, SET_SIFM0_FORMAT 16 bit 2 ch, SET_SIFM1_RATE
+ *     48000, SET_SIFM1_FORMAT mic_bits 2 ch;
+ *   9 the DSP's controls WDMA1_EN On, VPCMIN_DAI0_EN On, VPCMIN_DAI0_A WDMA1
+ *     (WDMA1 into the VSS's microphone input);
+ *  the call's DMAs at 32 kHz (VOIE_RATE: stock's rate, beyondx's ZCALL_RATE;
+ *    the stream 4 route with 48 kHz call streams took the CP down a second
+ *    after every answer, zcall-uplink.sh l.17-20), call_rate is not used;
+ *  the amps: call_amp_mask 2 (earpiece) or 1 (bottom speaker) from
+ *    call_speaker, and again whenever call_speaker is written in the call
+ *    (zcell's call_speaker: the amps only, no Sound Type sent in a call);
+ *  at call=0, after the DMAs close and before Audio Mode NORMAL: the two
+ *    controls Off, the microphones off, ROUTE_CTRL1, SPUM_CTRL0, SPUS_CTRL0
+ *    and the bank as found at call=1 (the script's "off").
+ * Not taken from the script: its options that are off in service
+ * (ZCALL_BRIDGE, ZCALL_AUD_MHZ, ZCALL_TYPE, ZCALL_DSPCTL), its one-call file.
+ * call_mode=1 logs every one of these writes with its value ("not written").
+ * A capture running at call=1 keeps the microphones: the uplink then takes
+ * the stand-in, and that is logged.
+ */
+static int call_voies;
+static int call_amp_mask;	/* defined with the amps, below (2, the earpiece) */
+
+/*
+ * ztOS 0.6 (06-s14-son, lot 6): the call on a Bluetooth headset (HFP), the
+ * way Samsung wired the S10. call_bt (0444, 0 by default, BORN OFF): with
+ * call_voies, call_speaker=2 sends the call to UAIF3, the Bluetooth chip's
+ * PCM pins, instead of the earpiece or the speaker; the chip carries it to
+ * the headset over SCO, the CPU never sees it. Read in full before writing:
+ * Samsung's mixer_paths.xml (incall_nb-bt-sco-headset l.1547-1550 ->
+ * incall-bt-sco-headset l.1498-1500 -> media-bt-sco-headphone l.871-877:
+ * SIFS0 -> NSRC2 -> WDMA3 -> RDMA6 -> SIFS2 -> UAIF3; route-uaif3-to-nsrc0/1
+ * l.432-437; UAIF3 16 bit, 2 channels, 16000 Hz l.60-62, 8000 for
+ * narrowband l.727-733; Sound Type BTVOICE l.1550), abox_cmpnt_v20.c
+ * (nsrcx_texts l.3427-3431: UAIF3 = 11; uaif_spkx_texts l.3354-3359 and
+ * uaif3_spk_enum l.3375-3376: ROUTE_CTRL0 bits 15:12, SIFS2 = 3;
+ * spus_outx_texts for 2.0.1 l.3210-3212 and spus_out6_enum l.3258:
+ * SPUS_CTRL_FC1 bits 3:1, SIFS2 = 2; sifs2_enum l.3311 and abox_soc.h
+ * l.165-175: SPUS_CTRL1 bits 19:16, SPUS OUT6 = 6), abox.h enum sound_type
+ * (BTVOICE = 3), the relevé of our DT (UAIF3, its pins), Samsung's
+ * libbt-vendor.so (hw_sco_config, 0xfc6d, {1, 0, 0, 1}: I2S, the chip the
+ * clock's slave, 8 kHz, 256 kHz: the ABOX is UAIF3's master).
+ * The real path runs only with seance_son=1 (rule 11, never in service
+ * before the session); call_mode=1 logs it all.
+ * call_bt_rate (0644): 8000 (CVSD, narrowband) or 16000 (mSBC), read at
+ * call=1; the Bluetooth side must use the same (zson-bt-appel).
+ */
+static int call_bt;
+module_param(call_bt, int, 0444);
+MODULE_PARM_DESC(call_bt, "1: call_speaker=2 sends the call to UAIF3, a Bluetooth headset (0 by default; real only with seance_son=1)");
+static int call_bt_rate = 8000;
+module_param(call_bt_rate, int, 0644);
+MODULE_PARM_DESC(call_bt_rate, "the Bluetooth call's rate on UAIF3: 8000 (CVSD) or 16000 (mSBC)");
+#define CALL_OUT_BT	2	/* call_speaker: 0 earpiece, 1 speaker, 2 Bluetooth */
+module_param(call_voies, int, 0444);
+MODULE_PARM_DESC(call_voies, "1: the call's routes, microphones and rate converters, as beyondx's zcall-uplink.sh (0 by default)");
+#define VOIE_RATE	32000
+
+/* below the codec: the microphones for a call; the gain follows the output */
+static int call_mics(bool on, bool speaker);
+static int call_mics_gain(bool speaker);
+static int call_mic_bits(void);
+static int comp_set_enum(const char *name, const char *text);
+static int cap_ecarte(bool real, int *k);	/* the capture yields to a call (below) */
+
+static struct {
+	u32 route1, spum0, spus0, bank4;	/* as found at call=1 */
+	u32 route0, spus1, fc1, uaif3, gpb2;	/* call_bt: as found at call=1 */
+	/* suite 2 (endurance): every register a call writes is given back */
+	u32 asrc, asrc_regs[6];		/* stream 4's converter: base, then CTRL, IS0, IS1, OS0, OS1, FILTER */
+	u32 sifs2cnt, uaif3c1, qch, cmudiv, cmumux;	/* call_bt */
+	bool on, mics, bt;
+} voie;
+static const u32 voie_asrc_off[6] = { 0, ASRC_IS_PARA0, ASRC_IS_PARA1, ASRC_OS_PARA0, ASRC_OS_PARA1, ASRC_FILTER_CTRL };
+
+static u32 voie_read(bool real, u32 off)
+{
+	/* a simulation reads only a running ABOX; else 0, and it says so */
+	return real || booted ? readl(sfr + off) : 0;
+}
+
+static void voie_reg(bool real, int *k, u32 off, u32 val, const char *what)
+{
+	if (real)
+		writel(val, sfr + off);
+	pr_info(ZLOG "call%s #%d: %s: sfr+%04x <- %08x (%s)\n", real ? "" : " sim", ++*k, what, off, val,
+		real ? "written" : "not written");
+}
+
+/* call_bt: a register outside the ABOX's own (CMU_AUD, PERIC's audio pins) */
+static void voie_io(bool real, int *k, void __iomem *base, const char *bn, u32 off, u32 val,
+		    const char *what)
+{
+	if (real)
+		writel(val, base + off);
+	pr_info(ZLOG "call%s #%d: %s: %s+%04x <- %08x (%s)\n", real ? "" : " sim", ++*k, what, bn, off, val,
+		real ? "written" : "not written");
+}
+
+static u32 voie_read_io(bool real, void __iomem *base, u32 off)
+{
+	return (real || booted) && base ? readl(base + off) : 0;
+}
+
+static void voie_cfg(bool real, int *k, u32 type, u32 a, u32 b, const char *what)
+{
+	int r = real ? config_msg(type, a, b) : 0;
+
+	if (real)
+		pr_info(ZLOG "call #%d: %s: config %u (%u %u) (sent, %d)\n", ++*k, what, type, a, b, r);
+	else
+		pr_info(ZLOG "call sim #%d: %s: config %u (%u %u) (not sent)\n", ++*k, what, type, a, b);
+}
+
+static void voie_ctl(bool real, int *k, const char *name, const char *text)
+{
+	int r = real ? comp_set_enum(name, text) : 0;
+
+	if (real)
+		pr_info(ZLOG "call #%d: DSP control %s=%s (set, %d)\n", ++*k, name, text, r);
+	else
+		pr_info(ZLOG "call sim #%d: DSP control %s=%s (not set)\n", ++*k, name, text);
+}
+
+static void voies_bt_on(bool real, int *k);
+
+static void voies_sortie_on(bool real, int *k, int out, u32 route1, u32 spum0);
+
+static void voies_on(bool real, int *k, int out)
+{
+	u32 route1 = voie_read(real, ABOX_ROUTE_CTRL1), spum0 = voie_read(real, ABOX_SPUM_CTRL0);
+	u32 spus0 = voie_read(real, ABOX_SPUS_CTRL0), bank4 = voie_read(real, ABOX_SPUS_SBANK_RDMA4);
+	u32 a = ABOX_SPUS_ASRC(voie_read(real, ABOX_SPUS_CTRL5) & 0xf);
+
+	if (!real && !booted)
+		pr_info(ZLOG "call sim: the ABOX does not run: the registers read as 0 below\n");
+	if (real) {
+		int i;
+
+		voie.route1 = route1;
+		voie.spum0 = spum0;
+		voie.spus0 = spus0;
+		voie.bank4 = bank4;
+		voie.asrc = a;
+		for (i = 0; i < 6; i++)
+			voie.asrc_regs[i] = readl(sfr + a + voie_asrc_off[i]);
+		voie.on = true;
+	}
+	/* the downlink */
+	spus0 = (spus0 & ~0x01f00000U) | BIT(21);
+	voie_reg(real, k, ABOX_SPUS_CTRL0, spus0, "rx: RDMA4 out to SIFS0");
+	voie_reg(real, k, ABOX_SPUS_SBANK_RDMA4, (bank4 & ~0x3ff00000U) | (512U << 16), "rx: RDMA4's bank");
+	voie_reg(real, k, a, (voie_read(real, a) & 0x000fff00U) | 0x00900000U | 0xfcU, "rx: converter, tick sync, 32 bit out");
+	voie_reg(real, k, a + ASRC_IS_PARA0, 0x18000, "rx: converter, input default");
+	voie_reg(real, k, a + ASRC_IS_PARA1, 0x1333, "rx: converter, input limit");
+	voie_reg(real, k, a + ASRC_OS_PARA0, 0x10000, "rx: converter, output default");
+	voie_reg(real, k, a + ASRC_OS_PARA1, 0xccc, "rx: converter, output limit");
+	voie_reg(real, k, a + ASRC_FILTER_CTRL, voie_read(real, a + ASRC_FILTER_CTRL) | 0x40U, "rx: converter, filter");
+	voie_reg(real, k, ABOX_SPUS_CTRL0, spus0 | BIT(20), "rx: RDMA4 through its converter");
+	voies_sortie_on(real, k, out, route1, spum0);
+}
+
+/*
+ * The output's half of the routes (ztOS 0.6): the microphones on UAIF0 for
+ * the earpiece and the speaker, or UAIF3 both ways for a Bluetooth headset;
+ * then the uplink's converters and the VSS's input. At call=1 (voies_on),
+ * and in a call when call_speaker goes to or from 2 (voies_bascule).
+ */
+static void voies_sortie_on(bool real, int *k, int out, u32 route1, u32 spum0)
+{
+	bool speaker = out == 1;
+	int r = 0;
+
+	if (out == CALL_OUT_BT) {	/* UAIF3 both ways, no microphones */
+		voies_bt_on(real, k);
+		voie_reg(real, k, ABOX_ROUTE_CTRL1, (route1 & ~0xffU) | 0xbb, "tx: NSRC0 and NSRC1 take UAIF3");
+		voie_reg(real, k, ABOX_SPUM_CTRL0, (spum0 & ~0x880U) | 0x110U, "tx: SIFM0, SIFM1 to WDMA, NSRC0, NSRC1 converters");
+		voie_cfg(real, k, SET_SIFM0_RATE, 48000, 0, "tx: SIFM0 rate");
+		voie_cfg(real, k, SET_SIFM0_FORMAT, 16, 2, "tx: SIFM0 format");
+		voie_cfg(real, k, SET_SIFM1_RATE, 48000, 0, "tx: SIFM1 rate");
+		voie_cfg(real, k, SET_SIFM1_FORMAT, 16, 2, "tx: SIFM1 format");
+		voie_ctl(real, k, "WDMA1_EN", "On");
+		voie_ctl(real, k, "VPCMIN_DAI0_EN", "On");
+		voie_ctl(real, k, "VPCMIN_DAI0_A", "WDMA1");
+		return;
+	}
+	/* the uplink */
+	if (real) {
+		r = call_mics(true, speaker);
+		voie.mics = !r;
+		pr_info(ZLOG "call #%d: the microphones for the %s (%s, %d)\n", ++*k, speaker ? "speaker" : "earpiece",
+			r ? "NOT on: the uplink takes the stand-in" : "on", r);
+	} else {
+		pr_info(ZLOG "call sim #%d: the microphones for the %s (not done)\n", ++*k, speaker ? "speaker" : "earpiece");
+	}
+	voie_reg(real, k, ABOX_ROUTE_CTRL1, (route1 & ~0xffU) | (r ? 0x11 : 0x88),
+		 r ? "tx: NSRC0 and NSRC1 take SIFS0 (stand-in)" : "tx: NSRC0 and NSRC1 take UAIF0");
+	voie_reg(real, k, ABOX_SPUM_CTRL0, (spum0 & ~0x880U) | 0x110U, "tx: SIFM0, SIFM1 to WDMA, NSRC0, NSRC1 converters");
+	voie_cfg(real, k, SET_SIFM0_RATE, 48000, 0, "tx: SIFM0 rate");
+	voie_cfg(real, k, SET_SIFM0_FORMAT, 16, 2, "tx: SIFM0 format");
+	voie_cfg(real, k, SET_SIFM1_RATE, 48000, 0, "tx: SIFM1 rate");
+	voie_cfg(real, k, SET_SIFM1_FORMAT, call_mic_bits(), 2, "tx: SIFM1 format");
+	voie_ctl(real, k, "WDMA1_EN", "On");
+	voie_ctl(real, k, "VPCMIN_DAI0_EN", "On");
+	voie_ctl(real, k, "VPCMIN_DAI0_A", "WDMA1");
+}
+
+/* the output's half undone: the microphones off, or Bluetooth's routes, pins
+ * and clock as found when they were set (real only) */
+static void voies_sortie_off(int *k)
+{
+	int r = voie.mics ? call_mics(false, false) : 0;
+
+	voie.mics = false;
+	pr_info(ZLOG "call #%d: the microphones off (%d)\n", ++*k, r);
+	if (voie.bt) {
+		voie_ctl(true, k, "RDMA6_EN", "Off");
+		voie_reg(true, k, ABOX_UAIF3_CTRL0, voie.uaif3, "bt: UAIF3 as found");
+		voie_reg(true, k, ABOX_QCHANNEL_DISABLE, voie.qch, "bt: UAIF3's bit clock gate as found");
+		voie_reg(true, k, ABOX_UAIF3_CTRL1, voie.uaif3c1, "bt: UAIF3's format as found");
+		voie_io(true, k, cmu, "cmu", CMU_MUX_UAIF3, voie.cmumux, "bt: UAIF3's clock source as found");
+		voie_io(true, k, cmu, "cmu", CMU_DIV_UAIF3, voie.cmudiv, "bt: UAIF3's bit clock as found");
+		voie_reg(true, k, ABOX_ROUTE_CTRL0, voie.route0, "bt: UAIF3's source as found");
+		voie_reg(true, k, ABOX_SIFS2_CNT, voie.sifs2cnt, "bt: SIFS2's count as found");
+		voie_reg(true, k, ABOX_SPUS_CTRL1, voie.spus1, "bt: SIFS2's source as found");
+		voie_reg(true, k, ABOX_SPUS_CTRL_FC1, voie.fc1, "bt: stream 6 as found");
+		voie_io(true, k, pins, "pins", GPB2_CON, voie.gpb2, "bt: UAIF3's pins as found");
+		voie.bt = false;
+	}
+}
+
+static void voies_off(bool real, int *k)
+{
+	if (real && !voie.on) {
+		pr_info(ZLOG "call #%d: the routes were not set at call=1: nothing to undo\n", ++*k);
+		return;
+	}
+	voie_ctl(real, k, "VPCMIN_DAI0_EN", "Off");
+	voie_ctl(real, k, "WDMA1_EN", "Off");
+	if (!real) {
+		pr_info(ZLOG "call sim #%d: the microphones off; ROUTE_CTRL1, SPUM_CTRL0, SPUS_CTRL0 and RDMA4's bank as found at call=1 (not done)\n", ++*k);
+		if (call_speaker == CALL_OUT_BT)
+			pr_info(ZLOG "call sim #%d: Bluetooth: RDMA6_EN Off; UAIF3, ROUTE_CTRL0, SPUS_CTRL1, SPUS_CTRL_FC1 and the pins gpb2 as found at call=1 (not done)\n", ++*k);
+		return;
+	}
+	voies_sortie_off(k);
+	voie_reg(true, k, ABOX_ROUTE_CTRL1, voie.route1, "tx: sources as found");
+	voie_reg(true, k, ABOX_SPUM_CTRL0, voie.spum0, "tx: SIFM0, SIFM1, converters as found");
+	voie_reg(true, k, ABOX_SPUS_CTRL0, voie.spus0, "rx: stream 4 as found");
+	voie_reg(true, k, ABOX_SPUS_SBANK_RDMA4, voie.bank4, "rx: RDMA4's bank as found");
+	{
+		int i;
+
+		/* the converter after the stream that used it, last */
+		for (i = 5; i >= 0; i--)
+			voie_reg(true, k, voie.asrc + voie_asrc_off[i], voie.asrc_regs[i], "rx: converter as found");
+	}
+	voie.on = false;
+}
+
+/*
+ * call_bt: Samsung's media-bt-sco-headphone, on our running graph. Our
+ * realtime streams already run SIFS0 -> NSRC2 -> SIFM2 -> WDMA3 (the mixer's
+ * copy, whose SIFS0 RDMA4 feeds in a call); the DSP copies WDMA3 to RDMA6
+ * (route-wdma3-to-rdma6), stream 6 goes out to SIFS2 (route-rdma6-to-sifs2),
+ * SIFS2 at the headset's rate to UAIF3 (route-sifs2-to-uaif3). UAIF3 as I2S
+ * master (the chip is the clock's slave, libbt-vendor's 0xfc6d), 16-bit
+ * words in two 16-bit slots, as UAIF1's word (abox_get_format, this driver
+ * l.1961); its bit clock rate x 32: AUD_PLL / 16 / (ratio + 1), ratio 287
+ * at 8 kHz (256 kHz, the chip's clock_rate 1), 143 at 16 kHz (512 kHz, 2).
+ */
+static void voies_bt_on(bool real, int *k)
+{
+	u32 rate = call_bt_rate == 16000 ? 16000 : 8000;
+	u32 route0 = voie_read(real, ABOX_ROUTE_CTRL0), spus1 = voie_read(real, ABOX_SPUS_CTRL1);
+	u32 fc1 = voie_read(real, ABOX_SPUS_CTRL_FC1), uaif3 = voie_read(real, ABOX_UAIF3_CTRL0);
+	u32 gpb2 = voie_read_io(real, pins, GPB2_CON);
+
+	if (real) {
+		voie.route0 = route0;
+		voie.spus1 = spus1;
+		voie.fc1 = fc1;
+		voie.uaif3 = uaif3;
+		voie.gpb2 = gpb2;
+		voie.sifs2cnt = voie_read(real, ABOX_SIFS2_CNT);
+		voie.uaif3c1 = voie_read(real, ABOX_UAIF3_CTRL1);
+		voie.qch = voie_read(real, ABOX_QCHANNEL_DISABLE);
+		voie.cmudiv = voie_read_io(real, cmu, CMU_DIV_UAIF3);
+		voie.cmumux = voie_read_io(real, cmu, CMU_MUX_UAIF3);
+		voie.bt = true;
+	}
+	voie_ctl(real, k, "WDMA3_EN", "On");
+	voie_ctl(real, k, "RDMA6_A", "WDMA3");
+	voie_ctl(real, k, "RDMA6_EN", "On");
+	voie_reg(real, k, ABOX_SPUS_CTRL_FC1, (fc1 & ~0xeU) | (2U << 1), "bt: stream 6 (RDMA6) out to SIFS2");
+	voie_reg(real, k, ABOX_SPUS_CTRL1, (spus1 & ~0xf0000U) | (6U << 16), "bt: SIFS2 takes SPUS OUT6");
+	voie_reg(real, k, ABOX_SIFS2_CNT, DIV_ROUND_CLOSEST(12288000U * 2, 2 * rate) - 1, "bt: SIFS2's count, as SIFS0's");
+	voie_cfg(real, k, SET_SIFS2_RATE, rate, 0, "bt: SIFS2 rate");
+	voie_cfg(real, k, SET_SIFS2_FORMAT, 16, 2, "bt: SIFS2 format");
+	voie_reg(real, k, ABOX_ROUTE_CTRL0, (route0 & ~0xf000U) | (3U << 12), "bt: UAIF3 takes SIFS2");
+	voie_io(real, k, pins, "pins", GPB2_CON, (gpb2 & ~0xffffU) | 0x2222, "bt: gpb2-0..3 as aud-i2s3_bus (function 2)");
+	voie_io(real, k, cmu, "cmu", CMU_DIV_UAIF3,
+		(voie_read_io(real, cmu, CMU_DIV_UAIF3) & ~0x1ffU) | (rate == 16000 ? 143 : 287),
+		"bt: UAIF3's bit clock, AUD_PLL / 16 / ratio");
+	voie_io(real, k, cmu, "cmu", CMU_MUX_UAIF3, voie_read_io(real, cmu, CMU_MUX_UAIF3) & ~1U,
+		"bt: UAIF3's clock from DIV_AUDIF");
+	voie_reg(real, k, ABOX_UAIF3_CTRL1, (9U << 24) | BIT(23) | (1U << 18) | (15U << 12),
+		 "bt: UAIF3 I2S, 16-bit words, 2 slots");
+	voie_reg(real, k, ABOX_QCHANNEL_DISABLE, voie_read(real, ABOX_QCHANNEL_DISABLE) | QCH_BCLK_UAIF3,
+		 "bt: UAIF3's bit clock kept running");
+	voie_reg(real, k, ABOX_UAIF3_CTRL0, uaif3 | BIT(2) | BIT(1) | BIT(0), "bt: UAIF3 master, speaker and mic on");
+}
+
+/*
+ * ztOS 0.6 (vague 2, lot 1): a Bluetooth headset taken or left in a call.
+ * Samsung does it live: when the output changes in a call, its HAL resets
+ * the old incall_* path and applies the new one (mixer_paths.xml:
+ * incall_nb-handset l.1512-1515 -> incall_nb-bt-sco-headset l.1547-1550,
+ * and back), routes first, Sound Type last (sound_type_put). Here the same:
+ * the old output's half undone (the microphones, or Bluetooth's routes as
+ * found), the new one set, then the caller does the amps and Sound Type.
+ * The downlink (RDMA4 to SIFS0, its converter) and the VSS's input stay as
+ * they are: they are the same for every output.
+ */
+static void voies_bascule(bool real, int *k, int out)
+{
+	if (real)
+		voies_sortie_off(k);
+	else
+		pr_info(ZLOG "call sim #%d: the old output undone: the microphones off, or Bluetooth's RDMA6_EN Off, UAIF3, ROUTE_CTRL0, SPUS_CTRL1, SPUS_CTRL_FC1 and the pins as found (not done)\n", ++*k);
+	voies_sortie_on(real, k, out, voie_read(real, ABOX_ROUTE_CTRL1), voie_read(real, ABOX_SPUM_CTRL0));
+}
 
 #define CALL_MODE_NORMAL	0	/* enum audio_mode, Samsung's abox.h */
 #define CALL_MODE_IN_CALL	2
 #define CALL_TYPE_VOICE		0	/* enum sound_type */
 #define CALL_TYPE_SPEAKER	1
+#define CALL_TYPE_BTVOICE	3	/* SOUND_TYPE_BTVOICE */
 #define CALL_STEPS_MAX		16
 
 struct call_step {
@@ -1011,16 +1459,32 @@ static int call_step_add(struct call_step *s, int n, u32 ipc, u32 ch, u32 type,
 }
 
 /* the messages of call=1 (on) or call=0 (off), in order; returns how many */
-static int call_steps(bool on, u32 rate, u32 period_bytes, bool speaker,
+/* the amps in a call: the bottom speaker (1), none for Bluetooth, else the
+ * earpiece (2, stock's handset) */
+static int call_out_mask(int out)
+{
+	return out == 1 ? 1 : out == CALL_OUT_BT ? 0 : 2;
+}
+
+static u32 call_type(int out)
+{
+	return out == 1 ? CALL_TYPE_SPEAKER : out == CALL_OUT_BT ? CALL_TYPE_BTVOICE : CALL_TYPE_VOICE;
+}
+
+static const char *call_type_name(int out)
+{
+	return out == 1 ? "sound type SPEAKER" : out == CALL_OUT_BT ? "sound type BTVOICE" : "sound type VOICE";
+}
+
+static int call_steps(bool on, u32 rate, u32 period_bytes, int out,
 		      struct call_step *s)
 {
 	int n = 0;
 
 	if (on) {
 		n = call_step_add(s, n, IPC_SYSTEM, 0, ABOX_SET_MODE, CALL_MODE_IN_CALL, 0, 0, "audio mode IN_CALL");
-		n = call_step_add(s, n, IPC_SYSTEM, 0, ABOX_SET_TYPE,
-				  speaker ? CALL_TYPE_SPEAKER : CALL_TYPE_VOICE, 0, 0,
-				  speaker ? "sound type SPEAKER" : "sound type VOICE");
+		n = call_step_add(s, n, IPC_SYSTEM, 0, ABOX_SET_TYPE, call_type(out), 0, 0,
+				  call_type_name(out));
 		n = call_step_add(s, n, IPC_PCMPLAYBACK, 4, PCM_PLTDAI_OPEN, 0, 0, 0, "rx RDMA4 open");
 		n = call_step_add(s, n, IPC_PCMCAPTURE, 2, PCM_PLTDAI_OPEN, 0, 0, 0, "tx WDMA2 open");
 		n = call_step_add(s, n, IPC_PCMPLAYBACK, 4, PCM_SET_BUFFER, IOVA_RDMA4, period_bytes, 4, "rx buffer");
@@ -1084,7 +1548,7 @@ static int call_run(bool on, bool real)
 	struct call_step s[CALL_STEPS_MAX];
 	int i, n, k = 0, r, ret = 0;
 
-	n = call_steps(on, call_rate, CALL_PERIOD_BYTES, call_speaker == 1, s);
+	n = call_steps(on, call_voies ? VOIE_RATE : call_rate, CALL_PERIOD_BYTES, call_speaker, s);
 	if (on) {
 		if (real) {
 			WRITE_ONCE(call_on, 1);
@@ -1092,12 +1556,27 @@ static int call_run(bool on, bool real)
 			memset(call_w, 0, CALL_BYTES);
 		}
 		call_note(real, &k, "call_on=1, the RDMA4 and WDMA2 buffers zeroed");
+		if (call_voies)		/* suite 1: an open capture yields first */
+			cap_ecarte(real, &k);
+		if (call_voies) {	/* zcell: the graph steady before Audio Mode */
+			if (real) {
+				rt_for_call(true);
+				pr_info(ZLOG "call: the realtime graph waited %u ms\n", call_graph_wait());
+			}
+			call_note(real, &k, "the realtime streams and UAIF1 for the call, then steady for 1 s (rt_for_call 1, call_graph_wait)");
+		}
 	} else {
 		if (real)
 			vi_stop();
 		call_note(real, &k, "WDMA4 off (vi_stop)");
 	}
 	for (i = 0; i < n; i++) {
+		/* the routes: after Sound Type at call=1, before Audio Mode NORMAL
+		 * at call=0 (the last message), whatever the messages returned */
+		if (call_voies && on && i == 2)
+			voies_on(real, &k, call_speaker);
+		if (call_voies && !on && i == n - 1)
+			voies_off(real, &k);
 		if (!real) {
 			pr_info(ZLOG "call sim #%d: %s: ipc %u ch %u type %u (%#x %u %u) (not sent)\n",
 				++k, s[i].what, s[i].ipc, s[i].ch, s[i].type, s[i].a, s[i].b, s[i].c);
@@ -1114,9 +1593,10 @@ static int call_run(bool on, bool real)
 		}
 	}
 	if (on) {
-		if (real)
+		if (real && !call_voies)
 			rt_for_call(true);
-		call_note(real, &k, "the realtime streams and UAIF1 for the call, if not running (rt_for_call 1)");
+		if (!call_voies)
+			call_note(real, &k, "the realtime streams and UAIF1 for the call, if not running (rt_for_call 1)");
 		if (real)
 			vi_start();
 		call_note(real, &k, "WDMA4 on if call_vi=1, the VSS's echo reference (vi_start)");
@@ -1129,9 +1609,14 @@ static int call_run(bool on, bool real)
 		call_note(real, &k, "the realtime streams, UAIF1 and the amps' power off unless the AP's stream runs (rt_for_call 0)");
 	}
 	if (real) {
+		if (call_voies && on)
+			call_amp_mask = call_out_mask(call_speaker);
 		amps_power(false);
 		amps_apply();
 	}
+	if (call_voies && on)
+		call_note(real, &k, call_speaker == 1 ? "call_amp_mask=1, the bottom speaker" :
+			  call_speaker == CALL_OUT_BT ? "call_amp_mask=0, no amp (Bluetooth)" : "call_amp_mask=2, the earpiece");
 	call_note(real, &k, on ? "the amps: all off, then call_amp_mask (amps_power 0, amps_apply)" :
 		  "the amps: all off, then as the AP's stream needs (amps_power 0, amps_apply)");
 	return ret;
@@ -1151,29 +1636,123 @@ static int call_set(const char *arg, const struct kernel_param *kp)
 			return 0;
 		if (on)
 			pr_info(ZLOG "call sim: call_mode=2 would %s (seance_son=%d vss_cp=%d)\n",
-				READ_ONCE(seance_son) && vss_cp ? "do the following" : "refuse call=1",
-				READ_ONCE(seance_son), vss_cp);
+				call_key() && vss_cp ? "do the following" : "refuse call=1",
+				call_key(), vss_cp);
 		call_run(on, false);
 		call_sim = on;
 		pr_info(ZLOG "call streams %s (simulation)\n", on ? "on" : "off");
 		return 0;
 	}
 	/* ztOS 0.4 to 0.5.2: always refused; 0.5.3: the session's real path */
-	if (on && (call_mode != 2 || !READ_ONCE(seance_son) || !vss_cp)) {
+	if (on && (call_mode != 2 || !call_key() || !vss_cp)) {
 		pr_warn(ZLOG "call=1 refused: call_mode=%d seance_son=%d vss_cp=%d (the real path needs 2, 1 and 1: the session with x13alx)\n",
-			call_mode, READ_ONCE(seance_son), vss_cp);
+			call_mode, call_key(), vss_cp);
 		return -EOPNOTSUPP;
 	}
 	if (!booted || !call_r || !call_w)
 		return -ENODEV;
 	if (on == !!call_on)
 		return 0;
+	/* call_bt: real only in the session (rule 11); the call itself goes
+	 * on, at the earpiece, rather than without sound */
+	if (on && call_speaker == CALL_OUT_BT && !READ_ONCE(seance_son)) {
+		pr_warn(ZLOG "call: Bluetooth (call_speaker=2) needs seance_son=1 for now: the earpiece instead\n");
+		call_speaker = 0;
+	}
 	ret = call_run(on, true);
 	pr_info(ZLOG "call streams %s (%d)\n", on ? "on" : "off", ret);
 	return ret;
 }
 static const struct kernel_param_ops call_ops = { .set = call_set, .get = param_get_int };
 module_param_cb(call, &call_ops, &call_on, 0644);
+
+/*
+ * call_speaker (0644): read at call=1 (Sound Type, and with call_voies the
+ * amps and the microphones' gain). Written in a real call (ztOS 0.6):
+ *  - with call_voies, the amps at once (call_amp_mask 1 the bottom speaker,
+ *    2 the earpiece, as zcell's call_speaker writes it) and the microphones'
+ *    gain if mic_gain_hp is set;
+ *  - then, with or without call_voies, Sound Type again: ABOX_SET_TYPE with
+ *    the new output (lot 7, 06-s14-son). Samsung does it: every incall_*
+ *    path of mixer_paths.xml carries "ABOX Sound Type" (incall_nb-handset
+ *    VOICE, incall_nb-speaker SPEAKER, l.1512-1520), the HAL applies the new
+ *    path when the output changes in a call, and sound_type_put
+ *    (abox_cmpnt_v20.c l.846-877) sends ABOX_SET_TYPE at once, after the
+ *    path's routes. The VSS picks its voice processing for the output
+ *    (echo canceller and levels for the handset or the speaker) from it;
+ *    without it the speaker kept the handset's. beyondx sent none
+ *    (zcell.py call_speaker: the amps only). A failed message is logged;
+ *    the call goes on.
+ *  - to or from Bluetooth (2) with call_bt (vague 2, lot 1): the output's
+ *    routes again (voies_bascule), then the amps and Sound Type; for real
+ *    only with seance_son=1 (-EBUSY otherwise), as at call=1.
+ * Outside a call: the value is kept, nothing else.
+ */
+static int call_speaker_set(const char *arg, const struct kernel_param *kp)
+{
+	int old = call_speaker, ret = param_set_int(arg, kp);
+	bool in_call = READ_ONCE(call_on) || (call_mode == 1 && call_sim), bt_switch;
+
+	if (ret)
+		return ret;
+	/* 0 earpiece, 1 speaker, 2 Bluetooth (call_bt and call_voies only) */
+	if (call_speaker < 0 || call_speaker > CALL_OUT_BT ||
+	    (call_speaker == CALL_OUT_BT && (!call_bt || !call_voies))) {
+		call_speaker = old;
+		return -EINVAL;
+	}
+	/* to or from Bluetooth in a call (vague 2): the output's routes again
+	 * (voies_bascule); for real only in the session, as at call=1 */
+	bt_switch = in_call && call_speaker != old && (call_speaker == CALL_OUT_BT || old == CALL_OUT_BT);
+	if (bt_switch && READ_ONCE(call_on) && !READ_ONCE(seance_son)) {
+		pr_warn(ZLOG "call: call_speaker %d -> %d refused in a call: Bluetooth needs seance_son=1 for now\n",
+			old, call_speaker);
+		call_speaker = old;
+		return -EBUSY;
+	}
+	if (call_speaker == old)
+		return 0;
+	if (call_mode == 1 && call_sim) {
+		if (bt_switch) {
+			int k = 0;
+
+			voies_bascule(false, &k, call_speaker);
+		}
+		if (call_voies)
+			pr_info(ZLOG "call sim: call_speaker=%d in the call: call_amp_mask=%d, the amps off then on, the microphones' gain (not done)\n",
+				call_speaker, call_out_mask(call_speaker));
+		pr_info(ZLOG "call sim: call_speaker=%d in the call: %s: ipc %u ch 0 type %u (%#x 0 0) (not sent)\n",
+			call_speaker, call_type_name(call_speaker), IPC_SYSTEM, ABOX_SET_TYPE, call_type(call_speaker));
+		return 0;
+	}
+	if (!READ_ONCE(call_on))
+		return 0;
+	if (call_voies) {
+		if (bt_switch) {
+			int k = 0;
+
+			voies_bascule(true, &k, call_speaker);
+		}
+		call_amp_mask = call_out_mask(call_speaker);
+		amps_power(false);
+		amps_apply();
+		ret = call_speaker == CALL_OUT_BT ? 0 : call_mics_gain(call_speaker == 1);
+		pr_info(ZLOG "call: call_speaker=%d: call_amp_mask=%d, microphones' gain (%d)\n",
+			call_speaker, call_amp_mask, ret);
+	}
+	{
+		u32 m[4] = { IPC_SYSTEM, 0, ABOX_SET_TYPE, call_type(call_speaker) };
+
+		ret = ipc_send(m, 4);
+		pr_info(ZLOG "call: call_speaker=%d: %s: ipc %u ch 0 type %u (%#x 0 0) (sent, %d)\n",
+			call_speaker, call_type_name(call_speaker), IPC_SYSTEM, ABOX_SET_TYPE,
+			call_type(call_speaker), ret);
+	}
+	return 0;
+}
+static const struct kernel_param_ops call_speaker_ops = { .set = call_speaker_set, .get = param_get_int };
+module_param_cb(call_speaker, &call_speaker_ops, &call_speaker, 0644);
+MODULE_PARM_DESC(call_speaker, "the call's output: 0 earpiece (default), 1 speaker");
 /* ==== chemin d'appel : fin ==== */
 
 /*
@@ -1255,6 +1834,8 @@ static int vi_peak(int ch)
 	return peak;
 }
 
+static int amp_etat(int i, bool protection);	/* with the amps, below */
+
 static int call_diag_get(char *buf, const struct kernel_param *kp)
 {
 	u32 r4 = ABOX_RDMA(4), w2 = ABOX_WDMA(2), w3 = ABOX_WDMA(3), r7 = ABOX_RDMA(7);
@@ -1274,7 +1855,10 @@ static int call_diag_get(char *buf, const struct kernel_param *kp)
 	return sysfs_emit(buf,
 		"call=%d vss_cp=%d mark=%08x nsrc0=%u nsrc1=%u route2=%08x spum0=%08x uaif0=%08x uaif1=%08x "
 		"rdma4=%08x rx_buf=%08x rx=%d wdma2=%08x tx_buf=%08x tx=%d "
-		"wdma3=%08x ref=%d rdma7=%08x spk=%d vi0=%d vi1=%d vi2=%d\n",
+		"wdma3=%08x ref=%d rdma7=%08x spk=%d vi0=%d vi1=%d vi2=%d "
+		/* 0.6 (M3 of 15 December): which amp really plays, through its
+		 * protection or not: 1 on, 0 off; p through the protection */
+		"amp_bot=%d%s amp_rcv=%d%s\n",
 		READ_ONCE(call_on), vss_cp, mark, route1 & 0xf, (route1 >> 4) & 0xf,
 		readl(sfr + ABOX_ROUTE_CTRL2), readl(sfr + ABOX_SPUM_CTRL0),
 		readl(sfr + ABOX_UAIF0_CTRL0), readl(sfr + ABOX_UAIF1_CTRL0),
@@ -1286,7 +1870,9 @@ static int call_diag_get(char *buf, const struct kernel_param *kp)
 		dma_peak(readl(sfr + w3 + DMA_BUF_STR), readl(sfr + w3 + DMA_BUF_END), true),
 		readl(sfr + r7 + DMA_STATUS),
 		dma_peak(readl(sfr + r7 + DMA_BUF_STR), readl(sfr + r7 + DMA_BUF_END), true),
-		vi_peak(0), vi_peak(1), vi_peak(2));
+		vi_peak(0), vi_peak(1), vi_peak(2),
+		amp_etat(0, false), amp_etat(0, true) ? "p" : "",
+		amp_etat(1, false), amp_etat(1, true) ? "p" : "");
 }
 static const struct kernel_param_ops call_diag_ops = { .get = call_diag_get };
 module_param_cb(call_diag, &call_diag_ops, NULL, 0444);
@@ -1465,9 +2051,14 @@ static int ipc_set(const char *arg, const struct kernel_param *kp)
 	}
 	if (n < 3)
 		return -EINVAL;
-	/* ztOS 0.5.3: a raw message reaches the DSP only in the session */
-	if (!READ_ONCE(seance_son)) {
-		pr_warn(ZLOG "ipc refused: seance_son=0 (raw DSP messages: the session with x13alx)\n");
+	/* ztOS 0.5.3: a raw message reaches the DSP only in the session.
+	 * ztOS 0.6: with call_libre, the three VSS messages of Samsung's modem
+	 * notifier (abox.c: ONLINE, EXIT, RESET) and no other */
+	if (!READ_ONCE(seance_son) &&
+	    !(call_libre && m[0] == IPC_SYSTEM &&
+	      (m[2] == ABOX_START_VSS || m[2] == ABOX_STOP_VSS || m[2] == ABOX_RESET_VSS))) {
+		pr_warn(ZLOG "ipc refused: seance_son=0 (raw DSP messages: the session with x13alx%s)\n",
+			call_libre ? "; call_libre: START, STOP, RESET_VSS only" : "");
 		return -EPERM;
 	}
 	if (m[0] == IPC_SYSTEM && m[2] == ABOX_START_VSS)
@@ -1937,6 +2528,12 @@ static struct amp amps[] = {
 	{ AMP_RCV, 0, "earpiece", false, .fw = "rcv" },
 };
 
+/* call_diag (0.6): amp i on, or (protection) playing through its protection */
+static int amp_etat(int i, bool protection)
+{
+	return protection ? READ_ONCE(amps[i].dsp_routed) : READ_ONCE(amps[i].on);
+}
+
 /* which amps play: bit 0 the bottom speaker (stock media-speaker), bit 1 the
  * earpiece (handset calls, or stereo with both). ztOS 0.4: 3, stereo (stock
  * dual-speaker); "Earpiece Only" plays the earpiece alone whatever it says */
@@ -1974,6 +2571,24 @@ static int dsp_vol_boost;
  */
 #define VOL_MAX_ABSENT		INT_MIN
 static int vol_max = VOL_MAX_ABSENT;
+/* ==== 0.6, plafond à 0 dB (H2) : début ====
+ * ztOS 0.6 (06-s14-son, suite 2, lot 4; study 2.3, write H2): stock plays its
+ * speakers at 0 dB (mixer_paths.xml "Digital PCM Volume" 817, l.3444-3461),
+ * through the amps' own speaker protection. vol_0db (0444, OFF by default,
+ * set by nothing): with it, vol_max may go up to AMP_VOL_MAX_DSP (0 dB)
+ * instead of AMP_VOL_MAX (-6 dB). Safe only because an amp here never plays
+ * without its running protection (amp_volume_write: muted unless
+ * dsp_routed). For x13alx, after he has listened to -6 dB, and only if he asks.
+ */
+static bool vol_0db;
+module_param(vol_0db, bool, 0444);
+MODULE_PARM_DESC(vol_0db, "1: vol_max may go up to 0 dB (stock's, through the speaker protection) instead of -6 dB; 0 by default");
+
+static int vol_max_haut(void)
+{
+	return vol_0db ? AMP_VOL_MAX_DSP : AMP_VOL_MAX;
+}
+/* ==== 0.6, plafond à 0 dB (H2) : fin ==== */
 module_param(vol_max, int, 0444);
 MODULE_PARM_DESC(vol_max, "ceiling of the amps' volume, 0.125 dB steps (-192 = -24 dB), -816..-48; required");
 /*
@@ -2043,7 +2658,9 @@ static void amp_volume_write(struct amp *a)
 	/* ztOS 0.4: muted unless the amp plays through its protection; never
 	 * over vol_max (itself at most AMP_VOL_MAX, -6 dB); ztOS 0.4.1: nor
 	 * over vol_cap */
-	int v = a->dsp_routed ? min3(amp_volume + dsp_vol_boost, vol_max, READ_ONCE(vol_cap)) : AMP_VOL_MUTE;
+	/* 0.6: no dsp_vol_boost (stereo media's) for the earpiece in a call */
+	int boost = (a == &amps[1] && READ_ONCE(call_on)) ? 0 : dsp_vol_boost;
+	int v = a->dsp_routed ? min3(amp_volume + boost, vol_max, READ_ONCE(vol_cap)) : AMP_VOL_MUTE;
 
 	regmap_update_bits(a->regmap, CS35L41_AMP_DIG_VOL_CTRL, CS35L41_AMP_PCM_VOL_MASK,
 			   (v & 0x7ff) << CS35L41_AMP_PCM_VOL_SHIFT);
@@ -2540,13 +3157,16 @@ static void spk_inputs(struct amp *a)
 /* what the amp plays, set before it goes on: the DSP's output, or ASPRX1 */
 static bool spk_route(struct amp *a, int i)
 {
-	bool dsp = false;
+	bool dsp = false, call_rcv = i == 1 && READ_ONCE(call_on);
 	int g;
 
-	/* a call on the earpiece (handset, at the ear) stays as tested: the amp
-	 * plays ASPRX1 itself, no dsp_vol_boost (that is for stereo media) */
-	if (i == 1 && READ_ONCE(call_on))
-		goto route;
+	/* ztOS 0.6 (M3 of 15 December, 3.31: "earpiece stays off: its protection
+	 * is not running (bot:running rcv:running)"): a call on the earpiece goes
+	 * through its protection too, as every sound here. The 0.4 rule "the amp
+	 * plays ASPRX1 itself" jumped past it, and then gain 0 below and
+	 * amp_power's "no protection, no sound" kept the earpiece silent through
+	 * every call. Samsung's handset gain (gain_handset_rcv) and no
+	 * dsp_vol_boost (stereo media's) for it: amp_volume_write. */
 	if ((READ_ONCE(amp_dsp) & BIT(i)) && mutex_trylock(&dsp_lock)) {
 		if (a->fw_loaded && !a->dsp_failed) {
 			if (a->dsp.running) {
@@ -2561,7 +3181,6 @@ static bool spk_route(struct amp *a, int i)
 		}
 		mutex_unlock(&dsp_lock);
 	}
-route:
 	if (dsp) {
 		spk_inputs(a);
 		regmap_write(a->regmap, CS35L41_DAC_PCM1_SRC, CS35L41_INPUT_DSP_TX1);
@@ -2569,13 +3188,15 @@ route:
 		regmap_write(a->regmap, CS35L41_DAC_PCM1_SRC, CS35L41_INPUT_SRC_ASPRX1);
 	}
 	/* ztOS 0.4: Samsung's gain for this output, through the protection
-	 * only; without it 0, and amp_power leaves the amp off */
-	g = dsp ? clamp(amp_gain_now(i), 0, CS35L41_AMP_GAIN_PCM_MAX) : 0;
+	 * only; without it 0, and amp_power leaves the amp off. 0.6: the
+	 * earpiece in a call, the handset's (as Earpiece Only) */
+	g = dsp ? clamp(call_rcv ? gain_handset_rcv : amp_gain_now(i), 0, CS35L41_AMP_GAIN_PCM_MAX) : 0;
 	regmap_update_bits(a->regmap, CS35L41_AMP_GAIN_CTRL, CS35L41_AMP_GAIN_PCM_MASK,
 			   g << CS35L41_AMP_GAIN_PCM_SHIFT);
 	if (g != a->gain_set)
 		dev_info(&a->client->dev, ZLOG "%s: AMP PCM Gain %d (%s)\n", a->name, g,
 			 !dsp ? "muted, no protection running" :
+			 call_rcv ? "call on the earpiece, stock handset" :
 			 READ_ONCE(earpiece_only) ? "Earpiece Only, stock handset" : "stereo, stock dual-speaker");
 	a->gain_set = g;
 	a->dsp_routed = dsp;
@@ -3443,7 +4064,13 @@ static int abox_pcm_close(struct snd_pcm_substream *s)
 	HW0(PCM_PLTDAI_HW_FREE, 0, 0, 0);
 	HW0(PCM_PLTDAI_CLOSE, 0, 0, 0);
 	cur_vdma = NULL;
-	if (graph)
+	/* ztOS 0.6 (M3 of 15 December: the speaker button cut the call's
+	 * sound, RDMA7 and WDMA3 stopped 5 to 10 s later, spk=0): a call keeps
+	 * the realtime streams (rt_for_call), as TRIGGER_STOP and the amps above
+	 * already did. PipeWire closing its idle output in a call freed and
+	 * closed them under the VSS, rt_run still true, so nothing restarted
+	 * them; rt_for_call(false) closes them at the call's end, the AP gone */
+	if (graph && !READ_ONCE(call_on))
 		rt_close();
 	return 0;
 }
@@ -3652,6 +4279,466 @@ static const struct snd_kcontrol_new eo_control = {
 	.access = SNDRV_CTL_ELEM_ACCESS_READWRITE,
 	.info = snd_ctl_boolean_mono_info, .get = eo_get, .put = eo_put,
 };
+
+/* ==== prise jack : début (scripts/test-son-jack-b1lte.sh compile cette section
+ * seule, avec gcc, hors du noyau) ====
+ *
+ * Modified for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-12, branch 06-son (ligne son, decision of x13alx: after the call path,
+ * the jack; study: docs/etudes/etude-son-jack.md). Read in full before
+ * writing: Samsung's extcon-madera.c (jack, moisture, microphone, HPDET,
+ * buttons, probe), beyond_madera.c and jack_madera_sysfs_cb.c (what the
+ * machine driver takes from it); mainline 7.3.7 madera registers.h. beyondx
+ * has no jack. The values are the S10's own, from the stock device tree
+ * (releves/06-live.dts, cs47l93 cirrus,accdet acc@1).
+ *
+ * The jack lives in the CS47L93: JD2 with the MICD clamp (clamp mode 8,
+ * JD1L_JD2L), the microphone and buttons on MICDET with MICBIAS2A, the
+ * headphone impedance by HPDET on HPOUT2. So it needs the codec powered
+ * (LDO18M) and its interrupt (gpa2-2). Decision of x13alx, 2026-12-12 (voie 2,
+ * etude-son-jack.md section 4): LDO18M on while the screen is on, and as
+ * before while a capture runs; a jack put in with the screen off is seen at
+ * the wake-up (codec_vote, jack_power_off, jack_power_on below).
+ *
+ * jack_mode (0444): 0 (default) nothing; 1 SIMULATION: "echo setup > jack_sim"
+ * logs the codec writes of the set-up ("jack sim: ... (not written)"), and
+ * "insert", "remove", "reading <ohms>", "timeout" drive the detection as
+ * Samsung's does with the S10's values, logging what it would report
+ * (headphone, headset, buttons); "capture on|off" and codec_screen (on|off,
+ * from zcodec-ecran-b1lte) hold or release LDO18M, logging the power-off, the
+ * power-up and the jack's state read once; nothing is written or run, no
+ * interrupt taken. The real capture keeps its own LDO18M code until the
+ * agreement of rule 11 (etude-son-jack.md, section 5).
+ */
+static int jack_mode;
+module_param(jack_mode, int, 0444);
+MODULE_PARM_DESC(jack_mode, "0 no jack (default), 1 simulation (logged, nothing written)");
+
+/* the CS47L93's registers (mainline include/linux/mfd/madera/registers.h) */
+#define JK_HEADPHONE_DETECT_0	0x299
+#define JK_HEADPHONE_DETECT_1	0x29b
+#define JK_MIC_DETECT_1_CONTROL_0 0x2a2
+#define JK_MIC_DETECT_1_CONTROL_1 0x2a3
+#define JK_MIC_DETECT_1_CONTROL_2 0x2a4
+#define JK_MIC_DETECT_1_LEVEL_4	0x2a9
+#define JK_MICD_CLAMP_CONTROL	0x2c6
+#define JK_GP_SWITCH_1		0x2c8
+#define JK_JACK_DETECT_ANALOGUE	0x2d3
+#define JK_OUTPUT_PATH_CONFIG_1	0x412
+#define JK_INTERRUPT_DEBOUNCE_7	0x1a06
+
+/* the S10's accessory detection (stock DT, cs47l93 cirrus,accdet acc@1) */
+#define JK_OUTPUT		2	/* reg: HPOUT2 */
+#define JK_GPSW1		3	/* cirrus,gpsw <3 0> */
+#define JK_BIAS_START		1	/* micd-bias-start-time */
+#define JK_RATE			7	/* micd-rate */
+#define JK_DBTIME		1	/* micd-dbtime */
+#define JK_CLAMP_MODE		8	/* micd-clamp-mode: JD1L_JD2L (jd-use-jd2) */
+#define JK_CFG_SRC		0	/* micd-configs <0 1 4 0 1>: sense, gnd, */
+#define JK_CFG_GND		1	/* bias (MICBIAS2A), gpio, hp_gnd */
+#define JK_CFG_BIAS		4
+#define JK_CFG_HP_GND		1
+#define JK_EXT_RES_X100		3300	/* hpdet-ext-res 0xce4 */
+#define JK_MOISTURE_OHM		2000	/* moisture-imp */
+#define JK_MOISTURE_DB		100	/* moisture-debounce */
+#define JK_MIC_MIN_OHM		1258	/* Samsung's MADERA_MICROPHONE_MIN_OHM */
+#define JK_MIC_MAX_OHM		30000	/* MADERA_MICROPHONE_MAX_OHM */
+#define JK_OPEN_IS_MIC		1	/* micd-open-circuit-declare */
+#define JK_RANGES		5
+/* micd-ranges <max key ...>: KEY_MEDIA 226, KEY_VOICECOMMAND 582,
+ * KEY_VOLUMEUP 115, KEY_VOLUMEDOWN 114, KEY_SEARCH 217 */
+static const struct { int max, key; } jk_range[JK_RANGES] = {
+	{ 116, 226 }, { 173, 582 }, { 321, 115 }, { 752, 114 }, { 1257, 217 },
+};
+/* the codec's MICD levels, ohms per step (the CS47L9x datasheet's table, as
+ * Samsung's madera_micd_levels gives it); the first 64 are button levels */
+static const int jk_level_ohm[] = {
+	3, 6, 8, 11, 13, 16, 18, 21, 23, 26, 28, 31, 34, 36, 39, 41, 44, 46,
+	49, 52, 54, 57, 60, 62, 65, 67, 70, 73, 75, 78, 81, 83, 89, 94, 100,
+	105, 111, 116, 122, 127, 139, 150, 161, 173, 186, 196, 209, 220, 245,
+	270, 295, 321, 348, 375, 402, 430, 489, 550, 614, 681, 752, 903, 1071,
+	1257, 30000,
+};
+/* HPDET ranges of the CS47L92/93 (ohms): the first one whose max covers the
+ * external resistor is the starting range */
+static const int jk_hp_range_max[] = { 30, 100, 1000, 10000 };
+
+struct jack_write {
+	u32 reg;
+	u16 mask, val;
+	const char *what;
+};
+#define JACK_WRITES_MAX		32
+
+static int jk_add(struct jack_write *w, int n, u32 reg, u16 mask, u16 val, const char *what)
+{
+	if (n >= JACK_WRITES_MAX)
+		return n;
+	w[n] = (struct jack_write){ reg, mask, val, what };
+	return n + 1;
+}
+
+/* the level step a button range uses: the first whose ohms reach its max */
+static int jack_level_index(int max)
+{
+	int j;
+
+	for (j = 0; j < 64; j++)
+		if (jk_level_ohm[j] >= max)
+			return j;
+	return -1;
+}
+
+static int jack_init_range(void)
+{
+	int i;
+
+	for (i = 0; i < (int)ARRAY_SIZE(jk_hp_range_max); i++)
+		if (jk_hp_range_max[i] * 100 >= JK_EXT_RES_X100)
+			return i;
+	return ARRAY_SIZE(jk_hp_range_max) - 1;
+}
+
+/* the set-up writes, in the order of Samsung's madera_extcon_probe */
+static int jack_setup(struct jack_write *w)
+{
+	int i, n = 0, j;
+
+	n = jk_add(w, n, JK_GP_SWITCH_1, 0x0003, JK_GPSW1, "gp switch 1 mode");
+	n = jk_add(w, n, JK_MIC_DETECT_1_CONTROL_1, 0xf000, JK_BIAS_START << 12, "micd bias start time");
+	n = jk_add(w, n, JK_MIC_DETECT_1_CONTROL_1, 0x0f00, JK_RATE << 8, "micd rate");
+	n = jk_add(w, n, JK_MIC_DETECT_1_CONTROL_1, 0x0002, JK_DBTIME << 1, "micd debounce time");
+	n = jk_add(w, n, JK_MIC_DETECT_1_CONTROL_2, 0x00ff, 0x81, "micd levels: all off");
+	for (i = 0; i < 8; i++) {
+		j = i < JK_RANGES ? jack_level_index(jk_range[i].max) : 0x3f;
+		n = jk_add(w, n, JK_MIC_DETECT_1_LEVEL_4 - i / 2, i % 2 ? 0x003f : 0x3f00,
+			   i % 2 ? j : j << 8, i < JK_RANGES ? "micd level (button)" : "micd level (unused)");
+		if (i < JK_RANGES)
+			n = jk_add(w, n, JK_MIC_DETECT_1_CONTROL_2, 1 << i, 1 << i, "micd level on");
+	}
+	n = jk_add(w, n, JK_MICD_CLAMP_CONTROL, 0x000f, JK_CLAMP_MODE, "micd clamp mode JD1L_JD2L");
+	n = jk_add(w, n, JK_INTERRUPT_DEBOUNCE_7, 0x0010, 0x0010, "micd clamp debounce");
+	n = jk_add(w, n, JK_MIC_DETECT_1_CONTROL_1, 0x00f0, JK_CFG_BIAS << 4, "micd bias source MICBIAS2A");
+	n = jk_add(w, n, JK_MIC_DETECT_1_CONTROL_0, 0x00f0, JK_CFG_SRC << 4, "micd sense");
+	n = jk_add(w, n, JK_MIC_DETECT_1_CONTROL_0, 0x0007, JK_CFG_GND, "micd ground");
+	n = jk_add(w, n, JK_HEADPHONE_DETECT_0, 0x0007, JK_CFG_GND, "hpdet ground");
+	n = jk_add(w, n, JK_OUTPUT_PATH_CONFIG_1 + 8 * (JK_OUTPUT - 1), 0x0007, JK_CFG_HP_GND, "hpout2 ground");
+	n = jk_add(w, n, JK_HEADPHONE_DETECT_1, 0x0600, jack_init_range() << 9, "hpdet starting range");
+	n = jk_add(w, n, JK_INTERRUPT_DEBOUNCE_7, 0x0005, 0x0005, "jd1 jd2 debounce");
+	n = jk_add(w, n, JK_JACK_DETECT_ANALOGUE, 0x0003, 0x0003, "jd1 jd2 on");
+	return n;
+}
+
+/* the detection, as Samsung's state machine runs it with the S10's values:
+ * jack in -> moisture check (HPDET on pin 7) -> microphone (MICD, software
+ * compare) -> headphone impedance (HPDET, HPOUT2L) -> buttons if a headset */
+enum { JK_IDLE, JK_MOISTURE, JK_MIC, JK_HPDET, JK_BUTTONS };
+enum { JK_EV_INSERT, JK_EV_REMOVE, JK_EV_READING, JK_EV_TIMEOUT };
+static const char *const jk_state_name[] = { "idle", "moisture", "microphone", "hpdet", "buttons" };
+
+enum { JK_NONE, JK_HEADPHONE, JK_HEADSET };
+struct jack_state {
+	int st, moist_count, key;
+	bool have_mic, mech;
+	int kind;	/* what was last reported: none, headphone, headset */
+	bool recheck;	/* a detection after the codec came back: report changes only */
+};
+struct jack_report {
+	int mech, headphone, headset, key, key_down, ohms;	/* -1: unchanged */
+};
+
+static void jack_report_clear(struct jack_report *r)
+{
+	r->mech = r->headphone = r->headset = r->key = r->key_down = r->ohms = -1;
+}
+
+static void jack_step(struct jack_state *s, int ev, int ohms, struct jack_report *r)
+{
+	int i;
+
+	jack_report_clear(r);
+	if (ev == JK_EV_REMOVE) {
+		if (s->mech || s->st != JK_IDLE) {
+			r->mech = r->headphone = r->headset = 0;
+			if (s->key) {
+				r->key = s->key;
+				r->key_down = 0;
+			}
+		}
+		*s = (struct jack_state){ JK_IDLE, 0, 0, false, false, JK_NONE, false };
+		return;
+	}
+	if (ev == JK_EV_INSERT) {
+		if (s->st != JK_IDLE || s->mech)
+			return;		/* a duplicate */
+		s->have_mic = false;
+		s->moist_count = 0;
+		s->recheck = false;
+		s->st = JK_MOISTURE;	/* moisture-imp set: no report yet */
+		return;
+	}
+	switch (s->st) {
+	case JK_MOISTURE:
+		if (ev != JK_EV_READING)
+			return;
+		if (ohms < JK_MOISTURE_OHM) {
+			if (!s->mech)
+				r->mech = 1;
+			s->mech = true;
+			s->st = JK_MIC;
+		} else if (++s->moist_count >= JK_MOISTURE_DB) {
+			s->st = JK_IDLE;	/* moisture: ignored */
+			s->moist_count = 0;
+			if (s->recheck && s->mech) {	/* was a jack, now moisture: gone */
+				r->mech = r->headphone = r->headset = 0;
+				s->mech = false;
+				s->kind = JK_NONE;
+			}
+			s->recheck = false;
+		}
+		return;
+	case JK_MIC:
+		if (ev == JK_EV_TIMEOUT) {
+			s->st = JK_HPDET;
+			return;
+		}
+		if (ohms > JK_MIC_MAX_OHM)
+			s->have_mic = JK_OPEN_IS_MIC;
+		else if (ohms >= JK_MIC_MIN_OHM)
+			s->have_mic = true;
+		/* one micd config only: no polarity flip, a low reading is a headphone */
+		s->st = JK_HPDET;
+		return;
+	case JK_HPDET:
+		if (ev != JK_EV_READING)
+			return;
+		i = s->have_mic ? JK_HEADSET : JK_HEADPHONE;
+		if (!s->recheck || i != s->kind) {	/* after a power-up: changes only */
+			r->ohms = ohms > JK_EXT_RES_X100 / 100 ? ohms - JK_EXT_RES_X100 / 100 : 0;
+			if (s->recheck && s->kind == JK_HEADSET)
+				r->headset = 0;
+			if (s->recheck && s->kind == JK_HEADPHONE)
+				r->headphone = 0;
+			if (s->have_mic)
+				r->headset = 1;
+			else
+				r->headphone = 1;
+		}
+		s->kind = i;
+		s->recheck = false;
+		s->st = s->have_mic ? JK_BUTTONS : JK_IDLE;
+		return;
+	case JK_BUTTONS:
+		if (ev != JK_EV_READING)
+			return;
+		if (ohms < JK_MIC_MIN_OHM) {
+			for (i = 0; i < JK_RANGES; i++)
+				if (ohms <= jk_range[i].max)
+					break;
+			if (i < JK_RANGES && jk_range[i].key != s->key) {
+				if (s->key) {
+					r->key = s->key;
+					r->key_down = 0;
+				}
+				s->key = jk_range[i].key;
+				r->key = s->key;
+				r->key_down = 1;
+			}
+		} else if (s->key) {
+			r->key = s->key;
+			r->key_down = 0;
+			s->key = 0;
+		}
+		return;
+	}
+}
+
+/*
+ * LDO18M with the screen (decision of x13alx, 2026-12-12, voie 2 of
+ * etude-son-jack.md section 4): the codec, so the jack detection, is powered
+ * while the screen is on, and as today while a capture runs. One owner, this
+ * driver: each reason holds LDO18M; it goes on when the first comes and off
+ * when the last goes. Returns 1 to turn it on, -1 off, 0 nothing.
+ */
+#define CODEC_FOR_CAPTURE	0x1
+#define CODEC_FOR_SCREEN	0x2
+
+static int codec_vote(unsigned int *held, unsigned int reason, bool want)
+{
+	unsigned int old = *held;
+
+	if (want)
+		*held |= reason;
+	else
+		*held &= ~reason;
+	if (!old && *held)
+		return 1;
+	if (old && !*held)
+		return -1;
+	return 0;
+}
+
+/* the codec goes off: no reading any more; a key held is released, a
+ * detection half done is dropped (done again at the next power-up); what was
+ * reported (jack, headphone, headset) stays as it was until then */
+static void jack_power_off(struct jack_state *s, struct jack_report *r)
+{
+	jack_report_clear(r);
+	if (s->key) {
+		r->key = s->key;
+		r->key_down = 0;
+		s->key = 0;
+	}
+	s->st = JK_IDLE;
+	s->moist_count = 0;
+	s->recheck = false;
+}
+
+/* the codec is back (its registers lost, set up again): the jack's state
+ * read once (IRQ1_RAW_STATUS_7, as madera_jack_present). Gone: reported
+ * out. There and nothing known: a plain insertion. There and known: the
+ * detection runs again, and only a change is reported (another jack may
+ * have been put in while the screen was off). */
+#define JK_RAW_STATUS_7		0x1886
+#define JK_CLAMP_RISE_STS1	0x0010	/* jd-use-jd2: present when clear */
+
+static bool jack_present(u16 raw7)
+{
+	return !(raw7 & JK_CLAMP_RISE_STS1);
+}
+
+static void jack_power_on(struct jack_state *s, bool present, struct jack_report *r)
+{
+	jack_report_clear(r);
+	if (!present) {
+		if (s->mech || s->kind != JK_NONE)
+			r->mech = r->headphone = r->headset = 0;
+		*s = (struct jack_state){ JK_IDLE, 0, 0, false, false, JK_NONE, false };
+		return;
+	}
+	s->have_mic = false;
+	s->moist_count = 0;
+	s->recheck = s->mech || s->kind != JK_NONE;
+	s->st = JK_MOISTURE;
+}
+/* ==== prise jack : fin ==== */
+
+static struct jack_state jack_sim_state;
+
+static void jack_log_report(const struct jack_report *r)
+{
+	if (r->mech >= 0)
+		pr_info(ZLOG "jack sim: report jack %s\n", r->mech ? "in" : "out");
+	if (r->headphone == 1)
+		pr_info(ZLOG "jack sim: report headphone (%d ohms)\n", r->ohms);
+	if (r->headset == 1)
+		pr_info(ZLOG "jack sim: report headset (%d ohms)\n", r->ohms);
+	if (r->key >= 0)
+		pr_info(ZLOG "jack sim: report key %d %s\n", r->key, r->key_down ? "down" : "up");
+}
+
+/* simulation of LDO18M with the screen: who holds it, and the plug */
+static unsigned int jack_sim_held;
+static bool jack_sim_plugged;
+
+static int jack_sim_codec(unsigned int reason, bool want)
+{
+	struct jack_write w[JACK_WRITES_MAX];
+	struct jack_report r;
+	const char *why = reason == CODEC_FOR_SCREEN ? "screen" : "capture";
+	int v = codec_vote(&jack_sim_held, reason, want), n;
+	/* the IRQ1_RAW_STATUS_7 the codec would give for jack_sim_plugged, read
+	 * as the real path will read it (jack_present) */
+	u16 raw7 = jack_sim_plugged ? 0 : JK_CLAMP_RISE_STS1;
+
+	pr_info(ZLOG "jack sim: %s %s: LDO18M held by%s%s%s\n", why, want ? "on" : "off",
+		jack_sim_held & CODEC_FOR_CAPTURE ? " capture" : "",
+		jack_sim_held & CODEC_FOR_SCREEN ? " screen" : "", jack_sim_held ? "" : " nobody");
+	if (v < 0) {
+		jack_power_off(&jack_sim_state, &r);
+		jack_log_report(&r);
+		pr_info(ZLOG "jack sim: jack interrupts masked; zacpm-b1lte codec off (not run): 0x57 bits 7:6 0xe8 -> 0x28\n");
+	} else if (v > 0) {
+		pr_info(ZLOG "jack sim: zacpm-b1lte codec on (not run): 0x57 bits 7:6 0x28 -> 0xe8, 5 ms ramp\n");
+		pr_info(ZLOG "jack sim: codec reset 20 ms, boot checked, set up again (not done)\n");
+		n = jack_setup(w);
+		pr_info(ZLOG "jack sim: jack set-up, %d codec writes (not written)\n", n);
+		pr_info(ZLOG "jack sim: codec %04x read once: jack %s\n", JK_RAW_STATUS_7,
+			jack_present(raw7) ? "present" : "absent");
+		jack_power_on(&jack_sim_state, jack_present(raw7), &r);
+		jack_log_report(&r);
+		pr_info(ZLOG "jack sim: jack interrupts unmasked; detection %s\n", jk_state_name[jack_sim_state.st]);
+	}
+	return 0;
+}
+
+/*
+ * codec_screen (0200): "on" or "off", written by zcodec-ecran-b1lte when
+ * /run/zenergie-b1lte says the screen changed. In this version, jack_mode=1
+ * only: logged, nothing run, nothing written.
+ */
+static int codec_screen_set(const char *arg, const struct kernel_param *kp)
+{
+	if (jack_mode != 1)
+		return -EOPNOTSUPP;
+	if (sysfs_streq(arg, "on"))
+		return jack_sim_codec(CODEC_FOR_SCREEN, true);
+	if (sysfs_streq(arg, "off"))
+		return jack_sim_codec(CODEC_FOR_SCREEN, false);
+	return -EINVAL;
+}
+static const struct kernel_param_ops codec_screen_ops = { .set = codec_screen_set };
+module_param_cb(codec_screen, &codec_screen_ops, NULL, 0200);
+
+static int jack_sim_set(const char *arg, const struct kernel_param *kp)
+{
+	struct jack_write w[JACK_WRITES_MAX];
+	struct jack_report r;
+	char buf[32];
+	int i, n, ohms = 0, ev;
+
+	if (jack_mode != 1)
+		return -EOPNOTSUPP;	/* only the simulation in this version */
+	strscpy(buf, arg, sizeof(buf));
+	strim(buf);
+	if (!strcmp(buf, "setup")) {
+		n = jack_setup(w);
+		for (i = 0; i < n; i++)
+			pr_info(ZLOG "jack sim #%d: %s: codec %04x mask %04x <- %04x (not written)\n",
+				i + 1, w[i].what, w[i].reg, w[i].mask, w[i].val);
+		return 0;
+	}
+	if (!strcmp(buf, "capture on") || !strcmp(buf, "capture off"))
+		return jack_sim_codec(CODEC_FOR_CAPTURE, !strcmp(buf, "capture on"));
+	/* the plug itself: with the codec off, nothing sees it until power-up */
+	if (!strcmp(buf, "insert") || !strcmp(buf, "remove")) {
+		jack_sim_plugged = !strcmp(buf, "insert");
+		if (!jack_sim_held) {
+			pr_info(ZLOG "jack sim: %s, codec off: not seen\n", buf);
+			return 0;
+		}
+	}
+	if (!jack_sim_held) {
+		pr_info(ZLOG "jack sim: %s refused: codec off\n", buf);
+		return -EAGAIN;
+	}
+	if (!strcmp(buf, "insert"))
+		ev = JK_EV_INSERT;
+	else if (!strcmp(buf, "remove"))
+		ev = JK_EV_REMOVE;
+	else if (!strcmp(buf, "timeout"))
+		ev = JK_EV_TIMEOUT;
+	else if (!strncmp(buf, "reading ", 8) && !kstrtoint(buf + 8, 10, &ohms) && ohms >= 0)
+		ev = JK_EV_READING;
+	else
+		return -EINVAL;
+	jack_step(&jack_sim_state, ev, ohms, &r);
+	jack_log_report(&r);
+	pr_info(ZLOG "jack sim: %s -> %s\n", buf, jk_state_name[jack_sim_state.st]);
+	return 0;
+}
+static const struct kernel_param_ops jack_sim_ops = { .set = jack_sim_set };
+module_param_cb(jack_sim, &jack_sim_ops, NULL, 0200);
 
 /* ---- the codec (CS47L93): the call's microphones ----------------------------- */
 
@@ -4345,6 +5432,100 @@ static const struct kernel_param_ops mic_ops = { .set = mic_set, .get = mic_get 
 module_param_cb(mic, &mic_ops, NULL, 0644);
 MODULE_PARM_DESC(mic, "1: the CS47L93's microphones on UAIF0 (codec + UAIF0 master), 0: off");
 
+/* ==== 0.6, micros d'un appel : début ==== */
+/*
+ * ztOS 0.6 (06-s14-son): the microphones for a call, for call_voies (the
+ * call section, voies_on and voies_off). beyondx's zcall-uplink.sh writes
+ * mic=1 before the uplink's routes and mic=0 after them; here the same
+ * switch, at the call's gain: mic_gain at the earpiece, mic_gain_hp on the
+ * speaker when it is set (-1: mic_gain there too). Samsung's mixer_paths.xml:
+ * 148 (+10 dB, 20) for the handset paths (l.4968-4969, l.5008-5009,
+ * l.5088-5089), 128 (0 dB, 0) for the speaker paths (l.4973-4974,
+ * l.5013-5014, l.5093-5094); the defaults stay ours until the session's M4.
+ * Only real microphones (mic_mode 3): in simulation the codec would send
+ * nothing and the uplink must take the stand-in instead. Not while a
+ * capture holds them (cap_mic): -EBUSY, the capture keeps its gain.
+ */
+static int mic_gain_hp = -1;
+module_param(mic_gain_hp, int, 0644);
+MODULE_PARM_DESC(mic_gain_hp, "microphone gain in a call on the speaker, 0.5 dB steps, 0..63; -1: mic_gain (default)");
+
+static int call_mic_gain(bool speaker)
+{
+	int g = READ_ONCE(mic_gain_hp);
+
+	return speaker && g >= 0 ? g : mic_gain;
+}
+
+static bool call_mic_held;	/* the call turned them on, and turns them off */
+
+static int cap_codec_power(bool on);	/* with the capture, below */
+static bool call_ldo;	/* the call turned LDO18M on */
+
+static int call_mics(bool on, bool speaker)
+{
+	int ret;
+
+	if (on && mic_mode != MIC_REAL)
+		return -EPERM;
+	mutex_lock(&mic_lock);
+	/* 15 December (M3d, 5.25: "no CS47L93 on the codec bus (id ffff)", -19):
+	 * as the capture does (cap_prepare, cap_hw_free), LDO18M (DCVDD) through
+	 * zacpm-b1lte codec on BEFORE the microphones, off after them; without
+	 * it the codec read ffff and the call took the stand-in */
+	if (on && (cap_mic || mic_on)) {
+		ret = -EBUSY;
+	} else if (!on && !call_mic_held) {
+		ret = 0;	/* not the call's: left as they are */
+	} else if (on) {
+		ret = cap_codec_power(true);
+		if (!ret) {
+			call_ldo = true;
+			ret = mic_switch(true, call_mic_gain(speaker));
+			if (ret && !cap_codec_power(false))
+				call_ldo = false;
+		}
+	} else {
+		ret = mic_switch(false, call_mic_gain(speaker));
+		if (!ret && call_ldo && !cap_codec_power(false))
+			call_ldo = false;
+	}
+	if (!ret)
+		call_mic_held = on;
+	mutex_unlock(&mic_lock);
+	return ret;
+}
+
+/* the speaker chosen or left in a call: the two volumes only, as codec_start
+ * writes them (IN3L and IN4L Digital Volume, then the volume update) */
+static int call_mics_gain(bool speaker)
+{
+	int g = clamp(call_mic_gain(speaker), 0, 63), ret = -ENODEV;
+
+	if (mic_mode != MIC_REAL)
+		return -EPERM;
+	mutex_lock(&mic_lock);
+	if (mic_on && call_mic_held) {
+		mutex_lock(&codec_lock);
+		codec_update(CODEC_ADC_VOL_3L, 0x01ff, 0x0080 + g);
+		codec_update(CODEC_ADC_VOL_4L, 0x01ff, 0x0080 + g);
+		codec_update(CODEC_ADC_VOL_3L, CODEC_IN_VU, CODEC_IN_VU);
+		codec_update(CODEC_ADC_VOL_4L, CODEC_IN_VU, CODEC_IN_VU);
+		mutex_unlock(&codec_lock);
+		pr_info(ZLOG "codec mics gain +%d.%d dB (call, %s)\n", g / 2, (g & 1) * 5,
+			speaker ? "speaker" : "earpiece");
+		ret = 0;
+	}
+	mutex_unlock(&mic_lock);
+	return ret;
+}
+
+static int call_mic_bits(void)
+{
+	return mic_bits == 32 ? 32 : 16;
+}
+/* ==== 0.6, micros d'un appel : fin ==== */
+
 /* ---- capture: the microphones for applications (ztOS 0.5.2, M6) ----------------
  * pcm device 1 "Microphones", capture only, created only with mic_mode=3.
  * Samsung's path (k9820 a412cfaf), the one micro-capture.py ran by hand on
@@ -4368,6 +5549,11 @@ MODULE_PARM_DESC(mic, "1: the CS47L93's microphones on UAIF0 (codec + UAIF0 mast
  */
 #define CAP_PERIOD	3840	/* 10 ms: 480 frames x 2 x 32 bit, as micro-capture.py */
 static u32 cap_route1, cap_spum0;	/* as found at open */
+/* ztOS 0.6 (suite 1, lot 1): the open capture, and whether a call took its
+ * microphones, WDMA1 and NSRC0 (cap_ecarte): then its stream is
+ * DISCONNECTED, and hw_free and close touch nothing the call holds */
+static struct snd_pcm_substream *cap_ouvert;
+static bool cap_ecartee;
 
 static const struct snd_pcm_hardware cap_hw = {
 	.info = SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER |
@@ -4424,12 +5610,19 @@ static int cap_open(struct snd_pcm_substream *s)
 		ret = cap_msg(PCM_PLTDAI_OPEN, 0, 0, 0);
 	if (ret)
 		cap_routes_back();
+	else
+		WRITE_ONCE(cap_ouvert, s);
 	return ret;
 }
 
 static int cap_close(struct snd_pcm_substream *s)
 {
 	WRITE_ONCE(cap_active, NULL);
+	WRITE_ONCE(cap_ouvert, NULL);
+	if (cap_ecartee) {	/* WDMA1 closed and the routes back at the call's start */
+		cap_ecartee = false;
+		return 0;
+	}
 	cap_msg(PCM_PLTDAI_CLOSE, 0, 0, 0);
 	cap_routes_back();
 	return 0;
@@ -4440,6 +5633,8 @@ static int cap_hw_params(struct snd_pcm_substream *s, struct snd_pcm_hw_params *
 	struct snd_pcm_runtime *rt = s->runtime;
 	int ret;
 
+	if (cap_ecartee)
+		return -ENODEV;
 	rt->dma_area = wdma1_buf;
 	rt->dma_addr = wdma1_pa;
 	rt->dma_bytes = params_buffer_bytes(p);
@@ -4509,6 +5704,12 @@ static int cap_codec_power(bool on)
 static int cap_hw_free(struct snd_pcm_substream *s)
 {
 	WRITE_ONCE(cap_active, NULL);
+	if (cap_ecartee) {	/* the call has the microphones and WDMA1 now */
+		s->runtime->dma_area = NULL;
+		s->runtime->dma_addr = 0;
+		s->runtime->dma_bytes = 0;
+		return 0;
+	}
 	mutex_lock(&mic_lock);
 	if (cap_mic && !mic_switch(false, 0))
 		cap_mic = false;
@@ -4526,6 +5727,8 @@ static int cap_prepare(struct snd_pcm_substream *s)
 {
 	int ret;
 
+	if (cap_ecartee || READ_ONCE(call_on))	/* a call holds the microphones */
+		return -EBUSY;
 	memset(s->runtime->dma_area, 0, s->runtime->dma_bytes);
 	WRITE_ONCE(cap_pointer, IOVA_WDMA1);	/* abox_wdma_prepare */
 	ret = cap_msg(PCM_PLTDAI_PREPARE, 0, 0, 0);
@@ -4551,6 +5754,9 @@ static int cap_prepare(struct snd_pcm_substream *s)
 
 static int cap_trigger(struct snd_pcm_substream *s, int cmd)
 {
+	if (cap_ecartee)	/* WDMA1 is the call's: nothing sent for it */
+		return cmd == SNDRV_PCM_TRIGGER_START || cmd == SNDRV_PCM_TRIGGER_RESUME ||
+		       cmd == SNDRV_PCM_TRIGGER_PAUSE_RELEASE ? -EBUSY : 0;
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
@@ -4579,6 +5785,61 @@ static int cap_mmap(struct snd_pcm_substream *s, struct vm_area_struct *vma)
 {
 	return dma_mmap_coherent(&pdev->dev, vma, wdma1_buf, wdma1_pa, BRIDGE_BYTES);
 }
+
+/* ==== 0.6, capture écartée par un appel : début (scripts/test-son-capture-appel-b1lte.sh
+ * compile cette section seule) ====
+ *
+ * ztOS 0.6 (suite 1, lot 1): a call answered while an application records
+ * (the Recorder open, a voice message). The call's uplink comes first: it
+ * needs the microphones, NSRC0 (UAIF0) and WDMA1 (the VSS's input,
+ * VPCMIN_DAI0_A), all three held by the capture. Before the call's routes
+ * (call_run, with call_voies): the capture's stream is stopped as
+ * DISCONNECTED under its lock (snd_pcm_stop: the trigger sends WDMA1's
+ * TRIGGER 0; the application's next read or poll gets -ENODEV, a clean end,
+ * never a stream that waits for periods that do not come), then what its
+ * hw_free and close would do: the microphones off (and LDO18M, if the
+ * capture turned it on), WDMA1's HW_FREE and CLOSE, NSRC0 and SIFM0 as
+ * found at its open. From then until its close, the capture touches nothing
+ * (cap_ecartee: hw_params -ENODEV, prepare -EBUSY, start -EBUSY; hw_free and
+ * close only forget). A new capture is refused while the call runs
+ * (cap_open, cap_prepare). Simulation (call_mode 1): said, nothing done.
+ * Returns 1 when a capture was stopped.
+ */
+static int cap_ecarte(bool real, int *k)
+{
+	struct snd_pcm_substream *s = READ_ONCE(cap_ouvert);
+	unsigned long flags;
+	bool configure;
+
+	if (!s || cap_ecartee)
+		return 0;
+	if (!real) {
+		pr_info(ZLOG "call sim #%d: a capture is open: stopped (DISCONNECTED), its microphones off, WDMA1 freed and closed, NSRC0 and SIFM0 as found (not done)\n",
+			++*k);
+		return 0;
+	}
+	snd_pcm_stream_lock_irqsave(s, flags);
+	configure = s->runtime->state != SNDRV_PCM_STATE_OPEN;
+	if (configure)
+		snd_pcm_stop(s, SNDRV_PCM_STATE_DISCONNECTED);
+	WRITE_ONCE(cap_active, NULL);
+	cap_ecartee = true;
+	snd_pcm_stream_unlock_irqrestore(s, flags);
+	mutex_lock(&mic_lock);
+	if (cap_mic && !mic_switch(false, 0))
+		cap_mic = false;
+	if (cap_ldo && !mic_on && !cap_codec_power(false))
+		cap_ldo = false;
+	mutex_unlock(&mic_lock);
+	if (configure)
+		cap_msg(PCM_PLTDAI_HW_FREE, 0, 0, 0);
+	cap_msg(PCM_PLTDAI_CLOSE, 0, 0, 0);
+	cap_routes_back();
+	pr_info(ZLOG "call #%d: a capture was open: stopped (DISCONNECTED), its microphones off, WDMA1 freed and closed, NSRC0 and SIFM0 as found (done)\n",
+		++*k);
+	return 1;
+}
+/* ==== 0.6, capture écartée par un appel : fin ==== */
 
 static const struct snd_pcm_ops cap_ops = {
 	.open = cap_open,
@@ -4743,7 +6004,7 @@ static void teardown(void)
  * (log.md 10.11). rt_lead_us does not stop it (13:47 call). With this the
  * beq becomes a nop: an underrun is printed and plays one stale period, and
  * no emergency follows. Applied at load, only if the words are as expected. */
-static bool fw_no_uf_report = true;
+static bool fw_no_uf_report;	/* ztOS 0.6: off by default (it can act now) */
 module_param(fw_no_uf_report, bool, 0444);
 MODULE_PARM_DESC(fw_no_uf_report, "patch out the firmware's RDMA7 underrun report (VSS emergency loop)");
 #define FW_UF_OFF	0xca7bc		/* in calliope_dram.bin, at DRAM 0 */
@@ -4755,6 +6016,18 @@ MODULE_PARM_DESC(fw_no_uf_report, "patch out the firmware's RDMA7 underrun repor
  * Without calls (ztOS 0.4) the patch has nothing to do anyway.
  */
 static const char calliope_dram_bx_sha256[] = "";
+/*
+ * ztOS 0.6 (06-s14-son; study etude-06-telephonie-son.md 1.2): the S10's own
+ * calliope_dram.bin as a second reference. Measured on the copy kept on the
+ * workstation (2 253 664 bytes, this SHA-256): the words at 0xca7bc are
+ * e3700001 0a000001, and that pair is in the file once. The words are
+ * checked again below before the write. fw_no_uf_report is 0 by default
+ * from this version on: with a reference, 1 would patch at every load; it
+ * is to be set only if the session shows the choppy call beyondx describes,
+ * and with x13alx's agreement (it changes the DSP's firmware in memory).
+ */
+static const char calliope_dram_b1_sha256[] =
+	"b3afb1a41154630f25284e2358af0b28936e6e8cc508d4552cfd56bf99bc57e8";
 static char calliope_dram_sha256[2 * SHA256_DIGEST_SIZE + 1];
 
 static void patch_firmware(void)
@@ -4762,17 +6035,14 @@ static void patch_firmware(void)
 	u32 *w = dram + FW_UF_OFF;
 
 	if (!fw_no_uf_report) {
-		pr_info(ZLOG "calliope_dram.bin not patched (fw_no_uf_report=0)\n");
-		return;
-	}
-	if (!calliope_dram_bx_sha256[0]) {
-		pr_info(ZLOG "calliope_dram.bin SHA-256 %s: no reference SHA-256 from beyondx: firmware not patched\n",
+		pr_info(ZLOG "calliope_dram.bin SHA-256 %s: not patched (fw_no_uf_report=0)\n",
 			calliope_dram_sha256);
 		return;
 	}
-	if (strcmp(calliope_dram_sha256, calliope_dram_bx_sha256)) {
-		pr_warn(ZLOG "calliope_dram.bin SHA-256 %s differs from beyondx's %s: firmware not patched\n",
-			calliope_dram_sha256, calliope_dram_bx_sha256);
+	if (strcmp(calliope_dram_sha256, calliope_dram_b1_sha256) &&
+	    (!calliope_dram_bx_sha256[0] || strcmp(calliope_dram_sha256, calliope_dram_bx_sha256))) {
+		pr_warn(ZLOG "calliope_dram.bin SHA-256 %s is not a known one (the S10's %s): firmware not patched\n",
+			calliope_dram_sha256, calliope_dram_b1_sha256);
 		return;
 	}
 	if (w[0] != 0xe3700001 || w[1] != 0x0a000001) {
@@ -4902,9 +6172,9 @@ static int dsp_start(struct device *dev)
 			ret = mmu_map(IOVA_WDMA4, wdma4_pa, VI_BYTES);
 		}
 	}
-	/* ztOS 0.5.3, 053-son: vss_cp only with seance_son */
-	if (vss_cp && !READ_ONCE(seance_son)) {
-		pr_warn(ZLOG "vss_cp=%d refused: seance_son=0 (the CP's VSS stays unmapped, stand-ins used)\n",
+	/* ztOS 0.5.3, 053-son: vss_cp only with seance_son; 0.6: or call_libre */
+	if (vss_cp && !call_key()) {
+		pr_warn(ZLOG "vss_cp=%d refused: seance_son=0 call_libre=0 (the CP's VSS stays unmapped, stand-ins used)\n",
 			vss_cp);
 		vss_cp = 0;
 	}
@@ -5037,9 +6307,10 @@ static int params_check(void)
 		pr_err(ZLOG "no vol_max (/etc/modprobe.d/zson-b1lte.conf): not loaded\n");
 		return -EINVAL;
 	}
-	if (vol_max < AMP_VOL_MIN || vol_max > AMP_VOL_MAX) {
-		pr_err(ZLOG "vol_max %d outside %d..%d (never over -6 dB): not loaded\n",
-		       vol_max, AMP_VOL_MIN, AMP_VOL_MAX);
+	if (vol_max < AMP_VOL_MIN || vol_max > vol_max_haut()) {
+		pr_err(ZLOG "vol_max %d outside %d..%d (%s): not loaded\n",
+		       vol_max, AMP_VOL_MIN, vol_max_haut(),
+		       vol_0db ? "vol_0db: never over 0 dB" : "never over -6 dB");
 		return -EINVAL;
 	}
 	for (i = 0; i < ARRAY_SIZE(g); i++) {

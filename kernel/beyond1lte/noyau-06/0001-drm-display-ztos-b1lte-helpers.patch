@@ -1,0 +1,21 @@
+--- a/drivers/gpu/drm/display/Kconfig
++++ b/drivers/gpu/drm/display/Kconfig
+@@ -106,3 +106,18 @@
+ 	  DRM KMS state helpers for HDMI.
+ 
+ endif # DRM_DISPLAY_HELPER
++
++config DRM_ZTOS_B1LTE_DISPLAY
++	tristate "ztOS (Galaxy S10, beyond1lte): display helpers for bx-decon and zdp-b1lte"
++	depends on DRM && OF
++	select DRM_DISPLAY_HELPER
++	select DRM_DISPLAY_DP_HELPER
++	select DRM_BRIDGE_CONNECTOR
++	select CEC_CORE
++	help
++	  Selects, as modules, the display helpers that the out-of-tree
++	  drivers of ztOS for the Galaxy S10 need: drm_display_helper with
++	  its DisplayPort helpers (zdp-b1lte, the DP link controller) and
++	  drm_bridge_connector (bx-decon, its DisplayPort output), and
++	  cec, which drm_bridge_connector pulls in. Builds no code itself.
++	  Written for ztOS by x13alx, with Claude (Anthropic), 2026-12-12.

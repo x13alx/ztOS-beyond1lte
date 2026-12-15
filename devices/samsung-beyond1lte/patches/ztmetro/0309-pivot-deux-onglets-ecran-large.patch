@@ -1,0 +1,71 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0309 de ztMETRO (un pivot à deux
+onglets sur un écran large ne répète pas son premier titre).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132, 0300 à 0308.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s03-coeur, ztOS 0.6, shell 3), à la demande du shell 26
+(Navigateur : à 900 points, « onglets privés onglets »).
+- Les onglets d'un pivot tournent en rond : après le titre suivant, l'en-tête
+  redessine le titre courant, qui déborde de l'écran d'un téléphone et dit
+  que la rangée continue. Sur un écran large, avec deux onglets, il tenait
+  en entier : un doublon.
+- Au repos : ce troisième titre n'est dessiné que s'il déborde (ou s'il y a
+  plus de deux onglets, pivot_after).
+- Pendant le glissement, dans le même cas : seuls les titres des deux
+  onglets de part et d'autre, le suivant apparaissant en fondu.
+- Au téléphone (360 points), rien ne change.
+
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -632,9 +632,15 @@ double zmc_pivot_next(cairo_t *cr, const
+ 		/* The tabs go round: after the next title comes this one again, as it
+ 		 * does while the tabs move. Drawn at rest too, or two short titles
+ 		 * show a third one that was not there a moment ago, popping in at the
+-		 * edge as soon as a finger moves them. */
+-		zmc_text(cr, zmc.pivot_after ? zmc.pivot_after : title, FONT_SEMILIGHT, 48,
+-			MARGIN - 3 + w + 16 + pivot_title_width(cr, next) + 16, 24, 0);
++		 * edge as soon as a finger moves them.
++		 * ztOS 0309: but two tabs on a wide screen (a tablet, 900 points) had
++		 * the whole of it on the screen, "tabs private tabs": a repeat, not a
++		 * title running off the edge. There, two titles only. */
++		const char *third = zmc.pivot_after ? zmc.pivot_after : title;
++		double x3 = MARGIN - 3 + w + 16 + pivot_title_width(cr, next) + 16;
++		if (zmc.pivot_after || x3 + pivot_title_width(cr, third) > zmc.width) {
++			zmc_text(cr, third, FONT_SEMILIGHT, 48, x3, 24, 0);
++		}
+ 		if (action) {
+ 			/* the next tab, to its right edge of the screen: before the
+ 			 * title's own hit, which would otherwise take the tap. It
+@@ -2299,9 +2305,16 @@ static bool draw_pivot(cairo_t *cr, int
+ 	double f = u - k0;
+ 	double strip = pivot_title_at(k0, a, b) + f * (pivot_title_at(k0 + 1, a, b) - pivot_title_at(k0, a, b));
+ 	band(cr, zmc.piv_cur, 0, CAPS_H, 0, 0, 1, scale);
++	/* ztOS 0309: two tabs whose three titles fit on the screen (see
++	 * zmc_pivot_next): only the two tabs either side of where the strip is,
++	 * and the one coming after them fading in as it comes */
++	bool fits = !zmc.pivot_after && MARGIN - 3 + a + b + (a - 16) <= zmc.width;
+ 	for (long k = k0 - 1; k <= k0 + 3; k++) {
+ 		/* each title once, cut from its own header: white for the tab
+ 		 * nearest the middle, grey for the rest, crossing at half way */
++		if (fits && (k < k0 || k > k0 + 2)) {
++			continue;
++		}
+ 		if (zmc.pivot_after && k >= 2) {
+ 			/* more than two tabs: what follows the other tab is in that
+ 			 * tab's own header, already grey, not this tab again */
+@@ -2313,7 +2326,11 @@ static bool draw_pivot(cairo_t *cr, int
+ 		cairo_surface_t *src = k % 2 == 0 ? zmc.piv_cur : zmc.piv_other;
+ 		double at = pivot_title_at(k, a, b) - strip, span = k % 2 == 0 ? a : b;
+ 		double light = clamp01((w * 0.5 + 30 - fabs(u - k) * w) / 60);
+-		band_x(cr, src, CAPS_H, HEADER_H, at, at + span, at, 0, 0.38 + 0.62 * light, scale);
++		double alpha = 0.38 + 0.62 * light;
++		if (fits && k == k0 + 2) {
++			alpha *= f;	/* ztOS 0309 */
++		}
++		band_x(cr, src, CAPS_H, HEADER_H, at, at + span, at, 0, alpha, scale);
+ 	}
+ 	for (long k = k0; k <= k0 + 1; k++) {
+ 		band(cr, k % 2 == 0 ? zmc.piv_cur : zmc.piv_other, HEADER_H, h, x + k * w, 0, 1, scale);

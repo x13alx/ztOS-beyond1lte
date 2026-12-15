@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-14, ztOS 0.6 (shell 5)
+// Galaxy S10 (beyond1lte) : la session active du téléphone peut DÉMARRER les
+// quatre instances de ztos-temoin@.service ci-dessous, et elles seules, sans
+// mot de passe (ztMETRO 0507 : interrupteurs « IPv6 » et « son des appels » de
+// Paramètres). L'unité ne fait que poser ou retirer un témoin de
+// /var/lib/ztos (ztos-temoin). Aucun autre verbe, aucune autre instance,
+// aucune autre unité.
+polkit.addRule(function(action, subject) {
+	var permises = ["ztos-temoin@donnees-ipv6-on.service", "ztos-temoin@donnees-ipv6-off.service",
+		"ztos-temoin@son-appel-on.service", "ztos-temoin@son-appel-off.service"];
+	if (action.id == "org.freedesktop.systemd1.manage-units" &&
+	    permises.indexOf(action.lookup("unit")) >= 0 &&
+	    action.lookup("verb") == "start" &&
+	    subject.local && subject.active) {
+		return polkit.Result.YES;
+	}
+});

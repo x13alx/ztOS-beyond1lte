@@ -1,0 +1,4 @@
+# shell 12, appareil photo (2026-12-14) : le principal (S2MPB03, CSIS0, arbre) et le paquet libcamera
+cam-principal|test-cam-principal-b1lte.sh|
+libcamera-ztos|test-libcamera-ztos-b1lte.sh|
+zcam-af|test-zcam-af-b1lte.sh|

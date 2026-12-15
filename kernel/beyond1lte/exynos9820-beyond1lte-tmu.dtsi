@@ -51,12 +51,12 @@
 			polling-delay = <1000>;
 			thermal-sensors = <&zt_tmu 0>;
 			trips {
-				big-passif {
+				big_passif: big-passif {
 					temperature = <83000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
-				big-critique {
+				big_critique: big-critique {
 					temperature = <115000>;
 					hysteresis = <5000>;
 					type = "critical";
@@ -69,12 +69,12 @@
 			polling-delay = <1000>;
 			thermal-sensors = <&zt_tmu 1>;
 			trips {
-				mid-passif {
+				mid_passif: mid-passif {
 					temperature = <83000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
-				mid-critique {
+				mid_critique: mid-critique {
 					temperature = <115000>;
 					hysteresis = <5000>;
 					type = "critical";
@@ -87,7 +87,7 @@
 			polling-delay = <1000>;
 			thermal-sensors = <&zt_tmu 2>;
 			trips {
-				little-critique {
+				little_critique: little-critique {
 					temperature = <115000>;
 					hysteresis = <5000>;
 					type = "critical";
@@ -100,12 +100,12 @@
 			polling-delay = <1000>;
 			thermal-sensors = <&zt_tmu 3>;
 			trips {
-				g3d-passif {
+				g3d_passif: g3d-passif {
 					temperature = <88000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
-				g3d-critique {
+				g3d_critique: g3d-critique {
 					temperature = <115000>;
 					hysteresis = <5000>;
 					type = "critical";
@@ -118,7 +118,7 @@
 			polling-delay = <1000>;
 			thermal-sensors = <&zt_tmu 4>;
 			trips {
-				isp-critique {
+				isp_critique: isp-critique {
 					temperature = <115000>;
 					hysteresis = <5000>;
 					type = "critical";

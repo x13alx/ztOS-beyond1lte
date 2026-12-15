@@ -1,0 +1,17 @@
+# Galaxy S10 (beyond1lte), ztOS 0.6 : la veille légère, zveille
+# (kernel/beyond1lte/veille/zveille.c, docs/versions/06-journal-s12.md). Coupé
+# sans /var/lib/ztos/veille.on (zveille sort aussi sans « legere » dedans).
+# zveille ne dort jamais sans le chien de garde du SoC au noyau
+# (zchien-b1lte.service) ni sans son crochet (/usr/local/lib/zveille/crochet).
+# Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12.
+# Activé par layer.sh (lien dans multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zveille (Galaxy S10) : veille légère
+ConditionPathExists=/var/lib/ztos/veille.on
+Wants=zchien-b1lte.service
+After=zchien-b1lte.service zenergie-b1lte.service
+
+[Service]
+ExecStart=/usr/local/sbin/zveille
+Restart=on-failure
+RestartSec=10

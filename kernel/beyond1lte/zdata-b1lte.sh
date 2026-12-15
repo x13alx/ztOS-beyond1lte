@@ -48,6 +48,16 @@
 #                 interruption. Si le démontage échoue : remontage en lecture
 #                 seule, $RUN/zdata est gardé (plus aucun zdata ne démarre)
 #                 et jamais effacé tant que quelque chose y est monté.
+#   zdata usb-etat          LECTURE SEULE (2026-12-14, shell par USB) : le
+#                 témoin var/lib/ztos/recovery-usb.demande, posé par ztOS
+#                 (zrecovery-installation, root) quand il redémarre en
+#                 recovery pour une installation depuis le PC. Comme
+#                 console-etat : 0 « USB demande », 5 « USB pas demande »,
+#                 3, 6 et 1.
+#   zdata usb-effacer       retire ce témoin, et RIEN d'autre (comme
+#                 console-off : mêmes gardes, même ouverture, relu absent).
+#                 Lancé par /etc/zrecovery/usb-shell demande, qui n'ouvre le
+#                 shell qu'une fois le témoin effacé.
 #   zdata         (sans argument, ou mot inconnu) : usage, code 2, rien fait
 #
 # Créer, c'est : « zufs flash » (userdata et son disque seuls écrivables,
@@ -72,8 +82,8 @@
 # ZDATA_MOUNTS. Messages en ASCII.
 set -uf
 case "${1:-}:$#" in
-etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1) MODE=$1 ;;
-*) echo "usage : zdata etat | zdata creer-userdata | zdata effacer-userdata | zdata console-etat | zdata nv-etat | zdata console-on | zdata console-off" >&2; exit 2 ;;
+etat:1|creer-userdata:1|effacer-userdata:1|console-etat:1|nv-etat:1|console-on:1|console-off:1|usb-etat:1|usb-effacer:1) MODE=$1 ;;
+*) echo "usage : zdata etat | zdata creer-userdata | zdata effacer-userdata | zdata console-etat | zdata nv-etat | zdata console-on | zdata console-off | zdata usb-etat | zdata usb-effacer" >&2; exit 2 ;;
 esac
 ZUFS=${ZDATA_ZUFS:-/bin/zufs}
 RUN=${ZDATA_RUN:-/run}
@@ -85,6 +95,8 @@ MOUNTS=${ZDATA_MOUNTS:-/proc/mounts}
 # du système en marche ; docs/versions/052-etat.md, section 7.1)
 TEMOIN_DIR=var/lib/ztos
 TEMOIN=$TEMOIN_DIR/console-serie.on
+# le témoin de la demande d'installation depuis le PC (shell par USB, 2026-12-14)
+case $MODE in usb-*) TEMOIN=$TEMOIN_DIR/recovery-usb.demande ;; esac
 DCH_MB=${ZDATA_DISCARD_MB:-8192}
 DCH=$((DCH_MB * 1048576))
 PSIZE=119126622208	# PARTNAME=userdata, relevé du 2026-11-22 (règle 12)
@@ -104,6 +116,23 @@ octets() {	# octets FICHIER DEBUT NOMBRE : en hexadécimal, séparés d'une espa
 # valide CHEMIN : superbloc ext (53 ef à 1024+56) d'étiquette ZR_DATA (à 1024+120)
 valide() {
 	[ "$(octets "$1" 1080 2)" = "53 ef" ] && [ "$(octets "$1" 1144 16)" = "$LABEL" ]
+}
+# 0.6 (revue du shell 13, défaut I3, 2026-12-14) : une lecture qui échoue ne
+# veut pas dire « pas de données ». etat_donnees CHEMIN : 0 ZR_DATA lu ;
+# 3 lu en entier, ce n'est pas ZR_DATA ; 1 ILLISIBLE (moins d'octets que
+# demandé : erreur d'entrée-sortie, partition qui ne répond pas). Seul le
+# code 3 autorise à créer des données ; 1 arrête tout, rien n'est écrit.
+octets_lus() {	# octets_lus FICHIER DEBUT NOMBRE : octets, ou code 1 si lecture courte
+	set -- "$(octets "$1" "$2" "$3")" "$3"
+	set -- "$1" "$2" $1
+	[ $(($# - 2)) = "$2" ] || return 1
+	echo "$1"
+}
+etat_donnees() {
+	m=$(octets_lus "$1" 1080 2) || return 1
+	l=$(octets_lus "$1" 1144 16) || return 1
+	[ "$m" = "53 ef" ] && [ "$l" = "$LABEL" ] && return 0
+	return 3
 }
 
 # lecture : LA partition PARTNAME=userdata, par son nom et sa taille, sans
@@ -129,8 +158,12 @@ userdata_lecture() {
 # --- etat : rien n'est changé -------------------------------------------
 if [ "$MODE" = etat ]; then
 	userdata_lecture || exit 1
-	if valide "$DEV/$P"; then echo "ZDATA valide"; exit 0; fi
-	echo "ZDATA absente"; exit 3
+	etat_donnees "$DEV/$P"
+	case $? in
+	0) echo "ZDATA valide"; exit 0 ;;
+	3) echo "ZDATA absente"; exit 3 ;;
+	*) echo "ZDATA illisible : superbloc de $P non lu (rien n'est fait)" >&2; exit 1 ;;
+	esac
 fi
 
 # --- la console série : le témoin dans les données montées ---------------
@@ -204,7 +237,7 @@ die() { log "ARRET : $*"; exit 1; }
 demonter() {
 	sync
 	if umount "$M" 2> "$W/umount.err"; then
-		case $MODE in console-etat|nv-etat) ;; *) log "donnees demontees" ;; esac
+		case $MODE in console-etat|nv-etat|usb-etat) ;; *) log "donnees demontees" ;; esac
 	else
 		log "ALERTE : demontage refuse ($(tail -n 1 "$W/umount.err")) : remontage en lecture seule"
 		mount -o remount,ro "$M" 2>/dev/null || log "ALERTE : remontage en lecture seule refuse"
@@ -215,7 +248,7 @@ demonter() {
 }
 fin() {
 	[ -z "$MONTE" ] || demonter
-	case $MODE in console-etat|nv-etat) ;; *)	# les lectures n'ont ouvert aucun verrou
+	case $MODE in console-etat|nv-etat|usb-etat) ;; *)	# les lectures n'ont ouvert aucun verrou
 		$ZUFS ro >> "$W/zufs.log" 2>&1 && log "verrou remis (zufs ro)" || log "ALERTE : zufs ro a echoue"
 		tail -n 3 "$W/zufs.log" 2>/dev/null ;;
 	esac
@@ -229,10 +262,15 @@ mkdir -p "$W" || exit 2
 trap fin EXIT
 trap 'exit 1' INT TERM HUP
 
-# --- console-etat et nv-etat : lecture seule, aucun verrou changé ---------
-case $MODE in console-etat|nv-etat)
+# --- console-etat, nv-etat et usb-etat : lecture seule, aucun verrou changé
+case $MODE in console-etat|nv-etat|usb-etat)
 	userdata_lecture || exit 1
-	valide "$DEV/$P" || { echo "ZDATA absente"; exit 3; }
+	etat_donnees "$DEV/$P"
+	case $? in
+	0) ;;
+	3) echo "ZDATA absente"; exit 3 ;;
+	*) echo "ZDATA illisible : superbloc de $P non lu" >&2; exit 1 ;;
+	esac
 	mkdir -p "$M" || exit 1
 	mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$DEV/$P" "$M" 2> "$W/mount.err" ||
 		{ echo "zdata: montage en lecture seule refuse : $(tail -n 1 "$W/mount.err")" >&2; exit 1; }
@@ -260,6 +298,16 @@ if [ "$MODE" = console-etat ]; then
 	esac
 	exit $e
 fi
+if [ "$MODE" = usb-etat ]; then
+	console_lire "$M"; e=$?
+	case $e in
+	0) echo "USB demande" ;;
+	5) echo "USB pas demande" ;;
+	6) echo "ZDATA jamais demarree : $RAISON" ;;
+	*) echo "USB illisible : $RAISON" ;;
+	esac
+	exit $e
+fi
 
 log "debut, $MODE"
 
@@ -284,7 +332,7 @@ TGT0=$T
 log "cible $TGT0 ($PSIZE octets)"
 
 # --- console-on, console-off : le témoin seul ------------------------------
-if [ "$MODE" = console-on ] || [ "$MODE" = console-off ]; then
+if [ "$MODE" = console-on ] || [ "$MODE" = console-off ] || [ "$MODE" = usb-effacer ]; then
 	valide "$TGT0" || { log "REFUS : pas de donnees ZR_DATA valides sur $TGT0 ; rien ecrit"; exit 3; }
 	mkdir -p "$M" || die "dossier de montage"
 	tgt || die "montage : cible non conforme"
@@ -298,7 +346,16 @@ if [ "$MODE" = console-on ] || [ "$MODE" = console-off ]; then
 	6) log "REFUS : $RAISON ; le premier demarrage remplacerait /var : rien ecrit"; exit 6 ;;
 	*) log "REFUS : $RAISON ; rien ecrit"; exit 1 ;;
 	esac
-	if [ "$MODE" = console-on ] && [ $e = 0 ]; then
+	if [ "$MODE" = usb-effacer ]; then
+		if [ $e = 5 ]; then
+			log "pas de demande d'installation : pas de temoin, rien ecrit"
+		else
+			tgt || die "ecriture : cible non conforme"
+			rm -f "$M/$TEMOIN" || die "retrait du temoin refuse"
+			console_lire "$M"; [ $? = 5 ] || die "temoin retire mais relu : $RAISON"
+			log "demande d'installation lue : temoin $TEMOIN retire"
+		fi
+	elif [ "$MODE" = console-on ] && [ $e = 0 ]; then
 		log "console deja allumee : le temoin $TEMOIN existe, rien ecrit"
 	elif [ "$MODE" = console-off ] && [ $e = 5 ]; then
 		log "console deja eteinte : pas de temoin, rien ecrit"
@@ -322,9 +379,13 @@ if [ "$MODE" = console-on ] || [ "$MODE" = console-off ]; then
 	exit 0
 fi
 
-if [ "$MODE" = creer-userdata ] && valide "$TGT0"; then
-	log "REFUS : des donnees ZR_DATA valides existent ; creer-userdata ne les detruit pas"
-	exit 4
+if [ "$MODE" = creer-userdata ]; then
+	etat_donnees "$TGT0"
+	case $? in
+	0) log "REFUS : des donnees ZR_DATA valides existent ; creer-userdata ne les detruit pas"; exit 4 ;;
+	3) ;;
+	*) log "REFUS : superbloc de $TGT0 illisible ; des donnees peuvent s'y trouver, rien n'est efface (I3)"; exit 1 ;;
+	esac
 fi
 [ $((PSIZE % 1048576)) = 0 ] && [ "$DCH_MB" -ge 1 ] || die "taille de morceau incoherente"
 Z1=$(dd if=/dev/zero bs=1M count=1 2>/dev/null | sha256sum | cut -d' ' -f1)

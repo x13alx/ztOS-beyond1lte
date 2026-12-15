@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Galaxy S10 (beyond1lte) : la prise USB-C de la MAX77705 (CCIC, 0x25) tenue
+ * par le noyau (0.6, ligne 3 ; docs/versions/06-charge.md, sections 11 et
+ * 13). Écrit pour ztOS beyond1lte, 2026-12-12 ; revu le 2026-12-14 (0.6, lot
+ * L6, shell 13) : l'interruption USBC du cœur.
+ *
+ * Inclus APRÈS exynos9820-beyond1lte-max77705.dtsi (cœur et jauge, et
+ * l'étiquette max77705_coeur), et seulement avec MAX77705_PRISE=1 (exige
+ * MAX77705_CHG=1) : sans elle, aucun nœud à 0x25. NOTRE compatible : seul
+ * max77705-prise-b1lte s'y lie.
+ *
+ * Interruption : la source 3 (USBC) du cœur, la seule que le contrat donne à
+ * la prise (docs/versions/06-max77705-irq.md, 3.2 ; controle_dtb_irq_max77705).
+ * Le module ne la demande qu'en mode reel, après avoir posé les masques de
+ * la prise ; en dry, la source reste masquée au cœur et la prise est relue
+ * toutes les 2 s.
+ *
+ * Ni « connector » : la classe typec (rôle hôte, sortie vidéo) n'est pas dans
+ * ce lot, et CONFIG_TYPEC n'est pas dans notre noyau.
+ *
+ * Adresse : 0x25 (« Slave addr = 0x4A: USBC », max77705-private.h de Samsung
+ * l.160, 0x4A sur 8 bits ; l'adresse que zchg et pre-usb lisent).
+ */
+
+&hsi2c_cmgp3 {
+	typec@25 {
+		compatible = "ztos,max77705-prise-b1lte";
+		reg = <0x25>;
+		interrupt-parent = <&max77705_coeur>;
+		interrupts = <3>;
+	};
+};

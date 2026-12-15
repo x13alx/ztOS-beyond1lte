@@ -1,0 +1,233 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : la prochaine alarme sur
+l'écran de verrouillage. Demande du shell 23 (06-s23-pret.md, « Tuile vivante :
+ce que le shell 4 pose », point 3 ; marche A4 de l'étude de l'alarme).
+
+zalarmd écrit la tuile vivante de l'Horloge dans $XDG_RUNTIME_DIR/ztos-live/
+zthorloge (title=prochaine alarme, value=07:00, line=lundi 11…). Le verrou
+lit ce même fichier, que la tuile soit sur l'accueil ou non, quand live_read
+passe (la même surveillance inotify de ztos-live/, rien n'est interrogé à
+intervalles) : une ligne « 07:00 lundi 11 » sous la date, en 18 points,
+précédée d'un cadran dessiné (pas un émoji d'une police). Le bloc de l'heure
+monte de 26 points pour elle (lock_alarm_lift, comme pour la rangée du
+lecteur de 0402) ; la rangée du lecteur reste sous elle, les notifications
+sous la rangée. Fichier absent, ou minuteur seul : rien. Le calque du bloc
+passe de 220 à 232 points de haut pour la contenir.
+
+Rendu au banc : lock-alarm.png (alarme et lecteur), positions vérifiées dans
+le journal du rendu. Essai : scripts/test-accueil-06.sh, section 0409 (6 essais
+de logique de lecture du fichier, 2 contrôles du texte, 3 du rendu).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -1143,6 +1143,8 @@ struct zt_server {
+ 	float lock_y;			/* 0 covering the screen, -height pushed off the top */
+ 	float lock_lift;		/* the Metro lock's clock block: 0 low, 1 raised with the notification row shown */
+ 	float lock_media_lift;		/* ztOS 0402: and 1 raised again for the row of what is playing, under the date */
++	float lock_alarm_lift;		/* ztOS 0409: and 1 raised again for the next alarm's line */
++	char lock_alarm[96];		/* ztOS 0409: "07:00 lundi 11", from zalarmd's tile signal; "" none */
+ 	bool keypop;			/* the pressed key shown enlarged above the finger */
+ 	float keypop_x, keypop_y;
+ 	/* ztOS 0063: a letter held shows its accented letters over it, in the
+@@ -5102,6 +5104,59 @@ static void tile_signal_commit(struct zt_server *server, int i) {
+ 	tile_faces(server, i);
+ }
+ 
++/* ztOS (Galaxy S10) 0409: the lock screen reads a tile signal of its own,
++ * whether or not the tile is on Start: zalarmd's ztos-live/zthorloge
++ * ("title=prochaine alarme", "value=07:00", the first "line=" its day). Out:
++ * "07:00 lundi 11", or "" with no alarm set (no file, a timer only). The
++ * same inotify as the tiles' tells it; nothing is polled for it. */
++#define LOCK_ALARM_KEY	"zthorloge"
++static void lock_alarm_parse(const char *path, char *out, size_t size) {
++	char line[300], value[64] = "", day[96] = "";
++	bool alarm = false, first_line = true;
++	out[0] = 0;
++	FILE *f = fopen(path, "r");
++	if (!f) {
++		return;
++	}
++	while (fgets(line, sizeof(line), f)) {
++		line[strcspn(line, "\r\n")] = 0;
++		if (!strncmp(line, "title=", 6)) {
++			alarm = !strcmp(line + 6, "prochaine alarme") || !strcmp(line + 6, "next alarm");
++		} else if (!strncmp(line, "value=", 6)) {
++			snprintf(value, sizeof(value), "%.63s", line + 6);
++		} else if (!strncmp(line, "line=", 5) && first_line) {
++			snprintf(day, sizeof(day), "%.95s", line + 5);
++			first_line = false;
++		}
++	}
++	fclose(f);
++	if (alarm && value[0]) {
++		snprintf(out, size, day[0] ? "%.40s %.50s" : "%.40s", value, day);
++		for (char *c = out; *c; c++) {
++			if ((unsigned char)*c < 0x20) *c = ' ';
++		}
++	}
++}
++
++static void draw_lock_clock(struct zt_server *server);
++static void lock_lift_sync(struct zt_server *server, bool animated);
++static void lock_alarm_read(struct zt_server *server) {
++	char path[384], now[sizeof(server->lock_alarm)];
++	runtime_file(path, sizeof(path), "ztos-live/" LOCK_ALARM_KEY);
++	lock_alarm_parse(path, now, sizeof(now));
++	if (!strcmp(now, server->lock_alarm)) {
++		return;
++	}
++	wlr_log(WLR_INFO, "lock: next alarm \"%s\"", now);
++	memcpy(server->lock_alarm, now, sizeof(now));
++	if (server->width == 0 || retro_on(server) || !server->lock_layer.tex) {
++		return;
++	}
++	draw_lock_clock(server);
++	lock_lift_sync(server, true);
++	damage(server);
++}
++
+ /* Signals that came as a file: once for each tile that has one, and for the
+  * ones whose file has gone. Told by inotify when the directory changes. */
+ static void live_read(struct zt_server *server) {
+@@ -5144,6 +5199,7 @@ static void live_read(struct zt_server *server) {
+ 		t->live_mtime = mtime;
+ 		tile_signal_commit(server, i);
+ 	}
++	lock_alarm_read(server);	/* ztOS 0409 */
+ }
+ 
+ /* `signal KEY|field=value|...` on the control pipe */
+@@ -7792,7 +7848,7 @@ static void retro_paint_lock(struct zt_server *server, cairo_t *cr) {
+  * at rest, and NAV_H + 16 is the room wanted below it. */
+ #define LOCK_LIFT (NAV_H + 16 - 43)
+ #define LOCK_CLOCK_Y(server) ((double)(server)->height - 280)	/* the clock layer's top */
+-#define LOCK_CLOCK_H 220.0
++#define LOCK_CLOCK_H 232.0	/* (ztOS 0409: 220, and room for the alarm line under the date) */
+ #define LOCK_NOTE_Y(server) ((double)(server)->height - 100)	/* the row layer's top */
+ #define LOCK_NOTE_H 80.0
+ 
+@@ -7849,6 +7905,11 @@ static int media_button_at(double x, double bx, double bw) {
+ #define LOCK_MEDIA_BW	48.0
+ #define LOCK_MEDIA_BX(server)	((server)->width - 10 - 3 * LOCK_MEDIA_BW)
+ #define LOCK_MEDIA_PITCH	44.0	/* from the date's top to the row's, and how far the clock rises for it */
++/* ztOS (Galaxy S10) 0409: the next alarm, asked by the Clock's shell (23):
++ * one line under the date, in the clock block, which rises by
++ * LOCK_ALARM_PITCH for it; the row of what is playing stays under it */
++#define LOCK_ALARM_DY		40.0	/* from the date's top to the alarm line's */
++#define LOCK_ALARM_PITCH	26.0
+ 
+ /* ztOS 0402: the row's top on the lock at rest (lock_y aside), now: under
+  * the date wherever the two lifts have it */
+@@ -7914,6 +7975,49 @@ static void lock_clock_paint(struct zt_server *server, cairo_t *cr) {
+ 	draw_text(cr, line, FONT_SEMILIGHT, 30, 20, server->height - 156, 0, 0, false);
+ 	zt_strftime(line, sizeof(line), ZT_("%B %-d"), &tm);
+ 	draw_text(cr, line, FONT_SEMILIGHT, 30, 20, server->height - 120, 0, 0, false);
++	if (server->lock_alarm[0]) {
++		/* ztOS 0409: the next alarm under the date, smaller, a clock face
++		 * before it (drawn, not a font's emoji) */
++		double y = server->height - 120 + LOCK_ALARM_DY, cx = 28, cy = y + 12, r = 7.5;
++		cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
++		cairo_set_line_width(cr, 1.6);
++		cairo_new_path(cr);
++		cairo_arc(cr, cx, cy, r, 0, 2 * M_PI);
++		cairo_move_to(cr, cx, cy - r * 0.6);
++		cairo_line_to(cr, cx, cy);
++		cairo_line_to(cr, cx + r * 0.45, cy + r * 0.25);
++		cairo_stroke(cr);
++		draw_text(cr, server->lock_alarm, FONT_SEMILIGHT, 18, 42, y, server->width - 62, 0, false);
++	}
++}
++
++/* ztOS 0409: the date's top on the lock at rest (lock_y aside), now */
++static double lock_date_y(struct zt_server *server) {
++	return lock_media_y(server) - LOCK_MEDIA_PITCH - LOCK_ALARM_PITCH * server->lock_alarm_lift;
++}
++
++/* ztOS 0402, 0409: the clock block and the row of what is playing in a
++ * picture, on black, as the lock shows them at rest (a render's) */
++static void lock_render_png(struct zt_server *server, const char *path) {
++	double sc = server->scale > 0.0f ? server->scale : 4.0;
++	cairo_surface_t *pic = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
++		(int)ceil(server->width * sc), (int)ceil(server->height * sc));
++	cairo_t *cr = cairo_create(pic);
++	cairo_scale(cr, sc, sc);
++	cairo_set_source_rgb(cr, 0, 0, 0);
++	cairo_paint(cr);
++	cairo_save(cr);
++	cairo_translate(cr, 0, -LOCK_LIFT * server->lock_lift - LOCK_MEDIA_PITCH * server->lock_media_lift -
++		LOCK_ALARM_PITCH * server->lock_alarm_lift);
++	lock_clock_paint(server, cr);
++	cairo_restore(cr);
++	if (server->media) {
++		cairo_translate(cr, 0, lock_media_y(server));
++		lock_media_paint(server, cr);
++	}
++	cairo_destroy(cr);
++	cairo_surface_write_to_png(pic, path);
++	cairo_surface_destroy(pic);
+ }
+ 
+ /* The row of each app's glyph (or initial) with its count, as Windows Phone's,
+@@ -7980,6 +8084,8 @@ static void lock_lift_sync(struct zt_server *server, bool animated) {
+ 	/* ztOS 0402: and again for the row of what is playing, while a player
+ 	 * is there: the same 300 ms, the two lifts one over the other */
+ 	lock_lift_to(server, &server->lock_media_lift, server->media ? 1.0f : 0.0f, animated);
++	/* ztOS 0409: and for the next alarm's line */
++	lock_lift_to(server, &server->lock_alarm_lift, server->lock_alarm[0] ? 1.0f : 0.0f, animated);
+ }
+ 
+ /* The notifications changed (one arrived, or they were cleared). */
+@@ -20394,9 +20500,12 @@ static void render_frame(struct zt_server *server) {
+ 		/* (ztOS 0021: the clock and the notification row go while the pad is up) */
+ 		/* ztOS 0402: and by LOCK_MEDIA_PITCH more for the row of what is playing */
+ 		float media_lift = server->lock_media_lift < 0.0f ? 0.0f : server->lock_media_lift > 1.0f ? 1.0f : server->lock_media_lift;
++		/* ztOS 0409: and by LOCK_ALARM_PITCH for the next alarm's line */
++		float alarm_lift = server->lock_alarm_lift < 0.0f ? 0.0f : server->lock_alarm_lift > 1.0f ? 1.0f : server->lock_alarm_lift;
+ 		if (server->lock_clock_layer.tex && !server->pc_pad) {
+ 			layer_draw(server, &server->lock_clock_layer, 0,
+-				server->lock_y + (float)LOCK_CLOCK_Y(server) - LOCK_LIFT * lift - (float)LOCK_MEDIA_PITCH * media_lift, 1.0f);
++				server->lock_y + (float)LOCK_CLOCK_Y(server) - LOCK_LIFT * lift - (float)LOCK_MEDIA_PITCH * media_lift -
++				(float)LOCK_ALARM_PITCH * alarm_lift, 1.0f);
+ 		}
+ 		if (server->lock_note_layer.tex && lift > 0.0f && !server->pc_pad) {
+ 			layer_draw(server, &server->lock_note_layer, 0,
+@@ -21712,28 +21821,24 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 		 * is and that a finger on each button finds it there */
+ 		{
+ 			lock_lift_sync(server, false);	/* (a render has no lock layer to call it: at once) */
+-			double sc = server->scale > 0.0f ? server->scale : 4.0, top = lock_media_y(server);
+-			cairo_surface_t *pic = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
+-				(int)ceil(server->width * sc), (int)ceil(server->height * sc));
+-			cairo_t *cr = cairo_create(pic);
+-			cairo_scale(cr, sc, sc);
+-			cairo_set_source_rgb(cr, 0, 0, 0);
+-			cairo_paint(cr);
+-			cairo_save(cr);
+-			cairo_translate(cr, 0, -LOCK_LIFT * server->lock_lift - LOCK_MEDIA_PITCH * server->lock_media_lift);
+-			lock_clock_paint(server, cr);
+-			cairo_restore(cr);
+-			cairo_translate(cr, 0, top);
+-			lock_media_paint(server, cr);
+-			cairo_destroy(cr);
++			double top = lock_media_y(server);
+ 			char path[512];
+ 			snprintf(path, sizeof(path), "%s/lock-playing.png", dir);
+-			cairo_surface_write_to_png(pic, path);
+-			cairo_surface_destroy(pic);
++			lock_render_png(server, path);
+ 			wlr_log(WLR_INFO, "render: lock row: lifts %.0f %.0f, top %.0f of %d, date at %.0f, row %.0f high, buttons from %.0f, %.0f wide",
+ 				server->lock_lift, server->lock_media_lift, top, server->height,
+ 				(double)server->height - 120 - LOCK_LIFT * server->lock_lift - LOCK_MEDIA_PITCH * server->lock_media_lift,
+ 				LOCK_MEDIA_H, LOCK_MEDIA_BX(server), LOCK_MEDIA_BW);
++			/* ztOS 0409: with the next alarm under the date (lock-alarm.png) */
++			snprintf(server->lock_alarm, sizeof(server->lock_alarm), "%s", "07:00 lundi 11");
++			lock_lift_sync(server, false);
++			snprintf(path, sizeof(path), "%s/lock-alarm.png", dir);
++			lock_render_png(server, path);
++			wlr_log(WLR_INFO, "render: lock alarm: lift %.0f, date at %.0f, its line at %.0f, row at %.0f",
++				server->lock_alarm_lift, lock_date_y(server), lock_date_y(server) + LOCK_ALARM_DY, lock_media_y(server));
++			server->lock_alarm[0] = 0;
++			lock_lift_sync(server, false);
++			wlr_log(WLR_INFO, "render: lock alarm gone: lift %.0f", server->lock_alarm_lift);
+ 		}
+ 		for (int b = 0; b < 3; b++) {
+ 			media_cmd(server, b);

@@ -1,0 +1,398 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0311 de ztMETRO (une colonne qui
+défile seule, rappel .pane de struct zmc_app).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132, 0300 à 0310.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s03-coeur, ztOS 0.6, shell 3), à la demande du shell 2 (Messages
+sur tablette : la liste et le fil côte à côte ; avec un seul défilement par
+page, un long fil faisait remonter la liste avec lui).
+- .pane(cr, page, &x, &w) : avec cr NULL, la place de la colonne (1) ou pas
+  de colonne (0) ; avec un cr, la dessiner (coin haut gauche en 0, 0, w de
+  large) et rendre sa hauteur.
+- Elle est dessinée entière dans une image à part, posée sur la page entre
+  le titre et le pied, déplacée par son propre défilement ; un doigt posé
+  dedans ne fait défiler qu'elle (avec l'élan, comme la page) ; un toucher y
+  donne ses zones (ses propres points, son défilement compté) à .activate.
+- Redessinée avec la page ; son défilement est gardé sur la même page.
+  Pas dessinée pendant un changement de page ni un glissement d'onglets.
+- Sans .pane, rien ne change.
+
+--- a/core/zrnmetrocore.h
++++ b/core/zrnmetrocore.h
+@@ -123,6 +123,18 @@ struct zmc_app {
+ 	 * foot's tap is off (a swipe along tabs, a pull past the last one).
+ 	 * Not taken, it stays the foot's: no tap, nothing else. */
+ 	double (*footer)(cairo_t *cr, int page);
++	/* ztOS 0311: a column that scrolls by itself, beside the page (a
++	 * tablet's list next to a long conversation). Called with cr NULL: set
++	 * *x and *w (points across) and return 1 if `page` has one, 0 if not;
++	 * this is asked often: nothing but the answer. Called with a cr: draw
++	 * it, its top left at 0, 0, *w across, and return how tall it is. It
++	 * sits under the title, down to the foot (if any), over the page, which
++	 * leaves that place empty. A finger put down in it scrolls it alone (the
++	 * page does not move); a tap there gives what it registered
++	 * (zmc_add_hit, in its own points) to .activate. Drawn again with the
++	 * page (zmc_redraw); where it is scrolled is kept while on that page.
++	 * Not drawn while a page turns or the tabs slide. */
++	double (*pane)(cairo_t *cr, int page, double *x, double *w);
+ 	/* ztOS 0303: the window has a new size (zmc.width, zmc.height: the
+ 	 * screen turned, a larger screen, a window resized), taken whole between
+ 	 * two frames: drop what was measured or drawn for the old one. By then
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -795,6 +795,7 @@ static struct zmc_buffer *buffer_get(int
+ 
+ /* the app's step for each frame (zmc_on_frame), or none */
+ static void (*frame_hook)(void);
++static bool pane_coast(void);	/* ztOS 0311 */
+ 
+ void zmc_on_frame(void (*step)(void)) {
+ 	frame_hook = step;
+@@ -816,6 +817,9 @@ static void frame_done(void *data, struc
+ 	if (coasting) {
+ 		fling_step();
+ 	}
++	if (pane_coast()) {	/* ztOS 0311: the column coasting (not the page) */
++		coasting = true;
++	}
+ 	if (frame_hook) {
+ 		frame_hook();	/* may end itself (zmc_on_frame(NULL)) */
+ 	}
+@@ -2580,6 +2584,250 @@ static bool foot_touch_up(int32_t id) {
+ 	return true;
+ }
+ 
++/* ---- ztOS 0311: a column that scrolls by itself ------------------------------
++ *
++ * The page has one scroll. A column of its own (zmc_app.pane) is drawn whole
++ * into a picture, as tall as it is, and laid over the page between the title
++ * and the foot, moved by its own scroll; a finger put down in it moves that
++ * scroll only, and coasts as the page does. Its hits are its own, in its own
++ * points: a tap is looked up there with its scroll. */
++#define PANE_HITS	512
++#define PANE_MAX_H	30000.0	/* points: a list longer than that is the app's to cut */
++static struct {
++	cairo_surface_t *surface;
++	bool drawn, on;
++	unsigned gen;
++	int page, scale, width, height;
++	double x, w, content_h, scroll;
++	struct zmc_hit hits[PANE_HITS];
++	int n_hits;
++	bool down, moved, fling;
++	int32_t id;
++	double down_x, down_y, down_scroll, last_y, vel;
++	uint32_t last_time, fling_last;
++} pane;
++
++/* where the column shows on the screen, top and bottom, in points */
++static void pane_area(double *top, double *bottom) {
++	double f = foot_height(zmc.page);
++	*top = HEADER_H;
++	*bottom = zmc.height - (f > 0 ? f + zmc.safe_bottom : 0);
++}
++
++static double pane_scroll_max(void) {
++	double top, bottom;
++	pane_area(&top, &bottom);
++	return pane.content_h > bottom - top ? pane.content_h - (bottom - top) : 0;
++}
++
++static void pane_ensure(int page, int scale) {
++	if (!zmc.app->pane) {
++		pane.on = false;
++		return;
++	}
++	if (pane.drawn && pane.gen == cache_gen && pane.page == page && pane.scale == scale &&
++			pane.width == zmc.width && pane.height == zmc.height) {
++		return;
++	}
++	if (pane.surface) {
++		zmg_forget(pane.surface);
++		cairo_surface_destroy(pane.surface);
++		pane.surface = NULL;
++	}
++	if (pane.page != page) {
++		pane.scroll = 0;	/* another page: its column from the top */
++		pane.fling = false;
++	}
++	pane.drawn = true;
++	pane.gen = cache_gen;
++	pane.page = page;
++	pane.scale = scale;
++	pane.width = zmc.width;
++	pane.height = zmc.height;
++	pane.n_hits = 0;
++	double x = 0, w = 0;
++	pane.on = zmc.app->pane(NULL, page, &x, &w) > 0 && w >= 1 && x >= 0 && x + w <= zmc.width + 0.5;
++	if (!pane.on) {
++		return;
++	}
++	pane.x = x;
++	pane.w = w;
++	double top, bottom;
++	pane_area(&top, &bottom);
++	double h = bottom - top;
++	static struct zmc_hit saved[MAX_HITS];
++	int n = zmc.n_hits;
++	memcpy(saved, zmc.hits, sizeof(saved[0]) * (size_t)n);
++	for (int pass = 0; pass < 2; pass++) {
++		if (pane.surface) {
++			cairo_surface_destroy(pane.surface);
++		}
++		pane.surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, (int)ceil(w * scale), (int)ceil(h * scale));
++		cairo_t *cr = cairo_create(pane.surface);
++		cairo_set_source_rgb(cr, 0, 0, 0);
++		dm_wrap_raw++;
++		cairo_paint(cr);
++		dm_wrap_raw--;
++		cairo_scale(cr, scale, scale);
++		zmc.n_hits = 0;
++		double dw = w;
++		pane.content_h = zmc.app->pane(cr, page, &x, &dw);
++		cairo_destroy(cr);
++		double need = fmin(pane.content_h, PANE_MAX_H);
++		if (need <= h + 0.5) {
++			break;
++		}
++		h = need;	/* taller than the room: once more, as tall as it is */
++	}
++	pane.content_h = fmin(pane.content_h, PANE_MAX_H);
++	for (int i = 0; i < zmc.n_hits && pane.n_hits < PANE_HITS; i++) {
++		pane.hits[pane.n_hits++] = zmc.hits[i];
++	}
++	memcpy(zmc.hits, saved, sizeof(saved[0]) * (size_t)n);
++	zmc.n_hits = n;
++	cairo_surface_flush(pane.surface);
++	if (pane.scroll > pane_scroll_max()) {
++		pane.scroll = pane_scroll_max();	/* shorter than it was */
++	}
++}
++
++/* the column over the frame being made: on the GPU (cr NULL) or on Cairo */
++static void pane_draw(cairo_t *cr, int scale) {
++	if (!zmc.app->pane || zmc.quit_after_anim || zmc.anim_active || zmc.slide_active || zmc.swiping) {
++		return;
++	}
++	if (!bg_is_busy()) {
++		pane_ensure(zmc.page, zmc.scale);
++	}
++	if (!pane.on || !pane.surface) {
++		return;
++	}
++	double top, bottom;
++	pane_area(&top, &bottom);
++	double vis = bottom - top, s = pane.scale;
++	if (!cr) {
++		zmg_rect(pane.x, top, pane.w, vis, 0, 0, 0);
++		double h = fmin(vis, pane.content_h - pane.scroll);
++		if (h > 0) {
++			gpu_surface_rect(pane.surface, 0, pane.scroll * s, pane.w * s, (pane.scroll + h) * s,
++				pane.x, top, pane.x + pane.w, top + h, 1);
++		}
++		return;
++	}
++	cairo_save(cr);
++	cairo_reset_clip(cr);
++	cairo_identity_matrix(cr);
++	cairo_scale(cr, scale, scale);
++	cairo_rectangle(cr, pane.x, top, pane.w, vis);
++	cairo_clip(cr);
++	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++	cairo_set_source_rgb(cr, 0, 0, 0);
++	dm_wrap_raw++;
++	cairo_paint(cr);
++	cairo_translate(cr, pane.x, top - pane.scroll);
++	cairo_scale(cr, 1.0 / s, 1.0 / s);
++	cairo_set_source_surface(cr, pane.surface, 0, 0);
++	cairo_paint(cr);
++	dm_wrap_raw--;
++	cairo_restore(cr);
++}
++
++static bool pane_touch_down(int32_t id, double x, double y, uint32_t time) {
++	if (!pane.on || !pane.surface) {
++		return false;
++	}
++	double top, bottom;
++	pane_area(&top, &bottom);
++	if (x < pane.x || x >= pane.x + pane.w || y < top || y >= bottom) {
++		return false;
++	}
++	if (pane.down || zmc.anim_active) {
++		return true;	/* a second finger there, or a page turning: nothing */
++	}
++	pane.down = true;
++	pane.moved = false;
++	pane.fling = false;
++	pane.id = id;
++	pane.down_x = x;
++	pane.down_y = pane.last_y = y;
++	pane.down_scroll = pane.scroll;
++	pane.last_time = time;
++	pane.vel = 0;
++	return true;
++}
++
++static bool pane_touch_motion(int32_t id, double x, double y, uint32_t time) {
++	if (!pane.down || pane.id != id) {
++		return false;
++	}
++	if (!pane.moved && hypot(x - pane.down_x, y - pane.down_y) > SLOP) {
++		pane.moved = true;
++	}
++	if (time != pane.last_time) {
++		double v = -(y - pane.last_y) / (double)(time - pane.last_time);
++		pane.vel = pane.vel * 0.4 + v * 0.6;
++		pane.last_y = y;
++		pane.last_time = time;
++	}
++	if (pane.moved) {
++		double to = pane.down_scroll - (y - pane.down_y), max = pane_scroll_max();
++		pane.scroll = to < 0 ? 0 : to > max ? max : to;
++		present();
++	}
++	return true;
++}
++
++static bool pane_touch_up(int32_t id, uint32_t time) {
++	if (!pane.down || pane.id != id) {
++		return false;
++	}
++	pane.down = false;
++	if (!pane.moved) {
++		double top, bottom;
++		pane_area(&top, &bottom);
++		double px = pane.down_x - pane.x, py = pane.down_y - top + pane.scroll;
++		for (int i = 0; i < pane.n_hits; i++) {
++			struct zmc_hit *h = &pane.hits[i];
++			if (px >= h->x && px < h->x + h->w && py >= h->y && py < h->y + h->h) {
++				struct zmc_hit hit = *h;
++				zmc_activate(&hit);
++				break;
++			}
++		}
++		return true;
++	}
++	if (time - pane.last_time <= 80 && fabs(pane.vel) > 0.05) {
++		pane.fling = true;	/* let go moving: it coasts */
++		pane.fling_last = now_ms();
++		present();
++	}
++	return true;
++}
++
++/* one frame of the column coasting, as the page's list does (fling_step) */
++static void pane_fling_step(void) {
++	uint32_t now = now_ms();
++	double dt = now - pane.fling_last;
++	pane.fling_last = now;
++	if (dt > 50) dt = 50;
++	double max = pane_scroll_max();
++	pane.scroll += pane.vel * dt;
++	pane.vel *= exp(-dt / 350.0);
++	if (pane.scroll <= 0 || pane.scroll >= max || fabs(pane.vel) < 0.02) {
++		pane.scroll = pane.scroll < 0 ? 0 : pane.scroll > max ? max : pane.scroll;
++		pane.fling = false;
++	}
++}
++
++/* from frame_done: true if the column coasted this frame */
++static bool pane_coast(void) {
++	if (!pane.fling || pane.down) {
++		return false;
++	}
++	pane_fling_step();
++	return true;
++}
++
+ /* A GPU frame samples cached page textures. Cairo only runs when the app
+  * changes a page, never to copy, rotate or scale it on each motion frame. */
+ static uint32_t gpu_retry_at;
+@@ -2630,6 +2878,7 @@ static void present_gpu(uint32_t ms) {
+ 				0, 0, zmc.width, HEADER_H, 1);
+ 		}
+ 	}
++	pane_draw(NULL, zmc.scale);	/* ztOS 0311 */
+ 	foot_draw(NULL, zmc.scale);	/* ztOS 0302 */
+ 	if (!zmc.anim_active) {
+ 		board_draw();
+@@ -2872,7 +3121,7 @@ static void present(void) {
+ 		return;
+ 	}
+ 	/* a page at rest or scrolling, with nothing pressed: the list's own surface */
+-	if (list_surface && !zmc.app->footer && !vl.active && !zmc.anim_active && !zmc.quit_after_anim && !zmc.busy &&
++	if (list_surface && !zmc.app->footer && !zmc.app->pane && !vl.active && !zmc.anim_active && !zmc.quit_after_anim && !zmc.busy &&
+ 			!zmc.slide_active && !zmc.swiping && !zmc.spring &&
+ 			zmc.press_to <= 0 && press_amount() <= 0.001 && zmc.height > HEADER_H + 8) {
+ 		int shown = present_list(scale);
+@@ -2942,6 +3191,7 @@ static void present(void) {
+ 		cairo_paint(cr);
+ 	}
+ 
++	pane_draw(cr, scale);	/* ztOS 0311 */
+ 	foot_draw(cr, scale);	/* ztOS 0302 */
+ 	if (zmc.busy && !zmc.anim_active) {
+ 		cairo_reset_clip(cr);
+@@ -3348,6 +3598,9 @@ static void touch_down(void *data, struc
+ 		present();
+ 	}
+ 	/* ztOS 0302 */
++	if (pane_touch_down(id, wl_fixed_to_double(x), wl_fixed_to_double(y), time)) {	/* ztOS 0311 */
++		return;
++	}
+ 	if (foot_touch_down(id, wl_fixed_to_double(x), wl_fixed_to_double(y), time)) {
+ 		return;
+ 	}
+@@ -3443,6 +3696,9 @@ static void touch_up(void *data, struct
+ 	if (board_touch_up(id)) {
+ 		return;
+ 	}
++	if (pane_touch_up(id, time)) {	/* ztOS 0311 */
++		return;
++	}
+ 	if (foot_touch_up(id)) {	/* ztOS 0302 */
+ 		return;
+ 	}
+@@ -3542,6 +3798,9 @@ static void touch_motion(void *data, str
+ 	if (board_touch_motion(id, wl_fixed_to_double(x), wl_fixed_to_double(y))) {
+ 		return;
+ 	}
++	if (pane_touch_motion(id, wl_fixed_to_double(x), wl_fixed_to_double(y), time)) {	/* ztOS 0311 */
++		return;
++	}
+ 	if (foot_touch_motion(id, wl_fixed_to_double(x), wl_fixed_to_double(y), time)) {	/* ztOS 0302 */
+ 		return;
+ 	}
+@@ -3629,6 +3888,7 @@ static void touch_frame(void *data, stru
+ static void touch_cancel(void *data, struct wl_touch *touch) {
+ 	board_touch_cancel();
+ 	foot.down = false;	/* ztOS 0302 */
++	pane.down = false;	/* ztOS 0311 */
+ 	if (pinch.active) {	/* ztOS 0301 */
+ 		pinch.active = false;
+ 		pinch_tell(3);
+@@ -5375,6 +5635,8 @@ static bool resize_take(void) {
+ 	back_forget();
+ 	zmc.n_hits = 0;		/* nothing of the old layout to tap until it is drawn again */
+ 	foot.n_hits = 0;
++	pane.drawn = false;	/* ztOS 0311 */
++	pane.down = pane.fling = false;
+ 	zmc.cache_stale = true;
+ 	osk_told = -1;		/* the box being typed into is told again where it ends */
+ 	if (zmc.app->resized) {
+@@ -5449,6 +5711,11 @@ int zmc_render_png(const struct zmc_app
+ 		page_snapshot(page, 0, zmc.scale);
+ 	{
+ 		cairo_t *cr = cairo_create(surface);
++		pane.drawn = false;	/* ztOS 0311 */
++		pane.on = false;
++		if (app->pane) {
++			pane_draw(cr, zmc.scale);
++		}
+ 		foot.drawn = false;	/* ztOS 0302 */
+ 		foot.h = 0;
+ 		if (app->footer) {

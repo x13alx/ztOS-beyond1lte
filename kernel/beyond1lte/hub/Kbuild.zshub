@@ -1,0 +1,3 @@
+# ztOS beyond1lte (0.6, ligne 9) : zshub, notre pilote du hub BCM4775, module hors arbre
+obj-m += zshub.o
+zshub-y := zshub-core.o zshub-boot.o zshub-proto.o

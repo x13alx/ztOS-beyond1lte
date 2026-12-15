@@ -1,2 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 obj-m += cam-avant-b1lte.o
+obj-m += zcam-s5k-b1lte.o
+obj-m += zcam-csis-b1lte.o
+obj-m += zcam-pb03-b1lte.o
+obj-m += zcam-af-b1lte.o

@@ -1,0 +1,3 @@
+# ztOS 0.6, shell 3 : socle de applis/ (applis/LISEZ-MOI.md)
+# zc-base (SQLite partagé des applis)
+sqlite

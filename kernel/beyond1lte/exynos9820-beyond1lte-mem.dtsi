@@ -59,9 +59,14 @@
 			no-map;
 		};
 
+		/* Modifié pour ztOS beyond1lte (0.6, ligne 14, 2026-12-12,
+		 * docs/versions/06-veille.md partie M) : réservée SANS no-map,
+		 * comme dans l'arbre de Samsung (exynos9820-rmem.dtsi), pour
+		 * que zmem-b1lte puisse la rendre à Linux (témoin
+		 * /var/lib/ztos/memoire.on). Sans le module, elle reste
+		 * réservée. */
 		sec-rdx-bootdev@880000000 {
 			reg = <0x8 0x80000000 0xad00000>;
-			no-map;
 		};
 
 		el2-earlymem@9fd800000 {

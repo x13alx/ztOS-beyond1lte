@@ -1,0 +1,339 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0315 de ztMETRO (le curseur d'un
+champ de saisie, placé au doigt ; zmc_edit).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132, 0300 à 0314.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s03-coeur, ztOS 0.6, shell 3), suite de 20 h 50 (x13alx, image b,
+« renommer » de la Galerie : toucher le champ jouait l'animation de pression
+sans placer le curseur, resté à la fin).
+- Le cœur garde le curseur du champ en saisie (zmc_textbox, zmc_textbox_kind) :
+  un toucher le place au caractère touché (même sur un champ pas encore en
+  saisie : il y va quand l'appli le met en saisie) ; glisser le long du champ
+  le déplace, sans jamais faire défiler la page ; un appui long sélectionne
+  tout (ce qui est tapé ensuite le remplace). Plus d'animation de pression
+  sur un champ (struct zmc_hit.text).
+- zmc_edit(texte, taille, tapé) : depuis .text, applique ce qui est tapé au
+  texte de l'appli, au curseur (caractère inséré, « \b » efface celui d'avant,
+  sélection remplacée) ; faux pour « \n » et quand rien ne change.
+- Une appli qui modifie son texte elle-même (sans zmc_edit) garde le curseur à
+  la fin après chaque frappe, comme avant.
+- Le texte saisi est dessiné tel quel (zmc_text_raw) : il passait par les
+  tables de langue (un mot tapé pouvait s'afficher traduit).
+
+--- a/core/zrnmetrocore.h
++++ b/core/zrnmetrocore.h
+@@ -56,6 +56,7 @@ struct zmc_hit {
+ 	int action, arg;
+ 	bool slider;
+ 	bool button;	/* a zmc_button: pressing it fills it, it does not tilt */
++	bool text;	/* ztOS 0315: a zmc_textbox: a finger there places its cursor */
+ };
+ 
+ struct zmc_app {
+@@ -313,6 +314,15 @@ double zmc_textbox_kind(cairo_t *cr, dou
+ /* A custom control's field (see zmc_osk_box) has the focus now, and takes
+  * `kind`: told, as "new", with its next zmc_osk_box. */
+ void zmc_keyboard_kind(int kind);
++/* ztOS 0315: the box being typed into has a cursor, kept by the core: a tap
++ * puts it at the character under the finger, a drag along the box moves it
++ * (and never scrolls the page), a hold selects everything (what is typed then
++ * replaces it). From .text, zmc_edit applies what was typed to the app's
++ * text at the cursor: a character goes in there, "\b" takes the one before
++ * it, a selection is replaced. It returns false for "\n" (the app's to act
++ * on) and when nothing changed. An app that edits its text itself (without
++ * zmc_edit) keeps the cursor at the end, as before. */
++bool zmc_edit(char *text, size_t size, const char *typed);
+ /* Where the box being typed into ends, in window points, so the shell lifts the
+  * app over the keyboard. zmc_textbox sends this itself; a custom control (an
+  * app that draws its own field, e.g. the browser's bottom address bar) sends it
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -3522,6 +3522,132 @@ static double page_y(double y) {
+ 	return y < HEADER_H ? y : y + zmc.scroll;
+ }
+ 
++/* ---- ztOS 0315: the cursor of the box being typed into --------------------
++ *
++ * The app keeps the text; the core keeps where the cursor is in it (a byte
++ * index, SIZE_MAX at the end), for the box in focus (its action and arg).
++ * Each box drawn is noted (where its text starts, a copy of it), so that a
++ * tap can be turned into a place in the text, even on a box not yet in focus
++ * (the place is kept until that box is drawn focused). */
++#define SAISIE_MAX	1024
++#define BOITES		16
++static struct boite { bool vue; int action, arg; double x0; char texte[SAISIE_MAX]; } boites[BOITES];
++static int boite_suivante;
++static struct {
++	bool set;		/* a box is in focus */
++	int action, arg;
++	size_t pos;		/* the cursor, a byte index; SIZE_MAX: at the end */
++	bool tout;		/* everything selected (a hold) */
++	bool edite;		/* zmc_edit was called while .text ran */
++	bool attente;		/* a tap on a box not in focus yet: */
++	int attente_action, attente_arg;
++	size_t attente_pos;	/* where its cursor goes when it is */
++} saisie = { .pos = SIZE_MAX };
++static bool texte_doigt;	/* the finger came down on a box */
++
++static struct boite *boite_de(int action, int arg) {
++	for (int i = 0; i < BOITES; i++) {
++		if (boites[i].vue && boites[i].action == action && boites[i].arg == arg) {
++			return &boites[i];
++		}
++	}
++	return NULL;
++}
++
++static void boite_noter(int action, int arg, double x0, const char *texte) {
++	struct boite *b = boite_de(action, arg);
++	if (!b) {
++		b = &boites[boite_suivante];
++		boite_suivante = (boite_suivante + 1) % BOITES;
++	}
++	b->vue = true;
++	b->action = action;
++	b->arg = arg;
++	b->x0 = x0;
++	snprintf(b->texte, sizeof(b->texte), "%s", texte);
++}
++
++/* back to the start of the character byte i is in */
++static size_t utf8_debut(const char *s, size_t i) {
++	while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80) {
++		i--;
++	}
++	return i;
++}
++
++/* how wide the first n bytes of s are, in the box's face */
++static double largeur_debut(const char *s, size_t n) {
++	char t[SAISIE_MAX];
++	if (n >= sizeof(t)) n = sizeof(t) - 1;
++	memcpy(t, s, n);
++	t[n] = 0;
++	return zmc_text_width_raw(t, FONT_REGULAR, 17);
++}
++
++/* the place in box b's text nearest x (window points) */
++static size_t saisie_index(const struct boite *b, double x) {
++	size_t len = strlen(b->texte), best = 0;
++	double best_d = HUGE_VAL;
++	for (size_t i = 0; i <= len; i++) {
++		if (i < len && ((unsigned char)b->texte[i] & 0xC0) == 0x80) {
++			continue;	/* not a character's start */
++		}
++		double d = fabs(b->x0 + largeur_debut(b->texte, i) - x);
++		if (d < best_d) {
++			best_d = d;
++			best = i;
++		}
++	}
++	return best;
++}
++
++static bool saisie_est(int action, int arg) {
++	return saisie.set && saisie.action == action && saisie.arg == arg;
++}
++
++bool zmc_edit(char *text, size_t size, const char *typed) {
++	if (!text || !size || !typed) {
++		return false;
++	}
++	saisie.edite = true;
++	if (!strcmp(typed, "\n")) {
++		return false;
++	}
++	size_t len = strlen(text);
++	size_t pos = saisie.pos > len ? len : utf8_debut(text, saisie.pos);
++	bool change = false;
++	if (saisie.tout) {
++		/* a selection: replaced by what is typed, taken away by "\b" */
++		saisie.tout = false;
++		change = len > 0;
++		text[0] = 0;
++		len = pos = 0;
++		if (!strcmp(typed, "\b")) {
++			saisie.pos = 0;
++			return change;
++		}
++	}
++	if (!strcmp(typed, "\b")) {
++		if (pos == 0) {
++			saisie.pos = 0;
++			return change;
++		}
++		size_t avant = utf8_debut(text, pos - 1);
++		memmove(text + avant, text + pos, len - pos + 1);
++		saisie.pos = avant;
++		return true;
++	}
++	size_t n = strlen(typed);
++	if (len + n + 1 > size) {
++		saisie.pos = pos;
++		return change;	/* no room: nothing more goes in */
++	}
++	memmove(text + pos + n, text + pos, len - pos + 1);
++	memcpy(text + pos, typed, n);
++	saisie.pos = pos + n;
++	return true;
++}
++
+ static int32_t app_touch_id = -1;	/* a finger the app took (zmc_app.touch) */
+ 
+ /* ztOS 0301: two fingers (zmc_app.pinch). The core follows one finger; a
+@@ -3681,7 +3807,13 @@ static void touch_down(void *data, struc
+ 			break;
+ 		}
+ 	}
++	texte_doigt = false;
+ 	if (!zmc.sliding && !zmc.moved && hit_at(zmc.down_x, zmc.down_y, &zmc.pressed) &&
++			zmc.pressed.text) {
++		/* ztOS 0315: a box: no press to see, its cursor or a hold */
++		texte_doigt = true;
++		hold_at = now_ms() + HOLD_MS;
++	} else if (!zmc.sliding && !zmc.moved && hit_at(zmc.down_x, zmc.down_y, &zmc.pressed) &&
+ 			zmc.pressed.button) {
+ 		zmc.button_down = true;	/* drawn filled: the page is drawn again */
+ 		zmc_redraw();
+@@ -3741,8 +3873,31 @@ static void touch_up(void *data, struct
+ 	}
+ 	if (held) {
+ 		held = false;	/* the hold did something: this lift is not a tap */
++		texte_doigt = false;
+ 		return;
+ 	}
++	/* ztOS 0315: a finger lifted from a box */
++	if (texte_doigt) {
++		texte_doigt = false;
++		bool ici = saisie_est(zmc.pressed.action, zmc.pressed.arg);
++		if (zmc.moved && ici) {
++			return;	/* the cursor was moved along it */
++		}
++		struct boite *b = boite_de(zmc.pressed.action, zmc.pressed.arg);
++		if (!zmc.moved && b) {
++			size_t pos = saisie_index(b, zmc.down_x);
++			if (ici) {
++				saisie.pos = pos;
++				saisie.tout = false;
++			} else {
++				saisie.attente = true;	/* where it goes once the app focuses it */
++				saisie.attente_action = zmc.pressed.action;
++				saisie.attente_arg = zmc.pressed.arg;
++				saisie.attente_pos = pos;
++			}
++		}
++		/* then as before: the tap is the app's too (it focuses the box) */
++	}
+ 	if (zmc.sliding) {
+ 		zmc.sliding = false;
+ 		slider_set(zmc.last_y, true);
+@@ -3860,6 +4015,20 @@ static void touch_motion(void *data, str
+ 			zmc.press_start = 0;
+ 		}
+ 	}
++	/* ztOS 0315: a finger moving along the box in focus moves its cursor,
++	 * and never becomes a scroll */
++	if (texte_doigt && zmc.moved && saisie_est(zmc.pressed.action, zmc.pressed.arg)) {
++		struct boite *b = boite_de(zmc.pressed.action, zmc.pressed.arg);
++		if (b) {
++			size_t pos = saisie_index(b, wl_fixed_to_double(x));
++			if (pos != saisie.pos || saisie.tout) {
++				saisie.pos = pos;
++				saisie.tout = false;
++				zmc_redraw();
++			}
++		}
++		return;
++	}
+ 	double now_x = wl_fixed_to_double(x);
+ 	if (time != zmc.last_time) {
+ 		double v = -(now_y - zmc.last_y) / (double)(time - zmc.last_time);
+@@ -3922,6 +4091,7 @@ static void touch_cancel(void *data, str
+ 		zmc_redraw();
+ 	}
+ 	zmc.sliding = false;
++	texte_doigt = false;	/* ztOS 0315 */
+ 	zmc.fling = true;	/* back inside the ends, if it was past one */
+ 	zmc.vel = 0;
+ 	zmc.fling_last = now_ms();
+@@ -3996,7 +4166,14 @@ static void keyboard_key(void *data, str
+         }
+     }
+ 	if (typed) {
++		saisie.edite = false;
+ 		zmc.app->text(typed);
++		if (!saisie.edite) {
++			/* ztOS 0315: the app edited its text itself (at its end): the
++			 * cursor goes back there */
++			saisie.pos = SIZE_MAX;
++			saisie.tout = false;
++		}
+ 		zmc_redraw();
+ 	}
+ }
+@@ -4425,10 +4602,43 @@ double zmc_textbox_kind(cairo_t *cr, dou
+ 		zt_edge_rect(cr, MARGIN, y, w, h, focused);
+ 	}
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+-	char shown[160];
+-	snprintf(shown, sizeof(shown), "%s%s", value, focused ? "|" : "");
+-	zmc_text(cr, shown, FONT_REGULAR, 17, MARGIN + 8, y + 8, 0);
++	/* ztOS 0315: the text as typed (never through the language tables: a
++	 * word typed was shown translated), and the cursor where it is in it */
++	const char *v = value ? value : "";
++	double tx = MARGIN + 8, ty = y + 8;
++	if (focused) {
++		if (!saisie_est(action, arg)) {
++			/* this box comes into focus: the cursor where a tap put it, else
++			 * at the end */
++			saisie.set = true;
++			saisie.action = action;
++			saisie.arg = arg;
++			saisie.tout = false;
++			saisie.pos = saisie.attente && saisie.attente_action == action &&
++				saisie.attente_arg == arg ? saisie.attente_pos : SIZE_MAX;
++			saisie.attente = false;
++		}
++		size_t len = strlen(v), pos = saisie.pos > len ? len : utf8_debut(v, saisie.pos);
++		if (saisie.tout && len) {
++			zmc_accent(cr);	/* everything selected */
++			cairo_rectangle(cr, tx - 2, ty - 1, largeur_debut(v, len) + 4, 24);
++			cairo_fill(cr);
++		}
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		zmc_text_raw(cr, v, FONT_REGULAR, 17, tx, ty, 0);
++		if (!saisie.tout) {
++			cairo_rectangle(cr, tx + largeur_debut(v, pos), ty + 1, 2, 22);
++			cairo_fill(cr);
++		}
++	} else {
++		zmc_text_raw(cr, v, FONT_REGULAR, 17, tx, ty, 0);
++	}
++	boite_noter(action, arg, tx, v);
++	int n_avant = zmc.n_hits;
+ 	zmc_add_hit(0, y - 24, zmc.width, h + 30, action, arg);
++	if (zmc.n_hits > n_avant) {
++		zmc.hits[zmc.n_hits - 1].text = true;
++	}
+ 	if (focused && osk_wanted) {
+ 		/* where this box ends in the window: the shell lifts the app over the
+ 		 * keyboard by it. ztOS 0305: and, from another box, "new", with what
+@@ -5877,7 +6087,14 @@ int zmc_run(const struct zmc_app *app, i
+ 			int32_t left = (int32_t)(hold_at - now_ms());
+ 			if (left <= 0) {
+ 				hold_at = 0;
+-				if (zmc.touching && !zmc.moved && zmc.app->hold &&
++				if (zmc.touching && !zmc.moved && texte_doigt &&
++						saisie_est(zmc.pressed.action, zmc.pressed.arg)) {
++					/* ztOS 0315: a hold on the box in focus selects everything */
++					saisie.tout = true;
++					held = true;
++					zmc_haptic("heavy");
++					zmc_redraw();
++				} else if (zmc.touching && !zmc.moved && zmc.app->hold &&
+ 						zmc.app->hold(zmc.pressed.action, zmc.pressed.arg)) {
+ 					held = true;
+ 					zmc_haptic("heavy");

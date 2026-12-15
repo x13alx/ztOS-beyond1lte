@@ -170,6 +170,13 @@ FUNC_READ=0 FUNC_UPDATE=2
 EN_MASK=$((0xc0)) VSEL_MASK=$((0x3f))
 RTC_UPDATE=2 RUDR=1 WUDR=2
 LOCK=/run/zacpm-b1lte.lock
+# zrtc-b1lte (module du noyau, canal 2 lui aussi, numéros de séquence 48 à
+# 63 : ceux de zacpm sont donc 1 à 47) : pendant une opération, il dit
+# « occupe » (paramètre du module, Y). Revue croisée du shell 13, défauts 1
+# et 2 (06-s13-pret.md, « Revue du shell 11 »). Protocole, chacun écrit sa
+# marque PUIS lit celle de l'autre : zacpm prend le verrou, puis lit occupe ;
+# zrtc pose occupe, puis regarde le verrou ; celui qui voit l'autre recule.
+ZRTC_OCCUPE=/sys/module/zrtc_b1lte/parameters/occupe
 CLOCK_CONF=/etc/ztos
 
 CMDLINE=$(cat /proc/cmdline 2>/dev/null)
@@ -311,7 +318,7 @@ acpm_call() {	# acpm_call <w0> <w1> : R1 = mot 1 de la réponse
 	while [ $t -lt 3 ]; do
 		consume_rx 0
 		[ -n "$SRAM_BAD" ] && return 1
-		SEQ=$((SEQ % 63 + 1))
+		SEQ=$((SEQ % 47 + 1))
 		w0=$((($1 & ~(0x3f << 16)) | (SEQ << 16)))
 		if [ -n "$SHOW" ]; then
 			if [ $t -gt 0 ]; then e=" (essai $((t + 1)))"; else e=; fi
@@ -375,7 +382,7 @@ xfer() {
 	XV=0 XR=0 SHOW= REEL=
 	if [ "$1" -eq $FUNC_UPDATE ]; then
 		if ! ecrit_reel "$2" "$v" "$m"; then
-			say "  ecrirait : commande w0=$(hex8 $(((SEQ % 63 + 1) << 16 | w0))) w1=$(hex8 $w1) (reg $(hex "$2"), valeur $(hex "$v"), masque $(hex "$m"))"
+			say "  ecrirait : commande w0=$(hex8 $(((SEQ % 47 + 1) << 16 | w0))) w1=$(hex8 $w1) (reg $(hex "$2"), valeur $(hex "$v"), masque $(hex "$m"))"
 		else
 			# écriture réelle : affichée par acpm_call, une fois le numéro
 			# de séquence connu (bits 21:16 de w0), à chaque essai
@@ -384,7 +391,7 @@ xfer() {
 	fi
 	case $MODE in
 	dry)
-		SEQ=$((SEQ % 63 + 1))
+		SEQ=$((SEQ % 47 + 1))
 		[ "${ZACPM_SIM_NOANSWER:-}" = 1 ] && return 1
 		if [ "$TYPE" -eq $TYPE_RTC ]; then sim_rtc "$1" "$2" "$v" "$m"; return 0; fi
 		eval "cur=\$SIM_$(($2))"
@@ -723,8 +730,8 @@ dv_set() {	# dv_set <grappe> <MHz>
 	# {domaine, kHz, FREQ_REQ 0, 0} (adv.c:33-36), séquence en bits 21:16
 	case $DVM in
 	dry|read)
-		say "  enverrait : commande w0=$(hex8 $(((SEQ % 63 + 1) << 16 | DID))) w1=$(hex8 $khz) w2=$(hex8 $DV_FREQ_REQ) w3=0x00000000 (canal $DV_CHANNEL, $DNOM, $2 MHz, FREQ_REQ)"
-		SEQ=$((SEQ % 63 + 1))
+		say "  enverrait : commande w0=$(hex8 $(((SEQ % 47 + 1) << 16 | DID))) w1=$(hex8 $khz) w2=$(hex8 $DV_FREQ_REQ) w3=0x00000000 (canal $DV_CHANNEL, $DNOM, $2 MHz, FREQ_REQ)"
+		SEQ=$((SEQ % 47 + 1))
 		if [ "$DVM" = read ]; then say "$1 : mode read : rien n'est envoye"; echo "DEMANDE $1 $2 non-envoyee"; return 0; fi
 		[ "${ZACPM_SIM_PLL_FIGE:-}" = 1 ] || eval "SIMPLL_$1=$(dv_sim_code $khz)" ;;
 	on)
@@ -1215,13 +1222,38 @@ codec_main() {	# codec_main <commande>
 	return 0
 }
 
+# socle_tient_acpm : vrai quand le noyau tient l'ACPM (ztOS 0.6, socle,
+# docs/versions/06-socle.md section 12) : marque /run/zsocle-b1lte/acpm posée
+# par zsocle-b1lte avant de charger le premier module, ou un appareil lié au
+# pilote exynos-acpm-protocol. Le noyau et ce script ne peuvent pas partager
+# la file de la SRAM : un seul propriétaire.
+socle_tient_acpm() {
+	[ -e /run/zsocle-b1lte/acpm ] && return 0
+	for d in /sys/bus/platform/drivers/exynos-acpm-protocol/*; do
+		# un lien = un appareil lié (nom réel : firmware:power-management),
+		# sauf « module » ; « * » seul : dossier vide ou absent
+		case ${d##*/} in module|'*') ;; *) [ -L "$d" ] && return 0 ;; esac
+	done
+	return 1
+}
+
 # prend_verrou : /run/zacpm-b1lte.lock, 5 s d'attente au plus ; rendu à la
-# sortie seulement s'il a été pris ici
+# sortie seulement s'il a été pris ici. Refus (code 5), avant tout accès et
+# même en simulation, quand le noyau tient l'ACPM.
 prend_verrou() {
+	if socle_tient_acpm; then
+		say "ACPM tenue par le noyau (socle, /var/lib/ztos/socle.on) : rien n'est lu ni ecrit (code 5)"
+		exit 5
+	fi
 	n=0
-	while ! mkdir "$LOCK" 2>/dev/null; do
+	while :; do
+		if mkdir "$LOCK" 2>/dev/null; then
+			# verrou pris : zrtc-b1lte au milieu d'une opération ? on recule
+			o=; { read -r o < "$ZRTC_OCCUPE"; } 2>/dev/null
+			case $o in Y|1) rmdir "$LOCK" 2>/dev/null ;; *) break ;; esac
+		fi
 		n=$((n + 1))
-		[ $n -gt 50 ] && { say "deja en cours ($LOCK) depuis 5 s : arret"; exit 1; }
+		[ $n -gt 50 ] && { say "deja en cours ($LOCK, ou zrtc-b1lte occupe) depuis 5 s : arret"; exit 1; }
 		attend_us 100000
 	done
 	trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM

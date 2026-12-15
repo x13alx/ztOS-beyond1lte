@@ -1,0 +1,2 @@
+# ztOS beyond1lte : fréquences des cœurs (S6) et du G3D (S6 bis) du 9820 par l'ACPM, modules hors arbre
+obj-m += zt_cpufreq_exynos9820.o zt_g3d_exynos9820.o

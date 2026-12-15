@@ -1,0 +1,99 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : les familles de sons système
+coupées par Paramètres. Demande du shell 5 (06-s05-fragments/LISEZ-MOI.md,
+« 0501, page sons système », fragment 0501-shell-familles-de-sons.diff), repris
+dans la forme du shell : une fonction cfg_on pour les interrupteurs de la
+configuration, une fonction ui_sound_family_on qui seule décide.
+
+Quatre clés de ~/.config/ztmetro/config, vraies par défaut (allumées sauf
+« off » ou « 0 ») et rangées avec les clés « quiet » (rien à redessiner) :
+lock_sound (verrouiller, déverrouiller), shutter_sound (le déclencheur),
+battery_sound (batterie faible), ui_sounds (copier, menu, signal). Une famille
+coupée n'est pas demandée du tout à ztos-sounds. Le clavier, la notification,
+le câble et le démarrage gardent leurs propres réglages.
+
+Sans ce correctif, les quatre interrupteurs de la page « sons système » de
+Paramètres (0501) étaient gardés dans la configuration mais ne coupaient rien.
+
+Essai : scripts/test-accueil-06.sh, section 0414 (6 essais de logique, 1
+contrôle du texte).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -1403,6 +1403,8 @@ struct zt_server {
+ 	bool osk_numeric;
+ 	int key_height;
+ 	bool key_sound;
++	/* ztOS 0414: the other families of system sounds (Settings, "system sounds", its 0501) */
++	bool lock_sound, shutter_sound, battery_sound, ui_sounds;
+ 	int kb_layout;			/* ztOS 0007: 0 by the language, 1 AZERTY, 2 QWERTY */
+ 	char key_prefix[32];
+ 	int ring_volume;
+@@ -3953,6 +3955,7 @@ static enum cfg_group cfg_group(const char *key) {
+ 	 * none of them drawn; notify_sound and cable_sound are ztos-sounds' */
+ 	static const char *const quiet[] = {
+ 		"timeout", "haptics", "haptic_strength", "ring_volume", "media_volume", "key_sound",
++		"lock_sound", "shutter_sound", "battery_sound", "ui_sounds",	/* ztOS 0414 */
+ 		"boot_sound", "slow_motion", "show_touches", "lock", "wifi_suspend", "bixby_key",
+ 		"bixby_double", "bixby_long",	/* ztOS 0064 */
+ 		"menu_speed", "notify_sound", "cable_sound", "style", "scale", "display_size",
+@@ -3981,6 +3984,11 @@ static void cfg_note(struct zt_server *server, const char *key, const char *valu
+ 	server->cfg_sum[cfg_group(key)] += h;
+ }
+ 
++/* ztOS 0414: a switch of the config: on unless "off" or "0" */
++static bool cfg_on(const char *value) {
++	return strcmp(value, "off") != 0 && strcmp(value, "0") != 0;
++}
++
+ static void load_config(struct zt_server *server) {
+ 	char path[512];
+ 	const char *home = getenv("HOME");
+@@ -4013,6 +4021,7 @@ static void load_config(struct zt_server *server) {
+ 	server->menu_speed = 75;
+ 	server->key_height = DEFAULT_KEY_HEIGHT;
+ 	server->key_sound = true;
++	server->lock_sound = server->shutter_sound = server->battery_sound = server->ui_sounds = true;	/* ztOS 0414 */
+ 	server->boot_sound_off = false;	/* ztOS 0049: son03 by default */
+ 	server->kb_layout = 0;
+ 	server->ring_volume = 21;
+@@ -4081,6 +4090,14 @@ static void load_config(struct zt_server *server) {
+             server->key_height = n < 42 ? 42 : n > 72 ? 72 : n;
+         } else if (strcmp(key, "key_sound") == 0) {
+             server->key_sound = strcmp(value, "off") != 0 && strcmp(value, "0") != 0;
++		} else if (strcmp(key, "lock_sound") == 0) {	/* ztOS 0414: on unless "off" or "0" */
++			server->lock_sound = cfg_on(value);
++		} else if (strcmp(key, "shutter_sound") == 0) {
++			server->shutter_sound = cfg_on(value);
++		} else if (strcmp(key, "battery_sound") == 0) {
++			server->battery_sound = cfg_on(value);
++		} else if (strcmp(key, "ui_sounds") == 0) {
++			server->ui_sounds = cfg_on(value);
+ 		} else if (strcmp(key, "boot_sound") == 0) {
+ 			server->boot_sound_off = strcmp(value, "none") == 0;	/* ztOS 0049 */
+ 		} else if (strcmp(key, "keyboard_layout") == 0) {
+@@ -8276,9 +8293,25 @@ enum ui_sound { UIS_KEY, UIS_SPACE, UIS_FUNCTION, UIS_LOCK, UIS_UNLOCK, UIS_NOTI
+ 	UIS_BOOT = 24,		/* ztOS 0049: the boot sound chosen (none at "none") */
+ 	UIS_CHIME = 25 };	/* ztOS 0049: the end-of-boot chime, system/notify.wav */
+ 
++/* ztOS (Galaxy S10) 0414, for Settings' page "system sounds" (shell 5, its
++ * 0501): a family turned off there is not asked for at all. This is the one
++ * place that decides (the keyboard's own switch is checked by its callers,
++ * as before); the notification's, the cable's and the boot sounds have a "No
++ * sound" choice of their own, or none. */
++static bool ui_sound_family_on(struct zt_server *server, enum ui_sound sound) {
++	switch (sound) {
++	case UIS_LOCK: case UIS_UNLOCK: return server->lock_sound;
++	case UIS_SHUTTER: return server->shutter_sound;
++	case UIS_BATTERY_LOW: return server->battery_sound;
++	case UIS_COPY: case UIS_MENU: case UIS_PIP: return server->ui_sounds;
++	default: return true;
++	}
++}
++
+ /* Played at the ring volume, and not at all with it at zero. */
+ static void ui_sound(struct zt_server *server, enum ui_sound sound) {
+ 	if (!server->ring_volume) return;
++	if (!ui_sound_family_on(server, sound)) return;	/* ztOS 0414 */
+ 	if (server->key_sound_fd < 0)
+ 		server->key_sound_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+ 	if (server->key_sound_fd < 0) return;

@@ -39,6 +39,13 @@
 #   zmodemd-b1lte etat    la coupure, le module (chargé, sim), les partitions ;
 #                         rien d'écrit.
 #
+# 0.6 (ligne 2.6, « plus jamais failed » sans raison lisible) : tout refus
+# du lanceur est un garde-fou, donc un ARRÊT FRANC : il publie d'abord
+# modem=panne et sa cause (« zmodemd.py panne CAUSE » : partitions, nv,
+# module, peripheriques ; Paramètres l'affiche), puis sort avec le code 3,
+# celui que l'unité ne relance jamais (RestartPreventExitStatus). Le démon,
+# lui, ne s'arrête plus : il se reprend seul (zmodemd.py, Reglages.reprise_panne).
+#
 # Variables d'essai (scripts/test-zmodemd-lanceur-b1lte.sh) : ZM_CMDLINE
 # (/proc/cmdline), ZM_SYS (/sys), ZM_DEV (/dev), ZM_ETAT (/var/lib/zmodem),
 # ZM_MODULES (/usr/lib/modules), ZM_KREL (uname -r), ZM_DEMON
@@ -81,7 +88,15 @@ dit() {
 	[ -w "$KMSG" ] && echo "zboot| modem: $*" >> "$KMSG" 2>/dev/null
 	return 0
 }
-meurt() { dit "$*"; exit 1; }
+# CAUSE : la raison publiée si le lanceur s'arrête ici (zmodemd.py
+# CAUSES_DE_PANNE) ; posée par chaque étape de demarrer
+CAUSE=lanceur
+ARRET_FRANC=3
+meurt() {
+	dit "$*"
+	"$PYTHON" -I "$DEMON" panne "$CAUSE" > /dev/null 2>&1 || dit "etat de panne non publie"
+	exit $ARRET_FRANC
+}
 
 # coupe : 0 si « zboot.modem=off » est sur la ligne de commande
 coupe() {
@@ -207,9 +222,13 @@ demarrer() {
 	esac
 	if coupe_temoin; then dit "coupe (modem.off) : rien n'est fait"; exit 0; fi
 	if coupe; then dit "coupe (zboot.modem=off) : rien n'est fait"; exit 0; fi
+	CAUSE=partitions
 	partitions > /dev/null || { partitions | sed 's/^/zmodemd-b1lte: /'; meurt "partitions du modem pas toutes trouvees en lecture seule : refus"; }
+	CAUSE=nv
 	copie_nv
+	CAUSE=module
 	module "$voulu"
+	CAUSE=peripheriques
 	peripheriques
 	dit "zmodemd demon (mode ${1})"
 	exec "$PYTHON" -I "$DEMON" demon

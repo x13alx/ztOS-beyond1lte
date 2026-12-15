@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-14,
+# ztOS 0.6 (shell 11, suite 4 ; décisions de x13alx de 17 h 05).
+#
+# zrecovery-installation : redémarre en recovery POUR UNE INSTALLATION DEPUIS
+# LE PC. Pose le témoin /var/lib/ztos/recovery-usb.demande, puis redémarre
+# vers la recovery. Au démarrage, la recovery lit ce témoin, l'efface (une
+# seule fois) et ouvre son shell par USB : installer-depuis-pc.sh la joint
+# sans aucun geste sur l'écran. Sans ce témoin, le shell par USB de la
+# recovery reste fermé (son interrupteur de l'accueil l'ouvre).
+#
+#   zrecovery-installation          (root) pose le témoin et redémarre
+#   zrecovery-installation --sec    (root) dit ce qu'il ferait ; rien écrit
+#
+# Root seulement : le témoin ouvre un shell root sur le câble USB au
+# démarrage suivant. Code 1 si pas root ou si le témoin n'a pas pu être posé
+# (rien n'est redémarré). Le témoin vit dans les données (/var), comme
+# console-serie.on : la recovery le lit par « zdata usb-etat ».
+set -u
+D=${ZT_DONNEES:-/var/lib/ztos}
+T=$D/recovery-usb.demande
+case "${1:-}:$#" in
+:0) SEC= ;;
+--sec:1) SEC=1 ;;
+*) echo "usage : zrecovery-installation [--sec]" >&2; exit 2 ;;
+esac
+[ "$(id -u)" = 0 ] || { echo "zrecovery-installation : root seulement (sudo)" >&2; exit 1; }
+if [ -n "$SEC" ]; then
+	echo "zrecovery-installation : SEC : poserait $T, puis : systemctl reboot --reboot-argument=recovery"
+	exit 0
+fi
+[ ! -L "$D" ] && [ ! -L "$T" ] || { echo "zrecovery-installation : $D ou $T est un lien : refus" >&2; exit 1; }
+mkdir -p -m 0755 "$D" && ( umask 022 && : > "$T" ) && [ -f "$T" ] ||
+	{ echo "zrecovery-installation : témoin non posé : pas de redémarrage" >&2; exit 1; }
+sync -f "$D" 2> /dev/null || sync
+echo "zrecovery-installation : témoin posé ; redémarrage vers la recovery (shell par USB ouvert au démarrage)"
+# la demande ne vaut que pour CE redémarrage : s'il est refusé, le témoin est
+# retiré (revue U7 du shell 13) ; ztOS le retire aussi à chaque démarrage
+# (zrecovery-demande-efface.service), si la recovery ne l'a pas lu
+systemctl reboot --reboot-argument=recovery && exit 0
+rm -f "$T"
+echo "zrecovery-installation : redémarrage refusé : témoin retiré" >&2
+exit 1

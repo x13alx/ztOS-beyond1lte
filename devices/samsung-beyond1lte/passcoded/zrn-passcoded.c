@@ -46,6 +46,12 @@
  *   the patched ztmetro tree.
  * The Argon2id cost (64 MiB, 4 passes, 4 lanes) is the S9's; it is still to
  * be timed on the S10 (8 cores, no cpufreq).
+ * Changed 2026-12-14 (0.6, shell 4, after shell 26's cross-review, R1): the
+ * mark DIR/set while a passcode is on (mark_sync), so that the shell asks for
+ * the PIN even when this daemon does not answer: "the shell unlocks with a
+ * swipe whenever this daemon does not answer" above no longer holds once a
+ * passcode is set. And /run/zrn-passcode/deverrouille touched at each code
+ * accepted (proof_post), for the USB file transfer (zmtp-b1lte, shell 13).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -134,6 +140,29 @@ static void sync_dir(void)
 	if (fd >= 0) { fsync(fd); close(fd); }
 }
 
+/* ztOS (Galaxy S10), 2026-12-14 (shell 4, cross-review R1 of shell 26): the
+ * mark that a passcode is set, readable by the shell: DIR/set
+ * (/var/lib/zrn-passcode/set), root's, 0644, there exactly while enabled=1;
+ * the unit gives DIR 0711 (StateDirectoryMode), so that the shell reaches
+ * this one name and lists nothing (the state and the vault stay 0600; the
+ * service may write nowhere else, ProtectSystem=strict). With it the shell
+ * asks for the PIN even when this daemon
+ * does not answer (stopped, killed, slow, not yet up after boot), and never
+ * opens without its "ok": it no longer falls back to the swipe then. Kept in
+ * step at every state_save and at start. */
+static void mark_sync(int enabled)
+{
+	char path[300];
+	path_of(path, sizeof(path), "set");	/* (the unit gives DIR 0711: the shell reaches this name only) */
+	if (!enabled) {
+		if (unlink(path) < 0 && errno != ENOENT) logf_("cannot remove %s: %s", path, strerror(errno));
+		return;
+	}
+	int r = write_file_atomic(path, "1\n", 2, 0644);
+	if (!r && chmod(path, 0644) < 0) r = -errno;	/* (umask 077 above) */
+	if (r) logf_("cannot write %s: %s", path, strerror(-r));
+}
+
 /* called with st_lock held */
 static int state_save(void)
 {
@@ -146,6 +175,7 @@ static int state_save(void)
 	int r = write_file_atomic(path, buf, n, 0600);
 	if (r) logf_("cannot save the state: %s", strerror(-r));
 	sync_dir();
+	mark_sync(st.enabled);	/* ztOS (shell 4, R1) */
 	return r;
 }
 
@@ -605,6 +635,31 @@ static void cmd_status(struct reply *r)
 	pthread_mutex_unlock(&st_lock);
 }
 
+/* ztOS (Galaxy S10), 2026-12-14 (shell 4, for the USB shell's MTP, 13, after
+ * shell 11's review M12): the proof that the code was just accepted, for
+ * zmtp-b1lte, which shows the folders to a computer only if this file is
+ * root's and newer than the last locking (any app of the session can start
+ * its "deverrou" unit, so that alone is no proof). Touched at each verify
+ * that succeeds, never for a change or a clear; a phone with no code never
+ * has it (no file transfer without a code: the prudent choice, 06-mtp.md). */
+#define PROOF_DIR	"/run/zrn-passcode"
+#define PROOF_FILE	PROOF_DIR "/deverrouille"
+
+static void proof_post(void)
+{
+	if (mkdir(PROOF_DIR, 0755) < 0 && errno != EEXIST) {
+		logf_("cannot make %s: %s", PROOF_DIR, strerror(errno));
+		return;
+	}
+	int fd = open(PROOF_FILE, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+	if (fd < 0) {
+		logf_("cannot write %s: %s", PROOF_FILE, strerror(errno));
+		return;
+	}
+	if (futimens(fd, NULL) < 0) logf_("cannot date %s: %s", PROOF_FILE, strerror(errno));
+	close(fd);
+}
+
 static void cmd_verify(const char *req, struct reply *r)
 {
 	char pass[80], vault[300];
@@ -617,6 +672,7 @@ static void cmd_verify(const char *req, struct reply *r)
 	pthread_mutex_unlock(&st_lock);
 	if (!enabled) fail(r, "not-set", "no passcode is set");
 	else if (check_secret(vault, pass, false, vk, r) == 0) {
+		proof_post();	/* ztOS (shell 4): the unlocking's proof, for zmtp-b1lte */
 		pthread_mutex_lock(&st_lock);
 		say(r, "ok");
 		say_lockout(r);
@@ -1060,7 +1116,10 @@ int main(int argc, char **argv)
 		}
 	}
 	umask(077);
-	if (mkdir(dir, 0700) < 0 && errno != EEXIST) { logf_("cannot make %s: %s", dir, strerror(errno)); return 1; }
+	/* (ztOS: 0711 as the unit gives it, for DIR/set, when made here by hand;
+	 * chmod, the umask above taking the 011 away) */
+	if (mkdir(dir, 0711) == 0) chmod(dir, 0711);
+	else if (errno != EEXIST) { logf_("cannot make %s: %s", dir, strerror(errno)); return 1; }
 	crypt_set_log_callback(NULL, cs_log, NULL);
 	crypt_metadata_locking(NULL, 0);	/* one operation at a time is op_lock's job */
 
@@ -1074,6 +1133,7 @@ int main(int argc, char **argv)
 		st.enabled = 0;
 		state_save();
 	}
+	mark_sync(st.enabled);	/* ztOS (shell 4, R1): the mark as the state says */
 	logf_("ready: passcode %s, %d wrong in a row, Argon2id %d KiB x %d passes x %d lanes",
 		st.enabled ? "on" : "off", st.failures, argon_kb, argon_iter, argon_threads);
 

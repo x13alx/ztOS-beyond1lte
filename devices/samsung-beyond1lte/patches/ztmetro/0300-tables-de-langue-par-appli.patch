@@ -1,0 +1,109 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0300 de ztMETRO (tables de langue
+ajoutées par les applis).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s03-coeur, ztOS 0.6, shell 3 ; docs/etudes/etude-06-pieces-communes.md,
+section 4.7, point 3).
+- Les applis de applis/ ont leurs propres phrases. Les mettre dans
+  core/ztlang-fr.h ferait toucher ce fichier par chaque lot d'appli.
+- zt_lang_add(langue, table, n) : une appli ajoute ses tables (seize au plus)
+  avant zmc_run ; zt_tr les consulte quand la table du cœur n'a pas la clé.
+- struct zt_pair passe de ztlang.c à ztlang.h (rien d'autre ne change : sans
+  appel à zt_lang_add, zt_tr rend exactement ce qu'il rendait).
+
+--- a/core/ztlang.c
++++ b/core/ztlang.c
+@@ -12,6 +12,8 @@
+  *   its days and months), English (United Kingdom) ("en-GB", ztlang-gb.h);
+  *   Uzbek removed (its table and its days); the formats (clock, clock_ampm,
+  *   date_order) read with the language.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0300): zt_lang_add (struct
++ *   zt_pair moves to ztlang.h).
+  */
+ #define _GNU_SOURCE
+ #include <search.h>
+@@ -20,8 +22,6 @@
+ #include <string.h>
+ #include "ztlang.h"
+ 
+-struct zt_pair { const char *en, *tr; };
+-
+ static const struct zt_pair FR[] = {
+ #include "ztlang-fr.h"
+ };
+@@ -69,6 +69,30 @@ static void sort_table(const struct zt_p
+ 	qsort(out, n, sizeof(out[0]), by_en);
+ }
+ 
++/* ztOS 0300: the tables apps add, each sorted as ours are */
++static struct {
++	enum zt_lang lang;
++	const struct zt_pair **sorted;
++	size_t n;
++} extra[ZT_EXTRA_TABLES];
++static int n_extra;
++
++int zt_lang_add(enum zt_lang lang, const struct zt_pair *table, size_t n) {
++	if (!table || !n || n_extra >= ZT_EXTRA_TABLES) {
++		return 0;
++	}
++	const struct zt_pair **sorted = malloc(n * sizeof(sorted[0]));
++	if (!sorted) {
++		return 0;
++	}
++	sort_table(table, sorted, n);
++	extra[n_extra].lang = lang;
++	extra[n_extra].sorted = sorted;
++	extra[n_extra].n = n;
++	n_extra++;
++	return 1;
++}
++
+ static enum zt_lang lang_of(const char *value) {
+ 	if (!strcmp(value, "en-GB") || !strncmp(value, "en_GB", 5)) return ZT_GB;
+ 	if (!strncmp(value, "fr", 2)) return ZT_FR;
+@@ -197,6 +221,12 @@ const char *zt_tr(const char *en) {
+ 		current == ZT_FR ? bsearch(&k, sorted_fr, N_OF(FR), sizeof(sorted_fr[0]), by_en) :
+ 		current == ZT_DE ? bsearch(&k, sorted_de, N_OF(DE), sizeof(sorted_de[0]), by_en) :
+ 		bsearch(&k, sorted_gb, N_OF(GB), sizeof(sorted_gb[0]), by_en);
++	/* ztOS 0300: then the tables an app added for this language */
++	for (int i = 0; !hit && i < n_extra; i++) {
++		if (extra[i].lang == current) {
++			hit = bsearch(&k, extra[i].sorted, extra[i].n, sizeof(extra[i].sorted[0]), by_en);
++		}
++	}
+ 	/* (British English: only what differs is in its table) */
+ 	if (!hit && log_missing && current != ZT_GB) {
+ 		fprintf(stderr, "ztlang: missing \"%s\"\n", en);
+--- a/core/ztlang.h
++++ b/core/ztlang.h
+@@ -37,6 +37,9 @@
+  * ZTLANG_MISSING=1 in the environment: each English that has no translation is
+  * written to stderr as it is drawn, to find what the table lacks (a page
+  * drawn with --render, then sort -u).
++ *
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0300): zt_lang_add, an app's own
++ *   tables beside the ones compiled in here (the apps of applis/).
+  */
+ #ifndef ZTLANG_H
+ #define ZTLANG_H
+@@ -61,6 +64,15 @@ int zt_lang_english(void);
+ /* Read the config again; true when the language or a format changed. */
+ int zt_lang_reload(void);
+ 
++/* ztOS 0300: an app's own texts. `table` (n pairs, English then its
++ * translation into `lang`) is looked in when the tables compiled in here do
++ * not have the English; it must stay valid for the life of the program. Up to
++ * ZT_EXTRA_TABLES of them, looked in in the order they were added; call it
++ * before anything is drawn (before zmc_run). False: no room, or nothing in it. */
++struct zt_pair { const char *en, *tr; };
++#define ZT_EXTRA_TABLES 16
++int zt_lang_add(enum zt_lang lang, const struct zt_pair *table, size_t n);
++
+ /* strftime, but %A %a %B %b in the language */
+ size_t zt_strftime(char *out, size_t size, const char *format, const struct tm *tm);
+ 

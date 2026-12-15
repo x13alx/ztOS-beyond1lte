@@ -16,8 +16,11 @@
 #         du vrai Materiel.lit_mot) ; panne : le modem n'est jamais en ligne ;
 #   refus : inscription refusée (cause 15) ; absente : pas de carte.
 # Le faux CP lit 64 octets de NV par RFS dès qu'il est en ligne.
-# Tiroir : le fichier <run>/../faux-tiroir posé, le faux modem ouvre
-# simdetetct_count.dat (comme le CP), puis le fichier est retiré.
+# Tiroir : le fichier <run>/../faux-tiroir posé, le faux modem envoie 05:01
+# NOTI 0x80 (carte absente, comme le CP quand le tiroir sort), puis le
+# fichier est retiré. zmodemd redémarre le modem si cet état dure
+# Reglages.attente_carte ; l'ouverture de simdetetct_count.dat ne le fait
+# plus depuis e7d0d77.
 import importlib.util
 import os
 import signal
@@ -41,6 +44,7 @@ zd.Reglages.reprise = (1.0, 2.0, 4.0)
 zd.Reglages.reprises_max = 3
 zd.Reglages.attente_apn = 0.5
 zd.Reglages.attente_en_ligne = 0.5
+zd.Reglages.attente_carte = 2.0
 
 
 class MaterielSim(tz.FauxMateriel):
@@ -125,8 +129,7 @@ def main():
                 inscription_refus_dite = True
             if os.path.exists(tiroir) and modem.rfs is not None:
                 os.unlink(tiroir)
-                nom = b'simdetetct_count.dat\0'
-                modem.demande_rfs(0x11, 3, struct.pack('<II', os.O_RDWR | os.O_CREAT, len(nom)) + nom)
+                modem.envoie(0x05, 0x01, 3, b'\x80\x00')
             if d.etat.modem == 'panne':
                 break
         d.mesures.ecrit(force=True)

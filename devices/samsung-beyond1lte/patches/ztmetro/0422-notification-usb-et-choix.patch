@@ -1,0 +1,311 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : la notification USB qui
+reste, et le choix « charge seulement » ou « transfert de fichiers ». Demande
+de x13alx (21 h 15), suite du shell 4 de 21 h 20 ; le service USB (zmtp-b1lte,
+fonction MTP du gadget) est au shell 13, contrat dans 06-mtp.md (« Shell 4 »).
+
+- Tant que le câble va à un ordinateur, une notification dans le centre de
+  notifications, selon l'état du service (/run/zmtp/etat, un mot) :
+  « Charge only » (charge), « File transfer » (transfert), « File
+  transfer: unlock the phone » (transfert-verrouille), « File transfer
+  unavailable » (erreur …) ; aucune pour debranche. Elle reste : CLEAR ALL
+  et « clearnotes » la gardent (notes_clear), aucune marque de l'écran de
+  verrouillage ne la compte. L'état est relu chaque seconde écran allumé
+  (net_tick), chaque minute, et à « usb » ou « charger » sur le tube.
+- Touchée (déverrouillé seulement), le dialogue du shell : « charge only »
+  ou « transfer files », qui lancent zmtp-b1lte@charge.service ou
+  @transfert.service (systemctl start ; polkit le permet à la session
+  active). Jamais par le sh -c des actions du dialogue ; toute autre valeur
+  devient « charge ».
+- Le verrou : zmtp-b1lte@verrou.service à chaque verrouillage (lock),
+  @deverrou.service à chaque déverrouillage (lock_open : par le code, ou par
+  le glissement quand il n'y en a pas). Aucune unité lancée au rendu.
+- ZT_USB_STATE : un état de banc.
+
+Essai : scripts/test-accueil-06.sh, section 0422 (14 essais de logique avec
+un faux état du câble, 3 contrôles du texte) ; avec --compile, le rendu
+shade-usb.png.
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -1009,8 +1009,10 @@ struct zt_server {
+ 		char who[96];		/* whose it is, as the sender said (note_key) */
+ 		time_t at;
+ 		bool expanded;		/* tapped in the action centre: all of its text */
++		bool sticky;		/* ztOS 0422: the shell's own (USB): no CLEAR ALL takes it */
+ 	} notes[MAX_NOTES];
+ 	int n_notes;
++	int usb_state;			/* ztOS 0422: the USB service's state (USB_NONE: no computer) */
+ 	/* The action centre's list scrolls. Each notification (with its app's
+ 	 * name above the first of an app) is a texture of its own, by its place
+ 	 * in the list, moved by the GPU: scrolling draws nothing with cairo. */
+@@ -3946,6 +3948,12 @@ static float backlight_darkening(int percent) {
+ }
+ 
+ static void pipe_tell(const char *path, const char *command);
++/* ztOS 0422: the USB notification (below dialog_show) */
++static void notes_clear(struct zt_server *server);
++static void usb_read(struct zt_server *server);
++static void usb_choose(struct zt_server *server);
++static void usb_mode_set(const char *mode);
++static void usb_lock_told(bool locked);
+ 
+ /* A hand on a brightness control takes over from the light sensor: tell
+  * sensord to stop auto brightness, as the settings slider does. */
+@@ -7902,6 +7910,9 @@ static int note_apps(struct zt_server *server, const char **names, int *counts,
+ 	int n = 0;
+ 	bool msgs_in = false;
+ 	for (int i = 0; i < server->n_notes; i++) {
++		if (server->notes[i].sticky) {
++			continue;	/* ztOS 0422: the shell's own (USB): no mark on the lock */
++		}
+ 		const char *app = server->notes[i].app[0] ? server->notes[i].app : "System";
+ 		bool msgs = server->msgs_live && !strcmp(app, MSGS_APP);	/* ztOS 0411 */
+ 		if (msgs && (server->msgs_count <= 0 || msgs_in)) {
+@@ -8450,6 +8461,7 @@ static void lock(struct zt_server *server) {
+ 	server->lock_y = 0.0f;
+ 	draw_lock(server);
+ 	pc_status_refresh(server);	/* ztOS 0021: whether a passcode is to be asked for */
++	usb_lock_told(true);	/* ztOS 0422: no file transfer while locked */
+ 	wlr_log(WLR_INFO, "locked");
+ }
+ 
+@@ -8692,6 +8704,7 @@ static int net_tick(void *data) {
+ 	server->net_active = active;
+ 
+ 	/* (ztOS 0412: Bluetooth's state comes from zbt when it changes) */
++	usb_read(server);	/* ztOS 0422: the USB service's state, every second */
+ 	live_tick(server);
+ 	if (server->bt_streaming) {
+ 		server->bt_blink = !server->bt_blink;
+@@ -8735,6 +8748,7 @@ static int clock_tick(void *data) {
+     tzset(); /* localtime_r does not refresh a changed /etc/localtime itself */
+ 	if (server->width > 0) {
+ 		modem_read(server);
++		usb_read(server);	/* ztOS 0422: a minute at most behind the USB service */
+ 		draw_status(server);
+ 		if (server->locked) {
+ 			draw_lock(server);
+@@ -11649,7 +11663,7 @@ static void shade_activate(struct zt_server *server, int index) {
+ 		launch_cmd(server, "ztsettings");
+ 		break;
+ 	case 8: /* CLEAR ALL */
+-		server->n_notes = 0;
++		notes_clear(server);	/* ztOS 0422: the shell's own stay */
+ 		server->notes_dirty = true;
+ 		server->note_scroll = 0;
+ 		server->note_v = 0;
+@@ -11669,6 +11683,13 @@ static void shade_activate(struct zt_server *server, int index) {
+ 		/* ztOS (Galaxy S10), 0036: a notification tapped opens its app (the
+ 		 * panel goes up); its arrow (40 + it), or one with no app known
+ 		 * ("System"), opens it to all of its text, or shuts it again */
++		if (index >= 20 && index - 20 < server->n_notes && server->notes[index - 20].sticky) {
++			/* ztOS 0422: the USB notification: the choice */
++			hap(server, HAP_TAP, HG_SYSTEM);
++			shade_set_open(server, false);
++			usb_choose(server);
++			break;
++		}
+ 		if (index >= 20 && index - 20 < server->n_notes) {
+ 			const struct app_item *item = note_item(server, server->notes[index - 20].app,
+ 				server->notes[index - 20].who);
+@@ -14681,6 +14702,10 @@ static void dialog_handle_action(struct zt_server *server, const char *act) {
+         auth_finish(server); return;
+     }
+ 	wlr_log(WLR_INFO, "dialog: executing action '%s'", act);
++	if (!strncmp(act, "usb_mode ", 9)) {
++		usb_mode_set(act + 9);	/* ztOS 0422: never through sh -c below */
++		return;
++	}
+ 	if (strcmp(act, "reboot_recovery") == 0) {
+ 		pipe_tell("/run/ztoscsf.ctl", "reboot_recovery\n");
+ 		/* ztOS (Galaxy S10), 0024: one restart, into the recovery or none
+@@ -14718,6 +14743,140 @@ static void dialog_show(struct zt_server *server, const char *title, const char
+ 	damage(server);
+ }
+ 
++/* ztOS (Galaxy S10) 0422, x13alx's wish (21 h 15): as on Android, while the cable
++ * goes to a computer, a notification that stays; tapped, the choice between
++ * charge only (the default) and file transfer. The USB service is the USB
++ * shell's (13: zmtp-b1lte, the MTP function of the gadget, 06-mtp.md, "Shell
++ * 4"); the shell shows its state and asks it, nothing more:
++ * - USB_STATE, one word: debranche (no notification), charge, transfert,
++ *   transfert-verrouille, erreur ... ; read every second while the screen is
++ *   on (net_tick), at each minute and at "usb" or "charger" on the pipe;
++ * - the choice: systemctl start zmtp-b1lte@charge.service or
++ *   @transfert.service (polkit lets the active session start those);
++ * - the lock: zmtp-b1lte@verrou.service at each locking,
++ *   @deverrou.service at each unlocking (usb_lock_told); without them the
++ *   service shows nothing, its safe side.
++ * The choice is offered unlocked only. The notification is no app's: no
++ * CLEAR ALL takes it, no mark on the lock screen counts it. */
++#define USB_STATE	"/run/zmtp/etat"
++#define USB_APP		"USB"
++enum { USB_NONE, USB_CHARGE, USB_FILES, USB_FILES_LOCKED, USB_ERROR };
++
++/* every notification but the shell's own (CLEAR ALL, "clearnotes") */
++static void notes_clear(struct zt_server *server) {
++	int k = 0;
++	for (int i = 0; i < server->n_notes; i++) {
++		if (server->notes[i].sticky) {
++			server->notes[k++] = server->notes[i];
++		}
++	}
++	server->n_notes = k;
++}
++
++static int usb_state_parse(const char *path) {
++	char word[64] = "";
++	FILE *f = fopen(path, "r");
++	if (!f) {
++		return USB_NONE;
++	}
++	if (!fgets(word, sizeof(word), f)) {
++		word[0] = 0;
++	}
++	fclose(f);
++	word[strcspn(word, "\r\n")] = 0;
++	if (!strcmp(word, "charge")) return USB_CHARGE;
++	if (!strcmp(word, "transfert")) return USB_FILES;
++	if (!strcmp(word, "transfert-verrouille")) return USB_FILES_LOCKED;
++	if (!strncmp(word, "erreur", 6)) return USB_ERROR;
++	return USB_NONE;	/* debranche, absent, or anything else */
++}
++
++/* the notification as the state is: there while the cable goes to a computer */
++static void usb_note_sync(struct zt_server *server) {
++	static const char *const titles[] = {
++		[USB_CHARGE] = "Charge only",
++		[USB_FILES] = "File transfer",
++		[USB_FILES_LOCKED] = "File transfer: unlock the phone",
++		[USB_ERROR] = "File transfer unavailable",
++	};
++	int at = -1;
++	for (int i = 0; i < server->n_notes; i++) {
++		if (server->notes[i].sticky && !strcmp(server->notes[i].app, USB_APP)) at = i;
++	}
++	if (server->usb_state == USB_NONE) {
++		if (at >= 0) {
++			memmove(&server->notes[at], &server->notes[at + 1],
++				sizeof(server->notes[0]) * (size_t)(server->n_notes - 1 - at));
++			server->n_notes--;
++			server->notes_dirty = true;
++		}
++		return;
++	}
++	if (at < 0) {
++		int n = server->n_notes < MAX_NOTES ? server->n_notes : MAX_NOTES - 1;
++		memmove(&server->notes[1], &server->notes[0], sizeof(server->notes[0]) * (size_t)n);
++		server->n_notes = n + 1;
++		at = 0;
++		memset(&server->notes[0], 0, sizeof(server->notes[0]));
++		snprintf(server->notes[0].app, sizeof(server->notes[0].app), "%s", USB_APP);
++		server->notes[0].sticky = true;
++		server->notes[0].at = time(NULL);
++	}
++	snprintf(server->notes[at].title, sizeof(server->notes[at].title), "%s", titles[server->usb_state]);
++	snprintf(server->notes[at].text, sizeof(server->notes[at].text), "%s", "Tap for other USB options");
++	server->notes_dirty = true;
++}
++
++static void usb_read(struct zt_server *server) {
++	const char *named = getenv("ZT_USB_STATE");	/* a bench's own state */
++	int now = usb_state_parse(named && named[0] ? named : USB_STATE);
++	if (now == server->usb_state) {
++		return;
++	}
++	server->usb_state = now;
++	wlr_log(WLR_INFO, "usb: state %d", now);
++	usb_note_sync(server);
++	if (server->width > 0) {
++		draw_shade(server);
++		damage(server);
++	}
++}
++
++/* the notification tapped: the choice (unlocked only) */
++static void usb_choose(struct zt_server *server) {
++	if (server->locked || server->usb_state == USB_NONE) {
++		return;
++	}
++	dialog_show(server, "USB", "Use USB to:", "charge only", "usb_mode charge",
++		"transfer files", "usb_mode transfert");
++}
++
++/* the service's own unit for it: zmtp-b1lte@WHAT.service, WHAT one of four */
++static void usb_unit_start(const char *what) {
++	if (g_dump_dir) {
++		return;	/* (a render starts no unit) */
++	}
++	static const char *const known[] = { "charge", "transfert", "verrou", "deverrou" };
++	for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
++		if (!strcmp(what, known[i])) {
++			char unit[48];
++			snprintf(unit, sizeof(unit), "zmtp-b1lte@%s.service", known[i]);
++			wlr_log(WLR_INFO, "usb: start %s", unit);
++			run_detached("systemctl", "start", unit, NULL);
++			return;
++		}
++	}
++}
++
++static void usb_mode_set(const char *mode) {
++	usb_unit_start(!strcmp(mode, "transfert") ? "transfert" : "charge");
++}
++
++/* the lock and its end, told to the USB service */
++static void usb_lock_told(bool locked) {
++	usb_unit_start(locked ? "verrou" : "deverrou");
++}
++
+ #include "auth/prompt.c"
+ 
+ /* Remove user SDK/Android apps locally, or ask the authenticated package
+@@ -16089,6 +16248,7 @@ static bool selhandle_grab(struct zt_server *server, struct touch_point *p, int3
+  * passcode. The only place the lock is let go (its body is the swipe's of
+  * b05e159, as it was). */
+ static void lock_open(struct zt_server *server) {
++	usb_lock_told(false);	/* ztOS 0422: unlocked (by the code, or by the swipe with none) */
+ 	server->pc_pad = false;
+ 	server->pc_checking = false;
+ 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
+@@ -18496,7 +18656,7 @@ static void ctl_command(struct zt_server *server, char *line) {
+         }
+ 	} else if (strcmp(line, "clearnotes") == 0) {
+ 		/* as CLEAR ALL in the Action Center */
+-		server->n_notes = 0;
++		notes_clear(server);	/* ztOS 0422 */
+ 		server->notes_dirty = true;
+ 		server->note_scroll = 0;
+ 		server->note_v = 0;
+@@ -18635,8 +18795,11 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 		server->prox_dark = false;
+ 	} else if (strncmp(line, "screen off", 10) == 0) {
+ 		screen_set(server, false);
++	} else if (!strcmp(line, "usb")) {
++		usb_read(server);	/* ztOS 0422: the USB service's state changed */
+ 	} else if (!strcmp(line, "charger")) {
+ 		cable_check(server);	/* ztOS 0044: the cable read again */
++		usb_read(server);	/* ztOS 0422 */
+ 	} else if (!strcmp(line, "sounds-ready")) {
+ 		boot_sound_ready(server, now_ms());	/* ztOS 0049: ztos-sounds can play */
+ 	} else if (strncmp(line, "screen on", 9) == 0) {
+@@ -22406,6 +22569,19 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 			wlr_log(WLR_INFO, "render: lock notes: %d marks drawn", server->n_notes - had);
+ 			server->n_notes = had;
+ 			server->notes_dirty = true;
++			/* ztOS 0422: the action centre with the USB notification, which
++			 * stays (shade-usb.png); then gone, as the cable is pulled out */
++			server->usb_state = USB_CHARGE;
++			usb_note_sync(server);
++			g_dump_name = "shade-usb";
++			draw_shade(server);
++			g_dump_name = NULL;
++			wlr_log(WLR_INFO, "render: usb note \"%s\", sticky %d, first of %d",
++				server->notes[0].title, server->notes[0].sticky, server->n_notes);
++			server->usb_state = USB_NONE;
++			usb_note_sync(server);
++			wlr_log(WLR_INFO, "render: usb note gone: %d notes as before", server->n_notes);
++			server->notes_dirty = true;
+ 		}
+ 		for (int b = 0; b < 3; b++) {
+ 			media_cmd(server, b);

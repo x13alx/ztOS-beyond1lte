@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte), ztOS 0.6 line 12 (branch 06-camera): the supplies
+ * of the front camera S5K3J1, as regulators of the S2MPB02 driver
+ * (kernel/beyond1lte/flash/s2mpb02-flash-b1lte.c, the only owner of the
+ * chip). Needs exynos9820-beyond1lte-cam-alims.dtsi, which holds BUCK2,
+ * shared with the ultra-wide camera (the regulator core counts its users).
+ *
+ * As there: no regulator-always-on, no regulator-boot-on; each rail is off
+ * until cam-avant-b1lte asks for it, and a rail S-Boot left on is not
+ * registered (the S2MPB02 driver leaves it alone).
+ *
+ * Names and voltages from this phone's device tree (releves/06-live.dts,
+ * out of Git), node s2mpb02_pmic@59:
+ *   s2mpb02-ldo5  l.10020-10026: VDDD_1.05V_VT, 1 050 000 uV
+ *   s2mpb02-ldo6  l.10028-10034: VDDIO_1.8V_VT, 1 800 000 uV
+ *   s2mpb02-ldo13 l.10076-10082: VDDA_2.95V_VT, 2 950 000 uV
+ *   s2mpb02-ldo16 l.10100-10106: VDDAF_2.8V_VT, 2 800 000 uV
+ * used by Samsung's fimc-is-device-module-3j1.c (a412cfa, l.266-323) in this
+ * order at power-on: VDD_EXT_1P3_PB02, VDDAF_2.8V_VT, VDDA_2.95V_VT,
+ * VDDIO_1.8V_VT, VDDD_1.05V_VT.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-12.
+ */
+
+&s2mpb02 {
+	regulators {
+		pb02_ldo5: ldo5 {
+			regulator-name = "VDDD_1.05V_VT";
+			regulator-min-microvolt = <1050000>;
+			regulator-max-microvolt = <1050000>;
+		};
+
+		pb02_ldo6: ldo6 {
+			regulator-name = "VDDIO_1.8V_VT";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		pb02_ldo13: ldo13 {
+			regulator-name = "VDDA_2.95V_VT";
+			regulator-min-microvolt = <2950000>;
+			regulator-max-microvolt = <2950000>;
+		};
+
+		pb02_ldo16: ldo16 {
+			regulator-name = "VDDAF_2.8V_VT";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+	};
+};

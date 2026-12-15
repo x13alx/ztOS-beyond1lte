@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Clock
+Name[fr]=Horloge
+Comment=Alarms, world clock, timer and stopwatch
+Comment[fr]=Alarmes, horloge mondiale, minuteur et chronomètre
+Exec=zthorloge
+Terminal=false
+Type=Application
+Icon=zthorloge
+Categories=Utility;Clock;

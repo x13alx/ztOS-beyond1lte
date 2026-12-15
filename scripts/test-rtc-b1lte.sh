@@ -160,10 +160,14 @@ extern char LOG[1 << 20];
 static inline void journal(const char *n, const char *f, ...)
 { char b[512]; va_list a; va_start(a, f); vsnprintf(b, sizeof(b), f, a); va_end(a);
   size_t l = strlen(LOG); snprintf(LOG + l, sizeof(LOG) - l, "%s: %s", n, b); }
+#define dev_dbg(d, f, ...) do { } while (0)
 #define dev_info(d, f, ...) journal("info", f, ##__VA_ARGS__)
 #define dev_warn(d, f, ...) journal("warn", f, ##__VA_ARGS__)
 #define dev_err(d, f, ...) journal("err", f, ##__VA_ARGS__)
 #define module_param(n, t, p)
+#define module_param_named(n, v, t, p)
+#define WRITE_ONCE(x, v) ((x) = (v))
+#define smp_mb() do { } while (0)
 #define MODULE_PARM_DESC(n, d)
 #define MODULE_DEVICE_TABLE(a, b)
 #define MODULE_DESCRIPTION(d)
@@ -392,7 +396,20 @@ int main(void)
     for (i = 0; i < 7; i++) k &= ecr_est(n0 + i, 2, 5 + i, d[i], 0xff);
     V("C3e rudr + ecrire_heure=1 : SEC..YEAR puis WUDR, relue", k && ecr_est(n0 + 7, 2, 2, 2, 2) && compteur == maintenant); }
   rtc_time64_to_tm(1704067200, &tm); /* 2024 */
-  V("C3f ecrire_heure=1 : année hors de 2026-2099 refusée", zr_set_time(&PD.dev, &tm) == -EINVAL);
+  n0 = nb_ecr;
+  V("C3f ecrire_heure=1 : année hors de 2026-2099 refusée sans écriture, -ENODEV (pas de nouvel essai chaque seconde)", zr_set_time(&PD.dev, &tm) == -ENODEV && nb_ecr == n0 && dans("outside 2026-2099"));
+  /* garde de la 0.6 : RTC_SYSTOHC réessaie chaque seconde après une erreur */
+  rtc_time64_to_tm(maintenant, &tm);
+  V("C3g une seule ligne par écriture de l'heure", dans("time written: ") && !dans("written: type 2 reg 0x05"));
+  muette = 1; r = zr_set_time(&PD.dev, &tm); i = zr_set_time(&PD.dev, &tm); muette = 0;
+  V("C3h APM muette : deux échecs comptés, l'erreur est rendue", r == -ETIMEDOUT && i == -ETIMEDOUT && Z->heure_echecs == 2 && dans("failure 2 of 3"));
+  apm_init(); r = zr_canal(Z); n0 = nb_ecr; i = zr_set_time(&PD.dev, &tm);
+  V("C3i un succès remet le compte à 0", r == 0 && i == 0 && Z->heure_echecs == 0 && nb_ecr == n0 + 9);
+  muette = 1; for (i = 0; i < 3; i++) r = zr_set_time(&PD.dev, &tm); muette = 0;
+  apm_init(); zr_canal(Z); n0 = nb_ecr; LOG[0] = 0; r = zr_set_time(&PD.dev, &tm); i = zr_set_time(&PD.dev, &tm);
+  V("C3j trois échecs de suite : plus d'écriture jusqu'au redémarrage, -ENODEV, dit une fois, aucun accès", r == -ENODEV && i == -ENODEV && nb_ecr == n0 &&
+    dans("THE TIME IS NO LONGER WRITTEN") && strstr(strstr(LOG, "NO LONGER WRITTEN") + 1, "NO LONGER WRITTEN") == NULL);
+  V("C3k la lecture de l'heure marche toujours", zr_read_time(&PD.dev, &tm) == 0);
   ecrire_heure = 0;
   /* C4 alarme */
   r = sonde("alarme");
@@ -440,6 +457,11 @@ int main(void)
   V("C6a verrou pris : sonde abandonnée après 5 s (50 attentes), aucun accès", r == -EBUSY && nb_io == 0 && nb_dort == 50 && dans("held for 5 s"));
   verrou = 0; r = sonde("rudr"); verrou = 1; i = nb_ecr; r = zr_read_time(&PD.dev, &tm); verrou = 0;
   V("C6b verrou pris pendant l'usage : lecture refusée, aucun accès", r == -EBUSY && nb_ecr == i);
+  /* 0.6, revue du shell 13 (défaut 1) : la marque « occupe » est rendue
+   * à la fin de chaque opération, et pas posée quand on recule */
+  V("C6d occupe rendu après un refus (verrou tenu 5 s)", !zr_occupe);
+  r = zr_read_time(&PD.dev, &tm);
+  V("C6e occupe rendu après une lecture réussie", r == 0 && !zr_occupe);
   kern_path_ret = -ENOENT; r = sonde("read"); kern_path_ret = 0;
   V("C6c /run introuvable : refus (le verrou ne serait pas respecté)", r == -ENOENT);
   /* C7 APM muette */
@@ -483,6 +505,17 @@ if gcc -std=gnu11 -O1 -Wall -Wno-format -Wno-unused-function -I "$F" -I "$(dirna
 	while read -r l; do case $l in "OK  "*) OK "${l#OK  }" ;; "KO  "*) KO "${l#KO  }" ;; esac; done < "$T/sim.txt"
 	[ $rs = 0 ] || { KO "C simulation : code $rs"; grep -v '^OK' "$T/sim.txt" | head -40; }
 else KO "C0 compilation de la simulation"; head -30 "$T/gcc.txt"; fi
+
+# A20 (0.6, revue du shell 13, défaut 1) : occupe posé, barrière, PUIS regard
+# sur le verrou ; autant de rendus que de prises ; le paramètre lisible
+a20=$(sed -n "/^static int zr_verrou(/,/^}/p" "$SRC/kernel/beyond1lte/rtc/zrtc-b1lte.c")
+a20o=$(grep -n "WRITE_ONCE(zr_occupe, true);" <<< "$a20" | cut -d: -f1)
+a20b=$(grep -n "smp_mb();" <<< "$a20" | cut -d: -f1)
+a20v=$(grep -n "vfs_path_lookup" <<< "$a20" | cut -d: -f1)
+vrai "A20 occupe posé (et la barrière) AVANT de regarder le verrou ; rendu dans chaque opération" \
+	test -n "$a20o" -a -n "$a20b" -a -n "$a20v" -a "${a20o:-0}" -lt "${a20b:-0}" -a "${a20b:-0}" -lt "${a20v:-0}" \
+	-a "$(grep -c "zr_verrou(z)" "$SRC/kernel/beyond1lte/rtc/zrtc-b1lte.c")" = "$(grep -c "zr_rend(z);" "$SRC/kernel/beyond1lte/rtc/zrtc-b1lte.c")" \
+	-a "$(grep -c "^module_param_named(occupe, zr_occupe, bool, 0444);" "$SRC/kernel/beyond1lte/rtc/zrtc-b1lte.c")" = 1
 
 # D : objet noyau
 if [ -f "$OUT_RTC/include/generated/autoconf.h" ] && grep -q '^CONFIG_RTC_CLASS=y' "$OUT_RTC/.config"; then

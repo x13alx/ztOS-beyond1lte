@@ -11,6 +11,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 
 ICI = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(ICI, '..', 'devices', 'samsung-beyond1lte', 'overlay', 'usr', 'local', 'sbin', 'zchaleur-b1lte')
@@ -19,11 +20,13 @@ PS = os.path.join(R, 'ps')
 PROC = os.path.join(R, 'proc')
 RUNU = os.path.join(R, 'run', 'user', '1000')
 ARRETE = os.path.join(R, 'arrete')
+SONDE = os.path.join(R, 'zsonde', 'batterie')
+os.makedirs(os.path.dirname(SONDE))
 for d in (PS, PROC, RUNU):
     os.makedirs(d)
 with open(os.path.join(R, 'cmdline'), 'w') as f:
     f.write('console=ttySAC0 zboot.chg=reel\n')
-os.environ.update(ZC_PS=PS, ZC_PROC=PROC, ZC_CMDLINE=os.path.join(R, 'cmdline'),
+os.environ.update(ZC_SONDE=SONDE, ZC_SONDE_AGE='90', ZC_PS=PS, ZC_PROC=PROC, ZC_CMDLINE=os.path.join(R, 'cmdline'),
                   ZC_CTL=os.path.join(R, 'run', 'user', '*', 'ztmetro.ctl'),
                   ZC_INPUT=os.path.join(R, 'input'), ZC_DEV=os.path.join(R, 'dev'),
                   ZC_KMSG=os.path.join(R, 'kmsg'), ZC_ARRET='touch ' + ARRETE,
@@ -58,6 +61,23 @@ def batterie(temp, nom='max170xx_battery', typ='Battery'):
     else:
         with open(p, 'w') as f:
             f.write('%s\n' % temp)
+
+
+def sonde(valeur, age=0):
+    """La publication de zsonde-b1lte : valeur (None : fichier ôté), vieille
+    de « age » secondes. Chaque appel est une NOUVELLE publication."""
+    if valeur is None:
+        if os.path.exists(SONDE):
+            os.remove(SONDE)
+        return
+    with open(SONDE, 'w') as f:
+        f.write('%s\n' % valeur)
+    sonde.n += 1
+    t = time.time() - age
+    os.utime(SONDE, ns=(int(t * 1e9) + sonde.n, int(t * 1e9) + sonde.n))
+
+
+sonde.n = 0
 
 
 def processus(pid, comm):
@@ -100,6 +120,8 @@ verifie(len(struct.pack('<HhHHHHH2x', 0, 0, 0, 0, 0, 0, 0) + struct.pack('<HH', 
         and len(struct.pack('<qqHHi', 0, 0, 0, 0, 0)) == 24 and z.EVIOCSFF == 0x40304580,
         'ff_effect 48 octets, input_event 24, EVIOCSFF = _IOW(E, 0x80, 48)')
 
+# (0.6 : une sonde fraîche et tiède ; la jauge, plus chaude, décide comme avant)
+sonde(250)
 # 1. sans file de ztMETRO : écrire ne bloque pas, la notification est gardée
 batterie(300)
 processus(1, 'systemd')
@@ -156,6 +178,7 @@ verifie(fin is False and os.path.exists(ARRETE) and 'notify Phone too hot|' + z.
         '55,1 puis 55,3 C : message, vibration longue, arret propre')
 os.remove(ARRETE)
 # 4. valeurs douteuses : jamais d'arrêt
+sonde(None)
 g = z.Garde(horloge=h)
 for v, quoi in (('abc', 'illisible'), (1200, 'hors plage'), (None, 'absente')):
     batterie(v)
@@ -171,6 +194,7 @@ batterie(700, nom='ac', typ='Mains')
 verifie(z.temperature() == (310, 'max170xx_battery'), 'seule la batterie (type Battery) compte')
 shutil.rmtree(os.path.join(PS, 'ac'))
 # 5. zthermal
+sonde(250)
 h.t = 5000.0
 g = z.Garde(horloge=h)
 shutil.rmtree(os.path.join(PROC, '812'))
@@ -204,6 +228,86 @@ verifie(z.vibreur() is None, 'pas de max77693-haptic : pas de vibreur')
 with open(os.path.join(R, 'input', 'event3', 'device', 'name'), 'w') as f:
     f.write('max77693-haptic\n')
 verifie(z.vibreur() == os.path.join(R, 'dev', 'event3'), 'max77693-haptic trouve : /dev/input/event3')
+# 7. la sonde de la batterie (0.6, 2026-12-14) : la jauge figée à 27,8 C
+with open(os.path.join(R, 'cmdline'), 'w') as f:
+    f.write('zboot.chg=reel\n')
+processus(812, 'zthermal')
+batterie(278)
+lu(r)
+h.t = 9000.0
+g = z.Garde(horloge=h)
+n = len(vibrations)
+sonde(300)
+verifie(g.passe() and len(vibrations) == n and not g.alerte, 'jauge 27,8 C, sonde 30,0 C : rien')
+sonde(455)
+h.t += 10
+g.passe()
+verifie(g.alerte and lu(r).startswith('notify Phone is hot|') and vibrations[n:] == [800],
+        'jauge figee a 27,8 C, sonde a 45,5 C : alerte (la sonde decide)')
+sonde(560)
+h.t += 10
+verifie(g.passe() and g.chauds == 1 and not os.path.exists(ARRETE), 'sonde a 56,0 C, une publication : pas d arret')
+for _ in range(3):
+    h.t += 10
+    g.passe()
+verifie(g.chauds == 1 and not os.path.exists(ARRETE),
+        'la meme publication relue trois fois : toujours une seule lecture chaude, pas d arret')
+sonde(562)
+h.t += 10
+fin = g.passe()
+verifie(fin is False and os.path.exists(ARRETE) and 'notify Phone too hot|' in lu(r),
+        'deuxieme publication a 56,2 C : arret propre')
+os.remove(ARRETE)
+g = z.Garde(horloge=h)
+sonde(560)
+g.passe()
+sonde(540)
+h.t += 10
+g.passe()
+sonde(560)
+h.t += 10
+verifie(g.passe() and g.chauds == 1 and not os.path.exists(ARRETE),
+        '56,0 puis 54,0 puis 56,0 C : compte remis a zero entre les deux')
+# la sonde plus froide que la jauge : la jauge decide (la plus chaude des deux)
+g = z.Garde(horloge=h)
+sonde(300)
+batterie(460)
+n = len(vibrations)
+g.passe()
+verifie(g.alerte and vibrations[n:] == [800], 'sonde 30,0 C, jauge 46,0 C : alerte (la plus chaude des deux)')
+batterie(278)
+lu(r)
+# sonde absente, vieille, illisible, hors plage : dit une fois, jamais d arret, notification apres le delai
+for prepare, quoi in ((lambda: sonde(None), 'absente'), (lambda: sonde(600, age=200), 'vieille de 200 s a 60,0 C'),
+                      (lambda: sonde('abc'), 'illisible'), (lambda: sonde(1500), 'hors plage')):
+    h.t += 1000
+    g = z.Garde(horloge=h)
+    prepare()
+    nj = len(journal)
+    g.passe()
+    h.t += 10
+    g.passe()
+    dits = [l for l in journal[nj:] if 'sonde de la batterie non lue' in l]
+    avant = lu(r)
+    h.t += 60
+    g.passe()
+    m = lu(r)
+    h.t += 10
+    g.passe()
+    verifie(len(dits) == 1 and not os.path.exists(ARRETE) and not g.alerte and avant == ''
+            and m == 'notify Battery temperature unknown|' + z.SANS_SONDE[1] + '\n' and lu(r) == '',
+            'sonde %s : dite une fois, rien ne s eteint, notification apres 60 s, une seule' % quoi)
+sonde(310)
+h.t += 10
+g.passe()
+verifie(not g.sans_sonde and any('de nouveau lue' in l for l in journal), 'sonde revenue : notee')
+# sans jauge du tout : la sonde suffit
+shutil.rmtree(os.path.join(PS, 'max170xx_battery'))
+g = z.Garde(horloge=h)
+sonde(470)
+n = len(vibrations)
+g.passe()
+verifie(g.alerte and vibrations[n:] == [800] and g.illisible is None, 'sans jauge du noyau : la sonde suffit (47,0 C, alerte)')
 os.close(r)
 shutil.rmtree(R)
 print('== %d OK, %d KO' % (ok, ko))

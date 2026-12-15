@@ -1,0 +1,60 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0505 de ztMETRO (Paramètres : titre
+court pour la page des options pour les développeurs).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0504.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, vague 2, lot 2).
+- Le titre de la page « developer options » était coupé à droite en
+  français (« options pour les »), à la taille des titres de page.
+- La page prend un titre à elle, « developers » : « développeurs »,
+  « Entwickler ». L'entrée qui l'ouvre, dans « à propos », garde son libellé
+  long (il tient à sa taille).
+- Le sous-titre de « mesures » était coupé aussi : « batterie, processeur,
+  mémoire, GPU, chaleur, en direct ».
+Essai : scripts/test-parametres-06.sh (rendu devopts, en et fr).
+
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index 04d1b19..165b106 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -1922,3 +1922,5 @@
+ { "forget this device", "dieses Gerät entfernen" },
+ { "Forgetting removes it and its pairing key. If it is still on nearby, it shows again in the list, unpaired.", "Beim Entfernen werden das Gerät und sein Kopplungsschlüssel gelöscht. Ist es noch in der Nähe eingeschaltet, erscheint es wieder in der Liste, ungekoppelt." },
+ { "Exynos 9820 (%d cores), %s", "Exynos 9820 (%d Kerne), %s" },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0505): the developer options page title, short ---- */
++{ "developers", "Entwickler" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index 7d7326c..b998ab6 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -1769,7 +1769,7 @@
+ { "not available", "non disponible" },
+ /* ---- ztOS (Galaxy S10), 2026-12-12 (0078): developer options, the measurements page ---- */
+ { "measurements", "mesures" },
+-{ "battery, processor, memory, graphics, temperatures, live", "batterie, processeur, mémoire, graphismes, températures, en direct" },
++{ "battery, processor, memory, graphics, temperatures, live", "batterie, processeur, mémoire, GPU, chaleur, en direct" },
+ { "Current", "Courant" },
+ { "Voltage", "Tension" },
+ { "Battery power", "Puissance" },
+@@ -1942,3 +1942,5 @@
+ { "forget this device", "oublier cet appareil" },
+ { "Forgetting removes it and its pairing key. If it is still on nearby, it shows again in the list, unpaired.", "L'oublier le retire avec sa clé d'association. S'il est encore allumé à proximité, il revient dans la liste, non associé." },
+ { "Exynos 9820 (%d cores), %s", "Exynos 9820 (%d cœurs), %s" },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0505): the developer options page title, short ---- */
++{ "developers", "développeurs" },
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index b301cf2..1f84cb6 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -6880,7 +6880,7 @@ static void serial_tick(void) {
+ }
+ 
+ static double draw_devopts(cairo_t *cr) {
+-	double y = zmc_header(cr, "developer options");
++	double y = zmc_header(cr, "developers");	/* ztOS 0505: short, the long one was cut off (fr) */
+ 	y = zmc_entry(cr, y, "measurements", "battery, processor, memory, graphics, temperatures, live",
+ 		ACT_OPEN_PAGE, PAGE_MEASURES);
+ 	/* ztOS 0502: ZrnDevTest's pages, ours now (devpages.h) */

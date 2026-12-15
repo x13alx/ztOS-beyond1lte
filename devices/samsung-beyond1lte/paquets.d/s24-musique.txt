@@ -1,0 +1,5 @@
+# Musique (shell 24) : le moteur de lecture (libmpv) et ffmpeg, qui partait avec Qt
+# (fichier prêt du shell 2, question 2) ; sqlite pour la base de la bibliothèque.
+mpv
+ffmpeg
+sqlite

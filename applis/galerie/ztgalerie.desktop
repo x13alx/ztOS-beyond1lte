@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Gallery
+Name[fr]=Galerie
+Comment=Photos and videos
+Comment[fr]=Photos et vidéos
+Exec=ztgalerie
+Icon=ztgalerie
+Terminal=false
+Categories=Graphics;Photography;
+MimeType=image/jpeg;image/png;image/gif;image/webp;image/heic;image/avif;image/bmp;image/tiff;video/mp4;video/quicktime;video/3gpp;video/x-matroska;video/webm;video/x-msvideo;

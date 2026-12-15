@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Galaxy S10 (beyond1lte) : les interruptions « système » (topsys) de la
+ * MAX77705, 0.6, partie A (docs/versions/06-max77705-irq.md). Écrit pour
+ * ztOS beyond1lte, 2026-12-12. Inclus par scripts/build-boot-b1lte.sh avec
+ * TOPSYS=1 (exige MAX77705=1, profil root), après le dtsi du cœur.
+ *
+ * Contrat des interruptions du cœur (pmic@66, « max77705_coeur »,
+ * #interrupt-cells = 1 ; drivers/mfd/max77705.c l.64-69 de 7.3.7, bits de
+ * INTSRC 0x22) — relu par controle_dtb_irq_max77705 de build-boot :
+ *   0 CHG   : le chargeur du shell 31 (ztos,max77705-chargeur-b1lte), seul ;
+ *             il lit 0x69:0xb0 à chaque appel ;
+ *   1 TOP   : ce nœud, seul ; il lit 0x66:0x24 à chaque appel ;
+ *   2 FG    : personne (pas d'alerte de la jauge, Q3 de la 0.5.2) ;
+ *   3 USBC  : la prise du shell 31 (ztos,max77705-prise-b1lte), seule ; elle
+ *             lit 0x25:0x02 à 0x05 en une lecture de 4 octets à chaque
+ *             appel, et pose ses quatre masques AVANT de demander
+ *             l'interruption (Samsung max77705_usbc.c l.1093-1105) ;
+ *             par « interrupts-extended = <&max77705_coeur 3> ».
+ * Un enfant du cœur hérite du cœur comme parent d'interruption (il en est
+ * le contrôleur) : « interrupts = <1> » suffit ici.
+ */
+
+&max77705_coeur {
+	topsys {
+		compatible = "ztos,max77705-topsys-b1lte";
+		interrupts = <1>;
+	};
+};

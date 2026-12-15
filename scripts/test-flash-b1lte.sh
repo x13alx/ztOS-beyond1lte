@@ -52,14 +52,16 @@ egal "A2 regmap_write : une seule fois, dans pb02_update" "pb02_update" \
 corps=$(sed -n '/^static int pb02_update(/,/^}/p' "$C")
 vrai "A3 pb02_update : « if (dry) » et son return avant regmap_write" \
 	test "$(printf '%s\n' "$corps" | grep -n 'if (dry)\|regmap_write' | cut -d: -f2- | tr -d '\t' | cut -c1-12 | paste -sd'|')" = "if (dry) {|ret = regmap"
-egal "A4 registres écrits : FLED_CTRL1 et FLED_CUR1 seulement" "PB02_FLED_CTRL1 PB02_FLED_CUR1" \
+egal "A4 registres écrits : FLED_CTRL1 et FLED_CUR1, et BUCK1 seulement dans pb02_buck1_mettre (option buck1_ecrire, 0)" "PB02_B1CTRL1 PB02_B1CTRL2 PB02_FLED_CTRL1 PB02_FLED_CUR1" \
 	"$(grep -o 'pb02_update(f, PB02_[A-Z0-9_]*' "$C" | sed 's/.*, //' | sort -u | paste -sd' ')"
 egal "A5 masques : CTRL1 0xc0 et 0x08, CUR1 0x0f" "0x08 0x0f 0xc0" \
 	"$(grep -E '#define PB02_(FLED_MODE_MASK|FLED_LV_MASK|TORCH_MASK)' "$C" | awk '{print $3}' | sort | paste -sd' ')"
 vrai "A6 éteinte au retrait (devm) et à l'arrêt (shutdown)" \
 	test "$(grep -c 'devm_add_action_or_reset(dev, pb02_torch_off' "$C")" = 1 -a "$(grep -c 'pb02_torch_off(f);' "$C")" = 1
-vrai "A7 aucune broche (torch1-gpio, flash1-gpio) ni régulateur" test "$(grep -cE 'gpio|regulator' "$C")" = 0
-egal "A8 K2 : registres lus à la sonde" "ID B2CTRL1 B2CTRL2 FLED_CTRL1 FLED_CTRL2 FLED_CUR1 FLED_TIME1 BST_CTRL2 L5CTRL L6CTRL L13CTRL L16CTRL" \
+# 0.6 (06-camera) : les régulateurs des caméras sont dans ce pilote ; leur
+# essai est test-s2mpb02-alims-b1lte.sh. Reste ici : aucune broche.
+vrai "A7 aucune broche (torch1-gpio, flash1-gpio)" test "$(grep -c 'gpio' "$C")" = 0
+egal "A8 K2 : registres lus à la sonde (0.6 : BUCK1 en plus, lecture seule)" "ID B1CTRL1 B1CTRL2 B2CTRL1 B2CTRL2 FLED_CTRL1 FLED_CTRL2 FLED_CUR1 FLED_TIME1 BST_CTRL2 L5CTRL L6CTRL L13CTRL L16CTRL" \
 	"$(sed -n '/^} pb02_sboot\[\] = {/,/^};/p' "$C" | grep -o '"[A-Z0-9_]*"' | tr -d '"' | paste -sd' ')"
 
 # B
@@ -71,7 +73,7 @@ else SAUTE "B1 DT relevé absent"; fi
 if h=$(timeout 60 git -C "$SAM" show a412cfa:include/linux/mfd/samsung/s2mpb02-regulator.h 2>/dev/null) &&
    l=$(timeout 60 git -C "$SAM" show a412cfa:include/linux/leds-s2mpb02.h 2>/dev/null); then
 	idx() { printf '%s\n' "$h" | sed -n '/^enum s2mpb02_reg {/,/};/p' | grep -o 'S2MPB02_REG_[A-Z0-9_]*' | grep -nx "$1" | cut -d: -f1; }
-	R="ID B2CTRL1 B2CTRL2 FLED_CTRL1 FLED_CTRL2 FLED_CUR1 FLED_TIME1 BST_CTRL2 L5CTRL L6CTRL L13CTRL L16CTRL"
+	R="ID B1CTRL1 B1CTRL2 B2CTRL1 B2CTRL2 FLED_CTRL1 FLED_CTRL2 FLED_CUR1 FLED_TIME1 BST_CTRL2 L5CTRL L6CTRL L13CTRL L16CTRL"
 	sam=$(for r in $R; do printf '0x%02x ' $(( $(idx S2MPB02_REG_$r) - 1 )); done)
 	nous=$(for r in $R; do printf '0x%02x ' $(( $(grep -E "#define PB02_$r[[:space:]]" "$C" | awk '{print $3}') )); done)
 	egal "B2 adresses = enum s2mpb02_reg de SAM" "$sam" "$nous"
@@ -102,6 +104,8 @@ cat > "$T/inc/linux/kernel_faux.h" <<'EOF'
 #include <stdbool.h>
 #include <stddef.h>
 typedef unsigned char u8;
+typedef unsigned long long u64;
+#define BIT_ULL(n) (1ULL << (n))
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define container_of(p, t, m) ((t *)((char *)(p) - offsetof(t, m)))
 #define IS_ERR(p) ((p) == NULL)
@@ -113,7 +117,29 @@ typedef unsigned char u8;
 #define MODULE_LICENSE(l)
 #define module_i2c_driver(d)
 #define GFP_KERNEL 0
-struct device { int x; };
+#define THIS_MODULE NULL
+struct device_node { const char *name; };
+struct device { int x; struct device_node *of_node; };
+/* 0.6 : de quoi compiler les régulateurs ; ici, jamais de nœud
+ * « regulators » (essai à part : test-s2mpb02-alims-b1lte.sh) */
+static inline struct device_node *of_get_child_by_name(const struct device_node *n, const char *s) { return NULL; }
+static inline void of_node_put(struct device_node *n) { }
+enum regulator_type { REGULATOR_VOLTAGE };
+struct regulator_dev;
+struct regulator_ops { int (*list_voltage)(struct regulator_dev *, unsigned int);
+	int (*map_voltage)(struct regulator_dev *, int, int); int (*get_voltage_sel)(struct regulator_dev *);
+	int (*set_voltage_sel)(struct regulator_dev *, unsigned int); int (*enable)(struct regulator_dev *);
+	int (*disable)(struct regulator_dev *); int (*is_enabled)(struct regulator_dev *); };
+struct regulator_desc { const char *name, *of_match, *regulators_node; int id; const struct regulator_ops *ops;
+	enum regulator_type type; void *owner; unsigned int min_uV, uV_step, n_voltages, vsel_reg, vsel_mask,
+	enable_reg, enable_mask, enable_time; };
+struct regulator_config { struct device *dev; void *driver_data; };
+struct regulator_dev { const struct regulator_desc *desc; void *data; };
+static inline void *rdev_get_drvdata(struct regulator_dev *r) { return r->data; }
+static inline int regulator_list_voltage_linear(struct regulator_dev *r, unsigned int s) { return 0; }
+static inline int regulator_map_voltage_linear(struct regulator_dev *r, int a, int b) { return 0; }
+static inline struct regulator_dev *devm_regulator_register(struct device *d, const struct regulator_desc *x,
+	const struct regulator_config *c) { return NULL; }
 struct mutex { int held; };
 #define mutex_init(m) ((m)->held = 0)
 #define mutex_lock(m) ((m)->held++)
@@ -144,9 +170,11 @@ bool of_machine_is_compatible(const char *c);
 #define dev_info(d, ...) printf("info: " __VA_ARGS__)
 #define dev_warn(d, ...) printf("warn: " __VA_ARGS__)
 #define dev_dbg(d, ...) do { } while (0)
+#define usleep_range(a, b) do { } while (0)
 #define dev_err_probe(d, e, ...) (printf("err: " __VA_ARGS__), (e))
 EOF
-for h in i2c leds module mutex of regmap; do echo '#include "kernel_faux.h"' > "$T/inc/linux/$h.h"; done
+mkdir -p "$T/inc/linux/regulator"
+for h in i2c leds module mutex of regmap delay regulator/driver; do echo '#include "'"$( [ "$h" = regulator/driver ] && echo ../)"'kernel_faux.h"' > "$T/inc/linux/$h.h"; done
 cat > "$T/sim.c" <<'EOF'
 #include "linux/kernel_faux.h"
 u8 sim_reg[256]; int sim_writes, sim_reads;
@@ -214,8 +242,8 @@ if gcc -std=gnu11 -Wall -Wno-unused-function -I"$T/inc" -o "$T/sim" "$T/sim.c" 2
 		"$(sed -n '/^N11/,/^ETAT/p' "$T/reel.txt" | sed 1d | paste -sd'|')"
 	egal "C9 éteinte à l'arrêt et au retrait" "ARRET 0x00|RETRAIT 0x00" "$(grep -E '^(ARRET|RETRAIT)' "$T/reel.txt" | paste -sd'|')"
 	egal "C10 jamais FLED_CTRL2 (0x13) ni FLED_TIME1 (0x15)" "" "$(grep -E '^ECRIT 0x1[35] ' "$T/reel.txt")"
-	egal "C11 K2 : la sonde lit les 12 registres, une fois chacun, dans l'ordre" \
-		"0x00 0x0d 0x0e 0x12 0x13 0x14 0x15 0x1d 0x22 0x23 0x2a 0x2d" "$(grep '^LU ' "$T/dry.txt" | cut -d' ' -f2 | paste -sd' ')"
+	egal "C11 K2 : la sonde lit les 14 registres, une fois chacun, dans l'ordre" \
+		"0x00 0x0b 0x0c 0x0d 0x0e 0x12 0x13 0x14 0x15 0x1d 0x22 0x23 0x2a 0x2d" "$(grep '^LU ' "$T/dry.txt" | cut -d' ' -f2 | paste -sd' ')"
 	egal "C12 K2 : chaque registre au journal" "info: sboot: 0x0d B2CTRL1 = 0xc0|info: sboot: 0x2d L16CTRL = 0xd8" \
 		"$(grep -E 'sboot: 0x(0d|2d) ' "$T/reel.txt" | paste -sd'|')"
 	egal "C13 K2 : alimentations décodées (1.3 de camera-05)" \

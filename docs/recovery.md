@@ -1,6 +1,6 @@
 # ztOS recovery
 
-Situation au 14 décembre 2026 : **ztOS Recovery 1.3 est sur le téléphone de test** depuis le 14 décembre, validée à l'écran (titre dégagé de la caméra, cercle du journal, saisie en bas) ; l'écran du modem reste à voir sur le téléphone. La 1.1 y a installé ztOS sur le nouveau partitionnement le 12 décembre. Elle démarre, s'utilise au doigt, et a écrit le système et créé les données ; ztOS a démarré ensuite. Aucune image n'est distribuée par ce dépôt : on la construit soi-même. Livrée avec la version 0.5.2 ; ce qui reste à faire est listé plus bas.
+Situation au 14 décembre 2026 au soir : **ztOS Recovery 1.3 est sur le téléphone de test**, validée à l'écran (titre dégagé de la caméra, cercle du journal, saisie en bas) ; l'écran du modem reste à voir sur le téléphone. Le soir, une 1.3 **reconstruite pour la 0.6** l'a remplacée : l'installation lancée depuis le PC refuse de partir si la recovery est déjà au travail, et des données illisibles ne sont jamais prises pour des données absentes. C'est elle qui a installé la 0.6.0 trois fois de suite, en gardant les données à chaque fois. La 1.1 y a installé ztOS sur le nouveau partitionnement le 12 décembre. Elle démarre, s'utilise au doigt, et a écrit le système et créé les données ; ztOS a démarré ensuite. Aucune image n'est distribuée par ce dépôt : on la construit soi-même. Livrée avec la version 0.5.2 ; ce qui reste à faire est listé plus bas.
 
 ## Ce que c'est
 
@@ -39,7 +39,7 @@ L'image de RECOVERY est signée de notre propre clé, qui reste hors du dépôt.
 - **Journal du travail** ouvert depuis l'écran de suivi, par un cercle toujours présent ; il suit les dernières lignes.
 - **Version du système installé dans le titre** (« ztOS 0.5.2 recovery ») : la partition `system`, déjà en lecture seule, est montée en lecture seule le temps de lire son identité, puis démontée.
 - **Informations sur l'appareil** : Bluetooth (Broadcom BCM4375) et modem (intégré au processeur) ; numéro de série et IMEI « non disponible » (seul le chargeur de Samsung les donne, et la recovery ne démarre jamais le modem).
-- **Shell par USB éteint par défaut** : le shell de secours par telnet, sur le câble USB, ne s'ouvre que si l'interrupteur de l'accueil est allumé.
+- **Shell par USB** (le shell de secours par telnet, sur le câble USB) : **aujourd'hui, il est ouvert d'office** à chaque démarrage de la recovery, et l'interrupteur de l'accueil n'agit pas (voir « Pas encore fait »).
 
 ## L'installation, depuis le PC
 
@@ -62,6 +62,11 @@ Durées relevées sur le téléphone de test, première installation : état ini
 - Après l'installation, le relevé du téléphone a montré toutes les partitions revenues en lecture seule, et aucune erreur d'entrée-sortie dans le journal du noyau.
 
 ## Pas encore fait
+
+- **Interrupteur « shell par USB »** : écrit et essayé sur le PC, pas encore dans la recovery installée. Une fois installé, le shell par USB sera **fermé à chaque démarrage** de la recovery. Il s'ouvrira par l'interrupteur, ou d'office quand ztOS lui-même aura redémarré en recovery pour une installation depuis le PC (commande `zrecovery-installation`, root ; la demande n'est lue qu'une fois).
+- **« copier par USB »** (journaux) : dans la recovery installée, le bouton existe mais ne fait rien. Il est retiré de la prochaine : sans PC qui écoute, la copie ne pourrait pas réussir. Le PC lit les journaux par le shell par USB.
+- **Suivi d'une installation lancée depuis le PC** : aujourd'hui, l'écran reste où il était pendant que le PC installe. La prochaine recovery passera d'elle-même à l'écran de suivi (« installation depuis le PC, en gardant les données ») et n'offrira aucune action pendant ce temps.
+- **Interrupteur « shell par USB »** dans la prochaine recovery : il montrera l'état réel. Un changement qui n'a pas pris s'affichera « pas modifié » ; sans crochet, l'écran dira « indisponible ».
 
 - **Remise à zéro sur le téléphone** : écrite, et essayée sur le PC sur une partition de la taille réelle, avec le vrai `mke2fs` ; pas encore lancée sur le téléphone. La création des données, qui fait le même travail, l'a été.
 - **Carte SD** comme source d'installation : plus tard.
@@ -218,7 +223,7 @@ Première ligne : choix de la langue, avertissement, accueil, confirmation, jour
 3. La partition EFS n'est jamais écrite.
 4. Jamais d'écriture vers les partitions du chargeur de démarrage.
 5. Le numéro de série et l'IMEI s'affichent à l'écran, sur l'appareil ; ils ne vont ni dans les journaux, ni dans les copies par USB.
-6. Le shell par USB sera éteint à chaque démarrage de la recovery, dès que l'interrupteur agira (voir « Pas encore fait »).
+6. Le shell par USB sera fermé à chaque démarrage de la recovery, dès que l'interrupteur agira (voir « Pas encore fait »), sauf quand ztOS aura lui-même demandé ce démarrage pour une installation depuis le PC. Aujourd'hui, il est ouvert d'office.
 
 ## Langues
 

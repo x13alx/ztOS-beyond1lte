@@ -93,7 +93,10 @@ enum zr_screen { ZR_S_LANG, ZR_S_NOTICE, ZR_S_HOME, ZR_S_CONFIRM, ZR_S_LOGS, ZR_
 enum zr_event { ZR_EV_UP, ZR_EV_DOWN, ZR_EV_SELECT, ZR_EV_PRESS, ZR_EV_DRAG, ZR_EV_RELEASE };
 enum zr_action {
 	ZR_ACT_RESTART, ZR_ACT_POWEROFF, ZR_ACT_DOWNLOAD, ZR_ACT_USB_SHELL_ON, ZR_ACT_USB_SHELL_OFF,
-	ZR_ACT_COPY_LOGS, ZR_ACT_RESET,
+	/* 2026-12-14: no "copy over USB" any more: with no PC listening it could
+	 * neither succeed nor say where the logs went; the PC reads them through
+	 * the USB shell */
+	ZR_ACT_RESET,
 	ZR_ACT_REINSTALL,		/* the data are kept if they are valid, created otherwise */
 	ZR_ACT_REINSTALL_FRESH,		/* the data are erased and created again after the system: chosen on the screen */
 	ZR_ACT_CANCEL,			/* while the reinstallation waits for the PC, before anything is written */
@@ -143,6 +146,20 @@ struct zr_ops {
 	size_t (*worklog)(void *ctx, const struct zr_log_line **lines);
 	/* the serial console of ztOS, as its mark says; failed: the last change was refused or failed */
 	enum zr_console (*console)(void *ctx, int *failed);
+	/*
+	 * 2026-12-14. The USB shell as its hook says (usb-shell etat), never as
+	 * asked: 1 open, 0 closed, -1 no hook in this recovery; failed: the last
+	 * change was refused, failed or did not take. NULL: the switch follows the
+	 * finger (sample data).
+	 */
+	int (*usb)(void *ctx, int *failed);
+	/*
+	 * 2026-12-14. The long action at work was started from the PC (the
+	 * reinstallation hook, over the USB shell), not from this screen: 0 no,
+	 * 1 keeping the data, 2 erasing them. The screen then follows it and
+	 * offers nothing else. NULL: never.
+	 */
+	int (*job_from_pc)(void *ctx);
 	const char *version;		/* "0.5.2", from the installed system or the last one seen */
 	int version_from_system;
 	const char *kernel;		/* "7.3.7" */
@@ -161,6 +178,8 @@ struct zr_ui {
 	int focus;		/* index in hot[], used with the keys */
 	int focus_shown;	/* a key was used: show where the focus is */
 	int usb_shell;
+	int usb_failed;		/* the last change of the USB shell did not take: said on its row */
+	int from_pc;		/* the long action followed was started from the PC (ops->job_from_pc) */
 	int console_shown;	/* the console's state last drawn: its switch slides when the state read changes */
 	enum zr_log_tab tab;
 	char word[32];		/* typed on the confirmation screen */
@@ -195,6 +214,12 @@ void zr_ui_draw(struct zr_ui *ui, struct zr_canvas *c, long now);
 int zr_ui_busy(const struct zr_ui *ui, long now);
 /* Call it regularly. Returns 1 when the screen has just gone dark and must be drawn again. */
 int zr_ui_rest(struct zr_ui *ui, long now);
+/*
+ * Call it regularly (2026-12-14). A long action started from the PC: the
+ * follow-up screen, whatever screen was shown, lit again if dark. Returns 1
+ * when the screen must be drawn again.
+ */
+int zr_ui_watch(struct zr_ui *ui);
 #define ZR_REST_MS 60000L
 /* x, y in units for the finger events. Returns 1 if the screen must be drawn again. */
 int zr_ui_event(struct zr_ui *ui, enum zr_event ev, float x, float y);
@@ -220,6 +245,12 @@ struct zr_sys {
 	/* the logs of the last start, read once per tab */
 	long job_pid;		/* the script doing a reset or a reinstallation, 0 if none */
 	int job_kind, job_state;
+	/* 2026-12-14: a reinstallation hook started from the PC (not our child),
+	 * its pid from /run/zrecovery.mode, and its mode (1 keep, 2 erase) */
+	long ext_pid;
+	int ext_mode;
+	/* 2026-12-14: the USB shell, as last read from its hook (-2: not read yet) */
+	int usb_state, usb_failed, usb_hint;
 	/* the serial console: the hook changing it (0 if none), its state as last read */
 	long console_pid;
 	int console_state, console_read, console_failed;

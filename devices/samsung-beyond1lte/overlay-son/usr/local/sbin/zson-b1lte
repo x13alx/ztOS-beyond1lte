@@ -61,8 +61,8 @@
 #        /efs ni sur le disque). Échec ou lenteur : vol_cap = -192 (-24 dB,
 #        le pilote ne le laisse que descendre) et ALERTE au journal (niveau
 #        erreur) ; le son reste chargé, rien n'est bloqué ;
-#     9. « Speaker Playback Volume » au plafond : vol_max + 816 (720 pour
-#        -12 dB) après une réussite, 624 (-24 dB) sinon (ou le plafond, s'il
+#     9. « Speaker Playback Volume » au plafond : vol_max + 816 (768 pour
+#        -6 dB, le plafond de la 0.6 ; 720 pour -12 dB) après une réussite, 624 (-24 dB) sinon (ou le plafond, s'il
 #        est plus bas). Ce contrôle est le maximum du curseur de ztMETRO, qui
 #        ne règle que PipeWire. alsactl ne le touche plus (règle udev et
 #        alsa-restore/alsa-state neutralisés par layer.sh) ; pas d'alsactl
@@ -139,6 +139,28 @@
 #   micro.on puis micro.probe ; micro.off, où qu'il soit, l'emporte toujours. Rien n'est écrit au
 #   chargement dans aucun mode : seuls mic_probe=1 et mic=1, posés à la main,
 #   agissent.
+#
+# SON DES APPELS (ztOS 0.6, shell 14, 2026-12-14 ; étude
+# docs/etudes/etude-06-telephonie-son.md 1.4, étape B). ALLUMÉ PAR DÉFAUT
+# (décision de x13alx du 2026-12-14, après le rendu du shell 14 ;
+# docs/versions/06-decisions-max.md) : le pilote reçoit « call_libre=1
+# vss_cp=1 call_mode=2 call_voies=1 » à chaque démarrage, sans fichier à
+# poser. Ces quatre clés sont refusées dans zson-b1lte.conf, comme mic_mode.
+#   Coupé par « zboot.son_appel=off » sur la ligne de commande du noyau, ou
+#   par le témoin son-appel.off dans /var/lib/ztos (les données) ou dans
+#   /etc/ztos (l'image) ; l'un ou l'autre l'emporte toujours. Coupé : le
+#   pilote se charge comme en 0.5.3 (appels sans son, rien d'autre ne change).
+#   Garde de démarrage, sur le modèle de beyondx (b05e159
+#   kernel/beyondx/zfield-units/zaudio-vss.sh : la projection du VSS du CP a
+#   déjà bloqué des démarrages) : avant le modprobe, la marque
+#   /var/lib/zson-b1lte/appel-essai est écrite et synchronisée ; elle est
+#   retirée quand l'interface est atteinte. Si elle est encore là au
+#   chargement suivant, ce démarrage-là n'est pas allé au bout : elle devient
+#   appel-retenu, et tant que appel-retenu existe le pilote est chargé SANS
+#   les clés (le reste du son marche, les appels restent sans son). Reprise
+#   par x13alx seulement : sudo rm /var/lib/zson-b1lte/appel-retenu.
+#   Pour ce démarrage, /run/zson-b1lte.appel dit l'état : « allume »,
+#   « coupe <raison> » ou « retenu <date> » (pour ztMETRO et les relevés).
 set -u
 ZS_CMDLINE=${ZS_CMDLINE:-/proc/cmdline}
 ZS_OFF=${ZS_OFF:-/etc/ztos/son.off}
@@ -160,6 +182,10 @@ ZS_KMSG=${ZS_KMSG:-/dev/kmsg}
 ZS_APLAY=${ZS_APLAY:-aplay}
 ZS_TIMEOUT=${ZS_TIMEOUT:-timeout}
 ZS_WPCTL=${ZS_WPCTL:-wpctl}
+# 0.6 (son de démarrage, demande du shell 4) : le signal « les haut-parleurs
+# sont prêts » de la session : écrit dès que « Haut-parleurs » est la sortie
+# par défaut de PipeWire (avant, un son joué part dans le vide)
+ZS_PRET=${ZS_PRET:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/zson-haut-parleurs.pret}
 ZS_PAS=${ZS_PAS:-1}
 ZS_ATTENTE_CHARGE=${ZS_ATTENTE_CHARGE:-30}
 ZS_ATTENTE_RUN=${ZS_ATTENTE_RUN:-10}
@@ -244,6 +270,41 @@ controles() {	# rien sur la sortie si tout va ; sinon la raison
 	[ -z "$v" ] || [ "$v" = 0 ] || { echo "option dry=$v dans $ZS_CONF : seulement à la main"; return; }
 	v=$(opt mic_mode)
 	[ -z "$v" ] || { echo "option mic_mode=$v dans $ZS_CONF : interdite (zboot.micro ou $ZS_ZTOS/micro.*)"; return; }
+	# 0.6 : les clés du son des appels, jamais par le fichier d'options
+	# 0.6, suite 2 : vol_0db (le 0 dB de Samsung, H2) non plus : décision de x13alx seulement
+	for k in seance_son call_libre vss_cp call_mode call_voies fw_no_uf_report vol_0db; do
+		v=$(opt "$k")
+		[ -z "$v" ] || { echo "option $k=$v dans $ZS_CONF : interdite (posée par zson-b1lte, ou décision de x13alx)"; return; }
+	done
+}
+
+# appel_cles : les clés du pilote pour le son des appels, ou rien (voir SON DES
+# APPELS en tête). La raison est dite au journal ; la marque d'essai est
+# écrite ici, avant le modprobe.
+APPEL_CLES="call_libre=1 vss_cp=1 call_mode=2 call_voies=1"
+appel_etat() { mkdir -p "$ZS_RUN" 2>/dev/null; echo "$*" > "$ZS_RUN/zson-b1lte.appel" 2>/dev/null || true; }
+appel_cles() {
+	if tr ' ' '\n' < "$ZS_CMDLINE" 2>/dev/null | grep -qx 'zboot\.son_appel=off'; then
+		appel_etat "coupe zboot.son_appel=off"
+		dit "son des appels : coupé (zboot.son_appel=off)" >&2; return
+	fi
+	if [ -e "$ZS_DONNEES/son-appel.off" ] || [ -e "$ZS_ZTOS/son-appel.off" ]; then
+		appel_etat "coupe son-appel.off"
+		dit "son des appels : coupé (son-appel.off)" >&2; return
+	fi
+	if [ -e "$ZS_ETAT/appel-essai" ]; then
+		mv -f "$ZS_ETAT/appel-essai" "$ZS_ETAT/appel-retenu" && $ZS_SYNC
+		dit "son des appels : le démarrage du $(head -n 1 "$ZS_ETAT/appel-retenu" 2>/dev/null | cut -d' ' -f1,2) avec le VSS du modem n'est pas allé jusqu'à l'interface : retenu" >&2
+	fi
+	if [ -e "$ZS_ETAT/appel-retenu" ]; then
+		appel_etat "retenu $(head -n 1 "$ZS_ETAT/appel-retenu" 2>/dev/null | cut -d' ' -f1,2)"
+		dit "son des appels : NON allumé, retenu depuis $(head -n 1 "$ZS_ETAT/appel-retenu" 2>/dev/null | cut -d' ' -f1,2) ; pour réessayer : sudo rm $ZS_ETAT/appel-retenu" >&2
+		return
+	fi
+	marque appel-essai "son des appels" || { appel_etat "coupe marque impossible"; dit "son des appels : marque impossible dans $ZS_ETAT : NON allumé" >&2; return; }
+	appel_etat allume
+	dit "son des appels : allumé (par défaut), clés $APPEL_CLES" >&2
+	echo "$APPEL_CLES"
 }
 
 # micro_mode : « NOM VALEUR » du mode des micros (voir MICROS en tête)
@@ -423,8 +484,19 @@ charger() {
 	done
 	# 6. le pilote, réel (dry=0 : décision 3)
 	set -- $(micro_mode)
+	appel=$(appel_cles)
 	dit "modprobe $MOD (options de $ZS_CONF ; micros : $1, mic_mode=$2)"
-	$ZS_MODPROBE "$MOD" "mic_mode=$2" || bloque "module refusé : modprobe $MOD a échoué (journalctl -k | grep $MOD)"
+	# shellcheck disable=SC2086	# $appel : quatre mots, ou rien
+	if ! $ZS_MODPROBE "$MOD" "mic_mode=$2" $appel; then
+		# 0.6 : refusé AVEC les clés du son des appels (projection du VSS du
+		# modem au sondage) : une seconde fois sans elles, le son de tous les
+		# jours avant les appels ; appel-retenu, comme après un blocage
+		[ -n "$appel" ] || bloque "module refusé : modprobe $MOD a échoué (journalctl -k | grep $MOD)"
+		mv -f "$ZS_ETAT/appel-essai" "$ZS_ETAT/appel-retenu" 2>/dev/null && $ZS_SYNC
+		appel_etat "retenu $(date '+%F %T') module refusé avec les clés"
+		alerte "module refusé avec le son des appels ($appel) : rechargé SANS lui (appel-retenu)"
+		$ZS_MODPROBE "$MOD" "mic_mode=$2" || bloque "module refusé : modprobe $MOD a échoué, même sans le son des appels (journalctl -k | grep $MOD)"
+	fi
 	# 7. la carte
 	t=0
 	while ! grep -q "\[$CARTE *\]" "$ZS_PROC/asound/cards" 2>/dev/null && [ "$t" -lt "$ZS_ATTENTE" ]; do
@@ -483,12 +555,17 @@ interface_atteinte() {
 	protection_prete "$s" ||
 		bloque "protection : « ${s:-dsp_state illisible} » après ${t} s (attendu : loaded ou running sur les deux amplis)"
 	zgarde_leve "$ZS_ETAT"
+	if [ -e "$ZS_ETAT/appel-essai" ]; then	# 0.6 : le démarrage avec le VSS du modem a tenu
+		rm -f "$ZS_ETAT/appel-essai" && $ZS_SYNC
+		dit "son des appels : interface atteinte avec le VSS du modem, garde levée"
+	fi
 	dit "interface graphique atteinte, son chargé, protection « $s » : garde levée"
 	exit 0
 }
 
 session() {
-	local t=0
+	local t=0 ok_vol
+	rm -f "$ZS_PRET"	# d'une session d'avant : jamais pris pour celle-ci
 	# au début de chaque session : les deux haut-parleurs, jamais l'écouteur
 	# seul d'une session précédente (ztMETRO le remet à la demande)
 	if ! grep -q "\[$CARTE *\]" "$ZS_PROC/asound/cards" 2>/dev/null; then
@@ -510,6 +587,18 @@ session() {
 		sleep "$ZS_PAS"; t=$((t + 1))
 	done
 	if $ZS_TIMEOUT 5 $ZS_WPCTL set-volume @DEFAULT_AUDIO_SINK@ "$VOL_SESSION" >/dev/null 2>&1; then
+		ok_vol=1
+	else
+		ok_vol=0
+	fi
+	# 0.6 : le signal pour ztMETRO (son de démarrage), après le volume ; écrit
+	# puis renommé (un lecteur ne voit jamais un fichier à moitié écrit)
+	if printf '%s\n' "$t" > "$ZS_PRET.neuf" 2>/dev/null && mv -f "$ZS_PRET.neuf" "$ZS_PRET"; then
+		echo "zson-b1lte: session : Haut-parleurs sortie par défaut après $t s : $ZS_PRET écrit"
+	else
+		echo "zson-b1lte: session : $ZS_PRET pas écrit"
+	fi
+	if [ "$ok_vol" = 1 ]; then
 		echo "zson-b1lte: session : Haut-parleurs à $VOL_SESSION (20 graduations sur 30)"
 	else
 		echo "zson-b1lte: session : volume non réglé par wpctl"

@@ -267,7 +267,7 @@ if grep -q -e "serialno=0000000000" -e 356938035643809 <<<"$s"; then
 else
 	ok "journaux : numéro de série et IMEI masqués"
 fi
-[ "$(tr '\n' ',' < "$A/actions")" = "restart,poweroff,download,usb-shell on,usb-shell off,copy-logs,reset," ] &&
+[ "$(tr '\n' ',' < "$A/actions")" = "restart,poweroff,download,usb-shell on,usb-shell off,reset," ] &&
 	ok "actions tracées, pas exécutées" || bad "actions : $(tr '\n' ',' < "$A/actions" 2> /dev/null)"
 vers() { [ "$1" = "$2" ] && ok "$3" || bad "$3 : obtenu « $1 », attendu « $2 »"; }
 
@@ -412,6 +412,30 @@ vers "$(joue $ACCUEIL vd vd vd vd p g:195:500:300 g:195:300:500)" "ecran=4 langu
 vers "$(joue $ACCUEIL vd vd vd vd vd p)" "ecran=3 langue=0 shell_usb=0 mot= | " "accueil : confirmation, rien n'est lancé sans le mot"
 vers "$(joue $ACCUEIL vd vd vd vd vd vd vd p)" "ecran=2 langue=0 shell_usb=1 mot= | usb-shell on," "accueil : shell par USB (tracé)"
 vers "$(joue $ACCUEIL vd vd vd vd vd vd vd vd p)" "ecran=5 langue=0 shell_usb=0 mot= | " "accueil : appareil"
+# --usb-ouvert (2026-12-14) : le shell a été ouvert avant l'écran (demande de
+# ztOS) ; l'interrupteur part allumé, sans action ; le toucher le ferme
+joue_usb() {
+	python3 -I "$R/mkevenements.py" "$E/evenements" 844 "$@"
+	: > "$A/actions"; rm -f "$E/trace" "$E/ecran.ppm"
+	ZR_ESSAI=$E "$T/build/zrecovery" --racine "$A" --systeme "$A/systeme" --etat "$A/etat" --a-blanc --usb-ouvert || echo "code $?"
+	echo "$(tail -n 1 "$E/trace" 2> /dev/null) | $(tr '\n' ',' < "$A/actions")"
+}
+vers "$(joue_usb $ACCUEIL)" "ecran=2 langue=0 shell_usb=1 mot= | " "--usb-ouvert : l'interrupteur part allumé, aucune action"
+vers "$(joue_usb $ACCUEIL vd vd vd vd vd vd vd p)" "ecran=2 langue=0 shell_usb=0 mot= | usb-shell off," "--usb-ouvert : un toucher ferme le shell (tracé)"
+# suite 5 (2026-12-14) : l'interrupteur montre ce que dit le crochet, jamais la demande
+vers "$(ZR_ESSAI_USB=absent joue $ACCUEIL vd vd vd vd vd vd vd p)" "ecran=2 langue=0 shell_usb=0 mot= | usb-shell on," "crochet absent : l'interrupteur reste éteint (« indisponible »)"
+vers "$(ZR_ESSAI_USB=refus joue $ACCUEIL vd vd vd vd vd vd vd p)" "ecran=2 langue=0 shell_usb=0 mot= | usb-shell on," "crochet en échec : l'interrupteur reste éteint (« pas modifié »)"
+# suite 5 : une installation lancée depuis le PC (crochet vivant, verrou, mode) : l'écran
+# passe au suivi, quel que soit l'écran, et n'offre rien d'autre
+mkdir -p "$A/run/zrecovery.encours"; echo "4242 garder-donnees" > "$A/run/zrecovery.mode"; echo "ecriture 3 11" > "$A/run/zrecovery.etape"
+vers "$(joue a:0)" "ecran=6 langue=0 shell_usb=0 mot= | " "installation depuis le PC : l'écran des langues passe au suivi"
+r=$(joue vd vd vd vd p vu vu p vd p)
+case $r in "ecran=6 "*"| "|"ecran=7 "*"| ") ok "installation depuis le PC : aux touches, seulement le suivi et son journal, aucune action" ;;
+*) bad "installation depuis le PC, touches : $r" ;; esac
+r=$(joue t:100:400 t:290:800 t:390:1600 t:100:1600 t:700:1600)
+case $r in *"| ") ok "installation depuis le PC : aucun toucher ne lance d'action" ;; *) bad "installation depuis le PC : action lancée : $r" ;; esac
+rm -rf "${A:?}/run/zrecovery.encours" "$A/run/zrecovery.mode" "$A/run/zrecovery.etape"
+vers "$(joue $LANGUE)" "ecran=1 langue=0 shell_usb=0 mot= | " "sans verrou du PC : l'écran ordinaire"
 # repos : une minute sans personne, l'écran passe au noir ; la première touche ou
 # le premier toucher ne fait que le rallumer
 vers "$(joue $ACCUEIL a:30000 a:0)" "ecran=2 langue=0 shell_usb=0 mot= | " "repos : pas avant une minute"

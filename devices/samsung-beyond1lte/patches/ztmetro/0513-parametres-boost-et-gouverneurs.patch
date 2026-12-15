@@ -1,0 +1,77 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0513 de ztMETRO (Paramètres : plus
+d'entrée « Dynamic Boost System » ; gouverneurs montrés, jamais changés).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0512.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, suite 3), sur la réponse du
+shell 11 du 2026-12-14 à 18:40 (docs/versions/06-s11-pret.md, « Réponse au
+shell 5 ») : IntelligentBoost ne vient pas en 0.6, entrée à retirer.
+- Entrée « Dynamic Boost System » de la page système retirée : la page
+  pilotait « ib … », que zenergie-b1lte ignore, et lisait l'état de zrnperfd,
+  absent de l'image (layer.sh, 1507). La page reste rendable (--render boost)
+  mais n'est plus ouverte.
+- Gouverneur du processeur et gouverneur Devfreq du GPU : en 0.6 le noyau
+  a cpufreq et devfreq (zt_cpufreq_exynos9820, zt_g3d_exynos9820, schedutil),
+  et la ligne serait devenue touchable : Paramètres aurait écrit
+  scaling_governor par ztos-auth. Un seul propriétaire par puce, le noyau :
+  la ligne montre le gouverneur (blanc, sans « tap to switch ») et n'a plus
+  de zone de toucher. Sans pilote, « no driver » comme avant.
+Essai : compilé en arm64 sans options ; banc test-parametres-06.sh.
+
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 7ef8e29..5ad1899 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -3024,8 +3024,8 @@ static double draw_apps(cairo_t *cr) {
+ 	static const char *const modes[] = { "Saver", "Standard", "Performance" };
+ 	snprintf(detail, sizeof(detail), "%s", modes[app.perf_profile < 0 || app.perf_profile > 2 ? 1 : app.perf_profile]);
+ 	y = zmc_entry(cr, y, "power mode", detail, ACT_OPEN_PAGE, PAGE_PERF);
+-	y = zmc_entry(cr, y, "Dynamic Boost System", "RapidBoost and IntelligentBoost: what they do, live",
+-		ACT_OPEN_PAGE, PAGE_BOOST);
++	/* ztOS 0513: no "Dynamic Boost System": zrnperfd is not in the image and
++	 * zenergie-b1lte ignores "ib ..." (no IntelligentBoost in 0.6, shell 11) */
+ 	/* (ztOS 0076: the developer tests and ZrnDevTest are under about, developer options) */
+ 	return y + 20;
+ }
+@@ -5654,14 +5654,15 @@ static double draw_cpu(cairo_t *cr) {
+ 		y += 52;
+ 	}
+ 
+-	/* ztOS (Galaxy S10): without cpufreq the row is faint and does nothing */
++	/* ztOS (Galaxy S10): without cpufreq the row is faint and does nothing.
++	 * ztOS 0513: with it, the governor is shown, never switched from here: the
++	 * kernel alone owns the frequencies (0.6 base, shell 11) */
+ 	bool gov_ok = hw_exists(ZT_CPU_GOV0);
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	zmc_text(cr, gov_ok ? "CPU Governor (tap to switch)" : "CPU Governor", FONT_REGULAR, 13, MARGIN, y, 0);
++	zmc_text(cr, "CPU Governor", FONT_REGULAR, 13, MARGIN, y, 0);
+ 	if (gov_ok) {
+-		zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		cairo_set_source_rgb(cr, 1, 1, 1);
+ 		zmc_text(cr, gov_shown(app.cpu_gov), FONT_SEMILIGHT, 22, MARGIN, y + 20, 0);
+-		zmc_add_hit(0, y - 4, zmc.width, 54, ACT_CPU_GOVERNOR, 0);
+ 	} else {
+ 		cairo_set_source_rgb(cr, 0.4, 0.4, 0.4);
+ 		zmc_text(cr, ZT_("no driver"), FONT_SEMILIGHT, 22, MARGIN, y + 20, 0);
+@@ -5768,14 +5769,14 @@ static double draw_gpu(cairo_t *cr) {
+ 	zmc_text(cr, f_str, FONT_REGULAR, 16, MARGIN, y + 20, 0);
+ 	y += 52;
+ 
+-	/* ztOS (Galaxy S10): without devfreq the row is faint and does nothing */
++	/* ztOS (Galaxy S10): without devfreq the row is faint and does nothing.
++	 * ztOS 0513: with it, shown only (the kernel owns the GPU's frequency) */
+ 	bool gov_ok = hw_exists(hw_file(hw_gpu(), "governor"));
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	zmc_text(cr, gov_ok ? "Devfreq Governor (tap to switch)" : "Devfreq Governor", FONT_REGULAR, 13, MARGIN, y, 0);
++	zmc_text(cr, "Devfreq Governor", FONT_REGULAR, 13, MARGIN, y, 0);
+ 	if (gov_ok) {
+-		zmc_set_rgb(cr, ACCENTS[app.accent].color);
++		cairo_set_source_rgb(cr, 1, 1, 1);
+ 		zmc_text(cr, gov_shown(app.gpu_gov), FONT_SEMILIGHT, 22, MARGIN, y + 20, 0);
+-		zmc_add_hit(0, y - 4, zmc.width, 54, ACT_GPU_GOVERNOR, 0);
+ 	} else {
+ 		cairo_set_source_rgb(cr, 0.4, 0.4, 0.4);
+ 		zmc_text(cr, ZT_("no driver"), FONT_SEMILIGHT, 22, MARGIN, y + 20, 0);

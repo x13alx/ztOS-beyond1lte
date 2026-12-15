@@ -1,0 +1,80 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0512 de ztMETRO (Paramètres : trois
+réglages qui ne changeaient rien, retirés).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0511.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, suite 3 : la grille de ce qui
+est affiché et de ce qui est branché, docs/versions/06-s05-pret.md).
+- « Battery Saver mode » (page « battery saver ») : l'interrupteur changeait
+  app.battery_saver, ni enregistré, ni lu par personne, ni envoyé à un démon.
+  Retiré, ainsi que « battery saver on/off » sur la ligne de la page système.
+  Le mode d'économie réel est celui de zenergie-b1lte (« power mode », Saver).
+- « Navigation bar widget size » (page « display ») : app.nav_size_idx, ni
+  enregistré, ni lu par le shell. Retiré.
+- « ZRAM compression algorithm » (page « virtual memory ») : app.comp_algo_idx
+  gardé en mémoire, jamais écrit dans zram (l'algorithme se pose avant que le
+  swap ne soit en service). Retiré.
+Les actions restent dans l'énumération (plus aucune ligne ne les porte).
+Essai : compilé en arm64 sans options ; banc test-parametres-06.sh.
+
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index a2f9c71..7ef8e29 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -2348,11 +2348,11 @@ static double main_entries(cairo_t *cr, double y) {
+ 		char st[32];
+ 		battery_status(st, sizeof(st));
+ 		for (char *p = st; *p; p++) *p = (char)tolower((unsigned char)*p);
+-		snprintf(detail, sizeof(detail), "%d%%, %s", bat,
+-			app.battery_saver ? ZT_("battery saver on") : st[0] ? ZT_(st) : ZT_("unknown"));
++		/* ztOS 0512: no "battery saver on": the switch moved nothing (the power
++		 * mode, Saver, is zenergie-b1lte's, under power mode) */
++		snprintf(detail, sizeof(detail), "%d%%, %s", bat, st[0] ? ZT_(st) : ZT_("unknown"));
+ 	} else {
+-		snprintf(detail, sizeof(detail), "%s, %s", ZT_("level unknown"),
+-			ZT_(app.battery_saver ? "battery saver on" : "battery saver off"));
++		snprintf(detail, sizeof(detail), "%s", ZT_("level unknown"));
+ 	}
+ 	y = zmc_entry(cr, y, "battery saver", detail, ACT_OPEN_PAGE, PAGE_BATTERY);
+ 
+@@ -4251,8 +4251,8 @@ static double draw_display(cairo_t *cr) {
+ 	/* the shell sizes itself to the panel (360 points across); this is a step either side */
+ 	static const char *const scales[] = { "Compact", "Standard", "Large" };
+ 	y = picker(cr, y, "Display scaling", scales, 3, app.scale_idx, ACT_SCALE_CYCLE);
+-	static const char *const nav_sizes[] = { "Standard (48 pt)", "Compact (40 pt)", "Expanded (56 pt)" };
+-	y = picker(cr, y, "Navigation bar widget size", nav_sizes, 3, app.nav_size_idx, ACT_NAV_SIZE_CYCLE);
++	/* ztOS 0512: no "Navigation bar widget size": the choice was neither saved
++	 * nor read by the shell */
+ 
+ 	return y + 20;
+ }
+@@ -5606,13 +5606,8 @@ static double draw_battery(cairo_t *cr) {
+ 	zmc_text(cr, est, FONT_REGULAR, 14, MARGIN, y, 0);
+ 	y += 36;
+ 
+-	cairo_set_source_rgb(cr, 1, 1, 1);
+-	zmc_text(cr, "Battery Saver mode", FONT_SEMILIGHT, 21, MARGIN, y, 0);
+-	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	zmc_text(cr, app.battery_saver ? "Conserving power" : "Standard performance", FONT_REGULAR, 13, MARGIN, y + 26, 0);
+-	zmc_toggle(cr, zmc.width - MARGIN - 54, y + 4, app.battery_saver);
+-	zmc_add_hit(0, y - 4, zmc.width, 52, ACT_BATTERY_SAVER, 0);
+-	y += 72;
++	/* ztOS 0512: no "Battery Saver mode" switch: it changed a flag and nothing
++	 * else (no daemon, no file); the power mode is under power mode */
+ 
+ 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+ 	zmc_text(cr, "Battery information", FONT_REGULAR, 13, MARGIN, y, 0);
+@@ -5715,8 +5710,8 @@ static double draw_vm(cairo_t *cr) {
+ 	zmc_slider(cr, MARGIN, y, zmc.width - 2 * MARGIN, app.swappiness, "Kernel swappiness", ACT_SWAPPINESS_STEP);
+ 	y += 62;
+ 
+-	static const char *const algos[] = { "lzo-rle (Fastest)", "zstd (High Ratio)", "lz4 (Balanced)" };
+-	y = picker(cr, y, "ZRAM compression algorithm", algos, 3, app.comp_algo_idx, ACT_COMP_ALGO_CYCLE);
++	/* ztOS 0512: no "ZRAM compression algorithm": the choice was only kept in
++	 * memory, never written to zram (the algorithm is set before the swap is on) */
+ 
+ 	struct statvfs fs;
+ 	if (statvfs("/", &fs) == 0) {

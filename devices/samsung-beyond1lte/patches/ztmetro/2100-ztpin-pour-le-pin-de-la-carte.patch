@@ -1,0 +1,34 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 2100 de ztMETRO (shell 21 de la
+0.6). Quand la carte demande son PIN, le shell lance ztpin (applis/pin :
+pavé de l'écran, six astérisques, maquette B5) au lieu de la page de
+Paramètres de 0127 ; si ztpin n'est pas installé, la page de 0127 comme
+avant. Les règles de 0127 ne changent pas : jamais sur le verrouillage, ni
+sur un appel. La fenêtre déjà ouverte est ramenée, qu'elle soit l'une ou
+l'autre.
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/. S'applique après 0127 et la série jusqu'à 2099.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS (Galaxy S10) par x13alx, avec Claude (Anthropic), 2026-12-14.
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -6496,13 +6496,16 @@
+ 	struct zt_toplevel *t;
+ 	wl_list_for_each(t, &server->toplevels, link) {
+ 		const char *id = t->xdg_toplevel->app_id;
+-		if (t->mapped && id && !strcmp(id, "ztsettings-pin")) {
++		/* ztOS 2100: the PIN screen of its own (applis/pin), or 0127's page */
++		if (t->mapped && id && (!strcmp(id, "ztpin") || !strcmp(id, "ztsettings-pin"))) {
+ 			show_toplevel(server, t);
+ 			damage(server);
+ 			return;
+ 		}
+ 	}
+-	launch(server, "ztsettings --sim-pin");
++	/* ztOS 2100: ztpin (keypad of its own, six asterisks, maquette B5) when it
++	 * is installed; otherwise Settings' page, as in 0127 */
++	launch(server, access("/usr/local/bin/ztpin", X_OK) == 0 ? "ztpin" : "ztsettings --sim-pin");
+ 	damage(server);
+ }
+ 

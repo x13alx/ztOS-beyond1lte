@@ -1,0 +1,22 @@
+# Galaxy S10 (beyond1lte) : la demande d'installation depuis le PC ne vaut que
+# pour le redémarrage qui la suit (revue U7 du shell 13, 2026-12-14). Si ztOS
+# démarre, c'est qu'elle n'a pas abouti dans la recovery (redémarrage refusé,
+# S-Boot qui démarre le système, recovery sans stockage) : le témoin
+# /var/lib/ztos/recovery-usb.demande est retiré, tôt, à chaque démarrage, pour
+# qu'un passage en recovery des jours plus tard n'ouvre pas le shell par USB.
+# Posé par zrecovery-installation (root). Écrit pour ztOS beyond1lte par
+# x13alx, avec Claude (Anthropic), 2026-12-14 (shell 11).
+[Unit]
+Description=Retire une demande d'installation depuis le PC restée sans suite
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/var/lib/ztos/recovery-usb.demande
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/rm -f /var/lib/ztos/recovery-usb.demande
+
+[Install]
+WantedBy=sysinit.target

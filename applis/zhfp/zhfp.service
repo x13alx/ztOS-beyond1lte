@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# zhfp : la passerelle mains libres (HFP) de ztOS (shell 16 ; docs/versions/06-s16-zhfp.md).
+# Service du système : il lance « zson-bt-appel voie » (paramètres du pilote du
+# son, commande 0xfc6d sur l'HCI) et écrit dans le tube de zmodemd.
+# NÉ COUPÉ : lié par aucun .wants ; et sans /var/lib/ztos/hfp.on il ne démarre
+# pas (condition) et sort aussitôt s'il est lancé (le programme le vérifie aussi).
+# Mise en service, par le shell 1 avec l'accord de x13alx : poser hfp.on, puis
+# « systemctl enable --now zhfp ».
+[Unit]
+Description=zhfp : passerelle mains libres (HFP) de ztOS
+After=bluetooth.service
+ConditionPathExists=/var/lib/ztos/hfp.on
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/zhfp
+# /run/zhfp/en-service : posé par zhfp quand son profil est enregistré (accord
+# du shell 14 : zmodemd ne lance alors pas la voie PipeWire) ; le dossier part
+# avec le service
+RuntimeDirectory=zhfp
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes

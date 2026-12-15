@@ -1,0 +1,122 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : recherche de l'accueil sans
+souci des accents, et « Loading… » à la couleur d'accent. Défauts relevés à
+la lecture en entier de ztmetro.c (lot 4, docs/versions/06-s04-lecture-ztmetro.md).
+
+1. Recherche de la liste des applis (list_relayout) : elle comparait le nom
+   anglais et le nom traduit au texte tapé par strcasestr, sans plier les
+   accents ; fold_name (0007) ne servait qu'au tri. « ecran » ne trouvait pas
+   « Écran », « reglages » pas « Réglages ». Maintenant name_has : les deux
+   noms et le texte tapé pliés par fold_name (minuscules, accents ôtés, œ en
+   « oe »), puis strstr.
+2. Hyperscan (hyper_score, hyper_search) : même chose ; le texte était mis en
+   minuscules octet par octet (tolower), la requête aussi. Les deux sont pliés
+   par fold_name ; les notes (début 300, début de mot 200, ailleurs 100) ne
+   changent pas. La boucle qui devait sauter les espaces du début de la
+   requête ne gardait rien : ils sont sautés.
+3. « Loading… » : son texte et son point ne sont dessinés qu'une fois ;
+   reload les oubliait quand la langue change, pas quand seule la couleur
+   d'accent change, et les points de chargement gardaient l'ancienne couleur
+   jusqu'au redémarrage du shell. Oubliés aussi quand l'accent change.
+
+Banc : scripts/test-accueil-06.sh (essai de logique de fold_name, name_has et
+hyper_score, extraites telles quelles).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -206,6 +206,10 @@
+  *   its buffer is dropped whole: its end was run as a command of its own (the end of a long
+  *   text message or notification, "launch ...", "restart"). The buffer holds 1023 bytes, the
+  *   longest line sent here (ztnotifyd: 900).
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0404): the app list's search and Hyperscan find
++ *   names whatever their accents ("ecran" finds "Écran"), folded as the list is sorted;
++ *   Hyperscan leaves out the spaces before what is typed; "Loading..." is drawn again in
++ *   a new accent colour, not only in a new language.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -5838,6 +5842,19 @@ static void board_go(struct zt_server *server, int i) {
+ 	board_close(server);
+ }
+ 
++static void fold_name(const char *in, char *out, size_t size);
++
++/* ztOS (Galaxy S10), 0404: whether a name holds what is searched for, both
++ * folded as the list is sorted (fold_name: lower case, no accents), so that
++ * "ecran" finds "Écran" and "reglages" "Réglages": a French keyboard types
++ * without its accents as often as with them. */
++static bool name_has(const char *name, const char *search) {
++	char a[160], b[96];
++	fold_name(name, a, sizeof(a));
++	fold_name(search, b, sizeof(b));
++	return strstr(a, b) != NULL;
++}
++
+ /* The rows' places: all of them under their letters, or, while something is
+  * searched for, only the applications whose names hold it, one after
+  * another under the search box. */
+@@ -5852,9 +5869,9 @@ static void list_relayout(struct zt_server *server) {
+ 			y = it->y0 + LIST_ROW_H;
+ 			continue;
+ 		}
+-		/* (ztOS 0007: the name as shown too) */
+-		it->hidden = it->header || (!strcasestr(it->name, server->search) &&
+-			!strcasestr(zt_tr(it->name), server->search));
++		/* (ztOS 0007: the name as shown too; 0404: accents aside) */
++		it->hidden = it->header || (!name_has(it->name, server->search) &&
++			!name_has(zt_tr(it->name), server->search));
+ 		if (!it->hidden) {
+ 			it->y = y;
+ 			y += LIST_ROW_H;
+@@ -11254,14 +11271,13 @@ static const struct { const char *page, *title, *words; } HYPER_SETTINGS[] = {
+ };
+ 
+ /* How well `text` answers the query: its start 300, a word's start 200,
+- * anywhere 100, not at all 0. Both already lower case. */
++ * anywhere 100, not at all 0. The query is already folded (hyper_search);
++ * ztOS (Galaxy S10), 0404: the text is folded as it is (fold_name: lower
++ * case, no accents), it was only put in lower case: "reglages" missed
++ * "réglages". */
+ static int hyper_score(const char *text, const char *q) {
+ 	char low[256];
+-	size_t n = 0;
+-	for (; text[n] && n + 1 < sizeof(low); n++) {
+-		low[n] = (char)tolower((unsigned char)text[n]);
+-	}
+-	low[n] = 0;
++	fold_name(text, low, sizeof(low));
+ 	const char *at = strstr(low, q);
+ 	if (!at) {
+ 		return 0;
+@@ -11340,13 +11356,14 @@ static void hyper_search(struct zt_server *server) {
+ 	server->n_hyper = 0;
+ 	server->hyper_scroll = 0;
+ 	char q[128];
+-	size_t n = 0;
+-	for (const char *c = server->hyper_q; *c == ' '; c++) {
+-		;
+-	}
+-	for (const char *c = server->hyper_q; *c && n + 1 < sizeof(q); c++) {
+-		q[n++] = (char)tolower((unsigned char)*c);
+-	}
++	/* ztOS 0404: the spaces before it left out (the loop meant for them
++	 * kept nothing), and folded as the texts are (hyper_score) */
++	const char *from = server->hyper_q;
++	while (*from == ' ') {
++		from++;
++	}
++	fold_name(from, q, sizeof(q));
++	size_t n = strlen(q);
+ 	while (n > 0 && q[n - 1] == ' ') {
+ 		n--;
+ 	}
+@@ -21022,7 +21039,9 @@ static int reload(int signal_number, void *data) {
+ 					}
+ 				}
+ 			}
+-			if (language && server->loading_text.tex) {
++			/* ztOS (Galaxy S10), 0404: and in the new accent, its dot's colour
++			 * (prepare_loading draws the word and the dot together) */
++			if ((language || accent != server->accent) && server->loading_text.tex) {
+ 				glDeleteTextures(1, &server->loading_text.tex);	/* "Loading..." again, in the new one */
+ 				server->loading_text.tex = 0;
+ 			}

@@ -1,0 +1,366 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : la barre d'état et la touche
+rapide Bluetooth par zbt. Demande du shell 16 (06-s16-pret.md, « Pour le
+shell 5 (page Bluetooth, BT-2) et le shell 4 (tuile, barre) » ;
+applis/commun/bt-LISEZ-MOI.md, « Ce que le shell y gagne »).
+
+L'état Bluetooth vient de bluetoothd lui-même, par zbt (applis/commun/bt.c du
+shell 16, sur sd-bus), à ses signaux : rien n'est interrogé, aucun programme
+n'est lancé. Remplacés :
+- ztos-bt-state (deux à quatre programmes toutes les 2 s) et la lecture de
+  son fichier $XDG_RUNTIME_DIR/ztos-bt à chaque seconde ;
+- bluetoothctl pour la touche rapide (zbt_alimenter) ;
+- au démarrage, le script qui attendait l'adaptateur 30 s puis l'allumait si
+  la personne l'avait laissé allumé (0126) : maintenant, dès que zbt dit
+  l'adaptateur présent, une fois, à n'importe quel moment ; et le popen de
+  « bluetoothctl show ».
+Ce que ztos-bt-state écrivait pour les autres est écrit par le shell, du même
+état, à chaque changement : $XDG_RUNTIME_DIR/ztos-bt (Paramètres, ztdevices),
+au même format, et le dos Bluetooth de la tuile Paramètres
+(ztos-live/ztsettings) ; un caractère de contrôle du nom de l'appareil y
+devient une espace. La touche rapide est pâle tant que bluetoothd n'a pas son
+adaptateur. Bus
+système perdu : Bluetooth montré éteint, zbt rouvert 5 s après.
+
+Ce que zbt ne dit pas encore : si le son passe vers l'appareil (le
+clignotement de l'icône). Demandé au shell 16 ; d'ici là l'icône ne clignote
+pas.
+
+Construction : le Makefile compile $(ZBT_DIR)/bt.c avec ztmetro et le lie à
+libsystemd ; ZBT_DIR vaut zbt, dans l'arbre : l'image y copie bt.c et bt.h
+du dépôt avant de construire ztMETRO, la même copie que pour Paramètres
+(0503, shell 5 ; fragment pour le shell 1). Sans eux, make s'arrête avec un
+message clair.
+
+Essai : scripts/test-accueil-06.sh, section 0412 (7 essais de logique avec le
+vrai bt.h, 3 contrôles du texte) ; avec --compile, ztmetro compilé avec bt.c
+dans la racine arm64.
+
+--- a/Makefile
++++ b/Makefile
+@@ -43,9 +43,21 @@ RETRO_DEPS = $(RETRO) core/zrnboard.h retro/dotmatrix.h retro/dm-launcher.h retr
+ DM_WRAP = retro/dm-wrap.c
+ DM_WRAP_LDFLAGS = -Wl,--wrap=cairo_fill,--wrap=cairo_fill_preserve,--wrap=cairo_stroke,--wrap=cairo_stroke_preserve,--wrap=cairo_paint
+ 
+-ztmetro: ztmetro.c core/ztrotate.h core/ztosver.h auth/prompt.c xdg-shell-protocol.h passcoded/passcode-proto.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS)
+-	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) $(IAL_FLAGS) \
+-		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(LANG_SRC) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
++# ztOS (Galaxy S10), 2026-12-14 (0412): Bluetooth's state by zbt, the client of
++# ztOS's applis/commun (bt.c, bt.h; the Bluetooth shell's), on libsystemd's
++# sd-bus; ZBT_DIR is where they are: zbt/ (the image copies them there, as
++# for Settings, 0503)
++ZBT_DIR ?= zbt
++ZBT = $(ZBT_DIR)/bt.c
++ifeq ($(wildcard $(ZBT)),)
++ifneq ($(filter ztmetro all,$(or $(MAKECMDGOALS),all)),)
++$(error ztmetro needs zbt: no $(ZBT) (copy applis/commun/bt.c and bt.h of ztOS there, or give ZBT_DIR))
++endif
++endif
++
++ztmetro: ztmetro.c core/ztrotate.h core/ztosver.h auth/prompt.c xdg-shell-protocol.h passcoded/passcode-proto.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS) $(ZBT) $(ZBT_DIR)/bt.h
++	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. -I$(ZBT_DIR) $(shell pkg-config --cflags $(PKGS) libsystemd) $(IAL_FLAGS) \
++		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(LANG_SRC) $(ZBT) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS) libsystemd) $(IAL_LIBS) -lm -lpthread
+ 
+ # the DotMatrix screens rendered offscreen to PNG files, to check them without a phone
+ retro/dm-test: retro/dm-test.c $(RETRO_DEPS)
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -302,6 +302,8 @@
+ #include <wlr/util/log.h>
+ #include <xkbcommon/xkbcommon.h>
+ #include "core/ztlang.h"	/* OmonullOS: the language drawn in */
++#include <poll.h>
++#include "bt.h"		/* ztOS (Galaxy S10) 0412: zbt, from applis/commun (ZBT_DIR) */
+ 
+ /* OmonullOS: the camera hole, set once at start from ZTMETRO_CUTOUT (see load_cutout) */
+ static int status_h = 28;
+@@ -1160,10 +1162,15 @@ struct zt_server {
+ 	bool shade_open;
+ 	bool shade_wifi;
+ 	bool shade_bt;
+-	/* Bluetooth as ztos-bt-state writes it: the status icon, the live tile */
++	/* Bluetooth as bluetoothd says it (ztOS 0412: through zbt, no longer
++	 * ztos-bt-state): the status icon, the quick action */
+ 	bool bt_on, bt_streaming, bt_blink;
+ 	char bt_name[64];
+ 	int bt_battery;			/* percent, -1 unknown */
++	struct zbt *zbt;		/* ztOS 0412: NULL while the system bus cannot be had */
++	struct wl_event_source *zbt_source, *zbt_timer;
++	bool bt_adapter;		/* ztOS 0412: bluetoothd has its adapter */
++	bool bt_wanted_done;		/* ztOS 0412: the person's choice (0126) applied once */
+ 	bool shade_torch;
+ 	bool shade_rotation;	/* ztOS 0042: the rotation lock (the tile lit: locked upright) */
+ 	/* ztOS 0042: the automatic rotation, off unless the switch file and the
+@@ -8269,34 +8276,177 @@ static void bt_wanted_save(bool on) {
+ 	}
+ }
+ 
+-/* $XDG_RUNTIME_DIR/ztos-bt (os/overlay/usr/local/bin/ztos-bt-state): true if
+- * anything the status bar or a tile shows of it changed. */
+-static bool bt_state_read(struct zt_server *server) {
+-	char path[256], line[160], name[64] = "";
+-	const char *runtime = getenv("XDG_RUNTIME_DIR");
+-	snprintf(path, sizeof(path), "%s/ztos-bt", runtime ? runtime : "/tmp");
++/* ztOS 0412: the person's choice, as bt_wanted_save keeps it */
++static bool bt_wanted_read(void) {
++	char path[512], word[8] = "";
++	const char *home = getenv("HOME");
++	if (!home) return false;
++	snprintf(path, sizeof(path), "%s/.config/ztmetro/bluetooth", home);
+ 	FILE *f = fopen(path, "r");
+-	if (!f) {
+-		return false;
++	if (!f) return false;
++	bool on = fgets(word, sizeof(word), f) && !strncmp(word, "on", 2) && (word[2] == '\n' || !word[2]);
++	fclose(f);
++	return on;
++}
++
++/* ztOS (Galaxy S10) 0412: Bluetooth's state from bluetoothd itself, through
++ * zbt (applis/commun/bt.c, the client of the Bluetooth shell, 16), on its
++ * signals: nothing polled, no program started. It replaces ztos-bt-state
++ * (two to four programs every 2 s, its file read here every second) and
++ * bluetoothctl (the quick action, the session's start). What zbt does not
++ * say yet: whether sound streams to the device (the icon's blink), asked of
++ * the shell 16; until then the icon does not blink. */
++struct bt_shown { bool adapter, on; char name[64]; int battery; };
++
++/* what the shell shows of zbt's state; true if any of it changed */
++static bool bt_shown_from(const struct zbt_etat *e, struct bt_shown *now) {
++	struct bt_shown was = *now;
++	now->adapter = e->service && e->adaptateur;
++	now->on = now->adapter && e->allume;
++	snprintf(now->name, sizeof(now->name), "%.63s", now->on && e->connectes ? e->nom_connecte : "");
++	now->battery = now->on && e->connectes ? e->batterie_connecte : -1;
++	return was.adapter != now->adapter || was.on != now->on || was.battery != now->battery ||
++		strcmp(was.name, now->name) != 0;
++}
++
++/* ztOS 0412: what ztos-bt-state wrote for the others, from the same state,
++ * when it changes: $XDG_RUNTIME_DIR/ztos-bt (Settings' battery of the
++ * device, ztdevices' "on") and the Settings tile's live back while a device
++ * is connected (ztos-live/ztsettings). The device's name is its alias, from
++ * outside: a control character in it becomes a space, so that it makes no
++ * line of its own (lot 6). Each file written whole, then renamed. */
++static void bt_file_put(const char *path, const char *text) {
++	char tmp[400];
++	snprintf(tmp, sizeof(tmp), "%s.new", path);
++	FILE *f = fopen(tmp, "w");
++	if (!f) return;
++	fputs(text, f);
++	if (fclose(f) == 0) rename(tmp, path);
++	else unlink(tmp);
++}
++
++static void bt_files_keep(const struct bt_shown *now) {
++	char name[64], battery[16] = "", text[256], path[384];
++	snprintf(name, sizeof(name), "%s", now->name);
++	for (char *c = name; *c; c++) {
++		if ((unsigned char)*c < 0x20 || *c == 0x7f) *c = ' ';
++	}
++	if (now->battery >= 0) snprintf(battery, sizeof(battery), "%d", now->battery);
++	snprintf(text, sizeof(text), "on=%d\nconnected=%s\nbattery=%s\nstreaming=0\n", now->on, name, battery);
++	bt_file_put(runtime_file(path, sizeof(path), "ztos-bt"), text);
++	runtime_file(path, sizeof(path), "ztos-live/ztsettings");
++	if (name[0]) {
++		if (battery[0]) {
++			snprintf(text, sizeof(text), "title=Bluetooth\nline=%s\nline=battery %s%%\ncount=0\n", name, battery);
++		} else {
++			snprintf(text, sizeof(text), "title=Bluetooth\nline=%s\nline=connected\ncount=0\n", name);
++		}
++		bt_file_put(path, text);
++	} else {
++		unlink(path);
+ 	}
+-	bool on = false, streaming = false;
+-	int battery = -1;
+-	while (fgets(line, sizeof(line), f)) {
+-		line[strcspn(line, "\n")] = 0;
+-		if (strncmp(line, "on=", 3) == 0) on = line[3] == '1';
+-		else if (strncmp(line, "connected=", 10) == 0) snprintf(name, sizeof(name), "%s", line + 10);
+-		else if (strncmp(line, "battery=", 8) == 0 && line[8]) battery = atoi(line + 8);
+-		else if (strncmp(line, "streaming=", 10) == 0) streaming = line[10] == '1';
++}
++
++/* zbt's "etat": read the state again */
++static void bt_state_changed(void *data) {
++	struct zt_server *server = data;
++	static bool written;	/* the files once at the start, whatever they said */
++	struct zbt_etat e;
++	struct bt_shown now = { server->bt_adapter, server->bt_on, "", server->bt_battery };
++	snprintf(now.name, sizeof(now.name), "%s", server->bt_name);
++	zbt_etat(server->zbt, &e);
++	bool changed = bt_shown_from(&e, &now);
++	if (changed || !written) {
++		bt_files_keep(&now);
++		written = true;
++	}
++	server->bt_adapter = now.adapter;
++	server->bt_on = server->shade_bt = now.on;
++	server->bt_battery = now.battery;
++	snprintf(server->bt_name, sizeof(server->bt_name), "%s", now.name);
++	if (now.adapter && !server->bt_wanted_done) {
++		/* 0126: bluetoothd does not turn the adapter on by itself; on, once
++		 * it is there, only if the person left it on */
++		server->bt_wanted_done = true;
++		if (bt_wanted_read() && !now.on && zbt_alimenter(server->zbt, true) != ZBT_OK) {
++			wlr_log(WLR_ERROR, "bluetooth: not turned on as the person left it");
++		}
++	}
++	if (!changed) {
++		return;
++	}
++	wlr_log(WLR_INFO, "bluetooth: adapter %d, on %d, connected \"%s\", battery %d",
++		now.adapter, now.on, now.name, now.battery);
++	if (server->width > 0) {
++		draw_status(server);
++		if (server->shade_open || server->shade_h > 0.1f) {
++			draw_shade(server);
++		}
++		damage(server);
+ 	}
+-	fclose(f);
+-	bool changed = on != server->bt_on || streaming != server->bt_streaming ||
+-		battery != server->bt_battery || strcmp(name, server->bt_name) != 0;
+-	server->bt_on = on;
+-	server->shade_bt = on;
+-	server->bt_streaming = streaming;
+-	server->bt_battery = battery;
+-	snprintf(server->bt_name, sizeof(server->bt_name), "%s", name);
+-	return changed;
++}
++
++static void bt_zbt_open(struct zt_server *server);
++
++/* after zbt was given its turn: what it waits for next, on its fd and in time */
++static void bt_zbt_arm(struct zt_server *server) {
++	uint32_t mask = WL_EVENT_READABLE | ((zbt_evenements(server->zbt) & POLLOUT) ? WL_EVENT_WRITABLE : 0);
++	wl_event_source_fd_update(server->zbt_source, mask);
++	int ms = zbt_delai_ms(server->zbt);
++	wl_event_source_timer_update(server->zbt_timer, ms < 0 ? 0 : ms < 1 ? 1 : ms);
++}
++
++static void bt_zbt_turn(struct zt_server *server) {
++	if (zbt_traiter(server->zbt) >= 0) {
++		bt_zbt_arm(server);
++		return;
++	}
++	/* the system bus lost: shown off, and opened again in 5 s */
++	wlr_log(WLR_ERROR, "bluetooth: the system bus lost, again in 5 s");
++	wl_event_source_remove(server->zbt_source);
++	server->zbt_source = NULL;
++	zbt_fermer(server->zbt);
++	server->zbt = NULL;
++	server->bt_adapter = server->bt_on = server->shade_bt = false;
++	server->bt_name[0] = 0;
++	server->bt_battery = -1;
++	bt_files_keep(&(struct bt_shown){ false, false, "", -1 });
++	wl_event_source_timer_update(server->zbt_timer, 5000);
++	if (server->width > 0) {
++		draw_status(server);
++		damage(server);
++	}
++}
++
++static int bt_zbt_ready(int fd, uint32_t mask, void *data) {
++	bt_zbt_turn(data);
++	return 0;
++}
++
++static int bt_zbt_timer(void *data) {
++	struct zt_server *server = data;
++	if (server->zbt) {
++		bt_zbt_turn(server);
++	} else {
++		bt_zbt_open(server);
++	}
++	return 0;
++}
++
++static void bt_zbt_open(struct zt_server *server) {
++	static const struct zbt_rappels calls = { .etat = bt_state_changed };
++	if (!server->zbt_timer) {
++		server->zbt_timer = wl_event_loop_add_timer(server->loop, bt_zbt_timer, server);
++	}
++	server->zbt = zbt_ouvrir(&calls, server, 0);
++	if (!server->zbt) {
++		wlr_log(WLR_ERROR, "bluetooth: no system bus (%s), again in 5 s", strerror(errno));
++		wl_event_source_timer_update(server->zbt_timer, 5000);
++		return;
++	}
++	server->zbt_source = wl_event_loop_add_fd(server->loop, zbt_fd(server->zbt), WL_EVENT_READABLE,
++		bt_zbt_ready, server);
++	bt_zbt_turn(server);
+ }
+ 
+ static void cable_check(struct zt_server *server);	/* ztOS 0044 */
+@@ -8344,9 +8494,7 @@ static int net_tick(void *data) {
+ 	server->net_bytes = bytes ? bytes : 1;
+ 	server->net_active = active;
+ 
+-	if (bt_state_read(server)) {
+-		redraw = true;
+-	}
++	/* (ztOS 0412: Bluetooth's state comes from zbt when it changes) */
+ 	live_tick(server);
+ 	if (server->bt_streaming) {
+ 		server->bt_blink = !server->bt_blink;
+@@ -11244,19 +11392,19 @@ static void shade_activate(struct zt_server *server, int index) {
+ 		damage(server);
+ 		break;
+ 	case 100 + Q_BLUETOOTH:
+-		/* bluetoothd's adapter (zrn-bluetooth.service attaches it) */
+-		if (access("/sys/class/bluetooth/hci0", F_OK) != 0) {
++		/* bluetoothd's adapter (zrn-bluetooth.service attaches it; ztOS
++		 * 0412: as bluetoothd says it, through zbt) */
++		if (!server->zbt || !server->bt_adapter) {
+ 			break;	/* not attached: the tile is drawn faint */
+ 		}
+ 		hap(server, HAP_TAP, HG_SYSTEM);
+ 		server->shade_bt = !server->shade_bt;
+ 		/* ztOS (Galaxy S10) 0126: kept in the person's data, as Settings
+-		 * keeps it; a search running is stopped before turning it off */
++		 * keeps it. 0412: bluetoothd turns it on or off (a search running
++		 * stops with it); the state shown comes back by zbt */
+ 		bt_wanted_save(server->shade_bt);
+-		if (server->shade_bt) {
+-			run_detached("bluetoothctl", "power", "on", NULL);
+-		} else {
+-			run_detached("sh", "-c", "pkill -f '^bluetoothctl --timeout'; bluetoothctl scan off; bluetoothctl power off", NULL);
++		if (zbt_alimenter(server->zbt, server->shade_bt) != ZBT_OK) {
++			wlr_log(WLR_ERROR, "bluetooth: power %s not sent", server->shade_bt ? "on" : "off");
+ 		}
+ 		draw_shade(server);
+ 		damage(server);
+@@ -22549,25 +22697,13 @@ int main(int argc, char *argv[]) {
+ 	/* ztnotifyd outlives the shell: one still running is told to send what it
+ 	 * knows again (the tile signals are in the old shell's memory) */
+ 	run_detached("sh", "-c", "if pgrep -x ztnotifyd >/dev/null; then pkill -USR1 -x ztnotifyd; else exec ztnotifyd; fi", NULL);
+-	run_detached("sh", "-c", "pgrep -x ztos-bt-state >/dev/null || exec /usr/local/bin/ztos-bt-state", NULL);
+-	/* ztOS (Galaxy S10) 0126: bluetoothd no longer turns the adapter on by
+-	 * itself (AutoEnable=false): on only if the person left it on
+-	 * (~/.config/ztmetro/bluetooth says "on"), once the adapter is there
+-	 * (30 s at most); otherwise it stays off (x13alx, 2026-12-13: privacy) */
+-	run_detached("sh", "-c", "[ \"$(cat \"$HOME/.config/ztmetro/bluetooth\" 2>/dev/null)\" = on ] || exit 0; "
+-		"for i in $(seq 30); do bluetoothctl show 2>/dev/null | grep -q Powered && break; sleep 1; done; "
+-		"exec bluetoothctl power on", NULL);
+-	/* whether Bluetooth is on, for its quick action */
+-	FILE *bt = popen("timeout 2 bluetoothctl show 2>/dev/null", "r");
+-	if (bt) {
+-		char line[128];
+-		while (fgets(line, sizeof(line), bt)) {
+-			if (strstr(line, "Powered: yes")) {
+-				server.shade_bt = true;
+-			}
+-		}
+-		pclose(bt);
+-	}
++	/* ztOS (Galaxy S10) 0412: Bluetooth by zbt, on bluetoothd's signals:
++	 * no ztos-bt-state, no bluetoothctl. bluetoothd does not turn the
++	 * adapter on by itself (0126, AutoEnable=false): bt_state_changed turns
++	 * it on once it is there, only if the person left it on
++	 * (~/.config/ztmetro/bluetooth says "on"; x13alx, 2026-12-13: privacy) */
++	server.bt_battery = -1;
++	bt_zbt_open(&server);
+ 	wl_display_run(server.wl_display);
+ 
+ 	wl_display_destroy_clients(server.wl_display);

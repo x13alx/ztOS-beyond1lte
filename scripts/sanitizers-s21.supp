@@ -1,0 +1,11 @@
+# Fuites des bibliothèques du système, non instrumentées (fontconfig, pango,
+# glib, cairo, gdk-pixbuf) : allouées une fois pour le processus, jamais par
+# notre code. Une fuite qui passe par zct ou les applis n'est pas tue ici.
+leak:libfontconfig
+leak:libpango
+leak:libglib
+leak:libgobject
+leak:libcairo
+leak:libgdk_pixbuf
+leak:libharfbuzz
+leak:libpixman

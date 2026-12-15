@@ -1,0 +1,71 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0317 de ztMETRO (le champ en saisie
+est oublié quand la page change ou que le clavier se ferme).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132, 0300 à 0316.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s03-coeur, ztOS 0.6, shell 3), défaut du 0315 relevé par le
+shell 25 : le cœur ne libérait jamais le champ en saisie ; une page de nom
+rouverte pour un autre nom (même action, même argument) reprenait l'ancien
+curseur, au milieu du nouveau texte.
+- saisie_oublier : plus de champ en saisie ; le prochain dessiné en saisie a
+  son curseur à la fin de son texte.
+- Appelé à chaque changement de page ou de contenu (begin_animation : zmc_go,
+  zmc_turn, retour), à chaque changement d'onglet (glissement du pivot) et par
+  zmc_keyboard(false).
+
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -166,6 +166,7 @@ static void collect_rows(struct zmc_rows
+ static double press_geometry(double w, double h, double *rx, double *ry);
+ static int out_tapped = -1;	/* the row of out_rows that was tapped, or -1 */
+ static void begin_animation(bool have_from, bool have_to, int target, double tapped, uint32_t requested_start);
++static void saisie_oublier(void);	/* ztOS 0317 */
+ 
+ /* set while drawing a frame, which cannot start another: asks for the next one */
+ static bool board_more;
+@@ -2217,6 +2218,7 @@ static void pivot_done(void) {
+ 	int left = zmc.page;
+ 	zmc.page = zmc.pivot_page;
+ 	zmc.pivot_page = left;
++	saisie_oublier();	/* ztOS 0317: the other tab's boxes are not this one's */
+ 	double next_dx = zmc.pivot_next_dx;
+ 	zmc.pivot_next_dx = zmc.piv_other_next_dx;
+ 	zmc.piv_other_next_dx = next_dx;
+@@ -3298,6 +3300,7 @@ static void collect_rows(struct rowset *
+ static void begin_animation_(bool have_from, bool have_to, int target, double tapped, uint32_t requested_start);
+ static void begin_animation(bool have_from, bool have_to, int target, double tapped, uint32_t requested_start) {
+ 	board_forget();
++	saisie_oublier();	/* ztOS 0317: another page, or this one's content anew */
+ 	uint32_t t0 = now_ms();
+ 	begin_animation_(have_from, have_to, target, tapped, requested_start);
+ 	uint32_t took = now_ms() - t0;
+@@ -3601,6 +3604,16 @@ static size_t saisie_index(const struct
+ 	return best;
+ }
+ 
++/* ztOS 0317: no box in focus any more. A box drawn in focus after this is a
++ * new one: its cursor at the end of its text (a name page opened again for
++ * another name kept the old cursor, in the middle of the new text: shell 25) */
++static void saisie_oublier(void) {
++	saisie.set = false;
++	saisie.tout = false;
++	saisie.pos = SIZE_MAX;
++	saisie.attente = false;
++}
++
+ static bool saisie_est(int action, int arg) {
+ 	return saisie.set && saisie.action == action && saisie.arg == arg;
+ }
+@@ -4674,6 +4687,9 @@ static void osk_tell(const char *line) {
+ }
+ 
+ void zmc_keyboard(bool show) {
++	if (!show) {
++		saisie_oublier();	/* ztOS 0317: the typing is over */
++	}
+ 	osk_wanted = show;
+ 	osk_told = -1;
+ 	osk_box.set = false;		/* ztOS 0305: the next box told is "new" */

@@ -81,7 +81,7 @@ EOS
 printf '#!/bin/sh\necho "USLEEP $*" >> %s/usleep.log\n' "$T" > "$T/bin/usleep"
 chmod +x "$T"/bin/*
 mkdir -p "$T/conf" "$T/donnees"
-sed -e "s#/proc/cmdline#$T/cmdline#; s#> /dev/kmsg#>> $T/kmsg#; s#/run/#$T/run/#g; s#/etc/ztos#$T/conf#g; s#/var/lib/ztos#$T/donnees#g" "$Z" > "$T/z.sh"
+sed -e "s#/proc/cmdline#$T/cmdline#; s#> /dev/kmsg#>> $T/kmsg#; s#/run/#$T/run/#g; s#/etc/ztos#$T/conf#g; s#/var/lib/ztos#$T/donnees#g; s#/sys/module/zrtc_b1lte#$T/zrtc#g" "$Z" > "$T/z.sh"
 
 FAIL=0
 ok() { echo "  OK   $1"; }
@@ -458,6 +458,35 @@ touch "$T/donnees/codec.on"
 run "s10 : codec.on des données avant codec.read des données" "$DRY" "codec mode"
 [ "$(cat "$T/out")" = on ] && ok "codec.on des données : on" || ko "mode $(cat "$T/out")"
 rm -f "$T/donnees/codec.on" "$T/donnees/codec.read" "$T/conf/codec.on"
+
+# t : le noyau tient l'ACPM (socle, 06-socle.md section 12) : refus, code 5,
+# avant tout accès, en simulation comme en mode réel, pour chaque usage
+mkdir -p "$T/run/zsocle-b1lte"; : > "$T/run/zsocle-b1lte/acpm"
+for u in "touch on" "touch off" "etat" "rtc" "rtc set" "codec etat" "codec on" "dvfs etat" "dvfs set big 1378"; do
+	for c in "$DRY" "console=tty0 zboot.acpm=on zboot.codec=on zboot.dvfs=on zboot.clock=on"; do
+		run "t : socle, $u ($c)" "$c" "$u"
+		[ $RC -eq 5 ] && has "ACPM tenue par le noyau" && [ ! -s "$T/devmem.log" ] && [ ! -d "$T/run/zacpm-b1lte.lock" ] &&
+			ok "code 5, aucun devmem, verrou non pris" || ko "socle, $u : code $RC, devmem $(wc -l < "$T/devmem.log")"
+	done
+done
+run "t : socle, rtc mode (lecture de la configuration seulement)" "$DRY" "rtc mode"
+[ $RC -eq 0 ] && ok "rtc mode repond encore (aucun acces)" || ko "rtc mode : code $RC"
+rm -rf -- "${T:?}/run/zsocle-b1lte"
+run "t : sans la marque, touch on" "$DRY" "touch on"
+[ $RC -eq 0 ] && ok "sans la marque : comme avant" || ko "sans la marque : code $RC"
+
+# u : zrtc-b1lte occupé (revue croisée du shell 13, défauts 1 et 2) : zacpm
+# prend le verrou, voit « occupe », le rend et recule ; 5 s : arrêt sans commande
+mkdir -p "$T/zrtc/parameters"; echo Y > "$T/zrtc/parameters/occupe"
+run "u1 : zrtc-b1lte occupe tout le temps" "$DRY" "touch on"
+[ $RC -eq 1 ] && has "zrtc-b1lte occupe" && [ ! -s "$T/devmem.log" ] && [ ! -d "$T/run/zacpm-b1lte.lock" ] &&
+	ok "zrtc occupe : verrou rendu, arret apres 5 s, aucune commande" || ko "zrtc occupe : code $RC"
+echo N > "$T/zrtc/parameters/occupe"
+run "u2 : zrtc-b1lte present, libre" "$DRY" "touch on"
+[ $RC -eq 0 ] && ok "zrtc libre : comme avant" || ko "zrtc libre : code $RC"
+rm -rf -- "${T:?}/zrtc"
+grep -c 'SEQ % 47 + 1' "$Z" | grep -qx 5 && ! grep -q 'SEQ % 63' "$Z" &&
+	ok "numeros de sequence 1 a 47 partout (zrtc-b1lte prend 48 a 63)" || ko "numeros de sequence"
 
 [ -z "$(ls "$T/run")" ] && ok "verrou libere" || ko "verrou reste : $(ls "$T/run")"
 echo

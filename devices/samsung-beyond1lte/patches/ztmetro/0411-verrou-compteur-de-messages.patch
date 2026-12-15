@@ -1,0 +1,121 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : le compteur de Messages de
+l'écran de verrouillage, celui de sa tuile vivante. Demande du shell 2
+(06-s02-pret.md, « Shell 4 (accueil et verrouillage) : le compteur de
+Messages sur l'écran de verrouillage », points 1 et 2).
+
+La rangée des notifications du verrou comptait les notifications « notify
+Messages|… » de zmodemd : le nombre ne baissait pas quand le message était
+lu dans l'appli, et il était perdu à un redémarrage du shell. Quand l'unité
+ztmessages-tuile est activée dans l'image (lien dans default.target.wants),
+le nombre de Messages est celui de son signal de tuile,
+$XDG_RUNTIME_DIR/ztos-live/ztmessages (count=N non lus ; pas de fichier :
+aucun), lu par la même surveillance que les tuiles, que la tuile soit sur
+l'accueil ou non. L'entrée est là tant que N > 0, même sans notification en
+attente, à la place de celles de Messages ; sous le verrou, le nombre seul
+(ni l'expéditeur ni le texte, comme avant). Sans l'unité, rien ne change.
+
+Point 3 de la demande (la tuile intégrée de Messages a la clé ztmessages) :
+vérifié, rien à changer (tile_key prend le dernier mot de la commande).
+
+Essai : scripts/test-accueil-06.sh, section 0411 (7 essais de logique sur le
+code extrait, 1 contrôle du texte).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -1145,6 +1145,8 @@ struct zt_server {
+ 	float lock_media_lift;		/* ztOS 0402: and 1 raised again for the row of what is playing, under the date */
+ 	float lock_alarm_lift;		/* ztOS 0409: and 1 raised again for the next alarm's line */
+ 	char lock_alarm[96];		/* ztOS 0409: "07:00 lundi 11", from zalarmd's tile signal; "" none */
++	bool msgs_live;			/* ztOS 0411: Messages keeps its tile signal: its count is the lock's */
++	int msgs_count;			/* ztOS 0411: unread messages, from that signal (0: no file) */
+ 	bool keypop;			/* the pressed key shown enlarged above the finger */
+ 	float keypop_x, keypop_y;
+ 	/* ztOS 0063: a letter held shows its accented letters over it, in the
+@@ -5157,6 +5159,49 @@ static void lock_alarm_read(struct zt_server *server) {
+ 	damage(server);
+ }
+ 
++/* ztOS (Galaxy S10) 0411: the lock's count for Messages, asked by the
++ * Messages shell (2): the notifications zmodemd posts ("notify Messages|…")
++ * neither went down when the message was read in the app nor survived a
++ * restart of the shell. When Messages keeps its tile signal (its unit,
++ * ztmessages-tuile, enabled in the image), the lock counts what it says:
++ * ztos-live/ztmessages, "count=N" unread (no file: none), whether or not
++ * the tile is on Start; the entry is there while N > 0, even with no
++ * notification waiting, and shows the number alone (no sender, no text,
++ * as before). Without that unit, the notifications are counted as before. */
++#define MSGS_APP	"Messages"
++#define MSGS_KEY	"ztmessages"
++#define MSGS_UNIT	"/etc/systemd/user/default.target.wants/ztmessages-tuile.path"
++static int msgs_count_parse(const char *path) {
++	char line[300];
++	int count = 0;
++	FILE *f = fopen(path, "r");
++	if (!f) {
++		return 0;
++	}
++	while (fgets(line, sizeof(line), f)) {
++		if (!strncmp(line, "count=", 6)) {
++			count = atoi(line + 6);
++		}
++	}
++	fclose(f);
++	return count < 0 ? 0 : count > 9999 ? 9999 : count;
++}
++
++static void lock_notes_changed(struct zt_server *server);
++static void lock_msgs_read(struct zt_server *server) {
++	char path[384];
++	bool live = access(MSGS_UNIT, F_OK) == 0;
++	runtime_file(path, sizeof(path), "ztos-live/" MSGS_KEY);
++	int count = live ? msgs_count_parse(path) : 0;
++	if (live == server->msgs_live && count == server->msgs_count) {
++		return;
++	}
++	wlr_log(WLR_INFO, "lock: Messages %s, %d unread", live ? "by its tile signal" : "by its notifications", count);
++	server->msgs_live = live;
++	server->msgs_count = count;
++	lock_notes_changed(server);
++}
++
+ /* Signals that came as a file: once for each tile that has one, and for the
+  * ones whose file has gone. Told by inotify when the directory changes. */
+ static void live_read(struct zt_server *server) {
+@@ -5200,6 +5245,7 @@ static void live_read(struct zt_server *server) {
+ 		tile_signal_commit(server, i);
+ 	}
+ 	lock_alarm_read(server);	/* ztOS 0409 */
++	lock_msgs_read(server);	/* ztOS 0411 */
+ }
+ 
+ /* `signal KEY|field=value|...` on the control pipe */
+@@ -7670,17 +7716,28 @@ static void plug_over(struct zt_server *server, float oy) {
+  * the lock screen's row of marks. Returns how many apps (at most cap). */
+ static int note_apps(struct zt_server *server, const char **names, int *counts, int cap) {
+ 	int n = 0;
++	bool msgs_in = false;
+ 	for (int i = 0; i < server->n_notes; i++) {
+ 		const char *app = server->notes[i].app[0] ? server->notes[i].app : "System";
++		bool msgs = server->msgs_live && !strcmp(app, MSGS_APP);	/* ztOS 0411 */
++		if (msgs && (server->msgs_count <= 0 || msgs_in)) {
++			continue;	/* its count is its tile signal's, set once */
++		}
+ 		int k = 0;
+ 		while (k < n && strcmp(names[k], app) != 0) k++;
+ 		if (k < n) {
+ 			counts[k]++;
+ 		} else if (n < cap) {
+ 			names[n] = app;
+-			counts[n++] = 1;
++			counts[n++] = msgs ? server->msgs_count : 1;
++			msgs_in = msgs_in || msgs;
+ 		}
+ 	}
++	if (server->msgs_live && server->msgs_count > 0 && !msgs_in && n < cap) {
++		/* ztOS 0411: unread messages with no notification waiting */
++		names[n] = MSGS_APP;
++		counts[n++] = server->msgs_count;
++	}
+ 	return n;
+ }
+ 

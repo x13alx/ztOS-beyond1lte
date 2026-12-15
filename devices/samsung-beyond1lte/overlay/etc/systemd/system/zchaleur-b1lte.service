@@ -11,6 +11,11 @@ After=zboot-guards.service
 
 [Service]
 ExecStart=/usr/local/sbin/zchaleur-b1lte
+# 0.6 (revue du shell 12, cas 4) : la garde dit WATCHDOG=1 à chaque passe
+# (10 s) ; figée 60 s, systemd la relance
+Type=notify
+NotifyAccess=main
+WatchdogSec=60
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes

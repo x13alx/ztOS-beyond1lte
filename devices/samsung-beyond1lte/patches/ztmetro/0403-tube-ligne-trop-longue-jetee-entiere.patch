@@ -1,0 +1,123 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : tube de commande de ztMETRO,
+une ligne trop longue ne laisse plus passer sa fin comme une commande.
+Défaut trouvé à la lecture en entier de ztmetro.c (lot 4).
+
+Avant : ctl_readable lisait dans un tampon de 256 octets ; une ligne plus
+longue le remplissait, le tampon était vidé, et ce qui suivait jusqu'au saut
+de ligne était pris pour une commande. Or des lignes plus longues arrivent
+couramment :
+- ztoscorenetworkingd, à chaque SMS reçu : « notify Messages|NUMÉRO|TEXTE »,
+  texte jusqu'à 240 octets (jusqu'à environ 320 octets la ligne) ;
+- ztnotifyd, pour toute notification D-Bus : « notifyh QUI|APPLI|TITRE|TEXTE »,
+  jusqu'à 900 octets (texte jusqu'à 399 octets).
+Les derniers octets du texte, choisis par l'expéditeur du SMS ou de la
+notification, partaient donc comme commande du shell : « launch … » lance un
+programme par /bin/sh -c, « restart » ferme la session, « screen off »,
+« close_front »… Rejoué au banc sur l'ancien code avec un SMS de 240
+caractères : la commande « launch reboota » sort de la lecture.
+
+Après : tampon de 1 024 octets (CTL_LINE_MAX, la plus longue ligne envoyée
+ici tient) ; une ligne plus longue que lui est jetée entière, fin comprise
+(ctl_skip, jusqu'à son saut de ligne), et le journal le dit une fois ; les
+lignes sont cherchées par memchr sur ce qui a été lu (un octet nul dans une
+ligne ne cache plus son saut de ligne). Toutes les commandes du tube restent
+les mêmes.
+
+Banc : scripts/test-accueil-06.sh (essai de logique de ctl_lines, extraite
+telle quelle : SMS de 240 caractères, notification de 900 octets lue par
+morceaux, ligne de 3 000 octets, lignes groupées ou coupées, octet nul).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -202,6 +202,10 @@
+  *   one row under the date (the clock block rises for it) and no longer a band across the
+  *   top; and the six boxes of the PIN are six asterisks, the one typed hopping, the six
+  *   shaken in red on a wrong PIN.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0403): a line of the control pipe too long for
++ *   its buffer is dropped whole: its end was run as a command of its own (the end of a long
++ *   text message or notification, "launch ...", "restart"). The buffer holds 1023 bytes, the
++ *   longest line sent here (ztnotifyd: 900).
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -450,6 +454,7 @@ static int pill_style = PILL_OUTLINE;
+ #define SPRING_MS	500	/* the line's motions: iOS 26's spring, as Nullgram's pages move */
+ #define MAX_KEYS	48
+ #define MAX_ANIMS	96
++#define CTL_LINE_MAX	1024	/* ztOS 0403: a line of the control pipe, its newline and a 0 */
+ 
+ /* Motion, in milliseconds and degrees. Starting values, to be tuned by eye. */
+ #define FOV_DEG		34	/* vertical field of view of the one projection */
+@@ -1413,8 +1418,12 @@ struct zt_server {
+ 
+ 	int ctl_fd;
+ 	struct wl_event_source *ctl_source;
+-	char ctl_buf[256];
++	/* ztOS (Galaxy S10), 0403: room for the longest line sent here
++	 * (ztnotifyd's, up to 900 bytes); a longer one is dropped whole, its end
++	 * too (ctl_skip: the rest of it, up to its newline, is not a command) */
++	char ctl_buf[CTL_LINE_MAX];
+ 	size_t ctl_len;
++	bool ctl_skip;
+ 
+ 	struct wl_event_source *clock_timer;
+ 
+@@ -17913,24 +17922,45 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 	}
+ }
+ 
++/* ztOS (Galaxy S10), 0403: the lines in the buffer, each a command, but a
++ * line too long for it, which is dropped whole. Before, the buffer was
++ * emptied when it filled and what came after, up to the newline, was taken
++ * for a command of its own: the end of a long notification (a text message
++ * of 240 characters, a web page's notification) was run as "launch ...",
++ * "restart" or "screen off", whatever its sender had put there. Lines are
++ * found by memchr over what was read, not strchr: a 0 inside a line does
++ * not hide its newline. */
++static void ctl_lines(struct zt_server *server) {
++	char *start = server->ctl_buf, *end = server->ctl_buf + server->ctl_len, *newline;
++	while ((newline = memchr(start, '\n', (size_t)(end - start)))) {
++		*newline = 0;
++		if (server->ctl_skip) {
++			server->ctl_skip = false;	/* the end of the long one: not a command */
++		} else {
++			ctl_command(server, start);
++		}
++		start = newline + 1;
++	}
++	server->ctl_len = (size_t)(end - start);
++	memmove(server->ctl_buf, start, server->ctl_len);
++	if (server->ctl_len == sizeof(server->ctl_buf) - 1) {
++		if (!server->ctl_skip) {
++			wlr_log(WLR_ERROR, "control pipe: a line of %d bytes or more, dropped whole",
++				(int)sizeof(server->ctl_buf) - 1);
++		}
++		server->ctl_len = 0;
++		server->ctl_skip = true;	/* until its newline */
++	}
++	server->ctl_buf[server->ctl_len] = 0;
++}
++
+ static int ctl_readable(int fd, uint32_t mask, void *data) {
+ 	struct zt_server *server = data;
+ 	ssize_t n;
+ 	while ((n = read(fd, server->ctl_buf + server->ctl_len,
+ 			sizeof(server->ctl_buf) - 1 - server->ctl_len)) > 0) {
+-		server->ctl_len += n;
+-		server->ctl_buf[server->ctl_len] = 0;
+-		char *start = server->ctl_buf, *newline;
+-		while ((newline = strchr(start, '\n'))) {
+-			*newline = 0;
+-			ctl_command(server, start);
+-			start = newline + 1;
+-		}
+-		server->ctl_len = strlen(start);
+-		memmove(server->ctl_buf, start, server->ctl_len + 1);
+-		if (server->ctl_len == sizeof(server->ctl_buf) - 1) {
+-			server->ctl_len = 0;	/* a line that long is not a command */
+-		}
++		server->ctl_len += (size_t)n;
++		ctl_lines(server);
+ 	}
+ 	return 0;
+ }

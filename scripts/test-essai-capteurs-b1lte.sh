@@ -180,12 +180,13 @@ sed -n '/^# >>> cam$/,/^# <<< cam$/p' "$BB" > "$T/cam.sh"
 . "$T/cam.sh"
 for h in 0 1; do
 	rm -rf "$T/c$h"; dts "$T/c$h" 1 "$h" 1
-	printf '#define CAM_I2C_HZ 100000000\n#include "exynos9820-beyond1lte-cam.dtsi"\n' >> "$T/c$h/exynos9820-beyond1lte.dts"
+	# CIS_CLK1 : une horloge d'essai à la place du fournisseur du socle (0.6)
+	printf '/ { essai_cis: clock-essai-cis { compatible = "fixed-clock"; #clock-cells = <1>; clock-frequency = <26000000>; }; };\n#include "exynos9820-beyond1lte-cam-alims.dtsi"\n#include "exynos9820-beyond1lte-cam-avant-alims.dtsi"\n#define CAM_I2C_HZ 100000000\n#define SOCLE_CIS_CLK1 &essai_cis 1\n#include "exynos9820-beyond1lte-cam.dtsi"\n' >> "$T/c$h/exynos9820-beyond1lte.dts"
 	vrai "C CAM=1 HUB=$h FLASH=1 : controle_dts_cam accepte (nœud s2mpb02 du flash)" \
 		controle_dts_cam "$T/c$h" exynos9820-beyond1lte.dts 1
 	if ! dtb "$T/c$h"; then KO "C CAM=1 HUB=$h FLASH=1 : cpp + dtc"; cat "$T/c$h"/*.log; continue; fi
 	vrai "C CAM=1 HUB=$h FLASH=1 : caméra, hub et flash acceptés" eval \
-		"controle_dtb_cam '$T/c$h/b.dtb' 1 100000000 && controle_dtb_hub '$T/c$h/b.dtb' $h 100000000 && controle_dtb_flash '$T/c$h/b.dtb' 1 200000000"
+		"controle_dtb_cam '$T/c$h/b.dtb' 1 100000000 && controle_dtb_hub '$T/c$h/b.dtb' $h 100000000 && controle_dtb_flash '$T/c$h/b.dtb' 1 200000000 'buck2 ldo4 ldo8 ldo15 ldo5 ldo6 ldo13 ldo16'"
 	vrai "C CAM=1 HUB=$h FLASH=1 : dtb_sans_cam (HO=$h) puis peric accepté" eval \
 		"dtb_sans_cam '$T/c$h/b.dtb' '$T/c$h/s.dtb' $h && controle_dtb_peric '$T/c$h/s.dtb' 1 $h 1"
 	faux "C CAM=1 HUB=$h FLASH=1 : peric refusé sur le DTB complet" controle_dtb_peric "$T/c$h/b.dtb" 1 "$h" 1
@@ -254,7 +255,7 @@ L6=$(ligne 'FO=$(choix_essai FLASH "${FLASH:-0}" "$PROFILE" "${FLASH_I2C_HZ:-}" 
 vrai "E2 choix après PERIC, avant le DT (l.$L4 < l.$L5 < l.$L6 < l.$L1)" test "${L4:-0}" -lt "${L5:-0}" -a "${L5:-0}" -lt "${L6:-0}" -a "${L6:-0}" -lt "${L1:-0}"
 L7=$(ligne 'controle_dtb_peric "$DTBP" "$PE" "$HO" "$FO" "$BO" || exit 1')
 L8=$(ligne 'controle_dtb_hub "$DTB" "$HO" "${HUB_SPI_HZ:-}" || exit 1')
-L9=$(ligne 'controle_dtb_flash "$DTB" "$FO" "${FLASH_I2C_HZ:-}" || exit 1')
+L9=$(ligne 'controle_dtb_flash "$DTB" "$FO" "${FLASH_I2C_HZ:-}" "$RAILS" || exit 1')
 L10=$(ligne 'echo "=== uniLoader ==="')
 vrai "E3 relecture du DTB avant uniLoader (l.$L7 < l.$L8 < l.$L9 < l.$L10)" \
 	test "${L7:-0}" -lt "${L8:-0}" -a "${L8:-0}" -lt "${L9:-0}" -a "${L9:-0}" -lt "${L10:-0}"
@@ -265,7 +266,7 @@ vrai "E4 options IIO (root) après le son, avant les contrôles (l.$L12 < l.$L11
 vrai "E5 ROOT_MODS (l'image) sans les modules d'essai du hub ; le flash y entre par FLASH_MODS (0.5.1), le modem par MODEM_MODS (0.5.2)" grep -qx 'ROOT_MODS="$WLAN_MODS $GPU_MODS $SON_MODS $BT_MODS $VIB_MODS $CAM_MODS $REPOS_MODS $RTC_MODS $FLASH_MODS $MODEM_MODS"' "$BB"
 vrai "E6 modules d'essai dans OUT/NOM.essai" grep -qx '	EM=$OUT/$NAME.essai' "$BB"
 vrai "E7 modules d'essai refusés dans l'initramfs" grep -qF "grep -qE 'industrialio|kfifo_buf|bcm4775|s2mpb02|zrtc' \"\$LIST\" &&" "$BB"
-vrai "E8 dry=1 contrôlé sur les deux modules (sur celui de la caméra, et sur le flash de l'image en 0.5.1)" test "$(grep -c "grep -q '^dry:.\*(default 1)'" "$BB")" = 4
+vrai "E8 dry=1 contrôlé sur les modules (caméra avant, ultra grand-angle en 0.6, flash de l'image en 0.5.1)" test "$(grep -c "grep -q '^dry:.\*(default 1)'" "$BB")" = 5
 faux "E9 aucun script de l'initramfs ne parle du hub ni du flash" grep -qE 'bcm4775|shub|industrialio|kfifo_buf|s2mpb02' \
 	"$K/initramfs/init" "$K"/pre-*.sh "$K/wdt-pet.sh"
 mkdir -p "$T/h"; cp "$K/hub/bcm4775-shub.c" "$T/h/"

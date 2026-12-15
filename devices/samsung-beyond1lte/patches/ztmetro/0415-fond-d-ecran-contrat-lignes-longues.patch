@@ -1,0 +1,176 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : le fond d'écran, un contrat
+écrit ; les lignes longues de la configuration. Demande du shell 25
+(06-s25-pret.md, « Demandes au shell 4 (fond d'écran) », points 1 à 4).
+
+1. Chemins longs : les photos de l'accueil et du verrou tiennent sur
+   WALL_PATH_MAX (4 096) octets, et non plus 256, dans le serveur et dans la
+   tâche qui les lit. load_config lit des lignes de cette taille ; une ligne
+   plus longue encore, ou qui contient un octet nul, est jetée entière
+   (config_line) : avant, une ligne de plus de 255 octets était coupée, et
+   sa fin lue comme une ligne de plus, « clé = valeur » comprise.
+   config_keep_text (une clé gardée dans la configuration) lisait aussi par
+   morceaux de 256 octets : un morceau du milieu d'un long chemin pouvait
+   être pris pour la clé et retiré ; maintenant seul le début d'une ligne
+   compte, et la vieille valeur part entière.
+2. Contrat écrit dans ztmetro.c, au-dessus de la structure du serveur :
+   start_wallpaper et lock_wallpaper (same : la photo de l'accueil ; vide :
+   pas de photo), chemin absolu d'une image lue par gdk-pixbuf, relus au
+   SIGHUP ; rien d'autre (ni D-Bus, ni commande).
+3. Photo disparue (renommée, déplacée, jetée, par la Galerie, Fichiers ou
+   autre) : celle de ztOS (WALL_DEFAULT) à sa place, au chargement, et le
+   journal le dit ; la ligne de la configuration n'est pas touchée.
+
+Essai : scripts/test-accueil-06.sh, section 0415 (9 essais de logique, 1
+contrôle du texte).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -807,6 +807,18 @@ struct zt_output {
+ 	struct wlr_buffer *last_submitted; /* identity only; never dereferenced */
+ };
+ 
++/* ztOS (Galaxy S10) 0415: the photos of Start and of the lock, a contract for
++ * every app that sets them (Settings, the Gallery of shell 25, any other):
++ * in ~/.config/ztmetro/config, "start_wallpaper = PATH" and "lock_wallpaper =
++ * PATH" ("same": Start's photo; an empty value: no photo), PATH absolute, of
++ * a picture gdk-pixbuf reads, up to WALL_PATH_MAX - 1 bytes; read again when
++ * the shell gets SIGHUP (pkill -HUP -x ztmetro). A photo that cannot be read
++ * when it is loaded (gone, renamed, thrown away) gives WALL_DEFAULT, ztOS's
++ * own, and the journal says so; the config line stays as it was. Nothing
++ * else: no D-Bus, no command. */
++#define WALL_PATH_MAX	4096
++#define WALL_DEFAULT	"/usr/local/share/backgrounds/ztos/Togʻlar/02.jpg"
++
+ struct zt_server {
+ 	struct wl_display *wl_display;
+ 	struct wl_event_loop *loop;
+@@ -888,7 +900,7 @@ struct zt_server {
+ 	/* wallpapers (config start_wallpaper, lock_wallpaper): Start's photo
+ 	 * as a texture taller than the screen for its parallax, the lock
+ 	 * screen's as an image painted under the clock */
+-	char start_wall_path[256], lock_wall_path[256];
++	char start_wall_path[WALL_PATH_MAX], lock_wall_path[WALL_PATH_MAX];	/* (ztOS 0415: were 256) */
+ 	bool lock_wall_same;		/* ztOS 0027: the lock screen takes Start's photo ("same") */
+ 	struct zt_layer wall_layer;
+ 	double wall_h;			/* points: the start photo's height */
+@@ -3431,9 +3443,20 @@ static void config_keep_text(const char *key, const char *value) {
+ 		return;
+ 	}
+ 	size_t len = strlen(key);
++	/* ztOS 0415: a line longer than the buffer comes in parts; only a
++	 * line's first part may be the key's (a photo's long path, in parts,
++	 * could have looked like a key further on), and the old value goes
++	 * whole, all its parts */
++	bool at_start = true, dropping = false;
+ 	while (in && fgets(line, sizeof(line), in)) {
+-		const char *p = line + strspn(line, " \t");
+-		if (strncmp(p, key, len) == 0 && (p[len] == ' ' || p[len] == '=' || p[len] == '\t')) {
++		size_t n = strlen(line);
++		bool ends = n && line[n - 1] == '\n';
++		if (at_start) {
++			const char *p = line + strspn(line, " \t");
++			dropping = strncmp(p, key, len) == 0 && (p[len] == ' ' || p[len] == '=' || p[len] == '\t');
++		}
++		at_start = ends;
++		if (dropping) {
+ 			continue;	/* the old value */
+ 		}
+ 		fputs(line, out);
+@@ -3984,6 +4007,32 @@ static void cfg_note(struct zt_server *server, const char *key, const char *valu
+ 	server->cfg_sum[cfg_group(key)] += h;
+ }
+ 
++/* ztOS 0415: the next whole line of the config, its newline gone; a line
++ * longer than the buffer, or with a 0 byte in it, is skipped whole (logged),
++ * never read in parts. false at the end of the file. */
++static bool config_line(FILE *f, char *line, size_t size) {
++	for (;;) {
++		size_t n = 0;
++		bool bad = false;
++		int c;
++		while ((c = fgetc(f)) != EOF && c != '\n') {
++			if (c == 0 || n + 1 >= size) {
++				bad = true;
++			} else {
++				line[n++] = (char)c;
++			}
++		}
++		line[n] = 0;
++		if (!bad) {
++			return c != EOF || n > 0;
++		}
++		wlr_log(WLR_ERROR, "config: a line of %zu bytes or more, or with a 0 byte, dropped whole", size - 1);
++		if (c == EOF) {
++			return false;
++		}
++	}
++}
++
+ /* ztOS 0414: a switch of the config: on unless "off" or "0" */
+ static bool cfg_on(const char *value) {
+ 	return strcmp(value, "off") != 0 && strcmp(value, "0") != 0;
+@@ -4005,7 +4054,7 @@ static void load_config(struct zt_server *server) {
+ 	line_ink_accent = 0;
+ 	/* our default photos (OmonullOS), until a choice is saved (an empty one is "none") */
+ 	snprintf(server->start_wall_path, sizeof(server->start_wall_path),
+-		"%s", "/usr/local/share/backgrounds/ztos/Togʻlar/02.jpg");
++		"%s", WALL_DEFAULT);	/* (ztOS 0415: named) */
+ 	/* ztOS 0027: the lock screen takes Start's photo until one of its own
+ 	 * is chosen ("lock_wallpaper = same", or no lock_wallpaper at all) */
+ 	server->lock_wall_path[0] = 0;
+@@ -4047,8 +4096,11 @@ static void load_config(struct zt_server *server) {
+ 	if (!f) {
+ 		return;
+ 	}
+-	char line[256];
+-	while (fgets(line, sizeof(line), f)) {
++	/* ztOS 0415: lines of a path's length (they were 256 bytes: a longer
++	 * one was cut, and its end read as a line of its own, "key = value"
++	 * included); one longer still is dropped whole, its end with it */
++	static char line[WALL_PATH_MAX + 64];
++	while (config_line(f, line, sizeof(line))) {
+ 		char *eq = strchr(line, '=');
+ 		if (line[0] == '#' || !eq) {
+ 			continue;
+@@ -4664,7 +4716,7 @@ static cairo_surface_t *image_cover(const char *path, int pw, int ph) {
+  * may read them) and as made. Nothing of the server is touched on a thread. */
+ struct walls_job {
+ 	unsigned gen;			/* the request it answers (walls_request) */
+-	char start[256], lock[256];	/* "" none */
++	char start[WALL_PATH_MAX], lock[WALL_PATH_MAX];	/* "" none (ztOS 0415: were 256) */
+ 	int pw, ph, tall_ph;		/* pixels: the screen, and Start's photo's height */
+ 	cairo_surface_t *start_img, *lock_img;
+ };
+@@ -4692,15 +4744,30 @@ static void walls_job_free(struct walls_job *j) {
+ /* The photos read and scaled (on the photos' thread, or at once). The lock
+  * screen taking Start's photo ("same", the default) has it read once: it was
+  * read twice, the two longest steps of choosing a photo. */
++/* ztOS 0415: a photo chosen and gone (renamed, moved, thrown away, by the
++ * Gallery, Files or anything): ztOS's own instead of none, for every app at
++ * once; none chosen ("") stays none */
++static GdkPixbuf *wall_read(const char *path) {
++	if (!path[0]) {
++		return NULL;
++	}
++	GdkPixbuf *img = image_read(path);
++	if (!img && strcmp(path, WALL_DEFAULT) != 0) {
++		wlr_log(WLR_ERROR, "wallpaper %s: cannot be read, ztOS's own instead", path);
++		img = image_read(WALL_DEFAULT);
++	}
++	return img;
++}
++
+ static void walls_decode(struct walls_job *j) {
+-	GdkPixbuf *start = j->start[0] ? image_read(j->start) : NULL;
++	GdkPixbuf *start = wall_read(j->start);
+ 	if (start) {
+ 		j->start_img = pixbuf_cover(start, j->pw, j->tall_ph);
+ 	}
+ 	if (j->lock[0] && strcmp(j->lock, j->start) == 0) {
+ 		j->lock_img = start ? pixbuf_cover(start, j->pw, j->ph) : NULL;
+ 	} else if (j->lock[0]) {
+-		GdkPixbuf *lock = image_read(j->lock);
++		GdkPixbuf *lock = wall_read(j->lock);
+ 		if (lock) {
+ 			j->lock_img = pixbuf_cover(lock, j->pw, j->ph);
+ 			g_object_unref(lock);

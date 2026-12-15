@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* ztOS, applis/pin : die Sätze der PIN-Seite, auf Deutsch. Was schon in
+ * core/ztlang-de.h steht, wird hier nicht wiederholt. */
+{ "1 attempt left", "1 Versuch übrig" },
+{ "After 3 wrong codes, the card asks for the PUK code from your operator.", "Nach 3 falschen Codes verlangt die Karte den PUK-Code Ihres Anbieters." },
+{ "Modem unavailable. The code was not sent.", "Modem nicht verfügbar. Der Code wurde nicht gesendet." },
+{ "No answer from the card. Try again.", "Keine Antwort der Karte. Bitte erneut versuchen." },
+{ "SIM CARD", "SIM-KARTE" },
+{ "SIM unlocked", "Karte entsperrt" },
+{ "The card does not ask for a code.", "Die Karte verlangt keinen Code." },
+{ "The card is blocked.", "Die Karte ist gesperrt." },
+{ "The modem did not take the code. No attempt was used.", "Das Modem hat den Code nicht angenommen. Kein Versuch wurde verbraucht." },
+{ "The modem's daemon is not running.", "Der Modem-Dienst läuft nicht." },
+{ "There is nothing to type: the card is open, or not there.", "Nichts einzugeben: Die Karte ist offen oder nicht eingelegt." },
+{ "Without the modem's daemon (zmodemd), the card cannot be asked for its code.", "Ohne den Modem-Dienst (zmodemd) kann die Karte nicht nach ihrem Code gefragt werden." },
+{ "close", "schließen" },
+{ "emergency call", "Notruf" },
+{ "wrong code", "falscher Code" },
+{ "wrong code · %d attempts left", "falscher Code · %d Versuche übrig" },
+{ "wrong code · 1 attempt left", "falscher Code · 1 Versuch übrig" },

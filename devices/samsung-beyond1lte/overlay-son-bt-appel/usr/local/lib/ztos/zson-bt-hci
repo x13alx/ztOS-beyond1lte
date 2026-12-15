@@ -1,0 +1,101 @@
+#!/usr/bin/python3 -I
+# zson-bt-hci fc6d B0 B1 B2 B3 : une commande fabricant à la puce Bluetooth
+# (BCM4375, hci0), par une socket HCI brute, et son statut. Écrit pour ztOS
+# beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14, branche
+# 06-s14-son (lot 6). NÉ COUPÉ (couche overlay-son-bt-appel).
+#
+# Seule commande admise : 0xfc6d (WRITE_I2SPCM_INTERFACE_PARAM), quatre
+# octets : mode (1 en marche), rôle (0 esclave, 1 maître), débit (0 8 kHz,
+# 1 16 kHz), horloge (0 128 kHz, 1 256 kHz, 2 512 kHz, 3 1024 kHz,
+# 4 2048 kHz). C'est ce que libbt-vendor.so de Samsung envoie
+# (hw_sco_i2spcm_config, opcode à 0x4634 et 0x46bc de son code ; valeurs à
+# 0x700c de .data : 01 00 00 01). Règle 11 : écriture nouvelle vers la puce,
+# rien d'autre n'est envoyé ; les octets sont contrôlés avant l'envoi.
+# Code de sortie : 0 statut 0x00 rendu par la puce ; 1 autre statut ou pas de
+# réponse en 2 s ; 2 commande refusée ici.
+import os
+import select
+import socket
+import struct
+import sys
+import time
+
+OPCODES = {'fc6d': 0xfc6d}
+BORNES = (1, 1, 1, 4)        # mode, rôle, débit, horloge : valeur la plus haute admise
+HCI_COMMAND_PKT = 0x01
+HCI_EVENT_PKT = 0x04
+EVT_CMD_COMPLETE = 0x0e
+EVT_CMD_STATUS = 0x0f
+
+
+def paquet(nom, octets):
+    """Le paquet HCI (type, opcode petit-boutiste, longueur, paramètres), ou
+    ValueError si la commande ou un octet n'est pas admis."""
+    if nom not in OPCODES:
+        raise ValueError('commande %s refusée (seulement %s)' % (nom, ', '.join(OPCODES)))
+    if len(octets) != len(BORNES):
+        raise ValueError('%d octets, %d attendus' % (len(octets), len(BORNES)))
+    v = []
+    for o, b in zip(octets, BORNES):
+        x = int(o, 16)
+        if not 0 <= x <= b:
+            raise ValueError('octet %s hors de 0 à %d' % (o, b))
+        v.append(x)
+    return struct.pack('<BHB', HCI_COMMAND_PKT, OPCODES[nom], len(v)) + bytes(v)
+
+
+def statut(trame, opcode):
+    """Le statut de la réponse de la puce à opcode, ou None si la trame n'en
+    est pas une."""
+    if len(trame) < 3 or trame[0] != HCI_EVENT_PKT:
+        return None
+    if trame[1] == EVT_CMD_COMPLETE and len(trame) >= 7:
+        if struct.unpack_from('<H', trame, 4)[0] == opcode:
+            return trame[6]
+    if trame[1] == EVT_CMD_STATUS and len(trame) >= 7:
+        if struct.unpack_from('<H', trame, 5)[0] == opcode:
+            return trame[3]
+    return None
+
+
+def envoie(p, opcode, dev=0, attente=2.0):
+    s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
+    try:
+        s.bind((dev,))
+        # filtre : les événements Command Complete et Command Status
+        filtre = struct.pack('<IIIH', 1 << HCI_EVENT_PKT,
+                             (1 << EVT_CMD_COMPLETE) | (1 << EVT_CMD_STATUS), 0, opcode)
+        s.setsockopt(socket.SOL_HCI, socket.HCI_FILTER, filtre)
+        s.send(p)
+        fin = time.monotonic() + attente
+        while time.monotonic() < fin:
+            if not select.select([s], [], [], max(0, fin - time.monotonic()))[0]:
+                break
+            st = statut(s.recv(260), opcode)
+            if st is not None:
+                return st
+        return None
+    finally:
+        s.close()
+
+
+def main(argv):
+    if len(argv) < 2:
+        print('usage : zson-bt-hci fc6d B0 B1 B2 B3', file=sys.stderr)
+        return 2
+    try:
+        p = paquet(argv[1], argv[2:])
+    except ValueError as e:
+        print('zson-bt-hci : %s' % e, file=sys.stderr)
+        return 2
+    if os.environ.get('ZBA_HCI_ESSAI'):        # banc : le paquet, rien d'envoyé
+        print(p.hex(' '))
+        return 0
+    st = envoie(p, OPCODES[argv[1]])
+    print('zson-bt-hci : %s %s : %s' % (argv[1], ' '.join(argv[2:]),
+                                         'pas de réponse' if st is None else 'statut 0x%02x' % st))
+    return 0 if st == 0 else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

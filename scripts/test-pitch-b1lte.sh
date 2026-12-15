@@ -229,12 +229,15 @@ if [ -n "$MODULE" ]; then
 	K=${KTREE:-$HOME/src/b1-build/linux-7.3.7}
 	if [ -f "$K/out-b1/Module.symvers" ]; then
 		cp -r "$D" "$T/m"
-		# comme build-boot-b1lte.sh (--decon) : backlight.ko et drm_dma_helper.ko
+		mkdir -p "$T/dp" && cp "$D/../dp/zdp-b1lte.h" "$T/dp/"	# 0.6 : bx-decon inclut ../dp/zdp-b1lte.h
+		# comme build-boot-b1lte.sh (--decon) : backlight.ko, drm_dma_helper.ko, cec.ko
+		# et drm_display_helper.ko (0.6 : drm_bridge_connector, sortie DP)
 		# d'abord, dans la même commande que lui, pour que Module.symvers ait
 		# leurs symboles (chaque construction de modules le réécrit avec les
 		# siens seulement : après un BOOT root, il finit sur ceux du son)
 		if ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- make -s -C "$K" O=out-b1 -j"$(nproc)" \
-				drivers/gpu/drm/drm_dma_helper.ko drivers/video/backlight/backlight.ko > "$T/m.log" 2>&1 &&
+				drivers/gpu/drm/drm_dma_helper.ko drivers/video/backlight/backlight.ko \
+				drivers/media/cec/core/cec.ko drivers/gpu/drm/display/drm_display_helper.ko > "$T/m.log" 2>&1 &&
 			ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- make -s -C "$K" O=out-b1 M="$T/m" W=1 -j"$(nproc)" modules >> "$T/m.log" 2>&1; then
 			attendu oui "bx-decon.ko compilé, sans avertissement" bash -c '! grep -q "warning:" "$1"' _ "$T/m.log"
 			attendu oui "modinfo : paramètre pitch_dry" bash -c 'modinfo -p "$1" | grep -q "^pitch_dry:"' _ "$T/m/bx-decon.ko"

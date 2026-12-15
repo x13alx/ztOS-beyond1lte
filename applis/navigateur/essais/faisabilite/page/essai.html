@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ztOS : essai de WPE WebKit</title>
+<!--
+  Page de l'essai de faisabilité de WPE WebKit (ztOS 0.6, shell 26).
+  Servie par serveur.py sur 127.0.0.1. Elle mesure ce que le moteur sait
+  faire sur le téléphone et l'envoie au serveur (POST /rapport) : une ligne
+  JSON au chargement, puis une toutes les deux secondes.
+  Paramètres de l'adresse : mode=sans-tete|ecran ; tls=ADRESSE (facultatif :
+  une requête HTTPS vers l'extérieur, pour éprouver TLS ; rien sans lui).
+-->
+<style>
+  html { background: #101010; color: #f0f0f0; font: 16px/1.4 sans-serif; }
+  body { margin: 0; }
+  h1 { font-size: 22px; font-weight: 300; margin: 12px 16px 4px; }
+  #etat { margin: 0 16px 12px; font-family: monospace; font-size: 14px; white-space: pre-wrap; }
+  .bandes { display: flex; height: 56px; }
+  .bandes div { flex: 1; }
+  #gl { display: block; width: 100%; height: 120px; }
+  #rond { width: 48px; height: 48px; border-radius: 24px; background: #1ba1e2; margin: 12px 16px;
+          animation: va 2s linear infinite alternate; }
+  @keyframes va { from { transform: translateX(0); } to { transform: translateX(240px); } }
+  input { font-size: 18px; margin: 0 16px 12px; padding: 8px; width: calc(100% - 52px); }
+  .ligne { height: 96px; border-top: 1px solid #333; padding: 8px 16px; box-sizing: border-box; }
+  .ligne:nth-child(odd) { background: #181818; }
+  .tailles span { display: block; margin: 0 16px; }
+</style>
+</head>
+<body>
+<h1>essai de WPE WebKit</h1>
+<div class="bandes">
+  <div style="background:#e51400"></div><div style="background:#60a917"></div>
+  <div style="background:#1ba1e2"></div><div style="background:#fff"></div>
+  <div style="background:#888"></div><div style="background:#000"></div>
+</div>
+<div id="etat">chargement…</div>
+<div id="rond"></div>
+<canvas id="gl" width="360" height="120"></canvas>
+<input id="champ" type="text" placeholder="touchez ici : le clavier s'ouvre-t-il ?">
+<div class="tailles">
+  <span style="font-size:10px">10 px : Voix ambiguë d'un cœur qui au zéphyr préfère les jattes de kiwis</span>
+  <span style="font-size:14px">14 px : Voix ambiguë d'un cœur qui au zéphyr préfère les jattes de kiwis</span>
+  <span style="font-size:20px">20 px : Voix ambiguë d'un cœur 😀 字 ع</span>
+</div>
+<div id="lignes"></div>
+<script>
+"use strict";
+var param = new URLSearchParams(location.search);
+var r = {
+  mode: param.get("mode") || "",
+  n: 0,
+  agent: navigator.userAgent,
+  dpr: window.devicePixelRatio,
+  fenetre: [window.innerWidth, window.innerHeight],
+  ecran: [screen.width, screen.height],
+  langue: navigator.language,
+  coeurs: navigator.hardwareConcurrency || 0,
+  tactile_max: navigator.maxTouchPoints || 0,
+  images: 0, images_par_s: 0, pire_ecart_ms: 0,
+  touchers: 0, mouvements: 0, doigts_max: 0, clics: 0, pointeurs: 0, touches: 0,
+  defilement: 0, defilement_max: 0, hauteur_page: 0,
+  visible: document.visibilityState,
+  stockage: "?", gl: "?", gl2: "?", gl_pilote: "", gl_images: 0,
+  video: {}, tls: "non demandé", erreurs: []
+};
+window.onerror = function (m) { r.erreurs.push(String(m)); };
+
+// une page longue, pour le défilement
+var lignes = document.getElementById("lignes");
+for (var i = 1; i <= 60; i++) {
+  var d = document.createElement("div");
+  d.className = "ligne";
+  d.textContent = "ligne " + i + " sur 60";
+  lignes.appendChild(d);
+}
+r.hauteur_page = document.documentElement.scrollHeight;
+
+// stockage local
+try { localStorage.setItem("essai", "1"); r.stockage = localStorage.getItem("essai") === "1" ? "bon" : "faux"; }
+catch (e) { r.stockage = "échec : " + e.name; }
+
+// formats que le moteur dit savoir lire (dépend des greffons GStreamer)
+(function () {
+  var v = document.createElement("video"), a = document.createElement("audio");
+  var t = {
+    h264: 'video/mp4; codecs="avc1.42E01E"', vp9: 'video/webm; codecs="vp9"',
+    av1: 'video/mp4; codecs="av01.0.05M.08"', aac: 'audio/mp4; codecs="mp4a.40.2"',
+    opus: 'audio/ogg; codecs="opus"', mp3: "audio/mpeg"
+  };
+  for (var k in t) r.video[k] = (k === "aac" || k === "opus" || k === "mp3" ? a : v).canPlayType(t[k]) || "non";
+  r.video.mse = typeof MediaSource !== "undefined";
+})();
+
+// WebGL : le pilote vu par la page, et un dessin animé
+var glImage = null;
+(function () {
+  var c = document.getElementById("gl");
+  var gl2 = null;
+  try { gl2 = document.createElement("canvas").getContext("webgl2"); } catch (e) {}
+  r.gl2 = gl2 ? "oui" : "non";
+  var gl = null;
+  try { gl = c.getContext("webgl"); } catch (e) {}
+  if (!gl) { r.gl = "non"; return; }
+  r.gl = "oui";
+  var ext = gl.getExtension("WEBGL_debug_renderer_info");
+  r.gl_pilote = ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) + " / " + gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)
+                    : gl.getParameter(gl.VENDOR) + " / " + gl.getParameter(gl.RENDERER);
+  var vs = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(vs, "attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }");
+  gl.compileShader(vs);
+  var fs = gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(fs, "precision mediump float; uniform float t; void main(){ gl_FragColor = vec4(0.5+0.5*sin(t+gl_FragCoord.x*0.02), 0.5+0.5*sin(t*1.3+gl_FragCoord.y*0.05), 0.6, 1.0); }");
+  gl.compileShader(fs);
+  var pr = gl.createProgram();
+  gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { r.gl = "oui, mais le programme ne se lie pas"; return; }
+  gl.useProgram(pr);
+  var b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  var loc = gl.getAttribLocation(pr, "p");
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  var ut = gl.getUniformLocation(pr, "t");
+  glImage = function (ms) {
+    gl.uniform1f(ut, ms / 1000);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    r.gl_images++;
+  };
+})();
+
+// cadence des images
+var avant = 0, debut = performance.now(), imagesFenetre = 0, debutFenetre = debut;
+function image(ms) {
+  r.images++; imagesFenetre++;
+  if (avant) { var e = ms - avant; if (e > r.pire_ecart_ms) r.pire_ecart_ms = Math.round(e); }
+  avant = ms;
+  if (ms - debutFenetre >= 1000) {
+    r.images_par_s = Math.round(imagesFenetre * 1000 / (ms - debutFenetre));
+    imagesFenetre = 0; debutFenetre = ms;
+  }
+  if (glImage) glImage(ms);
+  requestAnimationFrame(image);
+}
+requestAnimationFrame(image);
+
+// entrée
+addEventListener("touchstart", function (e) { r.touchers++; if (e.touches.length > r.doigts_max) r.doigts_max = e.touches.length; }, { passive: true });
+addEventListener("touchmove", function () { r.mouvements++; }, { passive: true });
+addEventListener("click", function () { r.clics++; });
+addEventListener("pointerdown", function () { r.pointeurs++; });
+addEventListener("keydown", function () { r.touches++; });
+document.getElementById("champ").addEventListener("input", function () { r.touches++; });
+addEventListener("scroll", function () {
+  r.defilement = Math.round(window.scrollY);
+  if (r.defilement > r.defilement_max) r.defilement_max = r.defilement;
+}, { passive: true });
+document.addEventListener("visibilitychange", function () { r.visible = document.visibilityState; });
+
+// TLS vers l'extérieur, seulement si demandé
+if (param.get("tls")) {
+  r.tls = "en cours";
+  fetch(param.get("tls"), { mode: "no-cors", cache: "no-store" })
+    .then(function () { r.tls = "bon"; })
+    .catch(function (e) { r.tls = "échec : " + e.message; });
+}
+
+function affiche() {
+  document.getElementById("etat").textContent =
+    "fenêtre " + window.innerWidth + " x " + window.innerHeight + " points, échelle " + window.devicePixelRatio + "\n" +
+    "images/s " + r.images_par_s + ", pire écart " + r.pire_ecart_ms + " ms\n" +
+    "touchers " + r.touchers + ", mouvements " + r.mouvements + ", doigts " + r.doigts_max + ", clics " + r.clics + "\n" +
+    "défilement " + r.defilement + " sur " + r.hauteur_page + ", touches " + r.touches + "\n" +
+    "WebGL " + r.gl + " (" + r.gl_pilote + ")\n" +
+    "rapports envoyés " + r.n + ", TLS " + r.tls;
+}
+
+function rapport() {
+  r.n++;
+  r.depuis_ms = Math.round(performance.now() - debut);
+  r.fenetre = [window.innerWidth, window.innerHeight];
+  r.dpr = window.devicePixelRatio;
+  affiche();
+  fetch("/rapport", { method: "POST", body: JSON.stringify(r), headers: { "Content-Type": "application/json" } })
+    .catch(function (e) { r.erreurs.push("rapport : " + e.message); });
+  r.pire_ecart_ms = 0;
+}
+rapport();
+setInterval(rapport, 2000);
+</script>
+</body>
+</html>

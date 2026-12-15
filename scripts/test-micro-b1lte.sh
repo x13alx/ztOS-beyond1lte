@@ -132,8 +132,13 @@ struct snd_pcm_hardware {
 	size_t buffer_bytes_max, period_bytes_min, period_bytes_max;
 	unsigned periods_min, periods_max;
 };
-struct snd_pcm_runtime { struct snd_pcm_hardware hw; void *dma_area; dma_addr_t dma_addr; size_t dma_bytes; };
+struct snd_pcm_runtime { struct snd_pcm_hardware hw; void *dma_area; dma_addr_t dma_addr; size_t dma_bytes; int state; };
 struct snd_pcm_substream { struct snd_pcm_runtime *runtime; };
+/* 0.6, suite 1 : cap_ecarte (la capture qui cède à un appel), essayée par test-son-capture-appel */
+enum { SNDRV_PCM_STATE_OPEN, SNDRV_PCM_STATE_DISCONNECTED = 8 };
+static void snd_pcm_stream_lock_irqsave(struct snd_pcm_substream *s, unsigned long f) { (void)s; (void)f; }
+static void snd_pcm_stream_unlock_irqrestore(struct snd_pcm_substream *s, unsigned long f) { (void)s; (void)f; }
+static int snd_pcm_stop(struct snd_pcm_substream *s, int st) { s->runtime->state = st; return 0; }
 struct snd_pcm_hw_params { unsigned rate, width, channels, period_bytes, periods; };
 struct vm_area_struct { int unused; };
 struct snd_pcm_ops {

@@ -1,0 +1,112 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0201 de ztMETRO (rendu des images
+de la vitrine : centre de notifications et écran de verrouillage entier).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0200.
+Licence : celle du fichier modifié, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(0.6, shell 2, plage 0200-0299, suite 5 : visuels de la vitrine).
+- Ne joue que dans « ztmetro --render DOSSIER », et seulement avec
+  ZTMETRO_RENDER_NOTES=FICHIER (lignes « appli|titre|texte », inventées) :
+  après le rendu ordinaire, vitrine-shade.png (le centre de notifications
+  avec ces notifications) et vitrine-lock.png (l'écran de verrouillage entier
+  tel qu'il est au repos avec elles : la photo et sa rangée, le bloc de
+  l'heure relevé, la rangée des marques), fait des calques mêmes du shell
+  posés à leurs places (LOCK_LIFT, LOCK_NOTE_Y). Sans la variable, rien.
+- Pourquoi : les notifications d'exemple du rendu ordinaire (shade-notes)
+  sont écrites en dur et portent un prénom ; l'heure et la rangée du
+  verrouillage sont des calques que le rendu écrit à part (lock.png n'a ni
+  l'une ni l'autre).
+- Placé juste avant main, appelé après render_to_files : aucun correctif
+  suivant ne touche ces lignes. lock_clock_paint vient du correctif 0402.
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -21301,6 +21301,75 @@
+ 	return 0;
+ }
+ 
++/* ztOS (Galaxy S10) 0201: the vitrine's pictures (scripts/visuels-vitrine.sh).
++ * With ZTMETRO_RENDER_NOTES=FILE, lines "app|title|text" (invented, the
++ * newest first), after the usual render: the action centre with those
++ * notifications (vitrine-shade.png), and the whole lock screen as it rests
++ * with them waiting, its parts put together where the shell puts them: the
++ * photo and its row, the clock block raised, the row of marks
++ * (vitrine-lock.png; vitrine-lock-photo.png and vitrine-lock-marks.png are
++ * the parts). Without the variable nothing happens. */
++static void vitrine_render(struct zt_server *server, const char *dir) {
++	const char *file = getenv("ZTMETRO_RENDER_NOTES");
++	FILE *f = file ? fopen(file, "r") : NULL;
++	char line[400], path[640];
++	if (!f) {
++		return;
++	}
++	server->n_notes = 0;
++	while (fgets(line, sizeof(line), f) && server->n_notes < MAX_NOTES) {
++		line[strcspn(line, "\n")] = 0;
++		char *title = strchr(line, '|'), *text = title ? strchr(title + 1, '|') : NULL;
++		if (line[0] == '#' || !text) {
++			continue;
++		}
++		*title++ = 0;
++		*text++ = 0;
++		int k = server->n_notes++;
++		memset(&server->notes[k], 0, sizeof(server->notes[k]));
++		snprintf(server->notes[k].app, sizeof(server->notes[k].app), "%s", line);
++		snprintf(server->notes[k].title, sizeof(server->notes[k].title), "%s", title);
++		snprintf(server->notes[k].text, sizeof(server->notes[k].text), "%s", text);
++		server->notes[k].at = time(NULL) - 300 * k;
++	}
++	fclose(f);
++	server->notes_dirty = true;
++	g_dump_dir = dir;
++	g_dump_name = "vitrine-shade";
++	draw_shade(server);
++	lock_lift_sync(server, false);	/* (a render has no lock layer to call it: at once) */
++	g_dump_name = "vitrine-lock-photo";
++	draw_lock(server);	/* (its clock and its row are layers of their own, not dumped) */
++	g_dump_name = "vitrine-lock-marks";
++	draw_lock_notes(server);
++	g_dump_name = NULL;
++	double sc = server->scale > 0.0f ? server->scale : 4.0;
++	cairo_surface_t *pic = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
++		(int)ceil(server->width * sc), (int)ceil(server->height * sc));
++	cairo_t *cr = cairo_create(pic);
++	cairo_surface_t *part;
++	snprintf(path, sizeof(path), "%s/vitrine-lock-photo.png", dir);
++	part = cairo_image_surface_create_from_png(path);
++	cairo_set_source_surface(cr, part, 0, 0);
++	cairo_paint(cr);
++	cairo_surface_destroy(part);
++	cairo_scale(cr, sc, sc);
++	cairo_save(cr);
++	cairo_translate(cr, 0, -LOCK_LIFT * server->lock_lift);
++	lock_clock_paint(server, cr);
++	cairo_restore(cr);
++	snprintf(path, sizeof(path), "%s/vitrine-lock-marks.png", dir);
++	part = cairo_image_surface_create_from_png(path);
++	cairo_scale(cr, 1.0 / sc, 1.0 / sc);
++	cairo_set_source_surface(cr, part, 0, LOCK_NOTE_Y(server) * sc);
++	cairo_paint(cr);
++	cairo_surface_destroy(part);
++	cairo_destroy(cr);
++	snprintf(path, sizeof(path), "%s/vitrine-lock.png", dir);
++	cairo_surface_write_to_png(pic, path);
++	cairo_surface_destroy(pic);
++}
++
+ int main(int argc, char *argv[]) {
+ 	wlr_log_init(getenv("ZTMETRO_DEBUG") ? WLR_DEBUG : WLR_INFO, NULL);
+ 	/* children are reaped by the kernel; nothing here waits for them */
+@@ -21358,7 +21427,9 @@
+ 		server.scale = strtof(scale, NULL);
+ 	}
+ 	if (argc == 3 && strcmp(argv[1], "--render") == 0) {
+-		return render_to_files(&server, argv[2]);
++		int rendered = render_to_files(&server, argv[2]);
++		vitrine_render(&server, argv[2]);	/* ztOS 0201 */
++		return rendered;
+ 	}
+ 	if (server.scale > 0.0f && server.scale < 1.0f) {
+ 		server.scale = 1.0f;

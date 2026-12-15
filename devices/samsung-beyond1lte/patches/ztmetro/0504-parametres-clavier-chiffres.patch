@@ -1,0 +1,90 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0504 de ztMETRO (Paramètres : les
+champs de chiffres le disent au clavier du shell).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132,
+0200, 0300 à 0307, 0400 à 0405 et 0500 à 0503.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, vague 2, lot 1), sur le 0305
+du shell 3 (zmc_textbox_kind) et le 0401 du shell 4 (pavé numérique).
+- PIN de la carte SIM, date, heure, code Bluetooth à six chiffres :
+  zmc_textbox_kind(..., ZMC_KIND_DIGITS). Le pavé du shell s'ouvre.
+- L'heure (HH:MM) : le pavé n'a pas de « : ». Un « . » ou une « , » tapés
+  deviennent « : », et « : » vient seul après les deux chiffres des heures.
+  La date (AAAA-MM-JJ) a son « - » sur le pavé.
+- Restent en lettres : un code PIN Bluetooth (il peut contenir des lettres),
+  la clé de secours du code de verrouillage, mots de passe, Wi-Fi, APN,
+  fuseau, serveurs de temps. Le code de verrouillage a son propre pavé à
+  l'écran (inchangé).
+- Aucun champ de numéro de téléphone dans Paramètres : « phone » n'y sert pas.
+Essai : scripts/test-parametres-06.sh.
+
+diff --git a/settings/btpage.h b/settings/btpage.h
+index 4dbfadf..18b1d2c 100644
+--- a/settings/btpage.h
++++ b/settings/btpage.h
+@@ -354,7 +354,9 @@ static double bt_draw_request(cairo_t *cr, double y) {
+ 	zmc_accent(cr);
+ 	y += zmc_text(cr, line, FONT_SEMILIGHT, 19, MARGIN, y, zmc.width - 2 * MARGIN) + 12;
+ 	if (bt.typing) {
+-		y = zmc_textbox(cr, y, bt.ask == ZBT_D_SAISIR_CODE ? "Code" : "PIN code", bt.typed, true, ACT_BT_CODE_FIELD, 0);
++		/* ztOS 0504: six digits on the number pad; a PIN may hold letters */
++		y = zmc_textbox_kind(cr, y, bt.ask == ZBT_D_SAISIR_CODE ? "Code" : "PIN code", bt.typed, true, ACT_BT_CODE_FIELD, 0,
++			bt.ask == ZBT_D_SAISIR_CODE ? ZMC_KIND_DIGITS : ZMC_KIND_TEXT);
+ 	}
+ 	double w = (zmc.width - 2 * MARGIN - 12) / 2;
+ 	const char *yes = bt.ask == ZBT_D_CONFIRMER ? "yes" : bt.typing ? "pair" : "allow";
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index a35f1f0..b301cf2 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -133,6 +133,9 @@
+  *   (bt_unnamed shows them), a page per device (its type, maker, address, what it can do;
+  *   pair, connect, disconnect, forget), every outcome as bluetoothd gave it, and the codes of a
+  *   pairing shown or typed here.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0504): the boxes that take digits say so to the
++ *   shell's keyboard (0305, 0401: its number pad): the SIM card's PIN, the date, the time (whose
++ *   ":" Settings puts in, the pad having none) and a Bluetooth pairing's six-digit code.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -4780,7 +4783,8 @@ static double draw_sim(cairo_t *cr, double y) {
+ 	if (!strcmp(s, "pin")) {
+ 		char shown[40] = "";
+ 		for (size_t k = 0; sim_pin_field[k] && k < 8; k++) strcat(shown, "•");
+-		y = zmc_textbox(cr, y, "PIN code", shown, sim_pin_focus, ACT_SIM_PIN_FIELD, 0);
++		/* ztOS 0504: digits only: the shell's number pad (0305, 0401) */
++		y = zmc_textbox_kind(cr, y, "PIN code", shown, sim_pin_focus, ACT_SIM_PIN_FIELD, 0, ZMC_KIND_DIGITS);
+ 		const char *note = sim_pin_note[0] ? sim_pin_note :
+ 			sim_pin_waiting || !strcmp(cell.sim_pin, "envoye") ? "code sent, waiting for the answer…" :
+ 			sim_pin_field[0] && !sim_pin_ok() ? "4 to 8 digits" :
+@@ -5036,8 +5040,9 @@ static double draw_date(cairo_t *cr) {
+     double y = zmc_header(cr, "date + region");
+     y = zmc_switch(cr, y, "Set time automatically", date_auto, ACT_DATE_AUTO);
+     if (!date_auto) {
+-        y = zmc_textbox(cr, y, "Date (YYYY-MM-DD)", date_fields[0], date_focus == 0, ACT_DATE_FIELD, 0);
+-        y = zmc_textbox(cr, y, "Time (HH:MM)", date_fields[1], date_focus == 1, ACT_DATE_FIELD, 1);
++        /* ztOS 0504: the number pad (it has "-"; the time's ":" is put in by typed()) */
++        y = zmc_textbox_kind(cr, y, "Date (YYYY-MM-DD)", date_fields[0], date_focus == 0, ACT_DATE_FIELD, 0, ZMC_KIND_DIGITS);
++        y = zmc_textbox_kind(cr, y, "Time (HH:MM)", date_fields[1], date_focus == 1, ACT_DATE_FIELD, 1, ZMC_KIND_DIGITS);
+     }
+     y = zmc_textbox(cr, y, "Time zone", date_fields[2], date_focus == 2, ACT_DATE_FIELD, 2);
+     cairo_set_source_rgb(cr, .6, .6, .6);
+@@ -5060,6 +5065,15 @@ static void typed(const char *text) {
+         char *field = date_fields[date_focus]; size_t len = strlen(field);
+         if (text[0] == '\b') { if (len) field[len-1] = 0; }
+         else if (text[0] == '\n') { date_focus = -1; zmc_keyboard(false); }
++        else if (date_focus == 1 && text[0] >= ' ' && text[0] < 127) {
++            /* ztOS 0504: the time, from the number pad, which has no ":": a "." or
++             * a "," is one, and it comes by itself after the hours' two digits */
++            char c = text[0] == '.' || text[0] == ',' ? ':' : text[0];
++            if (c >= '0' && c <= '9' && len == 2 && !strchr(field, ':') && len + 2 < sizeof(date_fields[0])) {
++                field[len++] = ':';
++            }
++            if (len + 1 < sizeof(date_fields[0])) { field[len] = c; field[len + 1] = 0; }
++        }
+         else if (text[0] >= ' ' && text[0] < 127 && len+1 < sizeof(date_fields[0])) {
+             field[len] = text[0]; field[len+1] = 0;
+         }

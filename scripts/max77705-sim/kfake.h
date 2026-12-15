@@ -153,6 +153,9 @@ struct sim_write { unsigned short addr; unsigned int reg; u16 old, oldmask, val;
 extern struct sim_write sim_writes[512];
 extern int sim_nwrites;
 extern bool sim_read_unknown[4][256];
+extern int sim_reads[4][256];
+extern u16 sim_rc[4][256];
+extern void (*sim_write_hook)(unsigned short addr, unsigned int reg, unsigned int val);
 struct sim_handler { int virq; int (*fn)(int, void *); void *data; const char *name; };
 extern struct sim_handler sim_handlers[16];
 extern int sim_nhandlers;
@@ -373,6 +376,10 @@ enum power_supply_property {
 	POWER_SUPPLY_PROP_TEMP_MIN, POWER_SUPPLY_PROP_TEMP_ALERT_MIN, POWER_SUPPLY_PROP_TEMP_ALERT_MAX,
 	POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW, POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
 	POWER_SUPPLY_PROP_SCOPE, POWER_SUPPLY_PROP_MODEL_NAME, POWER_SUPPLY_PROP_MANUFACTURER,
+	/* 0.6 : notre pilote du chargeur (power_supply.h de 7.3.7 l.147 et l.142) */
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR, POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
+	/* 0.6, ligne 3 : notre pilote de la prise */
+	POWER_SUPPLY_PROP_USB_TYPE, POWER_SUPPLY_PROP_CURRENT_MAX, POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
 };
 enum { POWER_SUPPLY_STATUS_UNKNOWN, POWER_SUPPLY_STATUS_CHARGING, POWER_SUPPLY_STATUS_DISCHARGING,
 	POWER_SUPPLY_STATUS_NOT_CHARGING, POWER_SUPPLY_STATUS_FULL };
@@ -389,6 +396,7 @@ struct power_supply;
 struct power_supply_desc {
 	const char *name;
 	enum power_supply_type type;
+	u8 charge_behaviours;	/* 0.6 : notre pilote du chargeur (power_supply.h de 7.3.7 l.262) */
 	const enum power_supply_property *properties;
 	size_t num_properties;
 	int (*get_property)(struct power_supply *, enum power_supply_property, union power_supply_propval *);
@@ -396,18 +404,21 @@ struct power_supply_desc {
 	int (*property_is_writeable)(struct power_supply *, enum power_supply_property);
 	void (*external_power_changed)(struct power_supply *);
 	int (*init)(struct power_supply *);
+	unsigned int usb_types;
 };
 struct power_supply_battery_info {
 	int voltage_max_design_uv, voltage_min_design_uv;
 	int charge_full_design_uah, charge_term_current_ua;
 	int constant_charge_current_max_ua, constant_charge_voltage_max_uv;
 };
-struct power_supply_config { struct fwnode_handle *fwnode; void *drv_data; };
+struct power_supply_config { struct fwnode_handle *fwnode; void *drv_data; char **supplied_to; size_t num_supplicants; };
 struct power_supply {
 	const struct power_supply_desc *desc;
 	void *drv_data;
 	struct device dev;
 	struct power_supply_battery_info *battery_info;
+	char **supplied_to;
+	size_t num_supplicants;
 };
 struct power_supply *devm_power_supply_register(struct device *d, const struct power_supply_desc *desc,
 						const struct power_supply_config *cfg);

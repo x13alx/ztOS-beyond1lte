@@ -1,0 +1,5 @@
+# ztOS beyond1lte : modules hors arbre de la charge (0.6, shell 13)
+# sondes de température sur l'ADC du SoC (lot L3)
+obj-m += zsondes-b1lte.o
+# chargeur de la MAX77705 tenu par le noyau (lot L5)
+obj-m += max77705-chargeur-b1lte.o

@@ -1,0 +1,386 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0302 de ztMETRO (pied fixe en bas
+de page, rappel .footer de struct zmc_app).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132, 0300 et 0301.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s03-coeur, ztOS 0.6, shell 3 ; docs/etudes/etude-06-pieces-communes.md).
+- Dans le cœur, seul le titre (104 points) est fixe : une barre de cercles
+  dessinée dans la page défile avec elle. .footer(cr, page) : avec cr NULL,
+  rend la hauteur du pied de cette page (0 : pas de pied) ; avec un cr, le
+  dessine, coin haut gauche en 0, 0.
+- Le pied est une image à part, redessinée quand la page l'est, posée en bas
+  de chaque image après la page (GPU et Cairo), et sur les rendus PNG.
+- Ce qu'il enregistre (zmc_add_hit, zmc_button, zmc_round_button) répond à un
+  toucher simple, en coordonnées de fenêtre ; un doigt posé sur le pied ne
+  fait ni défiler la page ni pincer.
+- Le contenu d'une page finit au-dessus de son pied (le défilement va
+  jusque-là) ; zmc_menu reste au-dessus ; sous le pied, la part de la ligne
+  de navigation (safe_area) est noire.
+- Pendant un changement de page le pied reste tel quel ; celui de la page
+  d'arrivée est dessiné à l'arrivée. Pas de pied pendant l'entrée ni la
+  sortie de l'appli.
+- Sans GPU, une appli à pied ne passe pas par la surface de liste (la voie
+  Cairo ordinaire la dessine).
+- Sans .footer (toutes les applis d'aujourd'hui), rien ne change.
+
+--- a/core/zrnmetrocore.h
++++ b/core/zrnmetrocore.h
+@@ -106,6 +106,18 @@ struct zmc_app {
+ 	 * on the glass does nothing more until it lifts. The page is not drawn
+ 	 * again by the core: the app calls zmc_redraw or zmc_present. */
+ 	bool (*pinch)(int phase, double ratio, double cx, double cy);
++	/* ztOS 0302: a foot that stays at the bottom of the window while the
++	 * page scrolls under it (a bar of round buttons). Called with cr NULL:
++	 * return how tall `page`'s foot is, in points, 0 for none; this is asked
++	 * often, and from the thread that draws a page ahead: nothing but the
++	 * answer. Called with a cr: draw it, its top left corner at 0, 0,
++	 * zmc.width across, on black; what it registers there (zmc_add_hit,
++	 * zmc_button, zmc_round_button) answers a tap through .activate, and
++	 * only a tap (no hold, no slider). It is drawn again whenever the page
++	 * is (zmc_redraw). A page's content ends above its foot; under the foot
++	 * a safe_area app's navigation line is left black. While a page turns
++	 * the foot stays as it was; the new page's is drawn when it has arrived. */
++	double (*footer)(cairo_t *cr, int page);
+ };
+ 
+ struct zmc_buffer {
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -246,8 +246,39 @@ static void safe_load(void) {
+ 	zmc.safe_bottom = bottom > 0 && bottom < 100 ? bottom : 0;
+ }
+ 
+-/* A page taller than the window scrolls on until its end clears the line. */
+-static double safe_content(double h) {
++/* ztOS 0302: the foot (zmc_app.footer), a picture of its own laid over the
++ * bottom of every frame, and its own hits, in window points. */
++#define FOOT_HITS	16
++static struct {
++	cairo_surface_t *surface;	/* the foot, and under it the line's share, black */
++	bool drawn;			/* asked of the app at least once */
++	double h, all, top;		/* points: its height, with the line's share, where it starts */
++	int page, scale, width, height;	/* what it was drawn for */
++	unsigned gen;
++	struct zmc_hit hits[FOOT_HITS];
++	int n_hits;
++	bool down, moved, has;		/* a finger on it; it moved; it is on a hit */
++	int32_t id;
++	double down_x, down_y;
++	struct zmc_hit pressed;
++} foot;
++
++static double foot_height(int page) {
++	if (!zmc.app || !zmc.app->footer) {
++		return 0;
++	}
++	double h = zmc.app->footer(NULL, page);
++	return h > 0 && h < zmc.height - HEADER_H ? h : 0;
++}
++
++/* A page taller than the window scrolls on until its end clears the line.
++ * ztOS 0302: and its foot, which takes the bottom of the window from it. */
++static double safe_content(double h, int page) {
++	double under = foot_height(page);
++	if (under > 0) {
++		under += zmc.safe_bottom;
++		return h > zmc.height - under + 0.5 ? h + under : h;
++	}
+ 	return h > zmc.height + 0.5 ? h + zmc.safe_bottom : h;
+ }
+ 
+@@ -1680,7 +1711,7 @@ static void cache_ensure(int scale) {
+ 		}
+ 		zmc.n_hits = 0;
+ 		zmc.pivot_set = false;
+-		zmc.content_h = safe_content(zmc.app->render(cr, zmc.page));
++		zmc.content_h = safe_content(zmc.app->render(cr, zmc.page), zmc.page);
+ 		vl_skip = false;
+ 		/* fewer people than when it was left. ztOS 0029: any page, not only
+ 		 * a long list: a picker closed shortens the page, and a page left
+@@ -2333,6 +2364,165 @@ static int present_list(int scale) {
+ 	return 1;
+ }
+ 
++/* ---- ztOS 0302: the foot ----------------------------------------------------
++ *
++ * The page's cache scrolls; the foot must not. It is drawn into a small
++ * picture of its own, again each time the page is (cache_gen), and laid over
++ * the bottom of the frame after the page, whichever way the frame is made. */
++static bool bg_is_busy(void);
++
++static void foot_ensure(int page, int scale) {
++	if (foot.drawn && foot.gen == cache_gen && foot.page == page && foot.scale == scale &&
++			foot.width == zmc.width && foot.height == zmc.height) {
++		return;
++	}
++	if (foot.surface) {
++		zmg_forget(foot.surface);
++		cairo_surface_destroy(foot.surface);
++		foot.surface = NULL;
++	}
++	foot.drawn = true;
++	foot.gen = cache_gen;
++	foot.page = page;
++	foot.scale = scale;
++	foot.width = zmc.width;
++	foot.height = zmc.height;
++	foot.n_hits = 0;
++	foot.h = foot_height(page);
++	foot.all = foot.h > 0 ? foot.h + zmc.safe_bottom : 0;
++	foot.top = zmc.height - foot.all;
++	if (foot.h <= 0) {
++		return;
++	}
++	foot.surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, zmc.width * scale,
++		(int)ceil(foot.all * scale));
++	cairo_t *cr = cairo_create(foot.surface);
++	cairo_set_source_rgb(cr, 0, 0, 0);
++	dm_wrap_raw++;
++	cairo_paint(cr);
++	dm_wrap_raw--;
++	cairo_scale(cr, scale, scale);
++	cairo_rectangle(cr, 0, 0, zmc.width, foot.h);
++	cairo_clip(cr);
++	cairo_new_path(cr);
++	/* what it registers is its own, in the window's points: the page's hits
++	 * are put back as they were */
++	static struct zmc_hit saved[MAX_HITS];
++	int n = zmc.n_hits;
++	memcpy(saved, zmc.hits, sizeof(saved[0]) * (size_t)n);
++	zmc.n_hits = 0;
++	zmc.app->footer(cr, page);
++	for (int i = 0; i < zmc.n_hits && foot.n_hits < FOOT_HITS; i++) {
++		foot.hits[foot.n_hits] = zmc.hits[i];
++		foot.hits[foot.n_hits++].y += foot.top;
++	}
++	memcpy(zmc.hits, saved, sizeof(saved[0]) * (size_t)n);
++	zmc.n_hits = n;
++	cairo_destroy(cr);
++	cairo_surface_flush(foot.surface);
++}
++
++/* The foot on a Cairo frame, `scale` pixels to the point. */
++static void foot_paint(cairo_t *cr, int scale) {
++	if (!foot.surface || foot.h <= 0) {
++		return;
++	}
++	cairo_save(cr);
++	cairo_reset_clip(cr);
++	cairo_identity_matrix(cr);
++	cairo_translate(cr, 0, foot.top * scale);
++	cairo_scale(cr, (double)scale / foot.scale, (double)scale / foot.scale);
++	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++	cairo_set_source_surface(cr, foot.surface, 0, 0);
++	cairo_rectangle(cr, 0, 0, cairo_image_surface_get_width(foot.surface),
++		cairo_image_surface_get_height(foot.surface));
++	dm_wrap_raw++;
++	cairo_fill(cr);
++	dm_wrap_raw--;
++	cairo_restore(cr);
++}
++
++/* The foot over the frame being made: on the GPU (cr NULL) or on a Cairo
++ * frame. Not while the app glides in or out; while a page turns, as it was
++ * (the page a thread may be drawing just now is not asked for its foot). */
++static void foot_draw(cairo_t *cr, int scale) {
++	if (!zmc.app->footer || zmc.quit_after_anim || (zmc.anim_active && zmc.entrance)) {
++		return;
++	}
++	if (!zmc.anim_active && !bg_is_busy()) {
++		foot_ensure(zmc.page, zmc.scale);
++	}
++	if (!foot.surface || foot.h <= 0) {
++		return;
++	}
++	if (cr) {
++		foot_paint(cr, scale);
++		return;
++	}
++	gpu_surface_rect(foot.surface, 0, 0, cairo_image_surface_get_width(foot.surface),
++		cairo_image_surface_get_height(foot.surface), 0, foot.top, zmc.width, foot.top + foot.all, 1);
++}
++
++/* A finger on the foot is the foot's: a tap on what it registered, no more. */
++static bool foot_touch_down(int32_t id, double x, double y) {
++	if (!foot.surface || foot.h <= 0 || y < foot.top) {
++		return false;
++	}
++	if (foot.down || zmc.anim_active) {
++		return true;	/* a second finger there, or a page turning: nothing */
++	}
++	foot.down = true;
++	foot.moved = false;
++	foot.has = false;
++	foot.id = id;
++	foot.down_x = x;
++	foot.down_y = y;
++	for (int i = 0; i < foot.n_hits; i++) {
++		struct zmc_hit *h = &foot.hits[i];
++		if (x >= h->x && x < h->x + h->w && y >= h->y && y < h->y + h->h) {
++			foot.pressed = *h;
++			foot.has = true;
++			break;
++		}
++	}
++	if (foot.has && foot.pressed.button) {
++		zmc.pressed = foot.pressed;
++		zmc.button_down = true;	/* drawn filled */
++		zmc_redraw();
++	}
++	return true;
++}
++
++static bool foot_touch_motion(int32_t id, double x, double y) {
++	if (!foot.down || foot.id != id) {
++		return false;
++	}
++	if (!foot.moved && hypot(x - foot.down_x, y - foot.down_y) > SLOP) {
++		foot.moved = true;
++		if (zmc.button_down) {
++			zmc.button_down = false;
++			zmc_redraw();
++		}
++	}
++	return true;
++}
++
++static bool foot_touch_up(int32_t id) {
++	if (!foot.down || foot.id != id) {
++		return false;
++	}
++	foot.down = false;
++	if (zmc.button_down) {
++		zmc.button_down = false;
++		zmc_redraw();
++	}
++	if (foot.has && !foot.moved && !zmc.anim_active) {
++		struct zmc_hit hit = foot.pressed;
++		zmc_activate(&hit);
++	}
++	return true;
++}
++
+ /* A GPU frame samples cached page textures. Cairo only runs when the app
+  * changes a page, never to copy, rotate or scale it on each motion frame. */
+ static uint32_t gpu_retry_at;
+@@ -2383,6 +2573,7 @@ static void present_gpu(uint32_t ms) {
+ 				0, 0, zmc.width, HEADER_H, 1);
+ 		}
+ 	}
++	foot_draw(NULL, zmc.scale);	/* ztOS 0302 */
+ 	if (!zmc.anim_active) {
+ 		board_draw();
+ 	}
+@@ -2444,6 +2635,10 @@ static struct {
+ 	uint32_t took;
+ } bg;
+ 
++static bool bg_is_busy(void) {
++	return bg.busy;
++}
++
+ static void *bg_draw(void *unused) {
+ 	(void)unused;
+ 	uint32_t began = now_ms();
+@@ -2460,7 +2655,7 @@ static void *bg_draw(void *unused) {
+ 		zmc.pivot_set = false;
+ 		zmc_list_lock(true);
+ 		vl_begin(-1);
+-		bg.content_h = safe_content(zmc.app->render(cr, bg.page));
++		bg.content_h = safe_content(zmc.app->render(cr, bg.page), bg.page);
+ 		zmc_list_lock(false);
+ 		cairo_destroy(cr);
+ 		int need = (int)ceil((bg.content_h > zmc.height && !vl.active ? bg.content_h : zmc.height) * scale);
+@@ -2612,7 +2807,7 @@ static void present(void) {
+ 		return;
+ 	}
+ 	/* a page at rest or scrolling, with nothing pressed: the list's own surface */
+-	if (list_surface && !vl.active && !zmc.anim_active && !zmc.quit_after_anim && !zmc.busy &&
++	if (list_surface && !zmc.app->footer && !vl.active && !zmc.anim_active && !zmc.quit_after_anim && !zmc.busy &&
+ 			!zmc.slide_active && !zmc.swiping && !zmc.spring &&
+ 			zmc.press_to <= 0 && press_amount() <= 0.001 && zmc.height > HEADER_H + 8) {
+ 		int shown = present_list(scale);
+@@ -2682,6 +2877,7 @@ static void present(void) {
+ 		cairo_paint(cr);
+ 	}
+ 
++	foot_draw(cr, scale);	/* ztOS 0302 */
+ 	if (zmc.busy && !zmc.anim_active) {
+ 		cairo_reset_clip(cr);
+ 		cairo_identity_matrix(cr);
+@@ -2909,7 +3105,7 @@ static double page_measure(int page) {
+ 	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+ 	cairo_t *cr = cairo_create(surface);
+ 	zmc.n_hits = 0;
+-	double h = safe_content(zmc.app->render(cr, page));
++	double h = safe_content(zmc.app->render(cr, page), page);
+ 	cairo_destroy(cr);
+ 	cairo_surface_destroy(surface);
+ 	vl = vl_kept;
+@@ -3086,6 +3282,10 @@ static void touch_down(void *data, struc
+ 		zmc.anim_start = now_ms() - zmc.anim_total;
+ 		present();
+ 	}
++	/* ztOS 0302 */
++	if (foot_touch_down(id, wl_fixed_to_double(x), wl_fixed_to_double(y))) {
++		return;
++	}
+ 	/* ztOS 0301 */
+ 	if (pinch.has_spent && pinch.spent == id) {
+ 		pinch.has_spent = false;	/* (its lift was never told: a finger anew) */
+@@ -3178,6 +3378,9 @@ static void touch_up(void *data, struct
+ 	if (board_touch_up(id)) {
+ 		return;
+ 	}
++	if (foot_touch_up(id)) {	/* ztOS 0302 */
++		return;
++	}
+ 	/* ztOS 0301: the first of the two to lift ends the pinch */
+ 	if (pinch.active && (id == pinch.a || id == pinch.b)) {
+ 		pinch.active = false;
+@@ -3274,6 +3477,9 @@ static void touch_motion(void *data, str
+ 	if (board_touch_motion(id, wl_fixed_to_double(x), wl_fixed_to_double(y))) {
+ 		return;
+ 	}
++	if (foot_touch_motion(id, wl_fixed_to_double(x), wl_fixed_to_double(y))) {	/* ztOS 0302 */
++		return;
++	}
+ 	/* ztOS 0301 */
+ 	if (pinch.active && (id == pinch.a || id == pinch.b)) {
+ 		if (id == pinch.a) {
+@@ -3357,6 +3563,7 @@ static void touch_motion(void *data, str
+ static void touch_frame(void *data, struct wl_touch *touch) {}
+ static void touch_cancel(void *data, struct wl_touch *touch) {
+ 	board_touch_cancel();
++	foot.down = false;	/* ztOS 0302 */
+ 	if (pinch.active) {	/* ztOS 0301 */
+ 		pinch.active = false;
+ 		pinch_tell(3);
+@@ -4771,8 +4978,9 @@ void zmc_menu(cairo_t *cr, double y, con
+ 	cairo_paint(cr);
+ 	cairo_restore(cr);
+ 	zmc.n_hits = 0;
+-	if (y + h > zmc.scroll + zmc.height - zmc.safe_bottom - 8) {
+-		y = zmc.scroll + zmc.height - zmc.safe_bottom - 8 - h;	/* all of it on the screen, over the line */
++	double under = zmc.safe_bottom + foot_height(zmc.page);	/* ztOS 0302: and over the foot */
++	if (y + h > zmc.scroll + zmc.height - under - 8) {
++		y = zmc.scroll + zmc.height - under - 8 - h;	/* all of it on the screen, over the line */
+ 	}
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	cairo_rectangle(cr, 0, y, zmc.width, h);
+@@ -4963,6 +5171,12 @@ int zmc_render_png(const struct zmc_app
+ 		page_snapshot(page, 0, zmc.scale);
+ 	{
+ 		cairo_t *cr = cairo_create(surface);
++		foot.drawn = false;	/* ztOS 0302 */
++		foot.h = 0;
++		if (app->footer) {
++			foot_ensure(page, zmc.scale);
++			foot_paint(cr, zmc.scale);
++		}
+ 		board_paint(cr);
+ 		cairo_destroy(cr);
+ 	}

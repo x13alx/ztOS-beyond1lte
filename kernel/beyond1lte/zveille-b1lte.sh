@@ -98,6 +98,16 @@ case " $CMDLINE " in *" zboot.veille=essai "*) MODE=essai ;; esac
 case " $CMDLINE " in *" zboot.essai=051 "*)
 	[ "$(cat /run/ztos-seance/active 2>/dev/null)" = "veille $(cat /proc/sys/kernel/random/boot_id)" ] && MODE=essai ;;
 esac
+# 0.6, ligne 10 (docs/versions/06-veille.md, 2026-12-12) : appelé par
+# zveille autour de chaque gel. Le chien de garde du SoC au noyau
+# (s3c2410_wdt lié, K2) : ce crochet n'y touche JAMAIS (le pilote l'arrête à
+# la veille et le relance au réveil), quel que soit le mode. Avec, en plus,
+# « legere » dans /var/lib/ztos/veille.on : MODE=veille, écritures réelles
+# pour le tactile, le Wi-Fi et la relance du chargeur (les mêmes que
+# l'essai V2-V3 du 2026-12-06).
+KWDT=
+[ -e /sys/bus/platform/drivers/s3c2410-wdt/10050000.watchdog ] && KWDT=1
+[ "$KWDT" ] && [ "$MODE" = dry ] && grep -qw legere /var/lib/ztos/veille.on 2>/dev/null && MODE=veille
 CHG_MODE=$(echo " $CMDLINE " | sed -n 's/.* zboot\.chg=\([^ ]*\) .*/\1/p')
 
 say() { echo "zboot| veille[$MODE]: $*" > /dev/kmsg 2>/dev/null; }
@@ -105,7 +115,7 @@ hex() { printf '0x%08x' "$1"; }
 
 # w32 <adresse> <valeur> <raison> : une écriture du chien de garde du SoC
 w32() {
-	if [ "$MODE" != essai ]; then
+	if [ "$MODE" = dry ]; then
 		say "ecrirait $(hex "$1") <- $(hex "$2") : $3"
 		return 0
 	fi
@@ -139,7 +149,7 @@ kick() {	# kick <moment>
 	[ -n "$B" ] || { say "chargeur : pas de bus I2C"; return 0; }
 	c=$(i2cget -y "$B" 0x69 0xbd 2>/dev/null) || { say "chargeur : CNFG_06 illisible"; return 0; }
 	n=$(( (c & ~3) | 1 ))
-	if [ "$MODE" != essai ]; then
+	if [ "$MODE" = dry ]; then
 		say "chargeur : ecrirait 0x69:0xbd $(printf 0x%02x $((c))) -> $(printf 0x%02x $n) (relance $1, au nom de $r)"
 		return 0
 	fi
@@ -155,7 +165,7 @@ dtls() {
 
 # tactile off|on : rend toujours 0 (rien ne doit en dépendre)
 tactile() {
-	if [ "$MODE" != essai ]; then
+	if [ "$MODE" = dry ]; then
 		say "ecrirait ztouch $1"
 		return 0
 	fi
@@ -176,7 +186,7 @@ wifi() {
 	case "$1" in
 	off)
 		[ -e "$WDRV/$WDEV" ] || { say "wifi : brcmfmac pas lie, rien"; return 0; }
-		if [ "$MODE" != essai ]; then
+		if [ "$MODE" = dry ]; then
 			: > "$WLAN"	# comme /run/zveille.wdt : seul fichier écrit
 			say "ecrirait wifi unbind ($WDEV)"
 			return 0
@@ -191,7 +201,7 @@ wifi() {
 	on)
 		[ -e "$WLAN" ] || return 0	# pas délié en pre : rien à relier
 		rm -f "$WLAN"
-		if [ "$MODE" != essai ]; then
+		if [ "$MODE" = dry ]; then
 			say "ecrirait wifi bind ($WDEV)"
 			return 0
 		fi
@@ -209,7 +219,9 @@ pre)
 	tactile off
 	wifi off
 	con=$(devmem $WDT 32); dat=$(devmem $((WDT + 4)) 32)
-	if [ -s "$ETAT" ]; then
+	if [ "$KWDT" ]; then
+		say "pre : chien de garde du SoC au noyau (s3c2410_wdt), rien ici"
+	elif [ -s "$ETAT" ]; then
 		say "pre : $ETAT deja la (pre sans post ?) ; valeurs gardees : $(cat "$ETAT")"
 	elif [ $((con & 0x21)) -ne $((0x21)) ] || [ $((dat)) -eq 0 ]; then
 		say "pre : chien de garde du SoC pas celui d'uniLoader (WTCON $(hex "$con"), WTDAT $(hex "$dat")), rien"
@@ -222,13 +234,15 @@ pre)
 	say "pre $2 : fait"
 	;;
 post)
-	if [ -s "$ETAT" ]; then
+	if [ "$KWDT" ]; then
+		say "post : chien de garde du SoC au noyau (s3c2410_wdt), rien ici"
+	elif [ -s "$ETAT" ]; then
 		read -r con dat < "$ETAT"
 		w32 $((WDT + 4)) "$dat" "WTDAT (s3c2410wdt_dev_resume)"
 		w32 $((WDT + 8)) "$dat" "WTCNT <- WTDAT"
 		w32 $WDT "$con" "WTCON, valeur d'avant la veille"
 		rm -f "$ETAT"
-		[ "$MODE" = essai ] && say "post : WTCON $(hex "$(devmem $WDT 32)"), WTDAT $(hex "$(devmem $((WDT + 4)) 32)")"
+		[ "$MODE" != dry ] && say "post : WTCON $(hex "$(devmem $WDT 32)"), WTDAT $(hex "$(devmem $((WDT + 4)) 32)")"
 	else
 		say "post : rien a reprendre pour le chien de garde du SoC"
 	fi

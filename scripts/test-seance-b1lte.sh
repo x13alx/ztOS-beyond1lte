@@ -116,6 +116,9 @@ if command -v dtc >/dev/null && command -v fdtput >/dev/null && [ -d "$KSRC/incl
 	d=$T/dt; mkdir -p "$d"; cp kernel/beyond1lte/exynos9820* "$d/"; H=100000000
 	{ for f in usb muic touch keys decon ufs pcie gpu mem swreset peric; do echo "#include \"exynos9820-beyond1lte-$f.dtsi\""; done
 	for x in "HUB_SPI_HZ hub" "FLASH_I2C_HZ flash" "CAM_I2C_HZ cam" "BT_UART_HZ bt"; do
+		# 0.6 : les rails de la caméra avant, régulateurs du S2MPB02 ; CIS_CLK1
+		# du socle (une horloge d'essai à sa place)
+		[ "${x#* }" != cam ] || printf '/ { essai_cis: clock-essai-cis { compatible = "fixed-clock"; #clock-cells = <1>; clock-frequency = <26000000>; }; };\n#include "exynos9820-beyond1lte-cam-alims.dtsi"\n#include "exynos9820-beyond1lte-cam-avant-alims.dtsi"\n#define SOCLE_CIS_CLK1 &essai_cis 1\n'
 		echo "#define ${x% *} $H"; [ "${x#* }" != bt ] || echo "#define BT_MAX_SPEED 3000000"
 		echo "#include \"exynos9820-beyond1lte-${x#* }.dtsi\""; done
 	echo '#include "exynos9820-beyond1lte-rtc.dtsi"'; } >> "$d/exynos9820-beyond1lte.dts"
@@ -125,7 +128,7 @@ if command -v dtc >/dev/null && command -v fdtput >/dev/null && [ -d "$KSRC/incl
 	# BO=0 sur un DT qui porte le Bluetooth : refusé (bt-wake-pins, phandle de gpg2)
 	chk '! controle_dtb_peric "$d/s.dtb" 1 1 1 0 2>/dev/null && dtb_sans_cam "$d/t.dtb" "$d/s0.dtb" 1 && ! controle_dtb_peric "$d/s0.dtb" 1 1 1 1 2>/dev/null' "E2 PERIC : le Bluetooth refusé avec BO=0, et BO=1 sans le phandle de gpg2 refusé"
 	chk 'controle_dtb_hub "$d/t.dtb" 1 $H' "E3 hub"
-	chk 'controle_dtb_flash "$d/t.dtb" 1 $H' "E4 flash"
+	chk 'controle_dtb_flash "$d/t.dtb" 1 $H "buck2 ldo4 ldo8 ldo15 ldo5 ldo6 ldo13 ldo16"' "E4 flash (et les rails de la caméra avant)"
 	chk 'controle_dtb_cam "$d/t.dtb" 1 $H' "E5 caméra"
 	chk 'controle_dtb_bt "$d/t.dtb" 1 $H 3000000' "E6 Bluetooth"
 	chk 'controle_dtb_rtc "$d/t.dtb" 1' "E7 RTC"

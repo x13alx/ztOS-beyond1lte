@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# zalarmd : service de la session de metro, hors du groupe des applis (le
+# sélecteur de tâches ne le tue pas). Lancé une fois à l'ouverture de la
+# session pour réarmer ce qui est en base ; s'il n'a rien à armer, il sort
+# (code 0) et systemd le relance par le socket. Relancé seul après une faute.
+# Code 3 : base d'un schéma plus récent que le programme, on ne relance pas.
+#
+[Unit]
+Description=Alarmes et minuteurs de ztOS
+Requires=zalarmd.socket
+After=zalarmd.socket
+
+[Service]
+Type=simple
+# Les horloges *_ALARM (réveil depuis la veille). Le gestionnaire de la
+# session l'a (relevé 7.5 du 2026-12-14) et peut la passer ; sans elle,
+# zalarmd marche sans réveil et le dit (journal, status reveil=sans-droit).
+AmbientCapabilities=CAP_WAKE_ALARM
+ExecStart=/usr/local/bin/zalarmd
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=3
+
+[Install]
+WantedBy=default.target
+Also=zalarmd.socket

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Music
+Name[fr]=Musique
+Comment=Your songs, albums and playlists
+Comment[fr]=Vos morceaux, albums et listes
+Exec=ztmusique %F
+Terminal=false
+Type=Application
+Icon=ztmusique
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/mpeg;audio/mp4;audio/x-m4a;audio/aac;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/opus;audio/x-opus+ogg;audio/x-wav;audio/wav;audio/x-aiff;audio/x-ms-wma;audio/x-ape;audio/x-wavpack;audio/x-musepack;audio/x-tta;audio/ac3;audio/x-dsf;audio/x-dff;audio/amr;audio/x-speex;audio/x-matroska;

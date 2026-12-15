@@ -1,0 +1,22 @@
+# Galaxy S10 (beyond1lte), ztOS 0.6 ligne 10, K2 : le chien de garde du SoC
+# passe de wdt-pet.sh au noyau puis à systemd (/usr/local/sbin/zchien-b1lte,
+# docs/versions/06-veille.md). Coupé sans le témoin /var/lib/ztos/chien.on
+# (l'image ne le pose jamais ; 0.6, shell 12 : témoin propre au chien de
+# garde, la veille n'est plus nécessaire pour retirer la boucle wdt-pet). Écrit pour ztOS
+# beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12. Activé par
+# layer.sh (lien dans multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zchien-b1lte (Galaxy S10) : chien de garde du SoC au noyau
+ConditionPathExists=/var/lib/ztos/chien.on
+After=zboot-guards.service zchg-b1lte.service dbus.service
+# code 1 : zchg n'a pas encore pris la relance du chargeur ; réessai 30 s
+StartLimitIntervalSec=120
+StartLimitBurst=7
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zchien-b1lte
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2

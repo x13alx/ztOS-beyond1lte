@@ -3,7 +3,7 @@
  * zrecovery on the phone: the panel and the inputs of the kernel, nothing
  * between. Written for ztOS beyond1lte, 2026-12-11.
  *
- *   zrecovery [--racine DIR] [--systeme DIR] [--etat DIR] [--a-blanc] [--sans-stockage]
+ *   zrecovery [--racine DIR] [--systeme DIR] [--etat DIR] [--a-blanc] [--sans-stockage] [--usb-ouvert]
  *
  * --racine   in front of /proc and /sys (tests); "" on the phone
  * --systeme  where the root of ztOS is mounted read-only, if it is
@@ -11,6 +11,9 @@
  * --a-blanc  actions are written to <racine>/actions instead of done (tests on the PC)
  * --sans-stockage  image without any storage driver: restart, power off, download
  *            mode and the USB hooks are real; reset and reinstallation fail, visibly
+ * --usb-ouvert  the USB shell was opened before the screen (ztOS asked for this
+ *            restart to install from the PC, zrecovery-ui.sh): its switch starts
+ *            on. Without it, the switch starts off, as the shell does.
  *
  * Screen. First a DRM device (/dev/dri/card*): a dumb buffer of our own,
  * XRGB8888, set on the connected output, and DRM_IOCTL_MODE_DIRTYFB after
@@ -376,13 +379,15 @@ int main(int argc, char **argv)
 	struct panel p = { 0 };
 	FILE *trace = NULL;
 	long clock = 0, last_scan = -10000, last_shown = 0;
-	int dry = 0, no_storage = 0, redraw = 1, eof = 0;
+	int dry = 0, no_storage = 0, usb_open = 0, redraw = 1, eof = 0, essai_busy = 0;
 
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--a-blanc"))
 			dry = 1;
 		else if (!strcmp(argv[i], "--sans-stockage"))
 			no_storage = 1;
+		else if (!strcmp(argv[i], "--usb-ouvert"))
+			usb_open = 1;
 		else if (i + 1 < argc && !strcmp(argv[i], "--racine"))
 			root = argv[++i];
 		else if (i + 1 < argc && !strcmp(argv[i], "--systeme"))
@@ -390,7 +395,7 @@ int main(int argc, char **argv)
 		else if (i + 1 < argc && !strcmp(argv[i], "--etat"))
 			state = argv[++i];
 		else {
-			fprintf(stderr, "usage: zrecovery [--racine DIR] [--systeme DIR] [--etat DIR] [--a-blanc] [--sans-stockage]\n");
+			fprintf(stderr, "usage: zrecovery [--racine DIR] [--systeme DIR] [--etat DIR] [--a-blanc] [--sans-stockage] [--usb-ouvert]\n");
 			return 2;
 		}
 	}
@@ -407,7 +412,9 @@ int main(int argc, char **argv)
 	sys.no_storage = no_storage;
 	zr_sys_ops(&sys, &ops);
 	zr_sys_remember(&sys);
+	sys.usb_hint = usb_open;	/* tests (dry): the state the hook left; on the phone it is read from the hook */
 	zr_ui_init(&ui, &ops);
+	ui.usb_shell = usb_open;	/* the state the hook left, not an action */
 	if (essai) {
 		char path[256];
 		int fd;
@@ -432,6 +439,7 @@ int main(int argc, char **argv)
 			input_scan();
 			last_scan = now;
 		}
+		redraw |= zr_ui_watch(&ui);	/* an installation started from the PC: its follow-up screen */
 		if (redraw) {
 			zr_ui_draw(&ui, &c, now);
 			panel_show(&p, &c);
@@ -445,11 +453,15 @@ int main(int argc, char **argv)
 		if (!essai && !ui.asleep && now - last_shown >= 30000)
 			redraw = 1;		/* the battery level moves on its own */
 		busy = !ui.asleep && zr_ui_busy(&ui, now);
-		if (essai && busy) {		/* tests: let the movement end, then show */
+		/* tests: let the movement end, then show; a long action that never
+		 * ends in the sample tree (one started from the PC, 2026-12-14) is
+		 * followed for 30 s of the test clock, then the events go on */
+		if (essai && busy && ++essai_busy <= 30) {
 			clock += 1000;
 			redraw = 1;
 			continue;
 		}
+		essai_busy = 0;		/* the next events may start a movement again */
 		if (eof)
 			break;
 		for (int i = 0; i < n_in; i++)

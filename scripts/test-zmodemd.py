@@ -43,6 +43,9 @@ IMSI = '208150123456789'
 IMEI = '356789104321987'
 ICCID = '8933150123456789012'
 CELLULE = 0x01a2b3c4
+# faux : identifiant d'interface IPv6 et DNS IPv6 (préfixe de documentation)
+V6_ID = bytes.fromhex('0a1b2c3d4e5f6071')
+DNS6 = (bytes.fromhex('20010db8000000000000000000000053'), bytes.fromhex('20010db8000000000000000000000054'))
 LAC = 0x5e5e
 
 zd.Reglages.espacement_ouverture = 0.001
@@ -52,6 +55,7 @@ zd.Reglages.attente_en_ligne = 0.2
 zd.Reglages.pas_en_ligne = 0.01
 zd.Reglages.reprise = (0.05,)
 zd.Reglages.reprises_max = 3
+zd.Reglages.reprise_panne = 0.15
 zd.Reglages.attente_donnees = 0.3
 zd.Reglages.attente_arret_donnees = 0.15
 zd.Reglages.reprise_donnees = (0.05,)
@@ -147,7 +151,7 @@ class FauxModem:
         st = self.sc['inscription'] if etat is None else etat
         a = self.sc['act'] if act is None else act
         d = struct.pack('<BBBBHIB', a, dom, st, 0, LAC, CELLULE, cause)
-        d += struct.pack('<HBBBH', 0x1234, 2, 2, 0, 0x77)
+        d += struct.pack('<HBBBH', 0x1234, self.sc.get('volte', 2), self.sc.get('urgence_ims', 2), 0, 0x77)
         self.envoie(0x08, 0x05, typ, d, aseq)
 
     def signal(self, rssi, rsrp):
@@ -231,11 +235,31 @@ class FauxModem:
         elif c == 0x0505:
             fid = struct.unpack_from('<H', m.donnees, 19)[0]
             f = self.fichier_sim(fid)
+            if fid == 0x6fb7 and 'ecc_sw' in self.sc:
+                self.gen(m)
+                self.envoie(0x05, 0x05, 2, struct.pack('>H', self.sc['ecc_sw']) + b'\x00', m.mseq)
+                return
+            if fid == 0x6fb7 and 'ecc_fcp' in self.sc:
+                f = self.sc['ecc_fcp']
+            if fid == 0x6fb7 and 'ecc_sim' in self.sc:
+                fcp = bytes([0x80, 2, 0, len(self.sc['ecc_sim']), 0x82, 2, 0x41, 0x21])
+                f = bytes([0x62, len(fcp)]) + fcp if m.donnees[0] == 0xc0 else self.sc['ecc_sim']
+            if fid == 0x6fb7 and self.sc.get('ecc'):
+                # 0.6 : EF_ECC, linéaire fixe (sc['ecc'] : les enregistrements)
+                enr = self.sc['ecc']
+                if m.donnees[0] == 0xc0:
+                    fcp = bytes([0x82, 5, 0x42, 0x21, 0, len(enr[0]), len(enr)])
+                    f = bytes([0x62, len(fcp)]) + fcp
+                else:
+                    f = enr[m.donnees[34] - 1]
             self.gen(m)
             self.envoie(0x05, 0x05, 2, bytes([0x90, 0x00, len(f)]) + f, m.mseq)
         elif c == 0x0d01:
             self.pdp.append(('def', bytes(m.donnees)))
-            self.gen(m, self.sc.get('code_0d01', 0x8000))
+            self.type_pdp = m.donnees[2]
+            # sc['refus_v6'] : le modem refuse le type 6 (IPv4v6)
+            refus = self.sc.get('refus_v6') and m.donnees[2] == 6
+            self.gen(m, 0x8001 if refus else self.sc.get('code_0d01', 0x8000))
         elif c == 0x0d04:
             # état à l'octet 0, cid à l'octet 1 (libsec-ril ; beyondx
             # ztoscorenetworkingd.c l.1276)
@@ -252,6 +276,13 @@ class FauxModem:
                 cfg[3:7] = bytes(self.sc.get('ip', (10, 64, 7, 9)))
                 cfg[7:11], cfg[11:15] = bytes([212, 27, 40, 240]), bytes([212, 27, 40, 241])
                 struct.pack_into('<H', cfg, 152, self.sc.get('mtu', 1430))
+                if self.sc.get('v6_id') and getattr(self, 'type_pdp', 2) == 6:
+                    # double pile : identifiant d'interface @0x2b, DNS IPv6 @0x63 et @0x73
+                    cfg[0x2b:0x33] = self.sc['v6_id']
+                    cfg[0x63:0x73] = DNS6[0]
+                    cfg[0x73:0x83] = DNS6[1]
+                    if self.sc.get('v6_seul'):
+                        cfg[3:15] = bytes(12)
                 if self.sc.get('etat_avant_adresse'):
                     self.envoie(0x0d, 0x10, 3, bytes([1, 1, 0]))
                     self.envoie(0x0d, 0x09, 3, bytes(cfg))
@@ -370,6 +401,7 @@ class FausseLiaison(zd.LiaisonIP):
         self.cmds = []
         self.refus = set()      # premiers mots refusés (« ip addr »...)
         self.wifi = False
+        self.octets = None      # (reçus, émis) de rmnet0, ou None : pas de compteur
         super().__init__(journal, os.path.join(racine, 'route'))
         self.ecrit_routes()
 
@@ -383,6 +415,9 @@ class FausseLiaison(zd.LiaisonIP):
     def lance(self, *cmd):
         self.cmds.append(cmd)
         return ' '.join(cmd[:2]) not in self.refus
+
+    def compteurs(self, ifn):
+        return self.octets
 
     def faites(self, *debut):
         return [c for c in self.cmds if c[:len(debut)] == debut]
@@ -416,11 +451,48 @@ class Banc:
                 f.write(sc['choix_donnees'] + chr(10))
         if sc.get('donnees_off'):
             open(os.path.join(self.ztos, 'donnees.off'), 'w').close()
+        if sc.get('ipv6_on'):          # 0.6 : le témoin de la double pile
+            open(os.path.join(self.ztos, 'donnees-ipv6.on'), 'w').close()
+        if 'apn_garde' in sc:
+            os.makedirs(self.etat, exist_ok=True)
+            with open(os.path.join(self.etat, 'apn'), 'w') as f:
+                f.write(sc['apn_garde'] + chr(10))
+        # 0.6, lot 7 : la détection d'oreille ; sc['oreille'] la pose, sinon absente
+        self.oreille = os.path.join(self.racine, 'sys', '1-0048')
+        self.entrees = os.path.join(self.racine, 'proc-input-devices')
+        self.dev = os.path.join(self.racine, 'dev-input')
+        os.makedirs(self.dev)
+        if sc.get('oreille'):
+            os.makedirs(self.oreille)
+            for f in ('ear_detect', 'ear_lowpower', 'ear_state'):
+                with open(os.path.join(self.oreille, f), 'w') as fo:
+                    fo.write('0' + chr(10) if f != 'ear_state' else '-1' + chr(10))
+            if sc['oreille'] == 'refus':
+                os.remove(os.path.join(self.oreille, 'ear_detect'))
+                os.mkdir(os.path.join(self.oreille, 'ear_detect'))
+            with open(self.entrees, 'w') as fo:
+                fo.write('I: Bus=0018\nN: Name="s6sy761"\nH: Handlers=event2\n\n'
+                         'I: Bus=0018\nN: Name="s6sy761 ear"\nH: Handlers=kbd event7\n\n')
+            os.mkfifo(os.path.join(self.dev, 'event7'))
+        # 0.6, lot 8 : un faux pilote du son (sc['son'] : ses paramètres) et un faux zson-bt-appel
+        self.abox = os.path.join(self.racine, 'abox')
+        self.zson_bt = os.path.join(self.racine, 'zson-bt-appel')
+        if 'son' in sc:
+            os.makedirs(self.abox)
+            for k, v in sc['son'].items():
+                with open(os.path.join(self.abox, k), 'w') as fo:
+                    fo.write(v + chr(10))
+            with open(self.zson_bt, 'w') as fo:
+                fo.write('#!/bin/sh' + chr(10) + 'echo "$1" >> "$0.appels"' + chr(10)
+                         + 'exit %d' % sc.get('bt_code', 0) + chr(10))
+            os.chmod(self.zson_bt, 0o755)
         self.d = zd.Demon(self.mat, self.radio, self.etat, self.run, self.status,
                           journal=self.lignes.append, prevenir=self.previens,
                           gid_session=self.gid_session,
                           coupures=(self.ztos, self.ztos_etc), liaison=self.ip, journal_sms=self.sms_log,
-                          journal_appels=self.appels_log,
+                          journal_appels=self.appels_log, telephonie=sc.get('telephonie', 'arret'),
+                          oreille=(self.oreille, self.entrees, self.dev), abox=self.abox, zson_bt=self.zson_bt,
+                          casque=sc.get('casque', False),
                           dire=lambda *l: self.dits.append(b''.join(l)))
 
     def tape_pin(self, texte):
@@ -473,7 +545,8 @@ class Banc:
             with open(mes) as f:
                 texte += f.read()
         fuites = [x for x in (IMSI, IMSI[5:], IMEI, ICCID, '%x' % CELLULE, '%d' % CELLULE,
-                              '%x' % LAC, '%d' % LAC, '10.64.7.9', '10.64.8.1', '212.27.40')
+                              '%x' % LAC, '%d' % LAC, '10.64.7.9', '10.64.8.1', '212.27.40',
+                              V6_ID.hex(), 'a1b:2c3d', '2001:db8')
                   if x in texte]
         verifie(not fuites, '%s : aucune identite dans le journal, l etat, les mesures' % quoi)
 
@@ -483,6 +556,7 @@ class Banc:
             for f in fs:
                 p = os.path.join(d, f)
                 if p in (self.radio, self.ctl, self.ip.routes, self.sms_log) or p.startswith(self.etat + os.sep) \
+                        or p == os.path.join(self.ztos, 'donnees-ipv6.on') \
                         or p.startswith(self.run + os.sep) \
                         or p.startswith(os.path.dirname(self.sms_log) + os.sep) \
                         or p.startswith(os.path.dirname(self.status) + os.sep):
@@ -694,7 +768,13 @@ def cas_pin_session_reelle():
     session s'ouvre APRÈS et écrit sous SON uid ; un autre utilisateur est
     refusé ; puis zmodemd redémarre, la session écrit encore."""
     if os.getuid() != 0:
-        verifie(False, 'session reelle : a lancer en root (wsl -u root)')
+        # 0.6 : la suite complète tourne SANS root (tests-rapides.sh l'exige) :
+        # ce cas y est sauté, dit, sans compter de KO ; il est passé en root
+        # par le banc du shell 15 (wsl -u root). ZMODEMD_EXIGE_ROOT=1 en refait un KO.
+        if os.environ.get('ZMODEMD_EXIGE_ROOT') == '1':
+            verifie(False, 'session reelle : a lancer en root (wsl -u root)')
+        else:
+            print('SAUTE session reelle : demande root (wsl -u root) ; passee par le banc root du shell 15')
         return
     b = Banc(pin=(0x03, 0x01), inscription=4, gid_session=SESSION)
     os.chmod(b.racine, 0o755)               # mkdtemp : 0700 ; /run est traversable sur le téléphone
@@ -1213,6 +1293,1147 @@ def cas_donnees():
     b.sans_identite('donnees')
 
 
+def ecc(numero, categorie, alpha=b'SECOURS'):
+    b = bytearray(b'\xff' * 3)
+    ch = [int(c) for c in numero] + [15] * (6 - len(numero))
+    for k in range(3):
+        b[k] = ch[2 * k] | (ch[2 * k + 1] << 4)
+    return bytes(b) + alpha.ljust(8, b'\xff') + bytes([categorie])
+
+
+def cas_apn_parametres():
+    """0.6, demande du shell 5 : « apn NOM [type] », « apn auto », « apn »
+    seul (fichier de Paramètres) ; apn= publié ; données relancées avec lui."""
+    NL = chr(10)
+    garde = (zd.Reglages.attente_arret_donnees, zd.FICHIER_PARAMETRES_APN)
+    zd.Reglages.attente_arret_donnees = 0.1
+    try:
+        b = Banc()
+        b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+        verifie(b.status_lu().get('apn') == '', 'apn : rien de choisi, apn= vide')
+        b.commande('data on' + NL)
+        b.tourne(0.5, lambda: donnees_montees(b))
+        b.commande('apn orange.fr' + NL)
+        b.tourne(1.0, lambda: len(b.envoyes(0x0d01)) >= 2 and donnees_montees(b))
+        p = os.path.join(b.d.etat_dir, 'apn')
+        with open(p) as f:
+            contenu = f.read()
+        e = b.envoyes(0x0d01)
+        verifie(contenu == 'orange.fr\n' and os.stat(p).st_mode & 0o777 == 0o600
+                and b.status_lu().get('apn') == 'orange.fr' and len(e) == 2 and b'orange.fr' in e[1][3]
+                and b'free' in e[0][3] and donnees_montees(b),
+                'apn NOM : garde (0600), apn= publie, donnees relancees avec lui')
+        b.commande('apn auto' + NL)
+        b.tourne(1.0, lambda: len(b.envoyes(0x0d01)) >= 3 and donnees_montees(b))
+        verifie(not os.path.exists(p) and b.status_lu().get('apn') == ''
+                and b'free' in b.envoyes(0x0d01)[-1][3],
+                'apn auto : choix oublie, retour a l apn de la table (free)')
+        n = len(b.envoyes(0x0d01))
+        for mauvais in ('apn un deux trois', 'apn nom ipv7', 'apn nomé'):
+            b.commande(mauvais + NL)
+        b.tourne(0.1)
+        verifie(len(b.envoyes(0x0d01)) == n and not os.path.exists(p)
+                and sum('nom ou type invalide' in l for l in b.lignes) == 3,
+                'apn : trois mots, type inconnu, caractere hors ASCII : refuses, rien change')
+        t = tempfile.mkdtemp(prefix='apn-param-')
+        zd.FICHIER_PARAMETRES_APN = os.path.join(t, 'apn')
+        b.commande('apn' + NL)
+        b.tourne(0.05)
+        verifie(any('rien de lisible' in l for l in b.lignes) and not os.path.exists(p),
+                'apn seul sans fichier de Parametres : dit, rien change')
+        with open(zd.FICHIER_PARAMETRES_APN, 'w') as f:
+            f.write('# the mobile data access point\napn = sfr\nuser = moi\npassword = Secret-123\nauth = pap\n')
+        b.commande('apn' + NL)
+        b.tourne(1.0, lambda: b'sfr' in b.envoyes(0x0d01)[-1][3] and donnees_montees(b))
+        verifie(b.status_lu().get('apn') == 'sfr' and b'sfr' in b.envoyes(0x0d01)[-1][3]
+                and any('authentification pap pas servie' in l for l in b.lignes)
+                and not any('Secret-123' in l or 'moi' in l.split() for l in b.lignes),
+                'apn seul : le fichier de Parametres lu (nom sfr), auth dite pas servie, mot de passe jamais dit')
+        b.commande('net lte' + NL)
+        b.commande('plmn scan' + NL)
+        b.tourne(0.05)
+        verifie(donnees_montees(b) and b.d.fd_ipc is not None,
+                'net et plmn (pas en 0.6) : sans effet, le demon continue')
+    finally:
+        zd.Reglages.attente_arret_donnees, zd.FICHIER_PARAMETRES_APN = garde
+
+
+def cas_revue_s21():
+    """Seconde revue de l'appel d'urgence par le shell 21 (06-s21-pret.md,
+    « Revue de l'appel d'urgence », D1 à D3), sur le vrai démon."""
+    NL = chr(10)
+    # D1 : pendant le vrai demarre_modem, l'urgence en attente reste montrée
+    b = banc_d_appel()
+    b.modem.coupe()
+    b.tourne(0.1, lambda: b.d.fd_ipc is None)
+    b.d.arme('reprise', 5.0, b.d.demarre_modem)
+    vus = []
+    garde_publie = b.d.etat.publie
+
+    def publie_note():
+        r = garde_publie()
+        vus.append((b.d.etat.modem, b.d.etat.appel))
+        return r
+    b.d.etat.publie = publie_note
+    b.commande('call 112' + NL)
+    b.tourne(3.0, lambda: b.envoyes(0x0201))
+    b.d.etat.publie = garde_publie
+    pendant = [a for m, a in vus if m != 'en ligne']
+    verifie(pendant and all(a == 'dialing' for a in pendant) and b.envoyes(0x0201)
+            and b.envoyes(0x0201)[-1][3][1] == 7,
+            'D1 : pendant le redemarrage du modem, l etat publie montre l urgence (jamais idle), puis elle part')
+    # D2 : l'appel ordinaire refusé juste après le 02:03 de la commande d'urgence : refait une fois
+    garde = (zd.zurg.DELAI_CHEMIN_MODEM, zd.Reglages.urgence_refait_delai)
+    zd.zurg.DELAI_CHEMIN_MODEM, zd.Reglages.urgence_refait_delai = 0.2, 0.1
+    try:
+        b = banc_d_appel()
+        b.modem.sc['appels'] = [(3, '112')]
+        appelle(b, 'call 112' + NL)
+        b.modem.sc['code_0201'] = 0x8010         # le modem libère encore la commande d'urgence
+        b.tourne(0.6, lambda: len(b.envoyes(0x0201)) >= 2 and any('refait dans' in l for l in b.lignes))
+        b.modem.sc.pop('code_0201')
+        b.tourne(0.5, lambda: len(b.envoyes(0x0201)) >= 3)
+        e = b.envoyes(0x0201)
+        verifie(len(e) == 3 and e[0][3][1] == 7 and e[1][3][1] == 1 and e[2][3][1] == 1
+                and b.status_lu().get('call') == 'dialing' and b.status_lu().get('call_path') == 'modem',
+                'D2 : appel ordinaire refuse juste apres le 02:03 : refait une fois, l appel continue')
+        b = banc_d_appel()
+        b.modem.sc['appels'] = [(3, '112')]
+        appelle(b, 'call 112' + NL)
+        b.modem.sc['code_0201'] = 0x8010
+        b.tourne(1.0, lambda: b.status_lu().get('call') == 'idle')
+        verifie(len(b.envoyes(0x0201)) == 3 and b.status_lu().get('call_result') == 'drop',
+                'D2 : refuse encore apres le nouvel essai : fin, drop (un seul nouvel essai)')
+    finally:
+        zd.zurg.DELAI_CHEMIN_MODEM, zd.Reglages.urgence_refait_delai = garde
+    b = banc_d_appel(code_0201=0x8010)
+    appelle(b, 'call 112' + NL)
+    b.tourne(0.4, lambda: b.status_lu().get('call') == 'idle')
+    verifie(len(b.envoyes(0x0201)) == 2 and b.status_lu().get('call_result') == 'drop',
+            'D2 : sans 02:03 avant (refus immediat), pas de nouvel essai : drop comme avant')
+    # D3 : le mode avion
+    b = banc_d_appel()
+    n = len(b.envoyes(0x0107))
+    b.commande('airplane on' + NL)
+    b.tourne(0.2, lambda: b.status_lu().get('airplane') == '1')
+    e = b.envoyes(0x0107)[n:]
+    verifie(b.status_lu().get('airplane') == '1' and [x[3] for x in e] == [b'\x01\x00'],
+            'D3 : airplane on -> radio basse (01:07 LPM 0x0001), airplane=1 publie')
+    b.commande('call 0612345678' + NL)
+    b.tourne(0.1)
+    verifie(not b.envoyes(0x0201) and b.status_lu().get('call_result') == 'drop',
+            'D3 : en mode avion, un numero ordinaire n est pas compose (drop)')
+    b.commande('call 112' + NL)
+    b.tourne(0.1)
+    s = b.status_lu()
+    verifie(s.get('airplane') == '0' and b.envoyes(0x0107)[-1][3] == b'\x02\x02' and s.get('call') == 'dialing'
+            and s.get('call_path') == 'modem-urgence' and not b.envoyes(0x0201),
+            'D3 : 112 en mode avion : radio rallumee (0x0202), airplane=0, l ecran montre l urgence')
+    b.commande('airplane on' + NL)
+    b.tourne(0.05)
+    verifie(b.status_lu().get('airplane') == '0' and any('refuse pendant un appel d urgence' in l for l in b.lignes),
+            'D3 : airplane on refuse pendant un appel d urgence')
+    b.modem.inscription(3, etat=2, typ=3)
+    b.tourne(0.5, lambda: b.envoyes(0x0201))
+    verifie(b.envoyes(0x0201) and b.envoyes(0x0201)[-1][3][1] == 7,
+            'D3 : a la premiere inscription, la commande d urgence part')
+    # gardé d'un redémarrage du modem à l'autre
+    b = banc_d_appel()
+    b.commande('airplane on' + NL)
+    b.tourne(0.2, lambda: b.status_lu().get('airplane') == '1')
+    b.modem.coupe()
+    b.tourne(0.1, lambda: b.d.fd_ipc is None)
+    n = len(b.envoyes(0x0107))
+    b.d.arme('reprise', 0.0, b.d.demarre_modem)
+    b.tourne(2.0, lambda: len(b.envoyes(0x0107)) > n)
+    e = b.envoyes(0x0107)[n:]
+    verifie(e and e[0][3] == b'\x01\x00' and b.status_lu().get('airplane') == '1',
+            'D3 : modem redemarre en mode avion : l ouverture garde la radio basse')
+    b.commande('airplane off' + NL)
+    b.tourne(0.2, lambda: b.status_lu().get('airplane') == '0')
+    verifie(b.envoyes(0x0107)[-1][3] == b'\x02\x02' and b.status_lu().get('airplane') == '0',
+            'D3 : airplane off -> radio normale (0x0202), airplane=0')
+    b.commande('airplane peut-etre' + NL)
+    b.tourne(0.05)
+    verifie(any('airplane : on ou off attendu' in l for l in b.lignes), 'D3 : un mot inconnu refuse et dit')
+
+
+def cas_revue_s14():
+    """Revue croisée du shell 14 sur zmodemd (06-s14-pret.md, « Revue du
+    shell 15 », R1 à R7), gardée ici."""
+    NL = chr(10)
+    # R1 : 112 juste après un raccroché, le modem liste encore l'appel
+    b = banc_d_appel()
+    sonne(b)
+    b.modem.sc['appels'] = [(1, NUMERO)]
+    b.commande('answer' + NL)
+    b.tourne(0.5, lambda: b.status_lu().get('call') == 'active')
+    b.commande('hangup' + NL)
+    b.tourne(0.1)
+    n = len(b.envoyes(0x0201))
+    b.commande('call 112' + NL)
+    b.tourne(0.3)
+    e = b.envoyes(0x0201)
+    verifie(len(e) == n + 1 and e[-1][3][1] == 7 and len(b.envoyes(0x0203)) >= 2,
+            'R1 : 112 juste apres un raccroche : 02:03 de nouveau, puis la commande d urgence')
+    # R7 : un appel entrant sonne, on compose le 112
+    b = banc_d_appel()
+    sonne(b)
+    b.commande('call 112' + NL)
+    b.tourne(0.3)
+    verifie(b.envoyes(0x0203) and b.envoyes(0x0201) and b.envoyes(0x0201)[-1][3][1] == 7
+            and b.status_lu().get('call_path') == 'modem-urgence',
+            'R7 : un appel qui sonne est lache, l urgence part')
+    b = banc_d_appel()
+    sonne(b)
+    b.commande('call 0699999999' + NL)
+    b.tourne(0.2)
+    verifie(not b.envoyes(0x0201) and b.status_lu().get('call') == 'incoming',
+            'R7 : un numero ordinaire pendant un appel qui sonne : refuse comme avant')
+    # R2 : modem perdu pendant un appel répondu
+    b = banc_d_appel()
+    sonne(b)
+    b.modem.sc['appels'] = [(1, NUMERO)]
+    b.commande('answer' + NL)
+    b.tourne(0.5, lambda: b.status_lu().get('call') == 'active')
+    b.tourne(1.1)
+    b.d.modem_perdu('essai')
+    b.tourne(0.1)
+    l = lignes_appels(b)
+    verifie(len(l) == 1 and l[0][0] == 'in' and int(l[0][3]) >= 1 and l[0][4] == 'drop'
+            and b.status_lu().get('call') == 'idle' and b.status_lu().get('call_result') == 'drop'
+            and not b.d.son.en_marche,
+            'R2 : modem perdu pendant l appel : ligne « in » avec sa duree, call_result=drop, son rendu')
+    # R3 : une erreur à chaque mise en ligne mène à la panne
+    garde = (zd.Reglages.reprise, zd.Reglages.reprise_panne)
+    zd.Reglages.reprise, zd.Reglages.reprise_panne = (0.05,) * 7, 30.0
+    try:
+        b = Banc()
+
+        class Casse(zd.Service):
+            def en_ligne(self):
+                raise ValueError('a chaque mise en ligne')
+        b.d.services.append(Casse(b.d))
+        b.d.arme('reprise', 0.0, b.d.demarre_modem)
+        fin = time.monotonic() + 1.5
+        while time.monotonic() < fin:
+            b.d.tour_garde(0.005)
+            b.modem.pompe()
+        verifie(b.d.mesures.c['demarrages_modem'] <= zd.Reglages.reprises_max + 2
+                and b.status_lu().get('modem') == 'panne' and b.status_lu().get('modem_cause') == 'interne',
+                'R3 : erreur a chaque mise en ligne : quelques essais puis panne (cause interne), pas de boucle')
+    finally:
+        zd.Reglages.reprise, zd.Reglages.reprise_panne = garde
+    # R3 : une erreur au tout premier démarrage ne tue pas le démon
+    b = Banc()
+
+    def casse():
+        raise ValueError('premier demarrage')
+    b.d.demarre_modem = casse
+    verifie(b.d.tourne(0.05) == 0 and 'reprise' in b.d.minuteries,
+            'R3 : erreur au premier demarrage : le demon reste, une reprise est armee')
+    # R4 : 112 pendant que le modem redémarre
+    b = banc_d_appel()
+    b.modem.coupe()
+    b.tourne(0.1, lambda: b.d.fd_ipc is None)
+    b.d.arme('reprise', 5.0, b.d.demarre_modem)
+    t0 = time.monotonic()
+    b.commande('call 112' + NL)
+    b.tourne(3.0, lambda: b.envoyes(0x0201))
+    verifie(any('modem pas en ligne : redemarrage tout de suite' in x for x in b.lignes),
+            'R4 : 112 sans modem : redemarrage tout de suite, appel en attente')
+    verifie(b.envoyes(0x0201) and b.envoyes(0x0201)[-1][3][1] == 7 and b.d.appels.urgence_attente is None
+            and time.monotonic() - t0 < 3.0,
+            'R4 : modem en ligne et inscrit : la commande d urgence part (bien avant la reprise prevue a 5 s)')
+    b = banc_d_appel()
+    b.modem.coupe()
+    b.tourne(0.1, lambda: b.d.fd_ipc is None)
+    garde_u = zd.Reglages.urgence_attente_modem
+    zd.Reglages.urgence_attente_modem = 0.1
+    b.d.demarre_modem = lambda: False
+    b.d.arme('reprise', 5.0, b.d.demarre_modem)
+    try:
+        b.commande('call 112' + NL)
+        b.tourne(0.05)
+        s = b.status_lu()
+        verifie(s.get('call') == 'dialing' and s.get('call_path') == 'modem-urgence' and s.get('call_number') == '112',
+                'R4-bis : pendant l attente du modem, l ecran montre l appel d urgence (dialing, modem-urgence)')
+        b.tourne(0.4)
+    finally:
+        zd.Reglages.urgence_attente_modem = garde_u
+    s = b.status_lu()
+    verifie(b.d.appels.urgence_attente is None and s.get('call_result') == 'drop' and s.get('call') == 'idle'
+            and any('toujours pas en ligne' in x for x in b.lignes),
+            'R4 : modem jamais revenu : abandon dit, call=idle, call_result=drop')
+    # R4-bis : raccrocher pendant l'attente annule l'appel d'urgence en attente
+    b.d.arme('reprise', 5.0, b.d.demarre_modem)
+    b.commande('call 112' + NL)
+    b.tourne(0.05)
+    b.commande('hangup' + NL)
+    b.tourne(0.05)
+    verifie(b.d.appels.urgence_attente is None and b.status_lu().get('call') == 'idle'
+            and 'urgence-attente' not in b.d.minuteries and any('annule ici' in x for x in b.lignes),
+            'R4-bis : raccroche pendant l attente : l appel d urgence en attente est annule')
+    # R6 : historique pas écrit, gardé, réécrit
+    b = banc_d_appel()
+    vrai = b.d.appels.j.ecrit_brut
+
+    def plein(fd, octets):
+        raise OSError(28, 'disque plein')
+    b.d.appels.j.ecrit_brut = plein
+    sonne(b)
+    b.modem.sc['appels'] = []
+    b.modem.envoie(*statut_appel(4, 0x05))
+    b.tourne(0.3, lambda: b.status_lu().get('call') == 'idle')
+    verifie(not lignes_appels(b) and len(b.d.appels.historique_a_refaire) == 1, 'R6 : disque plein : ligne gardee')
+    b.d.appels.j.ecrit_brut = vrai
+    b.tourne(0.1)
+    verifie(len(lignes_appels(b)) == 1 and not b.d.appels.historique_a_refaire,
+            'R6 : au reveil suivant, la ligne en retard est ecrite')
+
+
+def cas_urgences():
+    """0.6, ligne 2.5 : la règle de x13alx. Commande d'urgence du modem
+    d'abord, puis (sans VoLTE) l'appel ordinaire par le modem. Rien de cela
+    n'est essayable avec un vrai appel : faux modem seulement."""
+    NL = chr(10)
+    b = banc_d_appel()
+    e = appelle(b, 'call 112' + NL)
+    attendu = bytes([0, 7, 0, 3, 0x21]) + b'112' + bytes(83) + bytes([0])
+    verifie([(r[2], r[3]) for r in e] == [(ipc.EXEC, attendu)] and len(attendu) == 92,
+            'urgence : 112 par la commande d urgence du modem (02:01, 92 octets, type 00 07 du RIL du S10, prefixe 0x21, categorie 0)')
+    s = b.status_lu()
+    verifie(s.get('call') == 'dialing' and s.get('call_path') == 'modem-urgence' and 'urgence' in b.d.minuteries,
+            'urgence : call_path=modem-urgence, minuterie T303 armee')
+    b.modem.sc['appels'] = [(4, '112')]
+    b.tourne(0.3, lambda: b.status_lu().get('call') == 'ringing')
+    verifie(b.status_lu().get('call') == 'ringing' and 'urgence' not in b.d.minuteries
+            and any('appel d urgence : sonne par modem-urgence' in l for l in b.lignes),
+            'urgence : ca sonne chez les secours : plus de bascule')
+    b.modem.envoie(*statut_appel(3, 0))
+    b.tourne(0.2, lambda: b.status_lu().get('call') == 'active')
+    b.modem.sc['appels'] = []
+    b.modem.envoie(*statut_appel(4, 5))
+    b.tourne(0.3, lambda: b.status_lu().get('call') == 'idle')
+    verifie(len(b.envoyes(0x0201)) == 1 and b.status_lu().get('call_result') == 'ended',
+            'urgence : appel abouti par le modem, fini normalement, une seule commande')
+    verifie(not any('112' in l for l in b.lignes if 'urgence' in l), 'urgence : le numero jamais au journal')
+    b.sans_identite('urgence')
+    # 17 : catégorie police ; le modem refuse : appel ordinaire tout de suite (pas de VoLTE)
+    b = banc_d_appel(code_0201=0x8010)
+    e = appelle(b, 'call 17' + NL)
+    b.tourne(0.3, lambda: len(b.envoyes(0x0201)) >= 2)
+    e = b.envoyes(0x0201)
+    verifie(len(e) >= 2 and e[0][3][1] == 7 and e[0][3][91] == 1 and len(e[1][3]) == 91 and e[1][3][1] == 1
+            and e[1][3][5:7] == b'17',
+            'urgence refusee par le modem : categorie police (1), puis appel ordinaire du meme numero')
+    verifie(any('refus du modem (refus 0x8010) ; essai par modem' in l for l in b.lignes),
+            'urgence : la bascule dite au journal')
+    b.tourne(0.3, lambda: b.status_lu().get('call') == 'idle')
+    verifie(len(b.envoyes(0x0201)) == 2 and b.status_lu().get('call_result') == 'drop'
+            and any('plus de chemin' in l or 'aucun chemin' in l for l in b.lignes),
+            'urgence : l appel ordinaire refuse aussi : fin, drop, aucun autre essai')
+    # silence du modem (T303) : la demande lâchée, puis appel ordinaire
+    garde = zd.zurg.DELAI_CHEMIN_MODEM
+    zd.zurg.DELAI_CHEMIN_MODEM = 0.2
+    try:
+        b = banc_d_appel()
+        b.modem.sc['appels'] = [(3, '112')]      # le modem compose, rien de plus
+        appelle(b, 'call 112' + NL)
+        b.tourne(0.6, lambda: len(b.envoyes(0x0201)) >= 2)
+    finally:
+        zd.zurg.DELAI_CHEMIN_MODEM = garde
+    e = b.envoyes(0x0201)
+    verifie(len(e) == 2 and e[1][3][1] == 1 and b.envoyes(0x0203) and b.status_lu().get('call_path') == 'modem'
+            and b.status_lu().get('call') == 'dialing',
+            'urgence : pas de signe de vie en T303 : 02:03, puis appel ordinaire (call_path=modem)')
+    verifie(any('pas de signe de vie en 0.2 s (T303)' in l for l in b.lignes), 'urgence : T303 dit au journal')
+    # fin avant toute connexion : appel ordinaire
+    b = banc_d_appel()
+    appelle(b, 'call 18' + NL)
+    b.modem.envoie(*statut_appel(4, 0x10))
+    b.tourne(0.3, lambda: len(b.envoyes(0x0201)) >= 2)
+    verifie(len(b.envoyes(0x0201)) == 2 and b.envoyes(0x0201)[1][3][1] == 1
+            and any('fin avant toute connexion' in l for l in b.lignes),
+            'urgence : liberee avant toute connexion : appel ordinaire')
+    # sans carte : la commande d'urgence part quand même
+    b = Banc(pin=(0x80, 0x00), inscription=1)
+    b.lance(0.4, lambda: b.status_lu().get('sim') == 'absent')
+    appelle(b, 'call 112' + NL)
+    verifie(len(b.envoyes(0x0201)) == 1 and b.envoyes(0x0201)[0][3][1] == 7,
+            'urgence : sans carte ni inscription, la commande d urgence part')
+    # un numéro ordinaire reste ordinaire
+    b = banc_d_appel()
+    appelle(b)
+    verifie(b.envoyes(0x0201)[0][3][1] == 1 and 'urgence' not in b.d.minuteries
+            and b.status_lu().get('call_path') == 'modem', 'numero ordinaire : appel ordinaire, pas de T303')
+    # EF_ECC : les numéros de la carte
+    b = banc_d_appel(ecc=[ecc('999', 0x04), ecc('112', 0), b'\xff' * 12])
+    b.tourne(0.4, lambda: b.d.urgences_carte)
+    verifie(b.d.urgences_carte == {'999': 4, '112': 0}
+            and any('EF_ECC, 2 numero(s) d urgence' in l for l in b.lignes),
+            'EF_ECC : lu dans la carte (BCD, categorie), enregistrement vide ignore')
+    appelle(b, 'call 999' + NL)
+    verifie(b.envoyes(0x0201)[0][3][1] == 7 and b.envoyes(0x0201)[0][3][91] == 4,
+            'EF_ECC : 999 reconnu, commande d urgence avec la categorie de la carte (pompiers)')
+    b.modem.envoie(0x05, 0x01, 3, b'\x80\x00')
+    b.tourne(0.2, lambda: b.status_lu().get('sim') == 'absent')
+    verifie(b.d.urgences_carte == {}, 'EF_ECC : oublie quand la carte part')
+    verifie(ipc.lit_ecc(ecc('15', 2)) == ('15', 2) and ipc.lit_ecc(b'\xff' * 12) is None
+            and ipc.lit_ecc(bytes([0x21, 0xf3, 0xff, 0xff])) == ('123', 0),
+            'EF_ECC : lecture d un enregistrement (quartet bas d abord, F de remplissage)')
+    # lot 6 b) : une carte illisible, vide ou fausse n'enleve rien et ne bloque rien
+    verifie(ipc.lit_ecc(b'\x21\xfa\xff\x00') is None and ipc.lit_ecc(b'\xf1\x21\xff\x00') is None
+            and ipc.lit_ecc(b'\x21') is None and ipc.lit_ecc(b'\x11\xf2\xff') is None
+            and ipc.lit_ecc(b'\x11\xf2\xffSOS\x84') == ('112', 4),
+            'EF_ECC : chiffre A-E, chiffre apres un F, enregistrement trop court : entree ecartee ; categorie sur 7 bits')
+    verifie(ipc.lit_ecc_sim(bytes([0x11, 0xf2, 0xff, 0x99, 0xf9, 0xff, 0xff, 0xff, 0xff, 0x1a, 0xff, 0xff]))
+            == [('112', 0), ('999', 0)] and ipc.lit_ecc_sim(b'') == [] and ipc.lit_ecc_sim(b'\x11') == [],
+            'EF_ECC de la SIM (TS 51.011 10.3.27) : 3 octets par code, vides et faux ecartes')
+    for nom, sc in (('illisible (refus)', {'ecc_sw': 0x6a82}), ('FCP faux', {'ecc_fcp': b'\x00\x01\x02'}),
+                    ('vide', {'ecc': [b'\xff' * 12, b'\xff' * 12]}),
+                    ('fausse', {'ecc': [b'\xab\xcd\xef' + b'\xff' * 9, b'\x7f' * 12]}),
+                    ('SIM transparente', {'ecc_sim': bytes([0x99, 0xf9, 0xff, 0x11, 0xf2, 0xff])})):
+        b = banc_d_appel(**sc)
+        b.tourne(0.3, lambda: any('EF_ECC' in l for l in b.lignes))
+        e = appelle(b, 'call 112' + NL)
+        attendu_carte = {'999': 0, '112': 0} if nom == 'SIM transparente' else {}
+        verifie(b.d.urgences_carte == attendu_carte and len(e) == 1 and e[0][3][1] == 7
+                and b.status_lu().get('modem') == 'en ligne',
+                'EF_ECC %s : 112 reste un numero d urgence, l appel part, le modem reste en ligne' % nom)
+    for mauvais in ('', '1234567', '11a'):
+        try:
+            ipc.appel_d_urgence(mauvais)
+            verifie(False, 'urgence : numero refuse (%r)' % mauvais)
+            break
+        except ValueError:
+            pass
+    else:
+        verifie(True, 'urgence : numero d urgence mal forme refuse (vide, trop long, lettre)')
+
+
+def zmodemd_sans(module):
+    """Une copie de zmodemd chargée comme si `module` manquait dans l'image
+    (une entrée None dans sys.modules fait échouer son import), avec les
+    réglages du banc."""
+    import importlib.util
+    avant = sys.modules.get(module, False)
+    sys.modules[module] = None
+    try:
+        spec = importlib.util.spec_from_file_location('zmodemd_sans', zd.__file__)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+    finally:
+        if avant is False:
+            del sys.modules[module]
+        else:
+            sys.modules[module] = avant
+    m.Reglages = zd.Reglages
+    return m
+
+
+def cas_fichiers_absents():
+    """Lot 6 a) : zmodemd ne refuse jamais de démarrer parce qu'un fichier
+    de la 0.6 manque dans l'image ; « call 112 » part toujours."""
+    global zd
+    NL = chr(10)
+    vrai = zd
+    zd = zmodemd_sans('zims_urgence')
+    try:
+        verifie(zd.zurg is None and 'zims_urgence.py absent' in zd.MANQUE_URGENCES,
+                'sans zims_urgence.py : le module se charge quand meme')
+        b = banc_d_appel()
+        verifie(b.status_lu().get('modem') == 'en ligne'
+                and any(l.startswith('urgences : zims_urgence.py absent') for l in b.lignes),
+                'sans zims_urgence.py : le demon demarre, et le dit au journal')
+        e = appelle(b, 'call 112' + NL)
+        verifie(len(e) == 1 and len(e[0][3]) == 91 and e[0][3][1] == 1 and e[0][3][5:8] == b'112'
+                and b.status_lu().get('call') == 'dialing' and b.status_lu().get('call_path') == 'modem'
+                and any('regle des urgences absente' in l for l in b.lignes),
+                'sans zims_urgence.py : call 112 part par l appel ordinaire du modem (0.5.3.3), dit au journal')
+        verifie(zd.NUMEROS_SECOURS == frozenset(vrai.zurg.NUMEROS),
+                'liste de secours du demon = liste de zims_urgence')
+        b.sans_identite('sans zims_urgence')
+    finally:
+        zd = vrai
+    sys.modules['zmodem_ims'] = None
+    try:
+        b = Banc(telephonie='simulation')
+        b.lance(0.5, lambda: b.status_lu().get('registered') == 'home')
+        verifie(b.d.ims is None and b.d.telephonie == 'arret' and b.status_lu().get('modem') == 'en ligne'
+                and any('VoLTE demandee (simulation) mais impossible' in l for l in b.lignes),
+                'sans zmodem_ims.py : VoLTE demandee, le demon demarre quand meme, VoLTE arretee et dite')
+        e = appelle(b, 'call 112' + NL)
+        verifie(len(e) == 1 and e[0][3][1] == 7, 'sans zmodem_ims.py : call 112 par la commande d urgence du modem')
+    finally:
+        del sys.modules['zmodem_ims']
+
+
+def oreille_lue(b, f):
+    with open(os.path.join(b.oreille, f)) as fo:
+        return fo.read().strip()
+
+
+def proximite(b, pres):
+    """Un événement EV_SW / SW_FRONT_PROXIMITY du faux « s6sy761 ear »."""
+    fd = os.open(os.path.join(b.dev, 'event7'), os.O_WRONLY | os.O_NONBLOCK)
+    os.write(fd, struct.pack('llHHi', 0, 0, 0x05, 0x0b, 1 if pres else 0) + struct.pack('llHHi', 0, 0, 0, 0, 0))
+    os.close(fd)
+
+
+def cas_oreille():
+    """0.6, lot 7 : la proximité pendant les appels (contrat du shell 16,
+    06-s16-proximite-appels.md § 4). Faux 1-0048, faux périphérique."""
+    NL = chr(10)
+    dits = lambda b: [x for x in b.dits if x.startswith(b'prox')]
+    # BOOT sans OREILLE=1 : rien, l'appel continue
+    b = banc_d_appel()
+    appelle(b)
+    verifie(b.status_lu().get('call') == 'dialing' and not os.path.exists(b.oreille)
+            and any('pas de detection d oreille (BOOT sans OREILLE=1)' in l for l in b.lignes) and not dits(b),
+            'oreille absente : rien fait, l appel continue, dit une fois')
+    # avec la détection
+    garde = (zd.Reglages.oreille_basse_conso, zd.Reglages.oreille_loin_tenu, zd.Reglages.oreille_loin_stable)
+    zd.Reglages.oreille_basse_conso, zd.Reglages.oreille_loin_tenu, zd.Reglages.oreille_loin_stable = 0.03, 0.1, 1.0
+    try:
+        b = banc_d_appel(oreille=True)
+        b.modem.sc['appels'] = [(5, NUMERO)]
+        sonne(b)
+        verifie(oreille_lue(b, 'ear_detect') == '0', 'oreille : appel entrant qui sonne : rien allume')
+        b.commande('answer' + NL)
+        b.tourne(0.3, lambda: b.status_lu().get('call') == 'active')
+        verifie(oreille_lue(b, 'ear_detect') == '1' and any('detection d oreille allumee' in l for l in b.lignes),
+                'oreille : appel decroche au combine : ear_detect=1')
+        proximite(b, True)
+        b.tourne(0.2, lambda: oreille_lue(b, 'ear_lowpower') == '1')
+        verifie(dits(b) == [b'prox near' + NL.encode()] and oreille_lue(b, 'ear_lowpower') == '1',
+                'oreille : pres -> prox near, puis basse consommation')
+        proximite(b, False)
+        b.tourne(0.05)
+        proximite(b, True)
+        b.tourne(0.4)
+        verifie(dits(b) == [b'prox near' + NL.encode()] and oreille_lue(b, 'ear_lowpower') == '1',
+                'oreille : loin trop bref (rebond au contact) : ecran garde eteint')
+        proximite(b, False)
+        b.tourne(0.15)
+        verifie(len(dits(b)) == 1, 'oreille : loin pas cru avant la stabilisation de la basse consommation')
+        b.tourne(1.2, lambda: len(dits(b)) == 2)
+        verifie(dits(b)[-1] == b'prox far' + NL.encode() and oreille_lue(b, 'ear_lowpower') == '0',
+                'oreille : loin tenu -> basse consommation quittee, puis prox far')
+        verifie(b.d.mesures.c['reveils_externes'] > 0, 'oreille : reveils comptes (reveils_externes), aucun reveil periodique')
+        proximite(b, True)
+        b.tourne(0.2, lambda: oreille_lue(b, 'ear_lowpower') == '1')
+        b.commande('speaker on' + NL)
+        b.tourne(0.1, lambda: oreille_lue(b, 'ear_detect') == '0')
+        verifie(dits(b)[-1] == b'prox far' + NL.encode() and oreille_lue(b, 'ear_detect') == '0'
+                and b.d.oreille.fd is None and b.status_lu().get('call') == 'active',
+                'oreille : haut-parleur -> prox far, ear_detect=0, appel continue')
+        b.commande('speaker off' + NL)
+        b.tourne(0.1, lambda: oreille_lue(b, 'ear_detect') == '1')
+        verifie(oreille_lue(b, 'ear_detect') == '1', 'oreille : retour au combine -> rallumee')
+        b.commande('hangup' + NL)
+        b.tourne(0.2, lambda: b.status_lu().get('call') == 'idle')
+        verifie(oreille_lue(b, 'ear_detect') == '0' and b.d.oreille.fd is None and not b.d.externes,
+                'oreille : fin d appel -> ear_detect=0, peripherique ferme')
+        # refus d'écriture : rien ne tombe
+        b = banc_d_appel(oreille='refus')
+        appelle(b)
+        verifie(b.status_lu().get('call') == 'dialing' and b.status_lu().get('modem') == 'en ligne'
+                and any('detection d oreille refusee' in l for l in b.lignes) and b.d.oreille.fd is None,
+                'oreille refusee : dit, l appel et le modem continuent')
+    finally:
+        zd.Reglages.oreille_basse_conso, zd.Reglages.oreille_loin_tenu, zd.Reglages.oreille_loin_stable = garde
+
+
+def cas_demandes_s21():
+    """Vague 2, lot 2 : ce que la bibliothèque zct du shell 21 attend
+    (06-s21-pret.md, « Au shell 15 »)."""
+    NL = chr(10)
+    b = Banc()
+    b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+    b.tourne(0.3, lambda: b.d.etat.plmn_carte)
+    s = b.status_lu()
+    verifie(s.get('sms_jeton') == '1' and s.get('sim_country') == 'FR' and s.get('mcc') == '208' and s.get('ecc') == '',
+            'etat : sms_jeton=1, sim_country=FR, mcc=208 (carte Free), ecc vide sans EF_ECC')
+    # jeton d'envoi
+    b.tourne(0.2, lambda: b.envoyes(0x040a))
+    b.tourne(0.1)
+    b.commande('smsj j0123456789abcdef 0611223344 Bonjour' + chr(92) + 'n' + NL)
+    b.tourne(0.5, lambda: lignes_sms(b))
+    l = lignes_sms(b)
+    verifie(len(l) == 1 and l[0][0] == 'out' and l[0][2:] == ['0611223344', 'ok', 'j0123456789abcdef'],
+            'smsj : verdict « out … ok JETON » (cinquieme champ)')
+    b.commande('smsj jXYZ 0611223344 salut' + NL + 'smsj j0123456789abcdef' + NL)
+    b.tourne(0.2)
+    verifie(len(lignes_sms(b)) == 1 and sum('smsj sans jeton lisible' in x for x in b.lignes) == 1
+            and any('numero illisible' in x for x in b.lignes),
+            'smsj : jeton illisible, ou numero absent : rien envoye, dit')
+    b.commande('sms 0611223344 sans jeton' + NL)
+    b.tourne(0.5, lambda: len(lignes_sms(b)) >= 2)
+    verifie(lignes_sms(b)[1][2:] == ['0611223344', 'ok'], 'sms et smse : toujours servis, verdict a quatre champs')
+    b.commande('smsj j00000000000000ff 0611223344 ' + 'x' * 5000 + NL)
+    b.tourne(0.3, lambda: len(lignes_sms(b)) >= 3)
+    verifie(lignes_sms(b)[2][2:] == ['0611223344', 'failed', 'j00000000000000ff'],
+            'smsj : ligne trop longue ecartee -> « failed » avec le jeton')
+    b.sans_identite('smsj')
+    # range
+    b2 = banc_d_appel()
+    for k in range(3):
+        sonne(b2)
+        b2.modem.sc['appels'] = []
+        b2.modem.envoie(*statut_appel(4, 0x05))
+        b2.tourne(0.5, lambda: len(lignes_appels(b2)) > k)
+        b2.tourne(0.25)
+    with open(b2.appels_log, 'rb') as f:
+        avant = f.read()
+    l1 = avant.index(b'\n') + 1
+    mode = os.stat(b2.appels_log).st_mode & 0o777
+    ino = os.stat(b2.appels_log).st_ino
+    b2.commande('range calls %d %d' % (l1 + 3, ino) + NL + 'range calls %d %d' % (len(avant) + 1, ino) + NL
+                + 'range autre 1 %d' % ino + NL + 'range calls -1 %d' % ino + NL + 'range calls %d' % l1 + NL
+                + 'range calls %d %d' % (l1, ino + 1) + NL)
+    b2.tourne(0.1)
+    with open(b2.appels_log, 'rb') as f:
+        verifie(f.read() == avant and sum(('rien fait' in x) for x in b2.lignes) == 6,
+                'range : coupure au milieu d une ligne, trop loin, nom inconnu, nombre faux, sans inode, '
+                'autre inode : rien touche')
+    b2.commande('range calls %d %d' % (l1, ino) + NL)
+    b2.tourne(0.1)
+    with open(b2.appels_log, 'rb') as f:
+        apres = f.read()
+    with open(b2.appels_log + '.range', 'rb') as f:
+        garde = f.read()
+    st = os.stat(b2.appels_log)
+    verifie(apres == avant[l1:] and garde == avant[:l1] and (st.st_mode & 0o777) == mode and st.st_ino != ino
+            and (os.stat(b2.appels_log + '.range').st_mode & 0o777) == mode,
+            'range : la premiere ligne sort du depot, gardee dans calls.range, memes droits, autre fichier')
+    # la même demande, en retard (le dépôt a déjà été remplacé) : rien
+    b2.commande('range calls %d %d' % (l1, ino) + NL)
+    b2.tourne(0.1)
+    with open(b2.appels_log, 'rb') as f:
+        verifie(f.read() == apres, 'range en retard (ancien inode) : le depot remplace n est pas coupe')
+    b2.commande('range calls %d %d' % (len(apres), os.stat(b2.appels_log).st_ino) + NL)
+    b2.tourne(0.1)
+    sonne(b2)
+    b2.modem.sc['appels'] = []
+    b2.modem.envoie(*statut_appel(4, 0x05))
+    b2.tourne(0.5, lambda: len(lignes_appels(b2)) == 1)
+    with open(b2.appels_log + '.range', 'rb') as f:
+        verifie(f.read() == avant and len(lignes_appels(b2)) == 1,
+                'range : depot vide puis nouvelle ligne ; rien de perdu (tout dans calls.range)')
+    # numéros de la carte
+    b3 = banc_d_appel(ecc=[ecc('999', 4), ecc('112', 0)])
+    b3.tourne(0.4, lambda: b3.d.urgences_carte)
+    b3.tourne(0.1)
+    verifie(b3.status_lu().get('ecc') == '112,999', 'ecc= : numeros de la carte, sans categories')
+    b3.d.pose_urgences_carte({str(100000 + k): 0 for k in range(20)})
+    b3.d.etat.publie()
+    verifie(len(b3.status_lu().get('ecc')) <= 60, 'ecc= : tient dans les 64 octets de zct')
+
+
+def cas_file_sms_bornee():
+    """Revue du shell 15 (vague 2) : un envoi qui partirait après les 900 s
+    de Messages pourrait partir deux fois ; il est refusé avant."""
+    NL = chr(10)
+    garde = zd.Sms.VERDICT_AVANT
+    b = Banc()
+    b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+    b.tourne(0.2, lambda: b.envoyes(0x040a))
+    b.tourne(0.1)
+    zd.Sms.VERDICT_AVANT = 60.0 * 2 + 0.3      # deux parties tiennent, pas trois
+    try:
+        b.commande('smsj j00000000000000aa 0611223344 ' + 'x' * 300 + NL)   # 2 parties : part
+        b.tourne(0.5, lambda: lignes_sms(b))
+        b.commande('smsj j00000000000000bb 0611223344 ' + 'y' * 400 + NL)   # 3 parties : trop long
+        b.tourne(0.5, lambda: len(lignes_sms(b)) >= 2)
+    finally:
+        zd.Sms.VERDICT_AVANT = garde
+    l = lignes_sms(b)
+    verifie(len(l) == 2 and l[0][2:] == ['0611223344', 'ok', 'j00000000000000aa']
+            and l[1][2:] == ['0611223344', 'failed', 'j00000000000000bb']
+            and len(b.modem.sms_envoyes) == 2 and any('trop attendu dans la file' in x for x in b.lignes),
+            'file des SMS : un envoi dont le verdict tomberait apres le delai de Messages est refuse, rien envoye')
+    verifie(zd.Sms.VERDICT_AVANT == 840.0, 'file des SMS : 840 s, une minute avant les 900 s de Messages')
+
+
+def cas_bandeau_sms():
+    """Revue du shell 4 (lot 6) : le bandeau d'un SMS reçu tient dans le
+    tampon de 1 023 octets de ztMETRO (0403), sans contrôle ni « | » de trop."""
+    t = zd.pour_le_shell('😀' * 300, 840)
+    verifie(len(t.encode()) <= 840 and t == '😀' * 210, 'bandeau : coupe en octets, jamais un caractere coupe')
+    verifie(zd.pour_le_shell('Ban\x1bque\x0c|X\r\t\x85', 120) == 'Ban que /X   ',
+            'bandeau : ESC, saut de page, CR, tab, C1 -> espace ; « | » -> « / »')
+    verifie(zd.champ('Ban\x1bque\x0c') == 'Ban que ' and zd.champ('') == '?',
+            'SMS_LOG : un expediteur en lettres sans caractere de controle')
+    b = Banc()
+    dits = []
+    b.d.etat.dire = lambda *l: dits.append(b''.join(l))
+    zd.Sms.previens(b.d.services[4], 'Ban\x1bque|X', '😀' * 400 + '\n|fin')
+    verifie(len(dits) == 1 and len(dits[0]) <= 255 and dits[0].count(b'|') == 2 and dits[0].endswith(b'\n')
+            and dits[0].count(b'\n') == 1 and not any(c < 0x20 for c in dits[0][:-1]),
+            'bandeau : une ligne de 255 octets au plus (tient sans 0403), deux « | », aucun controle')
+
+
+def tube_ztmetro_avant_0403(flux):
+    """La lecture du tube de ztMETRO AVANT 0403 (ztmetro.c, ctl_readable) :
+    tampon de 256, lignes par strchr, tampon vidé quand il est plein et la
+    suite prise pour une commande. -> les commandes lues."""
+    buf, cmds, i = b'', [], 0
+    while i < len(flux):
+        n = 255 - len(buf)
+        buf += flux[i:i + n]
+        i += n
+        while b'\n' in buf.split(b'\0')[0]:
+            ligne, buf = buf.split(b'\n', 1)
+            cmds.append(ligne)
+        if len(buf) == 255:
+            buf = b''
+    return cmds
+
+
+def tube_ztmetro_0403(flux):
+    """La même APRÈS 0403 (shell 4) : tampon de 1 024, une ligne trop longue
+    jetée entière, fin comprise."""
+    buf, cmds, i, saute = b'', [], 0, False
+    while i < len(flux):
+        n = 1023 - len(buf)
+        buf += flux[i:i + n]
+        i += n
+        while b'\n' in buf:
+            ligne, buf = buf.split(b'\n', 1)
+            if saute:
+                saute = False
+            else:
+                cmds.append(ligne)
+        if len(buf) == 1023:
+            buf, saute = b'', True
+    return cmds
+
+
+def cas_sms_long_bout_en_bout():
+    """Suite 1, lot 3 : un SMS de 240 caractères (deux parties) et un long en
+    plusieurs parties, de la réception (04:02) à SMS_LOG et à la ligne
+    donnée à ztMETRO. Aucune ligne de plus de 255 octets, et rien n'est
+    exécuté : la ligne passe dans la lecture du tube d'AVANT 0403 comme dans
+    celle d'après (shell 4), une commande, « notify ».
+    Le texte est hostile : il finit par des commandes du shell."""
+    num = '0611223344'
+    b = Banc()
+    b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+    dits = []
+    b.d.etat.dire = lambda *l: dits.append(b''.join(l))
+    piege = ' launch reboot' + chr(10) + 'restart'
+    ucs = 'é' * 2 + 'x' * (240 - 2 - len(piege)) + piege       # UCS-2 : é et le saut de ligne
+    texte = 'y' * (240 - len(' launch reboot')) + ' launch reboot'
+    # 240 caractères en GSM-7 : deux parties (153 + 87)
+    def udh(n, total, ref):
+        return bytes([5, 0, 3, ref, total, n])
+    recoit(b, pdu_deliver(num, texte[:153], udh=udh(1, 2, 0x21)), 31)
+    recoit(b, pdu_deliver(num, texte[153:], udh=udh(2, 2, 0x21)), 32)
+    b.tourne(0.4, lambda: len(lignes_sms(b)) >= 1)
+    # un long en UCS-2 : quatre parties de 67 caractères au plus
+    parts = [ucs[k:k + 67] for k in range(0, len(ucs), 67)]
+    for k, p in enumerate(parts):
+        recoit(b, pdu_deliver(num, ucs=p, udh=udh(k + 1, len(parts), 0x22)), 40 + k)
+    b.tourne(0.4, lambda: len(lignes_sms(b)) >= 2)
+    l = lignes_sms(b)
+    verifie(len(l) == 2 and l[0][3] == texte and l[1][3] == ucs.replace(chr(10), chr(92) + 'n')
+            and len(parts) == 4,
+            'sms long : 240 caracteres (2 parties GSM-7) et 4 parties UCS-2, entiers dans SMS_LOG')
+    verifie(l[0][4] == 'texte' and l[1][4] == 'texte' and zd.type_sms({'codage': '8bits'}) == 'donnees',
+            'SMS_LOG : cinquieme champ de type (texte ; donnees pour un SMS binaire), demande du shell 2')
+    recoit(b, b'\x07\x91', 49)
+    b.tourne(0.3, lambda: len(lignes_sms(b)) >= 3)
+    l = lignes_sms(b)
+    verifie(len(l) == 3 and l[2][2] == '?' and l[2][4] == 'illisible', 'SMS_LOG : un SMS illisible, type « illisible »')
+    dits = [x for x in dits if b'illisible' not in x]
+    flux = b''.join(dits)
+    lignes = flux.split(b'\n')[:-1]
+    verifie(len(lignes) == 2 and all(len(x) + 1 <= 255 for x in lignes)
+            and all(x.startswith(b'notify Messages|' + num.encode() + b'|') for x in lignes),
+            'sms long : deux bandeaux, chacun de 255 octets au plus, saut de ligne compris')
+    for nom, lecture in (('avant 0403', tube_ztmetro_avant_0403), ('apres 0403', tube_ztmetro_0403)):
+        cmds = lecture(flux)
+        verifie(len(cmds) == 2 and all(c.startswith(b'notify ') for c in cmds)
+                and not any(c.startswith((b'launch', b'restart')) for c in cmds),
+                'sms long : lecture du tube de ztMETRO %s : deux commandes « notify », rien d execute' % nom)
+    # contre-épreuve : la ligne d'AVANT (texte de 240 caractères, sans borne en
+    # octets) faisait partir « launch » : l'expéditeur place la commande juste
+    # après les 255 premiers octets
+    tete = b'notify Messages|' + num.encode() + b'|'
+    ancienne = tete + b'y' * (255 - len(tete)) + b'launch reboot\n'
+    verifie(any(c.startswith(b'launch') for c in tube_ztmetro_avant_0403(ancienne))
+            and not any(c.startswith(b'launch') for c in tube_ztmetro_0403(ancienne)),
+            'sms long : contre-epreuve, une ligne de 240 caracteres faisait partir « launch » sans 0403')
+
+
+def bus_lance(b, *args):
+    """Un client D-Bus d'ailleurs (busctl, dbus-monitor) pendant que le démon
+    du banc tourne et répond."""
+    import subprocess
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    b.tourne(4.0, lambda: p.poll() is not None)
+    if p.poll() is None:
+        p.kill()
+    return p.returncode, p.communicate()[0]
+
+
+def cas_casque():
+    """Demande du shell 16 (06-s16-bouton-casque.md § 2) : le sous-ensemble
+    de ModemManager que PipeWire lit, sur un vrai dbus-daemon privé, éprouvé
+    par busctl et dbus-monitor (pas par notre code)."""
+    import shutil
+    import subprocess
+    if not (shutil.which('dbus-daemon') and shutil.which('busctl') and shutil.which('dbus-monitor')):
+        verifie(False, 'casque : dbus-daemon, busctl, dbus-monitor presents')
+        return
+    NL = chr(10)
+    dd = subprocess.Popen(['dbus-daemon', '--session', '--nofork', '--print-address=1'],
+                          stdout=subprocess.PIPE, text=True)
+    adr = dd.stdout.readline().strip()
+    try:
+        b = Banc(casque=adr)
+        b.lance(0.5, lambda: b.status_lu().get('registered') == 'home')
+        A = '--address=' + adr
+        N, R, M = 'org.freedesktop.ModemManager1', '/org/freedesktop/ModemManager1', '/org/freedesktop/ModemManager1/Modem/0'
+        verifie(b.d.mm is not None and b.d.mm.bus is not None
+                and any('service ModemManager offert' in l for l in b.lignes), 'casque : nom pris sur le bus')
+        rc, out = bus_lance(b, 'busctl', A, 'call', N, R, 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects')
+        verifie(rc == 0 and out.startswith('a{oa{sa{sv}}} 1 "' + M + '"') and 'org.freedesktop.ModemManager1.Modem.Voice' in out
+                and '"State" i 8' in out, 'casque : GetManagedObjects, a{oa{sa{sv}}}, modem enregistre (State 8), Voice')
+        rc, out = bus_lance(b, 'busctl', A, 'get-property', N, M, 'org.freedesktop.ModemManager1.Modem.Voice', 'Calls')
+        verifie(rc == 0 and out.strip() == 'ao 0', 'casque : Voice.Calls vide sans appel')
+        mon = subprocess.Popen(['dbus-monitor', '--address', adr, "type='signal',sender='%s'" % N], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True)
+        b.tourne(0.3)
+        b.modem.sc['appels'] = [(5, NUMERO)]
+        sonne(b)
+        b.tourne(0.2)
+        C = '/org/freedesktop/ModemManager1/Call/1'
+        rc, out = bus_lance(b, 'busctl', A, 'call', N, C, 'org.freedesktop.DBus.Properties', 'GetAll', 's',
+                            'org.freedesktop.ModemManager1.Call')
+        verifie(rc == 0 and '"State" i 3' in out and '"Direction" i 1' in out and '"Number" s "%s"' % NUMERO in out,
+                'casque : appel entrant annonce, Call/1 sonne ici (3), entrant (1), numero (Q-B3)')
+        rc, out = bus_lance(b, 'busctl', A, 'call', N, M, 'org.freedesktop.ModemManager1.Modem.Voice', 'CreateCall',
+                            'a{sv}', '1', 'number', 's', '112')
+        verifie(rc != 0 and 'refus' in out and not b.envoyes(0x0201)
+                and any('demande de composer un numero : refuse' in l for l in b.lignes),
+                'casque : CreateCall refuse (un casque ne compose jamais, meme le 112)')
+        rc, out = bus_lance(b, 'busctl', A, 'call', N, C, 'org.freedesktop.ModemManager1.Call', 'Accept')
+        b.tourne(0.4, lambda: b.status_lu().get('call') == 'active')
+        verifie(rc == 0 and b.envoyes(0x0204) and b.status_lu().get('call') == 'active',
+                'casque : Accept -> 02:04 au modem, appel actif')
+        rc, out = bus_lance(b, 'busctl', A, 'call', N, C, 'org.freedesktop.ModemManager1.Call', 'Accept')
+        verifie(rc != 0, 'casque : Accept sur un appel deja en cours : refus (WrongState)')
+        rc, out = bus_lance(b, 'busctl', A, 'call', N, C, 'org.freedesktop.ModemManager1.Call', 'Hangup')
+        b.tourne(0.3, lambda: b.status_lu().get('call') == 'idle')
+        verifie(rc == 0 and b.envoyes(0x0203) and b.status_lu().get('call') == 'idle', 'casque : Hangup -> 02:03, fin')
+        rc, out = bus_lance(b, 'busctl', A, 'call', N, C, 'org.freedesktop.ModemManager1.Call', 'Hangup')
+        verifie(rc != 0 and 'objet inconnu' in out, 'casque : un appel fini n existe plus sur le bus')
+        b.tourne(0.3)
+        mon.terminate()
+        sig = mon.communicate()[0]
+        verifie('member=CallAdded' in sig and 'member=CallDeleted' in sig and sig.count('member=StateChanged') >= 2
+                and 'int32 3' in sig and 'int32 4' in sig and 'int32 7' in sig,
+                'casque : signaux CallAdded, StateChanged (3 -> 4 -> 7), CallDeleted, comme PipeWire les attend')
+        verifie(not any(NUMERO in l for l in b.lignes), 'casque : le numero jamais au journal')
+        # le bus tombe : dit, l'appel et le modem continuent, nouvel essai plus tard
+        dd.terminate()
+        dd.wait()
+        b.tourne(0.3)
+        verifie(b.d.mm.bus is None and 'mm-reprise' in b.d.minuteries and b.status_lu().get('modem') == 'en ligne'
+                and any('bus perdu' in l for l in b.lignes), 'casque : bus perdu -> dit, modem en ligne, reprise armee')
+        sonne(b)
+        verifie(b.status_lu().get('call') == 'incoming', 'casque : sans bus, les appels marchent comme avant')
+    finally:
+        if dd.poll() is None:
+            dd.terminate()
+    # sans témoin : rien
+    b = Banc()
+    verifie(b.d.mm is None and 'zmodem_mm' not in sys.modules or b.d.mm is None,
+            'casque : sans temoin casque-appels.on, aucun service sur le bus')
+
+
+def cas_contrat_musique():
+    """Vague 2, lot 3 (demande du shell 24) : la pause de la musique à
+    l'appel tient au contrat de call= ; ce cas casse si on le rompt."""
+    NL = chr(10)
+    b = banc_d_appel()
+    vus = []
+
+    def regarde():
+        st = os.stat(b.status)
+        vus.append((st.st_ino, b.status_lu().get('call')))
+    regarde()
+    sonne(b)
+    regarde()
+    b.commande('answer' + NL)
+    b.tourne(0.3, lambda: b.status_lu().get('call') == 'active')
+    regarde()
+    b.commande('hangup' + NL)
+    b.d.tour(0.05)          # UN tour : le changement doit déjà être publié
+    regarde()
+    verifie([c for _, c in vus] == ['idle', 'incoming', 'active', 'idle'],
+            'musique : call= idle, incoming, active, idle (cles et valeurs du contrat)')
+    verifie(len({i for i, _ in vus}) == 4 and not os.path.exists(b.status + '.neuf'),
+            'musique : chaque changement remplace le fichier (autre inode : IN_MOVED_TO), rien de laisse a cote')
+    verifie(all(c in zd.APPELS for _, c in vus) and b.status.endswith(os.path.join('ztoscorenetworking', 'status')),
+            'musique : nom du fichier et valeurs gardes (zd.APPELS)')
+    b = banc_d_appel()
+    b.commande('call 0612345678' + NL)
+    b.d.tour(0.05)
+    verifie(b.status_lu().get('call') == 'dialing', 'musique : appel sortant publie des le tour de la commande')
+
+
+def cas_volte_coupee():
+    """0.6, ligne 2.4 : la VoLTE née coupée ; ce que la cellule annonce au
+    journal ; call_path et volte dans l'état."""
+    b = banc_d_appel()
+    s = b.status_lu()
+    verifie('zmodem_ims' not in sys.modules and 'zims_sip' not in sys.modules,
+            'volte : sans temoin, les fichiers de la VoLTE ne sont pas meme charges')
+    verifie(b.d.ims is None and b.d.telephonie == 'arret' and s.get('volte') == 'off' and s.get('call_path') == '',
+            'volte : sans temoin, pas de service Ims ; volte=off, call_path vide')
+    verifie([l for l in b.lignes if l.startswith('cellule : ')] == ['cellule : volte=non urgence_ims=non'],
+            'volte : ce que la cellule annonce, au journal une fois')
+    appelle(b)
+    verifie(b.status_lu().get('call_path') == 'modem', 'volte : appel par le modem, call_path=modem')
+    b2 = Banc(volte=1, urgence_ims=1)
+    b2.lance(0.4, lambda: b2.status_lu().get('registered') == 'home')
+    verifie(b2.status_lu().get('volte') == 'available'
+            and 'cellule : volte=oui urgence_ims=oui' in b2.lignes and b2.d.ims is None,
+            'volte : la cellule l annonce : volte=available, rien de plus sans temoin')
+    b2.modem.inscription(3, etat=6)
+    b2.modem.inscription(2, etat=6)
+    b2.tourne(0.2)
+    verifie(b2.status_lu().get('volte') == 'available'
+            and len([l for l in b2.lignes if l.startswith('cellule : ')]) == 1,
+            'volte : meme annonce, pas redite')
+
+
+def cas_double_pile():
+    """0.6, ligne 2.3 : contexte IPv4v6 (0d:01 type 6), coupé à la naissance
+    (témoin donnees-ipv6.on), repli IPv4, lecture complète de 0d:09."""
+    NL = chr(10)
+    # lecture complète de 0d:09
+    cfg = bytearray(160)
+    cfg[0] = 2
+    cfg[3:7] = bytes([10, 64, 7, 9])
+    cfg[7:11] = bytes([212, 27, 40, 240])
+    cfg[0x17:0x1b] = bytes([10, 1, 2, 3])
+    cfg[0x2b:0x33] = V6_ID
+    cfg[0x33:0x43] = DNS6[0]
+    cfg[0x43:0x53] = DNS6[1]
+    cfg[0x63:0x73] = DNS6[0]
+    struct.pack_into('<H', cfg, 152, 1400)
+    r = ipc.lit_config_ip(bytes(cfg))
+    verifie(r == {'cid': 2, 'ip': '10.64.7.9', 'dns': ['212.27.40.240'], 'mtu': 1400, 'ipv6_id': V6_ID,
+                  'dns6': ['2001:db8::53'], 'pcscf4': ['10.1.2.3'], 'pcscf6': ['2001:db8::53', '2001:db8::54']},
+            '0d:09 complet : IPv4, DNS, identifiant IPv6 (8 derniers octets), DNS IPv6, P-CSCF v4 et v6, MTU')
+    c = ipc.lit_config_ip(bytes(cfg[:15]))
+    verifie(c['ip'] == '10.64.7.9' and c['ipv6_id'] is None and c['dns6'] == [] and c['pcscf6'] == []
+            and c['mtu'] == 1500 and ipc.lit_config_ip(bytes(14)) is None,
+            '0d:09 court (15 octets) : lu comme en 0.5.3, rien d IPv6 ; 14 octets : rien')
+    verifie(ipc.lien_local(V6_ID) == 'fe80::a1b:2c3d:4e5f:6071/64', 'lien local : fe80:: + identifiant, /64')
+    t = ipc.contexte_pdp(1, 'free', ipc.PROTO_IPV4V6)[3]
+    u = ipc.contexte_pdp(1, 'free')[3]
+    verifie(len(t) == 127 and [k for k in range(127) if t[k] != u[k]] == [2] and t[2] == 6
+            and ipc.contexte_pdp(2, 'ims', ipc.PROTO_IPV6, ipc.PCSCF_V6)[3][-1] == 2,
+            '0d:01 type 6 : 127 octets, un seul octet change (octet 2 : 06) ; demande de P-CSCF au dernier octet')
+    # sans le témoin : IPv4, comme en 0.5.3, même chez Free
+    b = Banc(v6_id=V6_ID)
+    b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+    b.commande('data on' + NL)
+    b.tourne(0.5, lambda: donnees_montees(b))
+    verifie(b.envoyes(0x0d01)[0][3][2] == 2 and b.status_lu().get('data_v6') == '0'
+            and b.ip.faites('sysctl', '-qw', 'net.ipv6.conf.rmnet0.disable_ipv6=1')
+            and not b.ip.faites('ip', '-6'),
+            'double pile : sans le temoin, contexte IPv4 et IPv6 coupe sur rmnet0 (naissance coupee)')
+    # avec le témoin : type 6, lien local, annonces de routeur, DNS v4 et v6
+    b = Banc(v6_id=V6_ID, ipv6_on=True)
+    b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+    b.commande('data on' + NL)
+    b.tourne(0.5, lambda: donnees_montees(b))
+    d = b.envoyes(0x0d01)
+    verifie(len(d) == 1 and d[0][3][:3] == bytes([1, 1, 6]) and d[0][3][104:] == bytes(23)
+            and any('contexte cid 1, apn free, IPv4v6' in l for l in b.lignes),
+            'double pile : 0d:01 type 6 (IPv4v6), le reste comme en service')
+    s = b.ip.faites('sysctl')
+    verifie(s == [('sysctl', '-qw', 'net.ipv6.conf.rmnet0.accept_ra=1', 'net.ipv6.conf.rmnet0.accept_ra_defrtr=1',
+                   'net.ipv6.conf.rmnet0.ra_defrtr_metric=700', 'net.ipv6.conf.rmnet0.disable_ipv6=0')]
+            and b.ip.cmds.index(s[0]) < b.ip.cmds.index(('ip', 'link', 'set', 'rmnet0', 'up')),
+            'double pile : annonces de routeur acceptees, route de metrique 700, avant de lever le lien')
+    v6 = ('ip', '-6', 'addr', 'replace', 'fe80::a1b:2c3d:4e5f:6071/64', 'dev', 'rmnet0', 'scope', 'link')
+    verifie(v6 in b.ip.cmds and b.ip.cmds.index(v6) > b.ip.cmds.index(('ip', 'link', 'set', 'rmnet0', 'up'))
+            and b.ip.faites('ip', 'addr', 'replace', '10.64.7.9/32', 'dev', 'rmnet0')
+            and b.ip.faites('ip', 'route', 'replace', 'default', 'dev', 'rmnet0', 'metric', '700'),
+            'double pile : IPv4 comme avant, plus fe80::identifiant/64 pose apres la levee du lien')
+    verifie(b.ip.faites('resolvectl', 'dns', 'rmnet0', '212.27.40.240', '212.27.40.241', '2001:db8::53', '2001:db8::54')
+            and b.status_lu().get('data_v6') == '1' and b.status_lu().get('data') == '1',
+            'double pile : DNS IPv4 et IPv6 donnes a systemd-resolved, data_v6=1')
+    b.sans_identite('double pile')
+    b.ip.cmds = []
+    b.commande('data off' + NL)
+    b.tourne(0.4, lambda: any('contexte arrete' in l for l in b.lignes))
+    verifie(b.ip.faites('sysctl', '-qw', 'net.ipv6.conf.rmnet0.disable_ipv6=1')
+            and b.ip.faites('ip', 'addr', 'flush', 'dev', 'rmnet0') and b.status_lu().get('data_v6') == '0',
+            'double pile : a la coupure, adresses retirees, IPv6 recoupe sur rmnet0, data_v6=0')
+    # le réseau ne donne pas d'identifiant (option non activée) : comme en IPv4
+    b = Banc(ipv6_on=True)
+    b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+    b.commande('data on' + NL)
+    b.tourne(0.5, lambda: donnees_montees(b))
+    verifie(b.envoyes(0x0d01)[0][3][2] == 6 and b.status_lu().get('data_v6') == '0' and donnees_montees(b)
+            and b.ip.faites('sysctl', '-qw', 'net.ipv6.conf.rmnet0.disable_ipv6=1') and not b.ip.faites('ip', '-6')
+            and b.ip.faites('resolvectl', 'dns', 'rmnet0', '212.27.40.240', '212.27.40.241')
+            and any('pas d IPv6 donnee par le reseau' in l for l in b.lignes),
+            'double pile : pas d identifiant IPv6 du reseau, service en IPv4 comme aujourd hui')
+    # le modem refuse le type 6 : repli IPv4, jusqu'au prochain démarrage du modem
+    b = Banc(v6_id=V6_ID, ipv6_on=True, refus_v6=True)
+    b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+    b.commande('data on' + NL)
+    b.tourne(1.0, lambda: donnees_montees(b))
+    verifie([x[3][2] for x in b.envoyes(0x0d01)] == [6, 2] and donnees_montees(b)
+            and b.status_lu().get('data_v6') == '0'
+            and any('IPv4v6 pas abouti, IPv4 seul' in l for l in b.lignes),
+            'double pile refusee par le modem : un essai en type 6, puis IPv4, donnees en service')
+    b.commande('data off' + NL)
+    b.tourne(0.4, lambda: any('contexte arrete' in l for l in b.lignes))
+    b.commande('data on' + NL)
+    b.tourne(0.5, lambda: donnees_montees(b))
+    verifie([x[3][2] for x in b.envoyes(0x0d01)] == [6, 2, 2], 'double pile refusee : pas reessayee tant que le modem tourne')
+    b.modem.coupe()
+    b.modem.sc['refus_v6'] = False
+    b.tourne(1.5, lambda: b.status_lu().get('data_v6') == '1')
+    verifie(b.status_lu().get('data_v6') == '1' and b.envoyes(0x0d01)[-1][3][2] == 6,
+            'double pile : reessayee apres un redemarrage du modem')
+    # le réseau ne donne que l'IPv6
+    b = Banc(v6_id=V6_ID, ipv6_on=True, v6_seul=True)
+    b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+    b.commande('data on' + NL)
+    b.tourne(0.5, lambda: donnees_montees(b))
+    verifie(donnees_montees(b) and not b.ip.faites('ip', 'addr', 'replace') and b.ip.faites('ip', '-6', 'addr', 'replace')
+            and not b.ip.faites('ip', 'route', 'replace')
+            and b.ip.faites('resolvectl', 'dns', 'rmnet0', '2001:db8::53', '2001:db8::54'),
+            'double pile : IPv6 seule donnee, ni adresse ni route IPv4, DNS IPv6')
+    # le choix gardé : « NOM TYPE » dans <etat>/apn
+    b = Banc(v6_id=V6_ID, ipv6_on=True, apn_garde='free ipv4')
+    verifie(zd.type_de_contexte(b.etat, '20815') == ipc.PROTO_IPV4 and zd.candidats_apn(b.etat, '20815') == ['free', 'internet'],
+            'apn garde « free ipv4 » : IPv4 force, meme avec le temoin')
+    b = Banc(apn_garde='autre ipv4v6')
+    verifie(zd.type_de_contexte(b.etat, '20801') == ipc.PROTO_IPV4V6
+            and zd.candidats_apn(b.etat, '20801') == ['autre', 'internet']
+            and zd.type_de_contexte(b.etat + '-absent', '20801') == ipc.PROTO_IPV4
+            and zd.type_de_contexte(b.etat + '-absent', '20815') == ipc.PROTO_IPV4V6,
+            'type du contexte : second mot du choix garde, sinon la table (Free : IPv4v6), sinon IPv4')
+    for mauvais in ('free ipv6x', 'free ipv4 de trop', 'fr ee\tipv4 x'):
+        with open(os.path.join(b.etat, 'apn'), 'w') as f:
+            f.write(mauvais + NL)
+        if zd.apn_garde(b.etat) != (None, None):
+            verifie(False, 'apn garde mal forme accepte : %r' % mauvais)
+            break
+    else:
+        verifie(True, 'apn garde mal forme : ne vaut rien (ni nom ni type)')
+
+
+def cas_bascule_ipv6():
+    """0.6, lot 9 : la bascule « IPv6 actif par défaut chez Free », dans les
+    deux sens. Elle reste coupée dans le dépôt (DOUBLE_PILE_PAR_DEFAUT =
+    False) jusqu'à la séance V6."""
+    NL = chr(10)
+
+    def type_envoye(**sc):
+        b = Banc(v6_id=V6_ID, **sc)
+        b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+        b.commande('data on' + NL)
+        b.tourne(0.5, lambda: donnees_montees(b))
+        return b.envoyes(0x0d01)[0][3][2], b.status_lu().get('data_v6')
+    verifie(zd.DOUBLE_PILE_PAR_DEFAUT is False, 'bascule IPv6 : coupee dans le depot, jusqu a la seance V6')
+    verifie(type_envoye() == (2, '0') and type_envoye(ipv6_on=True) == (6, '1'),
+            'bascule coupee : IPv4 par defaut, double pile avec donnees-ipv6.on (comme au lot 3)')
+    zd.DOUBLE_PILE_PAR_DEFAUT = True
+    try:
+        verifie(type_envoye() == (6, '1'), 'bascule faite : double pile par defaut chez Free, sans temoin')
+        b = Banc(v6_id=V6_ID)
+        open(os.path.join(b.ztos_etc, 'donnees-ipv6.off'), 'w').close()
+        b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+        b.commande('data on' + NL)
+        b.tourne(0.5, lambda: donnees_montees(b))
+        verifie(b.envoyes(0x0d01)[0][3][2] == 2 and b.status_lu().get('data_v6') == '0',
+                'bascule faite : donnees-ipv6.off (dans /etc/ztos) coupe la double pile')
+        b = Banc(v6_id=V6_ID, refus_v6=True)
+        b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+        b.commande('data on' + NL)
+        b.tourne(1.0, lambda: donnees_montees(b))
+        verifie([x[3][2] for x in b.envoyes(0x0d01)] == [6, 2] and donnees_montees(b),
+                'bascule faite : un refus du modem repasse en IPv4 (repli du lot 3), donnees en service')
+        verifie(zd.type_de_contexte(b.etat + '-absent', '20801') == ipc.PROTO_IPV4,
+                'bascule faite : un autre reseau que Free reste en IPv4')
+    finally:
+        zd.DOUBLE_PILE_PAR_DEFAUT = False
+
+
+def cas_compteur():
+    """0.6 : compteur de données, côté démon."""
+    NL = chr(10)
+    b = Banc()
+    b.ip.octets = (5000, 700)          # déjà passés avant la mise en service : pas comptés
+    b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+    verifie(b.status_lu().get('data_rx') == '0' and b.status_lu().get('data_tx') == '0', 'compteur : 0 au depart')
+    b.commande('data on' + NL)
+    b.tourne(0.5, lambda: donnees_montees(b))
+    b.ip.octets = (5000 + 123456, 700 + 789)
+    b.tourne(0.1)
+    verifie(b.status_lu().get('data_rx') == '0', 'compteur : pas releve avant le delai (aucun reveil pour lui)')
+    b.commande('data off' + NL)
+    b.tourne(0.4, lambda: any('contexte arrete' in l for l in b.lignes))
+    st = b.status_lu()
+    p = os.path.join(b.etat, 'compteur')
+    lu = dict(l.split('=') for l in open(p).read().split())
+    verifie(st.get('data_rx') == '123456' and st.get('data_tx') == '789' and lu['rx'] == '123456' and lu['tx'] == '789'
+            and (os.stat(p).st_mode & 0o777) == 0o600,
+            'compteur : releve a la coupure, publie (data_rx, data_tx) et garde dans <etat>/compteur (0600)')
+    # hors service, les octets de l'interface ne comptent pas ; le module rechargé repart de zéro
+    b.ip.octets = (10, 5)
+    b.commande('data on' + NL)
+    b.tourne(0.5, lambda: donnees_montees(b))
+    b.ip.octets = (10 + 1000, 5 + 100)
+    zd.Reglages.releve_compteur, garde = 0.01, zd.Reglages.releve_compteur
+    try:
+        b.tourne(0.15, lambda: b.status_lu().get('data_rx') == '124456')
+    finally:
+        zd.Reglages.releve_compteur = garde
+    verifie(b.status_lu().get('data_rx') == '124456' and b.status_lu().get('data_tx') == '889',
+            'compteur : releve en service au delai ; seuls les octets passes en service comptent')
+    # un démon relancé reprend le cumul
+    b3 = Banc()
+    with open(os.path.join(b3.etat, 'compteur'), 'w') as f:
+        f.write('rx=42\ntx=7\ndepuis=1700000000\n')
+    d = [s for s in b3.d.services if isinstance(s, zd.Donnees)][0]
+    d.compteur_lu()
+    verifie(d.total == [42, 7] and d.depuis == 1700000000, 'compteur : cumul relu au demarrage du demon')
+    with open(os.path.join(b3.etat, 'compteur'), 'w') as f:
+        f.write('rx=abc\n')
+    d.total = [1, 2]
+    d.compteur_lu()
+    verifie(d.total == [1, 2], 'compteur : fichier illisible, rien de pris')
+    # « data zero »
+    b.commande('data zero' + NL)
+    b.tourne(0.1, lambda: b.status_lu().get('data_rx') == '0')
+    verifie(b.status_lu().get('data_rx') == '0' and b.status_lu().get('data_tx') == '0'
+            and any('compteur remis a zero' in l for l in b.lignes) and donnees_montees(b),
+            'data zero : compteur remis a zero, donnees gardees')
+    # sans compteur lisible (interface absente) : rien ne casse
+    b4 = Banc()
+    b4.lance(0.4, lambda: b4.status_lu().get('registered') == 'home')
+    b4.commande('data on' + NL)
+    b4.tourne(0.5, lambda: donnees_montees(b4))
+    b4.commande('data off' + NL)
+    b4.tourne(0.4, lambda: any('contexte arrete' in l for l in b4.lignes))
+    verifie(b4.status_lu().get('data_rx') == '0' and not os.path.exists(os.path.join(b4.etat, 'compteur')),
+            'compteur : interface sans statistiques, rien compte, rien ecrit')
+
+
 def cas_choix_donnees():
     """0.5.3.1 : le choix « données mobiles » gardé dans <etat>/donnees et relu
     au démarrage ; donnees.off l'emporte ; sans fichier, rien."""
@@ -1470,18 +2691,120 @@ def cas_redemarrage():
     # échecs : poignée de main fausse, jusqu'à la panne, puis plus rien
     b2 = Banc(poignee=(0xdead, 0))
     b2.lance(1.0, lambda: b2.status_lu().get('modem') == 'panne')
-    verifie(b2.status_lu().get('modem') == 'panne'
+    verifie(b2.status_lu().get('modem') == 'panne' and b2.status_lu().get('modem_cause') == 'demarrage'
             and b2.d.mesures.c['echecs_demarrage'] == zd.Reglages.reprises_max + 1,
-            'echecs de demarrage : reprises bornees, puis modem=panne')
+            'echecs de demarrage : reprises bornees, puis modem=panne, modem_cause=demarrage')
+    # 0.6 (ligne 2.6) : plus jamais d'arrêt. En panne, un essai toutes les
+    # Reglages.reprise_panne ; la panne reste affichée pendant l'essai
     n = b2.d.mesures.c['demarrages_modem']
-    verifie(b2.d.tour() is False and not b2.d.minuteries and b2.d.mesures.c['demarrages_modem'] == n,
-            'echecs de demarrage : plus aucun reveil apres la panne')
+    vus = set()
+    b2.tourne(zd.Reglages.reprise_panne * 3.5, lambda: vus.add(b2.status_lu().get('modem')))
+    verifie(b2.d.mesures.c['demarrages_modem'] >= n + 2 and vus == {'panne'} and 'reprise' in b2.d.minuteries
+            and sum('modem en panne' in l for l in b2.lignes) == 1,
+            'panne : un nouvel essai a chaque delai, modem=panne tout du long, dit une fois au journal')
+    b2.modem.sc['poignee'] = (0xa00d, 0xaf00)       # le modem répond de nouveau
+    b2.tourne(1.0, lambda: b2.status_lu().get('registered') == 'home')
+    st = b2.status_lu()
+    verifie(st.get('modem') == 'en ligne' and st.get('modem_cause') == '' and st.get('registered') == 'home'
+            and 'modem-tenu' in b2.d.minuteries, 'panne : le modem revient, en ligne, cause retiree, inscrit')
+    # revue du shell 14, R3 : les échecs ne repartent de 0 que quand le modem a tenu
+    verifie(b2.d.echecs > 0, 'panne : compteur d echecs garde tant que le modem n a pas tenu (R3)')
+    b2.d.minuteries.pop('modem-tenu')[1]()
+    verifie(b2.d.echecs == 0, 'panne : modem tenu (Reglages.modem_tenu) -> compteur d echecs a zero')
+    b2.modem.coupe()
+    b2.tourne(0.05, lambda: b2.status_lu().get('modem') == 'redemarrage')
+    verifie(b2.status_lu().get('modem_cause') == 'perdu', 'modem perdu : modem_cause=perdu pendant le redemarrage')
     # modem qui ne passe jamais en ligne
     b3 = Banc(statut=boot.DEMARRAGE)
     b3.lance(0.1)
     verifie(any('pas en ligne' in l for l in b3.lignes) and b3.d.fd_ipc is None,
             'modem pas en ligne : canaux non ouverts, reprise prevue')
     b.sans_identite('redemarrage')
+
+
+def cas_jamais_failed():
+    """0.6, ligne 2.6 : zmodemd ne finit plus en « failed »."""
+    # une erreur à nous pendant un tour : dite sans son message, modem repris
+    b = Banc()
+    b.lance(0.4, lambda: b.status_lu().get('registered') == 'home')
+    signal_ = [s for s in b.d.services if isinstance(s, zd.Signal)][0]
+    vrai = signal_.message
+
+    def casse(m):
+        if m.commande == ipc.DISP_RSSI_INFO:
+            signal_.message = vrai
+            raise ValueError('secret %s' % IMSI)
+        vrai(m)
+    signal_.message = casse
+    b.modem.signal(60, 85)
+    fin = time.monotonic() + 1.0
+    vivant = True
+    while time.monotonic() < fin and b.status_lu().get('modem_cause') != 'interne':
+        vivant = b.d.tour_garde(0.005) and vivant
+        b.modem.pompe()
+    verifie(vivant and any(l.startswith('modem perdu : erreur interne (ValueError, test-zmodemd.py:')
+                              for l in b.lignes)
+            and b.status_lu().get('modem') == 'redemarrage' and b.status_lu().get('modem_cause') == 'interne',
+            'erreur interne : dite (type, fichier, ligne), modem=redemarrage, modem_cause=interne, le demon tourne')
+    b.sans_identite('erreur interne')
+    verifie(not any('secret' in l for l in b.lignes), 'erreur interne : jamais le message de l erreur')
+    b.tourne(1.0, lambda: b.status_lu().get('registered') == 'home')
+    verifie(b.status_lu().get('modem') == 'en ligne' and b.status_lu().get('modem_cause') == '',
+            'erreur interne : le modem est repris, de nouveau en ligne')
+    # une erreur à nous au démarrage du modem : même traitement
+    b = Banc()
+    b.mat.ouvre_canaux = lambda: (_ for _ in ()).throw(KeyError('x'))
+    b.lance(0.05)
+    verifie(any(l.startswith('demarrage : erreur interne (KeyError, ') for l in b.lignes)
+            and 'reprise' in b.d.minuteries and b.status_lu().get('modem_cause') == 'interne',
+            'erreur interne au demarrage : dite, reprise prevue')
+    # tourne() rend 0 à l'arrêt demandé, même en panne
+    b = Banc(poignee=(0xdead, 0))
+    b.lance(1.0, lambda: b.status_lu().get('modem') == 'panne')
+    b.d.arret = True
+    b.d.minuteries.clear()
+    verifie(b.d.tourne(0.01) == 0, 'arret demande en panne : code 0 (pas « failed »)')
+    # l'état d'un arrêt franc (« zmodemd.py panne CAUSE », le lanceur)
+    r = tempfile.mkdtemp(prefix='zmodemd-panne-')
+    st = os.path.join(r, 'run', 'ztoscorenetworking', 'status')
+    dit = []
+    verifie(zd.publie_panne(st, 'nv', dit.append, prevenir=lambda: dit.append('prevenu')),
+            'panne du lanceur : etat publie')
+    with open(st) as f:
+        lu = dict(l.split('=', 1) for l in f.read().splitlines())
+    verifie(lu.get('modem') == 'panne' and lu.get('modem_cause') == 'nv' and lu.get('sim') == 'inconnu'
+            and lu.get('call') == 'idle' and 'prevenu' in dit,
+            'panne du lanceur : modem=panne, modem_cause=nv, le reste vide, ztMETRO prevenu')
+    zd.publie_panne(st, 'n importe quoi\nmodem=en ligne', dit.append, prevenir=lambda: None)
+    with open(st) as f:
+        t = f.read()
+    verifie('modem_cause=lanceur\n' in t and t.count('modem=') == 1,
+            'panne du lanceur : une cause hors liste devient « lanceur », rien d injecte dans l etat')
+    # main : « panne » ne passe jamais par-dessus l'état d'un démon en marche
+    run = os.path.join(r, 'run', 'zmodemd')
+    p = zd.Proprietaire(run, proc=os.path.join(r, 'proc-vide'))
+    os.makedirs(p.proc)
+    p.prend()
+    avant = open(st).read()
+    code = en_enfant(lambda: zd.main(['panne', 'module', '--run', run, '--status', st]))
+    verifie(code == 1 and open(st).read() == avant, 'panne : refusee quand un zmodemd tient le verrou, etat laisse')
+    os.close(p.fd)
+    code = en_enfant(lambda: zd.main(['panne', 'module', '--run', run, '--status', st]))
+    verifie(code == 0 and 'modem_cause=module\n' in open(st).read(), 'panne : sans demon, etat ecrit, code 0')
+    verifie(zd.ARRET_FRANC == 3, 'arret franc : code 3 (celui du lanceur et de l unite)')
+
+
+def en_enfant(action):
+    """Le code de sortie de l'action, dans un processus à part (un verrou
+    flock tenu par ce processus-ci ne s'y voit que d'un autre)."""
+    pid = os.fork()
+    if pid == 0:
+        try:
+            sys.stdout = open(os.devnull, 'w')
+            os._exit(action())
+        except BaseException:
+            os._exit(99)
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 
 
 def cas_tiroir():
@@ -1814,8 +3137,10 @@ def cas_historique_appels():
     b.modem.sc['appels'] = []
     b.modem.envoie(*statut_appel(4, 0x05))
     b.tourne(0.3, lambda: b.status_lu().get('call') == 'idle')
-    verifie(not lignes_appels(b) and any('sans numero' in x for x in b.lignes),
-            'historique : appel sans numero -> pas de ligne (calls_load l ecarterait), dit')
+    l = lignes_appels(b)
+    verifie(len(l) == 1 and l[0][0] == 'missed' and l[0][2] == '' and l[0][4] == 'ended'
+            and any('numero masque' in x for x in b.lignes),
+            'historique : appel masque -> ligne au numero vide (demande du shell 21), dit')
 
 
 def cas_appel_entrant():
@@ -1983,28 +3308,233 @@ def cas_son_d_appel():
             'son : aucun message 09:xx recu par le modem (simulation)')
     verifie(sum('simulation, rien' in l for l in b.lignes) == len(son.simule),
             'son : chaque etape simulee est au journal')
-    src = inspect.getsource(zd.SonDAppel)
-    verifie(not any(x in src for x in ('open(', 'envoie(', '.write(', 'ecrit_texte(')),
-            'son : SonDAppel n a ni ecriture de fichier ni envoi au modem')
+    verifie(son.faites == [] and son.ouvrier is None and not son.reel,
+            'son : pilote sans call_libre ni call_voies : simulation, rien fait, aucun fil lance')
     # sans appel : speaker et mute ne font rien ; mot mal forme : au journal
     n = len(son.simule)
     b.commande('speaker on\nmute on\nspeaker\n')
     b.tourne(0.1)
     verifie(len(son.simule) == n + 0 and 'speaker : on ou off' in b.lignes,
             'son : sans appel, rien ; « speaker » sans argument au journal')
-    # « reel » refusé
+    # « reel » forcé : refusé (c'est le pilote qui décide)
     zd.Reglages.son_d_appel = 'reel'
     try:
         b2 = Banc()
-        verifie(any('« reel » refuse' in l for l in b2.lignes), 'son : « reel » refuse, simulation')
+        verifie(any('« reel » refuse' in l for l in b2.lignes) and not b2.d.son.pilote_dit_reel(),
+                'son : « reel » refuse, le pilote decide')
     finally:
-        zd.Reglages.son_d_appel = 'simulation'
+        zd.Reglages.son_d_appel = 'pilote'
 
 
 def appelle(b, texte='call %s\n' % NUMERO):
     b.commande(texte)
     b.tourne(0.1, lambda: b.envoyes(0x0201))
     return b.envoyes(0x0201)
+
+
+def son_lu(b, nom):
+    try:
+        with open(os.path.join(b.abox, nom)) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+SON_ALLUME = {'call_libre': 'Y', 'call_voies': '1', 'call_bt': '0', 'call_speaker': '0', 'call': '0', 'ipc': ''}
+
+
+def cas_son_reel():
+    """0.6, lot 8 : le son des appels allumé par défaut (décision de x13alx).
+    Réel quand le pilote le dit (S15-1), écritures dans un fil à part
+    (S15-2), VSS arrêté et remis à zéro (S15-3), casque (S15-4). Faux
+    pilote : de simples fichiers."""
+    NL = chr(10)
+    b = banc_d_appel(son=dict(SON_ALLUME))
+    son = b.d.son
+    b.tourne(0.3, lambda: ('abox', 'ipc', '1 0 0xa0') in son.faites)
+    verifie(son.faites == [('abox', 'ipc', '1 0 0xa0')] and son_lu(b, 'ipc') == '1 0 0xa0' and not son.simule,
+            'son reel : call_libre=Y et call_voies=1 : ABOX_START_VSS ecrit pour de bon au CP en ligne')
+    # écriture lente de call=1 : la boucle du démon n'attend pas
+    lent = zd.SonDAppel._ecrit
+
+    def ecrit_lent(self, p, v):
+        if p == 'call' and v == 1:
+            time.sleep(0.4)
+        return lent(self, p, v)
+    zd.SonDAppel._ecrit = ecrit_lent
+    try:
+        sonne(b)
+        b.commande('answer' + NL)
+        t0 = time.monotonic()
+        b.tourne(0.15, lambda: b.status_lu().get('call') == 'active')
+        verifie(b.status_lu().get('call') == 'active' and time.monotonic() - t0 < 0.35
+                and not [r for r in b.modem.recus if r[0] == 0x09],
+                'son reel : call=1 lent (S15-2) : l appel passe actif sans attendre, 09:xx pas encore envoyes')
+        b.tourne(1.0, lambda: len([r for r in b.modem.recus if r[0] == 0x09]) >= 4)
+    finally:
+        zd.SonDAppel._ecrit = lent
+    neuf = [(r[0], r[1], r[3]) for r in b.modem.recus if r[0] == 0x09]
+    verifie(son_lu(b, 'call_speaker') == '0' and son_lu(b, 'call') == '1'
+            and neuf == [(9, 9, b'\x01'), (9, 2, b'\x00'), (9, 3, b'\x01\x00'), (9, 1, b'\x01\x04')]
+            and son.faites[1:3] == [('abox', 'call_speaker', 0), ('abox', 'call', 1)],
+            'son reel : call_speaker=0, call=1 ecrits, PUIS 09:09, 09:02, 09:03, 09:01 envoyes au modem')
+    b.commande('speaker on' + NL)
+    b.tourne(0.3, lambda: son_lu(b, 'call_speaker') == '1')
+    verifie(son_lu(b, 'call_speaker') == '1', 'son reel : haut-parleur pendant l appel')
+    b.commande('hangup' + NL)
+    b.tourne(0.4, lambda: son_lu(b, 'call') == '0')
+    verifie(son_lu(b, 'call') == '0' and [(r[0], r[1], r[3]) for r in b.modem.recus if r[0] == 0x09][-1] == (9, 9, b'\x00'),
+            'son reel : fin d appel, 09:09 [0] puis call=0')
+    # le CP redémarre : STOP puis RESET et START (S15-3)
+    n = len(son.faites)
+    b.modem.coupe()
+    b.tourne(1.5, lambda: ('abox', 'ipc', '1 0 0xa0') in son.faites[n:] and b.status_lu().get('modem') == 'en ligne')
+    verifie([x for x in son.faites[n:] if x[1] == 'ipc'] == [('abox', 'ipc', '1 0 0xa1'), ('abox', 'ipc', '1 0 0xa2'),
+                                                           ('abox', 'ipc', '1 0 0xa0')],
+            'son reel : CP perdu puis revenu : 0xa1, puis 0xa2 et 0xa0 (abox_modem_notifier)')
+    # le pilote refuse call=1 : l'appel et le modem continuent
+    b = banc_d_appel(son=dict(SON_ALLUME))
+    os.remove(os.path.join(b.abox, 'call'))
+    os.mkdir(os.path.join(b.abox, 'call'))
+    sonne(b)
+    b.commande('answer' + NL)
+    b.tourne(0.6, lambda: len([r for r in b.modem.recus if r[0] == 0x09]) >= 4)
+    verifie(b.status_lu().get('call') == 'active' and b.status_lu().get('modem') == 'en ligne'
+            and any('call=1 refuse par le pilote' in l for l in b.lignes)
+            and len([r for r in b.modem.recus if r[0] == 0x09]) == 4,
+            'son reel : call=1 refuse par le pilote : dit, l appel et le modem continuent, etapes suivantes faites')
+    # sans call_voies : simulation
+    b = banc_d_appel(son=dict(SON_ALLUME, call_voies='0'))
+    sonne(b)
+    b.commande('answer' + NL)
+    b.tourne(0.3, lambda: b.status_lu().get('call') == 'active')
+    verifie(son_lu(b, 'call') == '0' and b.d.son.simule and not b.d.son.faites
+            and not [r for r in b.modem.recus if r[0] == 0x09],
+            'son : call_voies=0 (son coupe ou garde) : simulation, rien ecrit ni envoye')
+    # casque (S15-4)
+    for code, attendu_hp in ((0, None), (1, '0')):
+        b = banc_d_appel(son=dict(SON_ALLUME, call_bt='1', call_speaker='9'), bt_code=code)
+        sonne(b)
+        b.commande('answer' + NL)
+        b.tourne(0.8, lambda: son_lu(b, 'call') == '1' and len([r for r in b.modem.recus if r[0] == 0x09]) >= 4)
+        b.commande('hangup' + NL)
+        b.tourne(0.8, lambda: ('bt', 'off') in b.d.son.faites or (code and son_lu(b, 'call') == '0'))
+        with open(b.zson_bt + '.appels') as f:
+            appels = f.read().split()
+        f = [x for x in b.d.son.faites if x[1] in ('call', 'call_speaker') or x[0] == 'bt']
+        if code == 0:
+            verifie(appels == ['on', 'off'] and f == [('bt', 'on'), ('abox', 'call', 1), ('abox', 'call', 0), ('bt', 'off')]
+                    and son_lu(b, 'call_speaker') == '9',
+                    'casque : zson-bt-appel on avant call=1, call_speaker pas ecrit, off apres call=0')
+        else:
+            verifie(appels == ['on', 'off'] and son_lu(b, 'call_speaker') == attendu_hp
+                    and ('abox', 'call_speaker', 0) in f and f.index(('bt', 'rendre')) < f.index(('abox', 'call_speaker', 0)),
+                    'casque pas pris (code 1) : rendu tout de suite (off, R5-bis), puis ecouteur comme d habitude')
+
+
+def cas_appel_et_panne():
+    """Suite 1, lot 2 : le modem qui tombe pendant un appel, et le DSP du son
+    qui ne répond plus pendant un appel. L'état publié finit propre
+    (call_result, son rendu, pas d'appel fantôme) ; accordé avec SonDAppel
+    et le contrat du shell 14 (S15-3, S15-4 complété)."""
+    NL = chr(10)
+    d09 = lambda b: [(r[1], r[3]) for r in b.modem.recus if r[0] == 0x09]
+    # 1. modem perdu pendant un appel au son réel
+    b = banc_d_appel(son=dict(SON_ALLUME), oreille=True)
+    son = b.d.son
+    sonne(b)
+    b.modem.sc['appels'] = [(1, NUMERO)]
+    b.commande('answer' + NL)
+    b.tourne(0.8, lambda: son_lu(b, 'call') == '1' and len(d09(b)) >= 4)
+    verifie(b.status_lu().get('call') == 'active' and son_lu(b, 'call') == '1'
+            and oreille_lue(b, 'ear_detect') == '1', 'panne : appel actif, son et oreille en service')
+    b.modem.coupe()
+    b.tourne(0.6, lambda: son_lu(b, 'call') == '0' and ('abox', 'ipc', '1 0 0xa1') in son.faites)
+    s = b.status_lu()
+    l = lignes_appels(b)
+    verifie(s.get('call') == 'idle' and s.get('call_result') == 'drop' and s.get('call_number') == ''
+            and s.get('call_path') == '' and len(l) == 1 and l[0][4] == 'drop',
+            'modem perdu : call=idle, call_result=drop, numero efface, historique « drop »')
+    verifie(son_lu(b, 'call') == '0' and not son.en_marche and ('abox', 'ipc', '1 0 0xa1') in son.faites
+            and oreille_lue(b, 'ear_detect') == '0' and b.d.oreille.fd is None,
+            'modem perdu : son rendu (call=0, VSS arrete), oreille eteinte')
+    verifie(any('09:09 non envoye (modem pas en ligne)' in x for x in b.lignes),
+            'modem perdu : le 09:09 de fin, impossible, dit au journal (pas d erreur)')
+    b.tourne(1.5, lambda: b.status_lu().get('modem') == 'en ligne' and b.status_lu().get('registered') == 'home')
+    verifie(b.status_lu().get('call') == 'idle' and b.status_lu().get('call_result') == 'drop',
+            'modem revenu : pas d appel fantome, la fin du dernier appel reste dite')
+    b.modem.sc['appels'] = [(5, NUMERO)]
+    verifie(sonne(b), 'modem revenu : un nouvel appel sonne normalement')
+    # 2. le DSP ne répond plus : call=1 bloqué
+    garde = zd.Reglages.son_fil_max
+    zd.Reglages.son_fil_max = 0.2
+    vrai = zd.SonDAppel._ecrit
+    import threading
+    # le noyau sérialise les écritures des paramètres d'un module (param_lock) :
+    # call=0 attend la fin de call=1, l'ordre est gardé ; le faux pilote fait pareil
+    verrou = threading.Lock()
+
+    def fige(self, p, v):
+        with verrou:
+            if p == 'call' and v == 1:
+                time.sleep(1.0)
+            return vrai(self, p, v)
+    zd.SonDAppel._ecrit = fige
+    try:
+        b = banc_d_appel(son=dict(SON_ALLUME))
+        son = b.d.son
+        sonne(b)
+        b.modem.sc['appels'] = [(1, NUMERO)]
+        b.commande('answer' + NL)
+        b.tourne(0.8, lambda: len(d09(b)) >= 4)
+        verifie(('bloque', 'abox', 'call', 1) in son.faites and len(d09(b)) == 4
+                and b.status_lu().get('call') == 'active' and b.status_lu().get('modem') == 'en ligne'
+                and any('ne repond pas' in x for x in b.lignes),
+                'DSP fige : call=1 abandonne apres le delai, la suite (09:xx) part, appel et modem intacts')
+        b.commande('hangup' + NL)
+        b.tourne(0.1)
+        verifie(b.status_lu().get('call') == 'idle' and b.status_lu().get('call_result') == 'ended',
+                'DSP fige : l appel finit tout de suite (l etat n attend pas le pilote)')
+        b.tourne(2.0, lambda: son_lu(b, 'call') == '0' and not son.occupe and not son.file)
+        verifie(son_lu(b, 'call') == '0' and not son.occupe,
+                'DSP fige : quand le pilote revient, call=1 puis call=0 dans l ordre, le son finit rendu')
+    finally:
+        zd.SonDAppel._ecrit = vrai
+        zd.Reglages.son_fil_max = garde
+    # 3. le pilote refuse call=0 à la fin : l'état finit propre quand même
+    b = banc_d_appel(son=dict(SON_ALLUME))
+    sonne(b)
+    b.modem.sc['appels'] = [(1, NUMERO)]
+    b.commande('answer' + NL)
+    b.tourne(0.8, lambda: son_lu(b, 'call') == '1' and len(d09(b)) >= 4)
+    os.remove(os.path.join(b.abox, 'call'))
+    os.mkdir(os.path.join(b.abox, 'call'))
+    b.commande('hangup' + NL)
+    b.tourne(0.5, lambda: any('call=0 refuse par le pilote' in x for x in b.lignes))
+    verifie(b.status_lu().get('call') == 'idle' and b.status_lu().get('call_result') == 'ended'
+            and any('call=0 refuse par le pilote' in x for x in b.lignes) and not b.d.son.en_marche,
+            'call=0 refuse par le pilote : dit, l etat finit propre')
+    # 4. casque relié ou perdu pendant l'appel (S15-4 complété)
+    b = banc_d_appel(son=dict(SON_ALLUME, call_bt='1'), bt_code=0)
+    sonne(b)
+    b.modem.sc['appels'] = [(1, NUMERO)]
+    b.commande('answer' + NL)
+    b.tourne(0.8, lambda: son_lu(b, 'call') == '1' and len(d09(b)) >= 4)
+    b.commande('casque off' + NL)
+    b.tourne(0.4, lambda: ('bt', 'off') in b.d.son.faites)
+    b.commande('casque on' + NL)
+    b.tourne(0.4, lambda: b.d.son.faites.count(('bt', 'on')) == 2)
+    b.commande('hangup' + NL)
+    b.tourne(0.6, lambda: b.d.son.faites.count(('bt', 'off')) == 2)
+    with open(b.zson_bt + '.appels') as f:
+        appels = f.read().split()
+    verifie(appels == ['on', 'off', 'on', 'off'] and not b.d.son.bt,
+            'casque : relie au decroche, perdu, relie de nouveau, rendu a la fin')
+    b2 = banc_d_appel(son=dict(SON_ALLUME))
+    b2.commande('casque on' + NL)
+    b2.tourne(0.1)
+    verifie(any('pas d appel au son reel avec call_bt' in x for x in b2.lignes) and not os.path.exists(b2.zson_bt + '.appels'),
+            'casque : sans appel ni call_bt, rien lance')
 
 
 def cas_appel_sortant():
@@ -2134,6 +3664,137 @@ def cas_appel_sortant():
     verifie(trop, 'appel_sortant : plus de 86 caracteres refuse')
 
 
+def cas_causes_de_fin():
+    """0.6, ligne 2.8 : l'octet de cause de 02:05 lu dans notre table
+    (ipc.CAUSES_DE_FIN, d'après le RIL de Samsung) ; « busy », « noanswer »,
+    « unassigned », « rejected » pour un appel parti d'ici seulement."""
+    t = ipc.CAUSES_DE_FIN
+    verifie(t[0x06][:2] == (17, 'busy') and t[0x05][:2] == (16, 'ended') and t[0x09][:2] == (21, 'rejected')
+            and t[0x01][:2] == (1, 'unassigned') and t[0x07][1] == t[0x08][1] == 'noanswer'
+            and all(m in ipc.RESULTATS_D_APPEL for _, m, _ in t.values()),
+            'causes : table (0x06 occupe 17, 0x05 normale 16, 0x09 refuse 21, 0x01, 0x07, 0x08), mots du contrat')
+    verifie(ipc.fin_d_appel(None, True)[0] == 'drop' and ipc.fin_d_appel(0x7e, True) == ('drop', 'cause 0x7e')
+            and ipc.fin_d_appel(0x06, False)[0] == 'ended' and ipc.fin_d_appel(0x2f, True)[0] == 'ended',
+            'causes : inconnue ou absente -> drop ; occupe sur un appel recu -> ended ; 0x2f garde ended')
+    b = banc_d_appel()
+    for cause, mot, sens in ((0x06, 'busy', 'occupe'), (0x08, 'noanswer', 'personne ne decroche'),
+                             (0x07, 'noanswer', 'pas de reponse'), (0x01, 'unassigned', 'non attribue'),
+                             (0x09, 'rejected', 'refuse'), (0x11, 'drop', 'circuit')):
+        b.modem.sc['appels'] = [(3, NUMERO)]
+        appelle(b)
+        b.tourne(0.2, lambda: b.envoyes(0x0206))
+        b.modem.sc['appels'] = []
+        b.modem.envoie(*statut_appel(4, cause))
+        fini = b.tourne(0.3, lambda: b.status_lu().get('call') == 'idle')
+        verifie(fini and b.status_lu().get('call_result') == mot
+                and any('libere par le modem, cause 0x%02x (3GPP' % cause in x and sens in x for x in b.lignes),
+                'appel sortant, cause 0x%02x : call_result=%s, cause et sens au journal' % (cause, mot))
+        time.sleep(zd.Reglages.sonnerie_apres_liberation)
+        b.tourne(0.05)
+    # un appel reçu que l'autre abandonne avec une cause d'appel sortant : ended
+    sonne(b)
+    b.modem.sc['appels'] = []
+    b.modem.envoie(*statut_appel(4, 0x08))
+    verifie(b.tourne(0.3, lambda: b.status_lu().get('call') == 'idle')
+            and b.status_lu().get('call_result') == 'ended',
+            'appel recu, cause 0x08 : ended (jamais noanswer pour un appel recu)')
+    verifie(NUMERO not in chr(10).join(b.lignes), 'causes : le numero jamais au journal')
+    b.sans_identite('causes de fin')
+
+
+def cas_carte_a_chaud():
+    """0.6, ligne 2.6 : la carte arrive ou part, modem en marche."""
+    nom = b'simdetetct_count.dat\0'
+    ouvre = struct.pack('<II', os.O_RDWR | os.O_CREAT, len(nom)) + nom
+    attente = zd.Reglages.attente_carte * 3
+    calme = zd.Reglages.calme_tiroir
+    zd.Reglages.calme_tiroir = 0.05
+    try:
+        # 1. démarré sans carte ; la carte arrive et le modem la relit à chaud
+        b = Banc(pin=(0x80, 0x00), inscription=4)
+        b.lance(0.3, lambda: b.status_lu().get('sim') == 'absent')
+        verifie(b.status_lu().get('modem') == 'en ligne' and b.d.echecs == 0,
+                'a chaud : sans carte, demon en marche, modem en ligne, aucun echec compte')
+        time.sleep(0.06)
+        b.modem.sc['pin'] = (0x03, 0x01)
+        b.modem.demande_rfs(0x11, 3, ouvre)
+        vu = b.tourne(0.3, lambda: b.status_lu().get('sim') == 'pin' and b.status_lu().get('sim_retries'))
+        verifie(vu and any('mouvement sans carte lue' in l for l in b.lignes)
+                and b.status_lu().get('sim_retries') == '3',
+                'a chaud : tiroir sans carte, etat redemande, carte arrivee : sim=pin, essais demandes')
+        b.tape_pin('pin 2580\n')
+        b.tourne(0.5, lambda: b.status_lu().get('registered') == 'home' and b.d.etat.plmn_carte)
+        b.tourne(attente)
+        st = b.status_lu()
+        verifie(st.get('sim') == 'ready' and st.get('registered') == 'home' and b.d.etat.plmn_carte == IMSI[:5]
+                and b.d.mesures.c['demarrages_modem'] == 1 and 'tiroir' not in b.d.minuteries,
+                'a chaud : code saisi, carte lue (reseau de la carte), aucun redemarrage du modem')
+        # 2. la carte part : tout ce qui venait d'elle est oublié
+        b.commande('data on\n')
+        b.tourne(0.3, lambda: b.status_lu().get('data') == '1')
+        b.modem.sc['pin'] = (0x80, 0x00)
+        b.modem.envoie(0x05, 0x01, 3, b'\x80\x00')
+        b.modem.inscription(3, etat=4, typ=3)
+        b.modem.inscription(2, etat=4, typ=3)
+        b.tourne(0.05)
+        st = b.status_lu()
+        verifie(st.get('sim') == 'absent' and b.d.etat.plmn_carte is None and st.get('data') == '0'
+                and st.get('data_on') == '1' and service_sms(b).centre is None,
+                'a chaud : carte retiree, reseau de la carte, centre SMS et donnees oublies ; choix data_on garde')
+        b.sans_identite('carte a chaud')
+        # 3. une AUTRE carte arrive avant le délai : pas de redémarrage, relue
+        b.modem.sc['pin'] = (0x00, 0x00)
+        b.modem.sc['inscription'] = 2
+        n = len(b.envoyes(0x0505))
+        b.modem.envoie(0x05, 0x01, 3, b'\x00\x00')
+        b.modem.inscription(3, etat=2, typ=3)
+        b.tourne(attente, lambda: len(b.envoyes(0x0505)) >= n + 2 and b.d.etat.plmn_carte)
+        b.tourne(attente)
+        verifie(b.d.mesures.c['demarrages_modem'] == 1 and b.d.etat.plmn_carte == IMSI[:5]
+                and len(b.envoyes(0x0505)) == n + 3 and any('carte arrivee, modem en marche' in l for l in b.lignes),
+                'a chaud : autre carte posee avant le delai, relue (6fad, 6f07, 6fb7), pas de redemarrage')
+        # 4. sans carte, tiroir, le modem ne relit rien : redémarré seul, 3 fois au plus
+        b = Banc(pin=(0x80, 0x00), inscription=4)
+        b.lance(0.3, lambda: b.status_lu().get('sim') == 'absent')
+        b.modem.demande_rfs(0x11, 3, ouvre)          # à la mise en ligne : rien
+        b.tourne(0.03)
+        verifie('tiroir' not in b.d.minuteries and any('a la mise en ligne' in l for l in b.lignes),
+                'a chaud : compteur du tiroir ouvert a la mise en ligne, rien fait')
+        for k in range(2, 6):
+            time.sleep(0.06)
+            b.tourne(0.02)
+            b.modem.demande_rfs(0x11, 3, ouvre)
+            b.tourne(attente, lambda: b.d.mesures.c['demarrages_modem'] == k)
+            b.tourne(0.1, lambda: b.status_lu().get('sim') == 'absent')
+        verifie(b.d.mesures.c['demarrages_modem'] == 4 and b.d.echecs == 0
+                and any('deja 3 redemarrages' in l for l in b.lignes)
+                and b.status_lu().get('modem') == 'en ligne',
+                'a chaud : tiroir sans carte lue, modem seul redemarre, 3 fois de suite au plus, jamais un echec')
+        # 5. pendant un appel (urgence sans carte) : reporté
+        b = Banc(pin=(0x80, 0x00), inscription=4)
+        b.lance(0.3, lambda: b.status_lu().get('sim') == 'absent')
+        time.sleep(0.06)
+        b.d.etat.appel = 'active'
+        b.modem.demande_rfs(0x11, 3, ouvre)
+        b.tourne(attente)
+        verifie(b.d.mesures.c['demarrages_modem'] == 1 and any('appel en cours, redemarrage du modem reporte' in l
+                                                               for l in b.lignes),
+                'a chaud : appel en cours, redemarrage reporte')
+        b.d.etat.appel = 'idle'
+        b.tourne(attente * 2, lambda: b.d.mesures.c['demarrages_modem'] == 2)
+        verifie(b.d.mesures.c['demarrages_modem'] == 2, 'a chaud : appel fini, modem redemarre')
+        # 6. carte prête puis retirée pendant un appel : reporté aussi
+        b = banc_d_appel()
+        b.d.etat.appel = 'active'
+        b.modem.sc['pin'] = (0x80, 0x00)
+        b.modem.envoie(0x05, 0x01, 3, b'\x80\x00')
+        b.tourne(attente)
+        verifie(b.d.mesures.c['demarrages_modem'] == 1 and 'carte-changee' in b.d.minuteries,
+                'a chaud : carte retiree pendant un appel, redemarrage reporte')
+    finally:
+        zd.Reglages.calme_tiroir = calme
+
+
 def cas_touches():
     """053-appel-sortant : « dtmf T » -> 02:07 EXEC [1, START, T]
     (ril_request_dtmf de samsung-ril), appel actif seulement, une à la
@@ -2236,6 +3897,7 @@ if __name__ == '__main__':
     cas_refus()
     cas_signal()
     cas_redemarrage()
+    cas_jamais_failed()
     cas_tiroir()
     cas_proprietaire()
     cas_nv()
@@ -2245,9 +3907,29 @@ if __name__ == '__main__':
     cas_appel_entrant()
     cas_historique_appels()
     cas_choix_donnees()
+    cas_volte_coupee()
+    cas_urgences()
+    cas_fichiers_absents()
+    cas_revue_s14()
+    cas_revue_s21()
+    cas_apn_parametres()
+    cas_demandes_s21()
+    cas_contrat_musique()
+    cas_file_sms_bornee()
+    cas_bandeau_sms()
+    cas_sms_long_bout_en_bout()
+    cas_casque()
+    cas_oreille()
+    cas_son_reel()
+    cas_appel_et_panne()
+    cas_double_pile()
+    cas_bascule_ipv6()
+    cas_compteur()
     cas_son_d_appel()
     cas_appel_sortant()
     cas_touches()
+    cas_causes_de_fin()
+    cas_carte_a_chaud()
     cas_dis_a_ztmetro()
     print('duree %.1f s' % (time.monotonic() - t0))
     print('== %d OK, %d KO' % (ok, ko))

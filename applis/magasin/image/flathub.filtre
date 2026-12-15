@@ -1,0 +1,21 @@
+# ztOS, Store : ce que le dépôt Flathub a le droit de proposer sur ce
+# téléphone. Lu par Flatpak lui-même (flatpak remote-add --filter=), pas par
+# nous : une appli absente d'ici ne s'installe ni par le Store ni par la
+# commande. Format (flatpak-remote-add(1)) : « deny » ou « allow », puis un
+# début de référence ; seul « * » est spécial.
+# Règle de la maison : une appli n'entre ici qu'après avoir été essayée sur le
+# téléphone (étude 06, logiciels et magasin, question Q3).
+deny *
+# les environnements d'exécution et leurs extensions (pilotes, codecs, langues)
+allow runtime/org.freedesktop.*
+allow runtime/org.gnome.*
+allow runtime/org.gtk.Gtk3theme.*
+# les applis
+allow app/com.brave.Browser
+allow runtime/com.brave.Browser.*
+allow app/org.gnome.Calculator
+allow runtime/org.gnome.Calculator.*
+# LocalSend (demandé par x13alx le 2026-12-14 ; aarch64 sur Flathub, vérifié ce
+# jour ; essai sur le téléphone avec Brave, marche du shell 22 pour le shell 1)
+allow app/org.localsend.localsend_app
+allow runtime/org.localsend.localsend_app.*

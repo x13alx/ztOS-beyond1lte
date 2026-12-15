@@ -1,0 +1,73 @@
+diff --git a/devices/samsung-beyond1lte/layer.sh b/devices/samsung-beyond1lte/layer.sh
+index 81a49a0..924ae08 100644
+--- a/devices/samsung-beyond1lte/layer.sh
++++ b/devices/samsung-beyond1lte/layer.sh
+@@ -1773,7 +1773,8 @@ controle_bt() {
+ # de x13alx du 2026-12-12) : le modem démarre EN RÉEL au démarrage, modem.off
+ # l'emporte toujours.
+ # - zmodemd-b1lte@.service : ExecStart=… demarrer %i, la coupure
+-#   ConditionKernelCommandLine=!zboot.modem=off, Restart=no, [Install] avec
++#   ConditionKernelCommandLine=!zboot.modem=off, la relance de la 0.6
++#   (Restart=on-failure, jamais sur les codes 2 et 3), [Install] avec
+ #   WantedBy=multi-user.target ; le seul lien d'une unité zmodemd* dans
+ #   etc/systemd et usr/lib/systemd : multi-user.target.wants/
+ #   zmodemd-b1lte@reel.service vers l'unité ; aucune ligne active de
+@@ -1796,7 +1797,9 @@ controle_modem() {
+ 	[ -f "$u" ] && [ ! -L "$u" ] || return 1
+ 	grep -qx 'ExecStart=/usr/local/sbin/zmodemd-b1lte demarrer %i' "$u" || return 1
+ 	grep -qx 'ConditionKernelCommandLine=!zboot.modem=off' "$u" || return 1
+-	grep -qx 'Restart=no' "$u" || return 1
++	# 0.6 (shell 15) : relance seulement si le processus meurt, jamais sur un
++	# arrêt franc (code 3) ni une faute d'argument (code 2), sans limite
++	[ "$(grep -E '^(Restart|StartLimit)' "$u" | paste -sd' ')" = 'StartLimitIntervalSec=0 Restart=on-failure RestartSec=5 RestartSteps=6 RestartMaxDelaySec=300 RestartPreventExitStatus=2 3' ] || return 1
+ 	[ "$(sed -n '/^\[Install\]$/,$p' "$u" | grep -v '^[[:space:]]*\(#\|$\)' | paste -sd' ')" = '[Install] WantedBy=multi-user.target' ] || return 1
+ 	w=$1/etc/systemd/system/multi-user.target.wants/zmodemd-b1lte@reel.service
+ 	l=$(find "$1/etc/systemd" "$1/usr/lib/systemd" -name 'zmodemd*' 2>/dev/null | LC_ALL=C sort | paste -sd' ')
+diff --git a/devices/samsung-beyond1lte/overlay/etc/systemd/system/zmodemd-b1lte@.service b/devices/samsung-beyond1lte/overlay/etc/systemd/system/zmodemd-b1lte@.service
+index b8c6d93..8f2c023 100644
+--- a/devices/samsung-beyond1lte/overlay/etc/systemd/system/zmodemd-b1lte@.service
++++ b/devices/samsung-beyond1lte/overlay/etc/systemd/system/zmodemd-b1lte@.service
+@@ -8,15 +8,26 @@
+ # À la main, en root, pour une séance :
+ #   systemctl start zmodemd-b1lte@sim     module en simulation (sim=1)
+ #   systemctl start zmodemd-b1lte@reel    module en réel (sim=0, sys_rev=0xaa)
++# 0.6 (ligne 2.6, shell 15) : plus jamais « failed » pour une mort du démon.
++# zmodemd se reprend seul (pannes du modem, erreurs à lui) ; systemd ne sert
++# que si le processus lui-même meurt (tué, mémoire) : relance après 5 s, délai
++# croissant jusqu'à 5 min, sans limite de nombre. Jamais de relance sur un
++# arrêt franc (code 3 : garde-fous du lanceur et de zmodemd, cause publiée
++# dans modem_cause=) ni sur une faute d'argument (code 2).
+ [Unit]
+ Description=ztOS : modem, notre démon zmodemd (%i)
+ ConditionKernelCommandLine=!zboot.modem=off
+ After=local-fs.target
++StartLimitIntervalSec=0
+ 
+ [Service]
+ Type=simple
+ ExecStart=/usr/local/sbin/zmodemd-b1lte demarrer %i
+-Restart=no
++Restart=on-failure
++RestartSec=5
++RestartSteps=6
++RestartMaxDelaySec=300
++RestartPreventExitStatus=2 3
+ 
+ [Install]
+ WantedBy=multi-user.target
+diff --git a/scripts/test-zmodemd-lanceur-b1lte.sh b/scripts/test-zmodemd-lanceur-b1lte.sh
+index 71afd03..b51b918 100755
+--- a/scripts/test-zmodemd-lanceur-b1lte.sh
++++ b/scripts/test-zmodemd-lanceur-b1lte.sh
+@@ -263,7 +263,10 @@ faute "modem.off dans l'image" ': > "$R/etc/ztos/modem.off"'
+ faute "modem.off dans /var/lib/ztos de l'image" ': > "$R/var/lib/ztos/modem.off"'
+ faute "une autre unité zmodemd" 'printf "[Service]\nExecStart=/bin/true\n" > "$R/$SD/zmodemd.service"'
+ faute "coupure retirée de l'unité" 'sed -i "/^ConditionKernelCommandLine=/d" "$R/$U"'
+-faute "relance automatique" 'sed -i "s/^Restart=no$/Restart=always/" "$R/$U"'
++faute "relance toujours" 'sed -i "s/^Restart=on-failure$/Restart=always/" "$R/$U"'
++faute "relance sur un arrêt franc" 'sed -i "s/^RestartPreventExitStatus=2 3$/RestartPreventExitStatus=2/" "$R/$U"'
++faute "relance bornée (failed au bout)" 'sed -i "/^StartLimitIntervalSec=0$/d" "$R/$U"'
++faute "plus de relance" 'sed -i "s/^Restart=on-failure$/Restart=no/" "$R/$U"'
+ faute "module chargé par modules-load.d" 'mkdir -p "$R/etc/modules-load.d" && echo zrn-modem-b1lte > "$R/etc/modules-load.d/m.conf"'
+ faute "options du module dans modprobe.d" 'mkdir -p "$R/usr/lib/modprobe.d" && echo "options zrn_modem_b1lte sim=0" > "$R/usr/lib/modprobe.d/m.conf"'
+ faute "lanceur non exécutable" 'chmod 644 "$R/$S"'

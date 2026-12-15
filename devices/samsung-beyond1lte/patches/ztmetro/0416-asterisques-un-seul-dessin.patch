@@ -1,0 +1,133 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : un seul dessin des astérisques
+du code, celui des applis. Lot 3 de la vague 2 (vague2/s04.md) : mes
+astérisques du verrou (0402) et la pièce commune du shell 6
+(applis/commun/zc-pin-dessin.c, faite pour le shell aussi).
+
+Le verrou dessinait ses astérisques et calculait leur saut et leur
+tremblement avec sa propre copie (0402). Il se sert maintenant de
+zc-pin-dessin.c : zc_pin_asterisque (le trait), zc_pin_saut (le saut),
+zc_pin_tremblement (le tremblement), compilés avec le shell depuis ZC_DIR
+(zc/ dans l'arbre ; l'image y copie zc-pin-dessin.c et zc-pin.h du dépôt,
+fragment pour le shell 1 ; sans eux, make s'arrête net).
+
+Les valeurs étaient déjà les mêmes (trois traits à 60°, 7,6/24 et 4,4/24 de
+leur côté, gris 4a4a4a, blanc, rouge 7a2020 ; saut à 128 % et un cinquième
+plus haut à 45 %, 96 % à 75 % ; tremblement de 9 points ; 200, 90 et 300 ms).
+Seules les courbes changent un peu : celles du shell 6 (Bézier de la
+maquette) au lieu de mes approximations ; les sommets et les points de
+passage restent les mêmes.
+
+Essai : scripts/test-accueil-06.sh, section 0416 (3 contrôles du texte) ;
+l'essai de logique de 0402 passe sur les courbes de zc-pin-dessin.c ; avec
+--compile, le rendu passcode-stars.png et sa ligne de journal.
+
+--- a/Makefile
++++ b/Makefile
+@@ -54,10 +54,20 @@ ifneq ($(filter ztmetro all,$(or $(MAKECMDGOALS),all)),)
+ $(error ztmetro needs zbt: no $(ZBT) (copy applis/commun/bt.c and bt.h of ztOS there, or give ZBT_DIR))
+ endif
+ endif
++# ztOS (Galaxy S10), 2026-12-14 (0416): the PIN's asterisks drawn and moved by
++# applis/commun's zc-pin-dessin.c (with zc-pin.h; cairo only), the apps' own:
++# ZC_DIR is where they are, zc/ (the image copies them there)
++ZC_DIR ?= zc
++ZC = $(ZC_DIR)/zc-pin-dessin.c
++ifeq ($(wildcard $(ZC)),)
++ifneq ($(filter ztmetro all,$(or $(MAKECMDGOALS),all)),)
++$(error ztmetro needs zc-pin-dessin.c: no $(ZC) (copy applis/commun/zc-pin-dessin.c and zc-pin.h of ztOS there, or give ZC_DIR))
++endif
++endif
+ 
+-ztmetro: ztmetro.c core/ztrotate.h core/ztosver.h auth/prompt.c xdg-shell-protocol.h passcoded/passcode-proto.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS) $(ZBT) $(ZBT_DIR)/bt.h
+-	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. -I$(ZBT_DIR) $(shell pkg-config --cflags $(PKGS) libsystemd) $(IAL_FLAGS) \
+-		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(LANG_SRC) $(ZBT) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS) libsystemd) $(IAL_LIBS) -lm -lpthread
++ztmetro: ztmetro.c core/ztrotate.h core/ztosver.h auth/prompt.c xdg-shell-protocol.h passcoded/passcode-proto.h $(RETRO_DEPS) $(DM_WRAP) $(LANG_DEPS) $(ZBT) $(ZBT_DIR)/bt.h $(ZC) $(ZC_DIR)/zc-pin.h
++	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. -I$(ZBT_DIR) -I$(ZC_DIR) $(shell pkg-config --cflags $(PKGS) libsystemd) $(IAL_FLAGS) \
++		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(LANG_SRC) $(ZBT) $(ZC) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS) libsystemd) $(IAL_LIBS) -lm -lpthread
+ 
+ # the DotMatrix screens rendered offscreen to PNG files, to check them without a phone
+ retro/dm-test: retro/dm-test.c $(RETRO_DEPS)
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -304,6 +304,7 @@
+ #include "core/ztlang.h"	/* OmonullOS: the language drawn in */
+ #include <poll.h>
+ #include "bt.h"		/* ztOS (Galaxy S10) 0412: zbt, from applis/commun (ZBT_DIR) */
++#include "zc-pin.h"	/* ztOS (Galaxy S10) 0416: the PIN's asterisks, from applis/commun (ZC_DIR) */
+ 
+ /* OmonullOS: the camera hole, set once at start from ZTMETRO_CUTOUT (see load_cutout) */
+ static int status_h = 28;
+@@ -16302,54 +16303,38 @@ static int pc_hit(struct zt_server *server, double x, double y) {
+ #define PC_FADE_MS	90
+ enum { PC_STAR_GREY, PC_STAR_WHITE, PC_STAR_RED };
+ 
++/* ztOS (Galaxy S10) 0416: one drawing of the PIN's asterisks for the whole
++ * system: the shell's lock and the apps' PIN pad (applis/commun, shell 6)
++ * draw and move them with the same code, zc-pin-dessin.c (zc_pin_asterisque,
++ * zc_pin_saut, zc_pin_tremblement), built into the shell from ZC_DIR. Its
++ * colours are its pad's (grey 4a4a4a, white, red 7a2020) and so are its
++ * times (PC_POP_MS 200, PC_FADE_MS 90, the shake 300 ms). 0402's own copies
++ * of the stroke and of the two curves are gone. */
+ static void pc_star_paint(cairo_t *cr, double cx, double cy, double size, int colour) {
+-	static const double rgb[3][3] = {
+-		{ 0x4a / 255.0, 0x4a / 255.0, 0x4a / 255.0 }, { 1, 1, 1 }, { 0x7a / 255.0, 0x20 / 255.0, 0x20 / 255.0 } };
+-	double r = size * 7.6 / 24;	/* half a stroke, ends apart */
+-	cairo_set_source_rgb(cr, rgb[colour][0], rgb[colour][1], rgb[colour][2]);
+-	cairo_set_line_width(cr, size * 4.4 / 24);
+-	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+-	for (int b = 0; b < 3; b++) {
+-		double a = M_PI / 2 + b * M_PI / 3;
+-		cairo_move_to(cr, cx - r * cos(a), cy - r * sin(a));
+-		cairo_line_to(cr, cx + r * cos(a), cy + r * sin(a));
+-	}
+-	cairo_stroke(cr);
++	static const uint32_t rgb[3] = { 0x4a4a4a, 0xffffff, 0x7a2020 };
++	zc_pin_asterisque(cr, cx, cy, size, rgb[colour]);
+ }
+ 
+ /* The hop of the asterisk just typed, t from 0 to 1 over PC_POP_MS: up to
+- * PC_STAR_MAX and a fifth of its height higher at 0.45 (90 ms), slowing as it
+- * gets there; back down and a little under its size (0.96) at 0.75; its size
+- * at 1. */
++ * PC_STAR_MAX (1.28) and a fifth of its height higher at 0.45, back down a
++ * little under its size (0.96) at 0.75, its size at 1 (zc_pin_saut). */
+ static float pc_pop_scale(float t) {
+-	if (t <= 0.0f || t >= 1.0f) return 1.0f;
+-	if (t < 0.45f) {
+-		float u = t / 0.45f;
+-		return 1.0f + (PC_STAR_MAX - 1.0f) * (1.0f - (1.0f - u) * (1.0f - u));
+-	}
+-	if (t < 0.75f) return PC_STAR_MAX + (0.96f - PC_STAR_MAX) * (t - 0.45f) / 0.30f;
+-	return 0.96f + 0.04f * (t - 0.75f) / 0.25f;
++	double lift, scale;
++	zc_pin_saut(t, &lift, &scale);
++	return (float)scale;
+ }
+ 
+ /* (how high, in its own heights) */
+ static float pc_pop_lift(float t) {
+-	if (t <= 0.0f || t >= 0.75f) return 0.0f;
+-	if (t < 0.45f) {
+-		float u = t / 0.45f;
+-		return 0.2f * (1.0f - (1.0f - u) * (1.0f - u));
+-	}
+-	return 0.2f * (0.75f - t) / 0.30f;
++	double lift, scale;
++	zc_pin_saut(t, &lift, &scale);
++	return (float)lift;
+ }
+ 
+ /* The six shaken on a wrong PIN, p from 0 to 1 over 300 ms: 9 points to the
+- * left, to the right, three times over, and back to their place. */
++ * left, to the right, three times over, and back (zc_pin_tremblement). */
+ static float pc_shake_dx(float p) {
+-	static const float at[7] = { 0, -9, 9, -9, 9, -9, 0 };
+-	if (p <= 0.0f || p >= 1.0f) return 0.0f;
+-	int i = (int)(p * 6.0f);
+-	float u = p * 6.0f - i;
+-	u = u * u * (3.0f - 2.0f * u);	/* eased at each turn */
+-	return at[i] + (at[i + 1] - at[i]) * u;
++	return (float)zc_pin_tremblement(p);
+ }
+ 
+ /* one asterisk's layer, its middle at (cx, cy), k times its size at rest */

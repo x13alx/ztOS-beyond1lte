@@ -1,0 +1,277 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : « appel d'urgence » sur
+l'écran de verrouillage. Demande du shell 21 (06-s21-urgences.md, « Pour le
+shell 4 : le bouton d'urgence de l'écran de verrouillage »).
+
+- Sous les quatre rangées du pavé du code, à droite, « emergency call » en
+  rouge (celui de Windows Phone, #E51400 ; traduit par la table de langue, la
+  ligne française est demandée au shell 3). Le bouton répond toujours, même
+  pendant l'attente qui suit des codes faux ; les chiffres déjà tapés sont
+  effacés.
+- Il lance « ztphone --urgence » (le clavier des seuls numéros d'urgence du
+  shell 21), par-dessus le verrouillage, qui reste verrouillé : son geste
+  retour, ou la fin de l'appel, ferme l'appli et le verrou revient.
+- Sûreté : seule la fenêtre du Téléphone qui paraît après le bouton couvre
+  le verrou (emerg_view). Un Téléphone ordinaire resté ouvert d'avant le
+  verrou (contacts, journal) ne passe jamais par-dessus de cette façon ; un
+  appel parti du clavier d'urgence reste dans cette fenêtre.
+- Ordre des couvertures : un appel, puis le clavier d'urgence, puis une
+  alarme (0406) ; une alarme qui sonne pendant le clavier attend sa
+  fermeture.
+
+Essai : scripts/test-accueil-06.sh, section 0413 (4 essais de la place du
+bouton, 2 contrôles du texte) et 7 essais de la couverture dans l'essai de
+0406. Jamais d'essai avec un vrai appel d'urgence.
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -899,6 +899,9 @@ struct zt_server {
+ 	bool alarm_over_lock;	/* "alarm_screen REFS" from zalarmd, until "alarm_screen end" */
+ 	bool alarm_waiting;	/* asked while a call covered the lock: after the call */
+ 	bool alarm_quieted;	/* quieted (0407: power or volume): the screen may sleep again */
++	/* ztOS (Galaxy S10) 0413: the lock's "emergency call", its keypad over the lock */
++	bool emerg_over_lock;
++	struct zt_toplevel *emerg_view;	/* the window its button started; NULL until it maps */
+ 	/* ztOS (Galaxy S10) 0127: the card's PIN */
+ 	bool sim_was_pin;	/* the last status read said sim=pin */
+ 	bool sim_pin_after_unlock;	/* asked while locked: its entry opens once unlocked */
+@@ -6655,37 +6658,56 @@ static void launch(struct zt_server *server, const char *command);
+  * from zmodemd), the Clock for an alarm or a timer that rings ("alarm_screen",
+  * from zalarmd). One list instead of "ztphone" written in five places. A call
+  * comes first (x13alx): while one covers the lock, an alarm waits for its end. */
+-enum { COVER_CALL, COVER_ALARM };
++enum { COVER_CALL, COVER_ALARM, COVER_EMERGENCY };
+ static const struct { const char *id, *start; } LOCK_COVER[] = {
+ 	[COVER_CALL] = { "ztphone", "ztphone --call-screen" },
+ 	[COVER_ALARM] = { "zthorloge", "zthorloge --sonnerie" },
++	/* ztOS 0413: the lock's "emergency call" (the Phone shell's, 21) */
++	[COVER_EMERGENCY] = { "ztphone", "ztphone --urgence" },
+ };
+ 
+-/* what covers the lock now, or -1 */
++/* what covers the lock now, or -1 (0413: an emergency call's keypad after
++ * a call, before an alarm) */
+ static int lock_cover(struct zt_server *server) {
+ 	if (server->call_over_lock) return COVER_CALL;
++	if (server->emerg_over_lock) return COVER_EMERGENCY;
+ 	if (server->alarm_over_lock) return COVER_ALARM;
+ 	return -1;
+ }
+ 
++/* by the app's id alone (0413: never for the emergency keypad, which is one
++ * window, the one its button started: lock_cover_has) */
+ static bool lock_cover_is(struct zt_server *server, const char *id) {
+ 	int c = lock_cover(server);
+-	return c >= 0 && id && !strcmp(id, LOCK_COVER[c].id);
++	return c >= 0 && c != COVER_EMERGENCY && id && !strcmp(id, LOCK_COVER[c].id);
++}
++
++/* ztOS 0413: this window may cover the lock now. The emergency keypad only
++ * as the window the button started: a Phone left open before the lock (its
++ * contacts, its log) never comes over it that way */
++static bool lock_cover_has(struct zt_server *server, struct zt_toplevel *t) {
++	if (!t || !t->mapped) return false;
++	if (lock_cover(server) == COVER_EMERGENCY) return t == server->emerg_view;
++	return lock_cover_is(server, t->xdg_toplevel->app_id);
+ }
+ 
+ /* the app that covers the lock is the one in front */
+ static bool lock_cover_shown(struct zt_server *server) {
+-	return server->shown && server->shown->mapped &&
+-		lock_cover_is(server, server->shown->xdg_toplevel->app_id);
++	return lock_cover_has(server, server->shown);
+ }
+ 
+-/* its app in front: shown if it runs, started if not */
++/* its app in front: shown if it runs, started if not (0413: the emergency
++ * keypad always started anew; a call over it stays in its window) */
+ static void lock_cover_up(struct zt_server *server) {
+ 	int c = lock_cover(server);
+ 	if (c < 0) return;
++	if (c == COVER_CALL && server->emerg_view && server->emerg_view->mapped) {
++		show_toplevel(server, server->emerg_view);
++		return;
++	}
+ 	struct zt_toplevel *t;
+ 	wl_list_for_each(t, &server->toplevels, link) {
+-		if (t->mapped && lock_cover_is(server, t->xdg_toplevel->app_id)) {
++		if (c != COVER_EMERGENCY && lock_cover_has(server, t)) {
+ 			show_toplevel(server, t);
+ 			return;
+ 		}
+@@ -6711,7 +6733,7 @@ static void alarm_cover(struct zt_server *server) {
+ /* after the event that ended the call, not inside it (an unmap) */
+ static void alarm_after_call(void *data) {
+ 	struct zt_server *server = data;
+-	if (server->alarm_waiting && !server->call_over_lock) {
++	if (server->alarm_waiting && !server->call_over_lock && !server->emerg_over_lock) {
+ 		alarm_cover(server);
+ 	}
+ }
+@@ -6724,6 +6746,40 @@ static void call_cover_end(struct zt_server *server) {
+ 	}
+ }
+ 
++/* ztOS 0413: the emergency keypad went (back, or the call over): the lock
++ * as it was, still locked; an alarm that waited for it comes */
++static void emerg_cover_end(struct zt_server *server) {
++	server->emerg_over_lock = false;
++	server->emerg_view = NULL;
++	if (server->alarm_waiting) {
++		wl_event_loop_add_idle(server->loop, alarm_after_call, server);
++	}
++}
++
++/* ztOS (Galaxy S10) 0413: the lock's "emergency call", under the PIN's pad,
++ * asked by the Phone shell (21, 06-s21-urgences.md): "ztphone --urgence", a
++ * keypad from which only emergency numbers go, over the lock, which stays
++ * locked; its back, or the call's end, closes it and the lock is there
++ * again. Always there and always answering, even while wrong PINs make the
++ * pad wait, and whether zmodemd runs or not (the keypad says so itself). */
++static void emergency_open(struct zt_server *server) {
++	wlr_log(WLR_INFO, "lock: emergency call");
++	if (server->emerg_over_lock && server->emerg_view && server->emerg_view->mapped) {
++		show_toplevel(server, server->emerg_view);
++		damage(server);
++		return;
++	}
++	if (server->alarm_over_lock) {
++		server->alarm_over_lock = false;	/* the alarm's page after it */
++		server->alarm_waiting = true;
++	}
++	server->emerg_over_lock = true;
++	server->emerg_view = NULL;	/* the window that maps next, from this launch */
++	draw_status(server);
++	lock_cover_up(server);
++	damage(server);
++}
++
+ /* ztOS (Galaxy S10) 0127: the card has just asked for its PIN (the status went
+  * to sim=pin: at the start, or after the modem started again): its entry opens
+  * by itself, without going through Settings. An ordinary app, never over the
+@@ -11237,7 +11293,8 @@ static void switcher_close_all(struct zt_server *server) {
+ 		struct zt_toplevel *t = all[i];
+ 		const char *id = t->xdg_toplevel->app_id;
+ 		if (id && ((server->cell_call && !strcmp(id, LOCK_COVER[COVER_CALL].id)) ||
+-				(server->alarm_over_lock && !strcmp(id, LOCK_COVER[COVER_ALARM].id)))) {
++				(server->alarm_over_lock && !strcmp(id, LOCK_COVER[COVER_ALARM].id)) ||
++				t == server->emerg_view)) {
+ 			call = t;
+ 			continue;
+ 		}
+@@ -12336,6 +12393,14 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
+ 			return;
+ 		}
+ 	}
++	if (server->emerg_over_lock && !server->emerg_view && app_id && !strcmp(app_id, LOCK_COVER[COVER_EMERGENCY].id)) {
++		/* ztOS 0413: the Phone that maps after the emergency button is its
++		 * keypad (a Phone already open was mapped before, and stays behind) */
++		server->emerg_view = toplevel;
++		show_toplevel(server, toplevel);
++		damage(server);
++		return;
++	}
+ 	if (matches || !server->pending_command[0]) show_toplevel(server, toplevel);
+ }
+ 
+@@ -12373,6 +12438,10 @@ static bool waydroid_rewake(struct zt_server *server, struct zt_toplevel *toplev
+ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
+ 	struct zt_toplevel *toplevel = wl_container_of(listener, toplevel, unmap);
+ 	struct zt_server *server = toplevel->server;
++	if (toplevel == server->emerg_view) {
++		emerg_cover_end(server);	/* 0413: the emergency keypad closed */
++		draw_status(server);
++	}
+ 	if (server->shown == toplevel && toplevel->xdg_toplevel->app_id) {
+ 		/* 0406: the app covering the lock went: so does its cover */
+ 		const char *id = toplevel->xdg_toplevel->app_id;
+@@ -15847,11 +15916,13 @@ static void lock_open(struct zt_server *server) {
+  * way back in when the code is forgotten is root on the serial console,
+  * sudo zrn-passcode recover). The digits are wiped after every send and never
+  * logged. On the S10 the passcode is a PIN of exactly PC_PIN_LEN (6) digits:
+- * a status that says otherwise falls back to the swipe (logged). Not taken:
+- * the "emergency call" button (the S10 has no modem under ztOS yet, and our
+- * ztphone has no --emergency mode). The texts go through ztlang. */
++ * a status that says otherwise falls back to the swipe (logged). Not taken
++ * from 582c62c: its "emergency call" button (ztOS 0413 has its own, under
++ * the keys: emergency_open). The texts go through ztlang. */
+ #define PC_STALE_MS	10000
+ #define PC_KEYS		12	/* 1-9, delete, 0, ok */
++#define PC_EMERG	12	/* ztOS 0413: "emergency call", under the keys */
++#define PC_EMERG_H	48.0
+ 
+ static int pc_cb_status(int fd, uint32_t mask, void *data);
+ static int pc_cb_verify(int fd, uint32_t mask, void *data);
+@@ -16101,9 +16172,18 @@ static struct pc_geo pc_geo(struct zt_server *server) {
+ 	return g;
+ }
+ 
+-/* which key (0..11), or -1 */
++/* ztOS 0413: the emergency button's top: under the four rows of keys */
++static double pc_emerg_y(struct zt_server *server) {
++	struct pc_geo g = pc_geo(server);
++	return g.keys_y + 4 * (g.kh + g.gap) + 6;
++}
++
++/* which key (0..11, PC_EMERG: the emergency button, the right half under
++ * the keys), or -1 */
+ static int pc_hit(struct zt_server *server, double x, double y) {
+ 	struct pc_geo g = pc_geo(server);
++	double ey = pc_emerg_y(server);
++	if (y >= ey && y < ey + PC_EMERG_H && x >= server->width / 2.0 && x < server->width - 12) return PC_EMERG;
+ 	if (y < g.keys_y || x < 24 || x >= server->width - 24) return -1;
+ 	int row = (int)((y - g.keys_y) / (g.kh + g.gap)), col = (int)((x - 24) / (g.kw + g.gap));
+ 	if (row > 3 || col > 2) return -1;
+@@ -16218,6 +16298,18 @@ static void draw_pc(struct zt_server *server) {
+ 		bool word = strlen(labels[i]) > 1;
+ 		draw_text(cr, labels[i], word ? FONT_REGULAR : FONT_SEMILIGHT, word ? 17 : 30, x, y, g.kw, g.kh, true);
+ 	}
++	{
++		/* ztOS 0413: "emergency call", red, at the right under the keys;
++		 * never greyed (a wait after wrong PINs does not hold it back) */
++		double ey = pc_emerg_y(server), ew = text_width(ZT_("emergency call"), FONT_SEMIBOLD, 17) + 24;
++		if (server->pc_pressed == PC_EMERG) {
++			cairo_set_source_rgba(cr, 1, 1, 1, 0.14);
++			cairo_rectangle(cr, W - 12 - ew, ey, ew, PC_EMERG_H);
++			cairo_fill(cr);
++		}
++		cairo_set_source_rgb(cr, 0.898, 0.078, 0.0);	/* Windows Phone's red, #E51400 */
++		draw_text(cr, "emergency call", FONT_SEMIBOLD, 17, W - 12 - ew, ey, ew, PC_EMERG_H, true);
++	}
+ 	zt_buffer_show(server, &server->pc_layer, buffer, cr, W, H);
+ 	/* ztOS (Galaxy S10), 0402: the six boxes are six asterisks, as drawn for
+ 	 * x13alx (the system apps' study, the PIN's prototype): grey while not
+@@ -16284,7 +16376,7 @@ static void pc_render(struct zt_server *server) {
+ static void pc_touch_down(struct zt_server *server, struct touch_point *p, double x, double y) {
+ 	int k = pc_hit(server, x, y);
+ 	bool off = pc_wait_left(server) > 0 || server->pc_checking;
+-	p->index = k >= 0 && !off ? 100 + k : -1;
++	p->index = k >= 0 && (!off || k == PC_EMERG) ? 100 + k : -1;	/* 0413: always */
+ 	if (p->index >= 0) {
+ 		server->pc_pressed = k;
+ 		if (server->key_sound) {
+@@ -16308,6 +16400,13 @@ static void pc_touch_up(struct zt_server *server, struct touch_point *p, bool ca
+ 		if (was) draw_pc(server);
+ 		return;
+ 	}
++	if (k == PC_EMERG) {
++		/* ztOS 0413: the digits typed so far are wiped, the keypad comes */
++		explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
++		draw_pc(server);
++		emergency_open(server);
++		return;
++	}
+ 	if (pc_wait_left(server) > 0 || server->pc_checking) return;
+ 	size_t len = strlen(server->pc_typed);
+ 	if (k == 9) {
+@@ -17961,8 +18060,9 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 		}
+ 	} else if (!strcmp(line, "alarm_screen") || !strncmp(line, "alarm_screen ", 13)) {
+ 		/* ztOS (Galaxy S10) 0406: "alarm_screen REFS" (what rings, "a3,m1":
+-		 * the Clock asks zalarmd itself): its page over the lock, after a call */
+-		if (server->call_over_lock) {
++		 * the Clock asks zalarmd itself): its page over the lock, after a call
++		 * (0413: and after an emergency call's keypad) */
++		if (server->call_over_lock || server->emerg_over_lock) {
+ 			server->alarm_waiting = true;
+ 			wlr_log(WLR_INFO, "alarm: rings during a call, its page waits for the call's end");
+ 		} else {

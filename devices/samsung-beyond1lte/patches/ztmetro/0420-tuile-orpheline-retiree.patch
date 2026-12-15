@@ -1,0 +1,117 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : une tuile dont l'appli n'est
+plus là quitte l'accueil. Défaut vu par x13alx sur le téléphone (0.6.0) : la
+tuile d'Angelfish est restée sur l'accueil alors que l'appli n'est plus dans
+l'image (les tuiles sont les données de la personne, gardées). Suite du
+shell 4 de 20 h 10.
+
+Au démarrage et à chaque changement de la liste des applis (load_apps,
+« apps » sur le tube, que ztapps envoie), une tuile dont le programme n'est
+plus nulle part dans le PATH (in_path, comme pour les tuiles intégrées) est
+retirée de l'accueil et du fichier des tuiles (tiles_prune). Celle
+d'Angelfish devient celle du Navigateur (ztnavigateur, « Browser », son
+glyphe de ztapps), à la même place et de la même taille, quand il est
+installé. Rien ne bouge au rendu (--render : aucune appli installée) ni
+avant que la liste des applis ait été lue une fois. Chaque tuile retirée ou
+changée est dite au journal.
+
+Essai : scripts/test-accueil-06.sh, section 0420 (7 essais de logique avec la
+vraie in_path, un PATH et un HOME de banc : un accueil qui épingle Angelfish
+et une appli désinstallée, avec et sans le Navigateur ; le fichier des tuiles
+réécrit).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -6203,6 +6203,8 @@ static int app_line_cmp(const void *a, const void *b) {
+ 	return c ? c : strcmp(x->line, y->line);
+ }
+ 
++static void tiles_prune(struct zt_server *server);
++
+ static void load_apps(struct zt_server *server) {
+ 	char path[640], line[1600];
+ 	cache_path(path, sizeof(path), "apps");
+@@ -6308,6 +6310,7 @@ static void load_apps(struct zt_server *server) {
+ 		server->moving = true;	/* the rows near the screen are drawn over the next frames */
+ 		damage(server);
+ 	}
++	tiles_prune(server);	/* ztOS 0420: tiles of apps no longer there */
+ 	retro_setup(server);
+ 	retro_apps(server);
+ }
+@@ -13596,6 +13599,76 @@ static void tile_unpin(struct zt_server *server, int index) {
+ 	hap(server, HAP_CLICK, HG_TILES);
+ }
+ 
++/* ztOS (Galaxy S10) 0420: a tile whose app is no longer there (x13alx, 0.6.0 on
++ * the phone: Angelfish's tile stayed on Start, the app gone from the image,
++ * the tiles being the person's data). At the start and whenever the list of
++ * apps changes (load_apps), such a tile leaves Start and the tiles file;
++ * Angelfish's becomes the Browser's (ztnavigateur), in its place, when that
++ * one is installed. "No longer there": the tile's program is nowhere on the
++ * PATH (in_path, as the built-in tiles are chosen). Not while rendering (no
++ * apps installed there), nor before the list of apps has been read once. */
++enum { TILE_KEEP, TILE_DROP, TILE_TO_BROWSER };
++#define BROWSER_COMMAND	"ztnavigateur"
++
++static int tile_fate(const char *command, bool there, bool browser_there) {
++	if (there) {
++		return TILE_KEEP;
++	}
++	char word[128] = "";
++	sscanf(command, "%127s", word);
++	const char *base = strrchr(word, '/');
++	base = base ? base + 1 : word;
++	return !strcmp(base, "angelfish") && browser_there ? TILE_TO_BROWSER : TILE_DROP;
++}
++
++static void tiles_prune(struct zt_server *server) {
++	if (g_dump_dir || server->n_items == 0) {
++		return;
++	}
++	bool browser = in_path(BROWSER_COMMAND), changed = false;
++	for (int i = server->n_tiles - 1; i >= 0; i--) {
++		struct tile *t = &server->tiles[i];
++		int fate = tile_fate(t->command, in_path(t->command), browser);
++		if (fate == TILE_KEEP) {
++			continue;
++		}
++		changed = true;
++		if (fate == TILE_TO_BROWSER) {
++			wlr_log(WLR_INFO, "start: '%s' gone, its tile is the Browser's", t->label);
++			snprintf(t->command, sizeof(t->command), "%s", BROWSER_COMMAND);
++			snprintf(t->label, sizeof(t->label), "%s", "Browser");
++			snprintf(t->icon, sizeof(t->icon), "@%s", BROWSER_COMMAND);
++			tile_signal_clear(server, i);
++			if (server->width > 0) {
++				draw_tile(server, i);
++			}
++			continue;
++		}
++		wlr_log(WLR_INFO, "start: '%s' gone (%s), its tile too", t->label, t->command);
++		GLuint tex = t->layer.tex;
++		if (tex && gl_begin(server)) {
++			glDeleteTextures(1, &tex);
++			gl_end(server);
++		}
++		memmove(&server->tiles[i], &server->tiles[i + 1],
++			(size_t)(server->n_tiles - 1 - i) * sizeof(struct tile));
++		server->n_tiles--;
++		memset(&server->tiles[server->n_tiles], 0, sizeof(struct tile));
++	}
++	if (!changed) {
++		return;
++	}
++	server->tapped = -1;
++	server->editing = false;
++	server->edit = -1;
++	server->drag_touch = NULL;
++	save_tiles(server);
++	if (server->width > 0) {
++		tiles_replace(server);
++		damage(server);
++	}
++}
++
+ /* A row of the app list onto Start, as a medium tile in the accent colour
+  * with the glyph made from its icon: last on Start, which goes there to show
+  * it arrive. */

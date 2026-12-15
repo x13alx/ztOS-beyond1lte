@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-12, ztOS 0.6
+# Galaxy S10 (beyond1lte) : le chargeur de la MAX77705 (0x69) par le noyau
+# (module max77705-chargeur-b1lte, 0.6 ligne 2, docs/versions/06-charge.md).
+# Coupé par défaut : rien n'est chargé sans /var/lib/ztos/chgnoyau.on ;
+# /var/lib/ztos/chgnoyau.off l'emporte toujours. Avec chgnoyau.on, refusé
+# tant que l'image n'est pas prête (/usr/local/lib/ztos/chgnoyau-pret).
+# Avant zchg-b1lte : un seul propriétaire pour 0x69. Activé par layer.sh
+# (lien dans multi-user.target.wants), pas par [Install].
+[Unit]
+Description=zchgnoyau-b1lte (Galaxy S10) : chargeur de la MAX77705 par le noyau
+ConditionPathExists=!/var/lib/ztos/chgnoyau.off
+After=systemd-modules-load.service local-fs.target
+Before=zchg-b1lte.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zchgnoyau-b1lte charger
+TimeoutStartSec=30

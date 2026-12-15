@@ -9,24 +9,32 @@
 #
 #   scripts/test-cam-avant-b1lte.sh
 #
-# A : source : dry=1 par défaut ; une seule fonction écrit dans le S2MPB02
-#     (pb02_update), une seule dans le CMU (cam_qch), une seule sur les broches
-#     (cam_gpio), chacune après « if (dry) » ; registres du S2MPB02 limités à
-#     BUCK2, LDO5, LDO6, LDO13, LDO16 (jamais BUCK1, LDO17 ni le flash) ;
-#     aucun autre client I2C : le regmap du pilote du flash.
-# B : valeurs : tensions = DT relevé (s2mpb02_pmic@59) ; registres, masques,
-#     tension mini et pas = SAM (s2mpb02-regulator.h et .c) ; code de tension
-#     recalculé ; ordre et attentes = SAM fimc-is-device-module-3j1.c ;
-#     CMU_CMU = SAM cmucal-sfr.c.
+# A : source : dry=1 par défaut ; une seule fonction demande les
+#     alimentations (cam_alim, régulateurs du pilote du S2MPB02 depuis la
+#     0.6), une seule demande la MCLK (cam_mclk, CIS_CLK1 du fournisseur
+#     d'horloges du socle depuis la 0.6), une seule sur les broches
+#     (cam_gpio), chacune après « if (dry) » ; aucun accès au S2MPB02 (ni
+#     regmap, ni client I2C) ni au CMU (ni registre, ni ioremap, ni réglage
+#     de fréquence) ; les cinq « -supply » et l'horloge exigés dans l'arbre.
+# B : valeurs : tensions = DT relevé (s2mpb02_pmic@59), et chaque
+#     alimentation du dtsi vise le rail qui porte ce nom et cette tension
+#     (registres et pas : essai test-s2mpb02-alims-b1lte.sh) ; ordre et
+#     attentes = SAM fimc-is-device-module-3j1.c ; Q-channel de CIS_CLK1 du
+#     contrat (06-camera.md 3.1) = SAM cmucal-sfr.c.
 # C : simulation : le vrai code, compilé par le gcc du PC avec de faux
-#     en-têtes noyau, contre un faux S2MPB02, de fausses broches et un faux
-#     CMU, un faux bus I2C_CAM2 et un faux S5K3J1 : sonde sans écriture ;
+#     en-têtes noyau, contre un faux cœur des régulateurs (compte des
+#     utilisateurs, comme le vrai) sur un faux S2MPB02, de fausses broches, une
+#     fausse horloge du socle, un faux bus I2C_CAM2 et un faux S5K3J1 : sonde
+#     sans écriture ;
 #     dry=1 : marche puis arrêt sans écriture, journal complet ; dry=0 :
 #     CIS_CLK1 ailleurs qu'à 26 MHz → arrêt sans écriture ; à 26 MHz :
 #     écritures exactes, dans l'ordre de Samsung (broches I2C comprises) ;
 #     alimentation déjà allumée → arrêt sans écriture ; échec d'écriture →
 #     retour en arrière ; arrêt au retrait, à l'arrêt, au délai ; identité
-#     (camera-051) : deux lectures, seulement caméra en marche et dry=0.
+#     (camera-051) : deux lectures, seulement caméra en marche et dry=0 ;
+#     BUCK2 déjà tenu par l'ultra grand-angle : marche, BUCK2 jamais écrit ;
+#     une alimentation absente de l'arbre : sonde refusée ; horloge absente :
+#     sonde refusée ; horloge refusée par le fournisseur : retour en arrière.
 # D : objet compilé sur 7.3.7 (W=1, sans avertissement), si une sortie
 #     préparée existe (OUT_CAM, défaut ~/src/capteurs-05/out-hub, lue
 #     seulement ; jamais out-b1, l'arbre des BOOT).
@@ -34,6 +42,9 @@
 set -uo pipefail
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 C=$SRC/kernel/beyond1lte/camera/cam-avant-b1lte.c
+CD=$SRC/kernel/beyond1lte/exynos9820-beyond1lte-cam.dtsi
+CA1=$SRC/kernel/beyond1lte/exynos9820-beyond1lte-cam-alims.dtsi
+CA2=$SRC/kernel/beyond1lte/exynos9820-beyond1lte-cam-avant-alims.dtsi
 DTS=${DTS:-$SRC/../ztos-device-samsung-beyond1lte/releves/06-live.dts}
 SAM=${SAM:-$HOME/src/samsung-ref/k9820}
 LINUX=${LINUX:-$HOME/src/capteurs-h2/linux-7.3.7}
@@ -51,33 +62,34 @@ corps() { sed -n "/^static [a-z0-9_ *]*$1(/,/^}/p" "$C"; }
 
 # A
 vrai "A1 dry=1 par défaut" grep -qx 'static bool dry = true;' "$C"
-egal "A2 écritures : regmap_write dans pb02_update, writel dans cam_qch, broches dans cam_gpio, pinctrl dans cam_pins ; bus du capteur dans cam_lit16" \
-	"cam_gpio:gpiod_direction_output_raw cam_lit16:i2c_transfer cam_pins:pinctrl_select_state cam_qch:writel pb02_update:regmap_write" \
+egal "A2 écritures : alimentations dans cam_alim, horloge dans cam_mclk, broches dans cam_gpio, pinctrl dans cam_pins ; bus du capteur dans cam_lit16" \
+	"cam_alim:regulator_disable cam_alim:regulator_enable cam_gpio:gpiod_direction_output_raw cam_lit16:i2c_transfer cam_mclk:clk_disable_unprepare cam_mclk:clk_prepare_enable cam_pins:pinctrl_select_state" \
 	"$(awk '/^static .*\(/ { f = $0; sub(/\(.*/, "", f); sub(/.*[ *]/, "", f) }
-		match($0, /regmap_write|regmap_update_bits|regmap_bulk_write|i2c_smbus_write[a-z_]*|i2c_transfer|writel|iowrite32|gpiod_set[a-z_]*|gpiod_direction_output[a-z_]*|pinctrl_select_state/) {
+		match($0, /regulator_enable|regulator_disable|regmap_write|regmap_update_bits|regmap_bulk_write|i2c_smbus_write[a-z_]*|i2c_transfer|writel|iowrite32|clk_prepare_enable|clk_disable_unprepare|clk_enable|clk_set_[a-z_]*|gpiod_set[a-z_]*|gpiod_direction_output[a-z_]*|pinctrl_select_state/) {
 			print f ":" substr($0, RSTART, RLENGTH) }' "$C" | sort -u | paste -sd' ')"
-for f in pb02_update cam_qch cam_gpio cam_pins cam_lit16; do
+for f in cam_alim cam_mclk cam_gpio cam_pins cam_lit16; do
 	b=$(corps "$f")
 	pd=$(printf '%s\n' "$b" | grep -n 'if (dry)' | head -1 | cut -d: -f1)
-	pe=$(printf '%s\n' "$b" | grep -n -E 'regmap_write|writel\(val|gpiod_direction|pinctrl_select|i2c_transfer' | head -1 | cut -d: -f1)
+	pe=$(printf '%s\n' "$b" | grep -n -E 'regulator_(en|dis)able|clk_prepare_enable|gpiod_direction|pinctrl_select|i2c_transfer' | head -1 | cut -d: -f1)
 	vrai "A3 $f : « if (dry) » avant l'écriture ou l'accès au bus" test -n "$pd" -a -n "$pe" -a "${pd:-0}" -lt "${pe:-0}"
 done
-egal "A4 registres du S2MPB02 : BUCK2 0x0d 0x0e, LDO5 0x22, LDO6 0x23, LDO13 0x2a, LDO16 0x2d" \
-	"0x0d 0x0e 0x22 0x23 0x2a 0x2d" \
-	"$(grep -E '^#define PB02_(B2CTRL[12]|L[0-9]+CTRL)[[:space:]]' "$C" | awk '{print $3}' | sort | paste -sd' ')"
-vrai "A5 jamais BUCK1 (0x0b, 0x0c), LDO17 (0x2e), le flash (0x12-0x15)" \
-	test "$(grep -cE '0x0[bc]\b|0x2e\b|0x1[2-5]\b' "$C")" = 0
-vrai "A6 aucun client I2C à soi : regmap du pilote du flash" \
-	test "$(grep -cE 'i2c_new|devm_regmap_init|i2c_driver' "$C")" = 0 -a "$(grep -c 'dev_get_regmap(&c->pmic->dev' "$C")" = 1
-vrai "A7 lié au pilote du flash (nom, lien de périphérique)" \
-	test "$(grep -c '"s2mpb02-flash-b1lte"' "$C")" = 1 -a "$(grep -c 'device_link_add(dev, &c->pmic->dev' "$C")" = 1
+egal "A4 cinq alimentations, dans l'ordre de Samsung ; BUCK2 seul partagé" \
+	"vddext true|vddaf false|avdd false|dovdd false|dvdd false" \
+	"$(sed -n '/^static const struct supply supplies\[\] = {/,/^};/p' "$C" | grep -oE '\{ "[a-z]+", "[^"]*", (true|false)' | sed -E 's/\{ "([a-z]+)", "[^"]*", /\1 /' | paste -sd'|')"
+vrai "A5 jamais un registre du S2MPB02 dans le pilote (0x0b-0x2e)" \
+	test "$(grep -cE '0x0[bcde]\b|0x2[2ade]\b|0x1[2-5]\b' "$C")" = 0
+vrai "A6 aucun accès au S2MPB02 : ni regmap, ni client I2C du PMIC, ni lien au pilote du flash" \
+	test "$(grep -cE 'regmap|i2c_new|of_find_i2c_device|device_link_add|i2c_driver' "$C")" = 0
+vrai "A7 consommateur : « -supply » exigé avant devm_regulator_get (jamais le régulateur factice)" \
+	test "$(corps cam_probe | grep -n 'of_property_present(dev->of_node, prop)\|devm_regulator_get(dev, supplies\[i\].id)' | cut -d: -f1 | paste -sd' ' | awk '{print ($1 < $2)}')" = 1
 vrai "A8 broches demandées sans être pilotées (GPIOD_ASIS)" \
 	test "$(grep -c 'devm_gpiod_get(dev, "[a-z-]*", GPIOD_ASIS)' "$C")" = 2 -a "$(grep -c 'GPIOD_OUT' "$C")" = 0
 vrai "A9 arrêt au retrait (devm), à l'arrêt (shutdown), au délai (duree_max)" \
 	test "$(grep -c 'devm_add_action_or_reset(dev, cam_release' "$C")" = 1 -a "$(grep -c '\.shutdown = cam_shutdown' "$C")" = 1 -a "$(grep -c 'schedule_delayed_work(&c->coupe' "$C")" = 1
-vrai "A10 MCLK : 26 MHz = OSCCLK (sélection bit 0 à 0) et DIVRATIO (bits 4:0) à 0 ; mux et diviseur jamais écrits" \
-	test "$(grep -cE '^#define CIS1_MUX_SEL[[:space:]]+BIT\(0\)$|^#define CIS1_DIVRATIO[[:space:]]+0x1f$' "$C")" = 2 \
-		-a "$(grep -c '(mux & CIS1_MUX_SEL) || (div & CIS1_DIVRATIO)' "$C")" = 1 -a "$(grep -cE 'writel\([^)]*c->(mux|div)\)' "$C")" = 0
+vrai "A10 MCLK : CIS_CLK1 du socle (devm_clk_get « mclk »), 26 MHz lus par clk_get_rate ; aucun registre du CMU, aucun réglage de fréquence" \
+	test "$(grep -cE '^#define MCLK_HZ[[:space:]]+26000000$' "$C")" = 1 -a "$(grep -c 'devm_clk_get(dev, "mclk")' "$C")" = 1 \
+		-a "$(corps cam_on | grep -c 'if (rate != MCLK_HZ)')" = 1 \
+		-a "$(grep -v '^ \*' "$C" | grep -cE 'readl|writel|ioremap|platform_get_resource|0x1a24|clk_set_(rate|parent)|linux/io\.h')" = 0
 vrai "A11 identité : une lecture seulement, à 0x10, refusée caméra éteinte ; jamais d'i2c_transfer hors de cam_lit16" \
 	test "$(grep -c 'i2c_transfer(' "$C")" = 1 -a "$(grep -c '\.flags = I2C_M_RD' "$C")" = 1 -a "$(grep -cE '^#define S5K3J1_ADDR[[:space:]]+0x10$' "$C")" = 1 \
 		-a "$(corps identite_store | grep -c 'if (!c->on)')" = 1
@@ -94,7 +106,11 @@ if [ -f "$DTS" ]; then
 	for x in "VDD_EXT_1P3_PB02 1300000" "VDDAF_2.8V_VT 2800000" "VDDA_2.95V_VT 2950000" "VDDIO_1.8V_VT 1800000" "VDDD_1.05V_VT 1050000"; do
 		set -- $x
 		egal "B1 $1 : min = max = $2 µV dans le DT" "$2 $2" "$(dtuv "$1")"
-		vrai "B1 $1 : même tension dans le pilote" grep -qE "\"$1 \(.*, $2, " "$C"
+		vrai "B1 $1 : l'alimentation du dtsi vise le rail de ce nom, à $2 µV" bash -c '
+			id=$(grep -oE "\{ \"[a-z]+\", \"$1 " "$3" | cut -d\" -f2)
+			lab=$(grep -oE "^[[:space:]]*$id-supply = <&pb02_[a-z0-9]+>;" "$4" | grep -oE "pb02_[a-z0-9]+")
+			[ -n "$lab" ] && cat "$5" "$6" | sed -n "/^[[:space:]]*$lab: /,/};/p" | tr -d "\t" |
+				grep -qzE "regulator-name = \"$1\";.regulator-min-microvolt = <$2>;.regulator-max-microvolt = <$2>;"' _ "$1" "$2" "$C" "$CD" "$CA1" "$CA2"
 	done
 	egal "B2 parent des cinq : s2mpb02-buck2, ldo16, ldo13, ldo6, ldo5" "buck2 ldo16 ldo13 ldo6 ldo5" \
 		"$(for r in VDD_EXT_1P3_PB02 VDDAF_2.8V_VT VDDA_2.95V_VT VDDIO_1.8V_VT VDDD_1.05V_VT; do
@@ -107,25 +123,8 @@ if h=$(timeout 60 git -C "$SAM" show a412cfa:include/linux/mfd/samsung/s2mpb02-r
    rc=$(timeout 60 git -C "$SAM" show a412cfa:drivers/regulator/s2mpb02-regulator.c 2>/dev/null) &&
    mo=$(timeout 60 git -C "$SAM" show a412cfa:drivers/media/platform/exynos/fimc-is2/sensor/module_framework/modules/fimc-is-device-module-3j1.c 2>/dev/null) &&
    sf=$(timeout 60 git -C "$SAM" show a412cfa:drivers/soc/samsung/cal-if/exynos9820/cmucal-sfr.c 2>/dev/null); then
-	idx() { printf '%s\n' "$h" | sed -n '/^enum s2mpb02_reg {/,/};/p' | grep -o 'S2MPB02_REG_[A-Z0-9_]*' | grep -nx "S2MPB02_REG_$1" | cut -d: -f1; }
-	egal "B4 adresses = enum s2mpb02_reg de SAM" \
-		"$(for r in B2CTRL1 B2CTRL2 L5CTRL L6CTRL L13CTRL L16CTRL; do printf '%#04x ' $(( $(idx $r) - 1 )); done)" \
-		"$(for r in B2CTRL1 B2CTRL2 L5CTRL L6CTRL L13CTRL L16CTRL; do printf '%#04x ' $(grep -E "#define PB02_$r[[:space:]]" "$C" | awk '{print $3}'); done)"
-	hv() { printf '%s\n' "$h" | awk -v n="$1" '$1 == "#define" && $2 == n { print $3 }'; }
-	egal "B5 masques = SAM (LDO_ENABLE, LDO_VSEL, BUCK_ENABLE, BUCK_VSEL)" \
-		"$(printf '%s ' $(hv S2MPB02_LDO_ENABLE_MASK) $(hv S2MPB02_LDO_VSEL_MASK) $(hv S2MPB02_BUCK_ENABLE_MASK) $(hv S2MPB02_BUCK_VSEL_MASK) | tr A-F a-f)" \
-		"$(printf '%s ' $(for n in LDO_EN LDO_VSEL BUCK_EN BUCK_VSEL; do grep -E "#define PB02_$n[[:space:]]" "$C" | awk '{print $3}'; done) | tr A-F a-f)"
-	# pas de chaque régulateur, lu dans le tableau regulators[] de SAM
-	pas() { printf '%s\n' "$rc" | grep -A1 "\"s2mpb02-$1\"" | grep -o '_STEP[12]' | head -1; }
-	mini() { printf '%s\n' "$rc" | grep "\"s2mpb02-$1\"" | grep -o '_MIN[12]' | head -1; }
-	calc() { # calc REG uV : code de tension d'après SAM
-		local k=LDO; [ "${1#buck}" != "$1" ] && k=BUCK
-		local m=$(hv "S2MPB02_${k}$(mini "$1")") s=$(hv "S2MPB02_${k}$(pas "$1")")
-		printf '0x%02x' $(( ($2 - m) / s ))
-	}
-	egal "B6 codes de tension recalculés depuis SAM (buck2, ldo16, ldo13, ldo6, ldo5)" \
-		"$(calc buck2 1300000) $(calc ldo16 2800000) $(calc ldo13 2950000) $(calc ldo6 1800000) $(calc ldo5 1050000)" \
-		"$(grep -oE '^\s*\{ "[^"]*", PB02_[A-Z0-9]+, PB02_[A-Z_]+, PB02_[A-Z0-9]+, PB02_[A-Z_]+, 0x[0-9a-f]+' "$C" | awk '{print $NF}' | paste -sd' ')"
+	# registres, masques, pas et codes de tension : test-s2mpb02-alims-b1lte.sh
+	# (le pilote du S2MPB02 en est le seul propriétaire depuis la 0.6)
 	# ordre de Samsung : les noms des régulateurs du bloc « POWER ON » de 3j1
 	on=$(printf '%s\n' "$mo" | sed -n '/FRONT CAMERA  - POWER ON/,/FRONT CAMERA  - POWER OFF/p')
 	off=$(printf '%s\n' "$mo" | sed -n '/FRONT CAMERA  - POWER OFF/,/X v4/p')
@@ -141,11 +140,11 @@ if h=$(timeout 60 git -C "$SAM" show a412cfa:include/linux/mfd/samsung/s2mpb02-r
 		"gpio_subcam_sel high\", PIN_OUTPUT, 0, 2000|VDDD_1.05V_VT\", PIN_REGULATOR, 1, 1000|MCLK\", PIN_MCLK, 1, 9000" \
 		"$(printf '%s\n' "$on" | grep -oE '(gpio_subcam_sel high|VDDD_1.05V_VT|MCLK)", PIN_[A-Z]+, [0-9], [0-9]+' | paste -sd'|')"
 	vrai "B9 attentes du pilote : 2000, 1000, 9000 µs" \
-		test "$(grep -cE 'usleep_range\(2000, |, 1050000, 1000 \}|usleep_range\(9000, ' "$C")" = 3
+		test "$(grep -cE 'usleep_range\(2000, |"VDDD_1.05V_VT \(LDO5\)", false, 1000 \}|usleep_range\(9000, ' "$C")" = 3
 	sfr() { printf '%s\n' "$sf" | grep -E "SFR\($1, " | grep -oE '0x[0-9a-f]+' | head -1; }
-	egal "B10 CMU_CMU : mux, diviseur et Q-channel de CIS_CLK1 = SAM" \
-		"$(printf '%#x %#x %#x' $((0x1a240000 + $(sfr CLK_CON_MUX_MUX_CLKCMU_CIS_CLK1))) $((0x1a240000 + $(sfr CLK_CON_DIV_CLKCMU_CIS_CLK1))) $((0x1a240000 + $(sfr DMYQCH_CON_DFTMUX_TOP_QCH_CIS_CLK1))))" \
-		"$(for n in MUX DIV QCH; do grep -E "#define CIS1_$n[[:space:]]" "$C" | awk '{print $3}'; done | paste -sd' ')"
+	egal "B10 contrat 3.1 : sélecteur, diviseur et Q-channel de CIS_CLK1 = SAM (le Q-channel de CIS_CLK0 est 0x1a243008)" \
+		"$(printf '`%#x` `%#x` `%#x`' $((0x1a240000 + $(sfr CLK_CON_MUX_MUX_CLKCMU_CIS_CLK1))) $((0x1a240000 + $(sfr CLK_CON_DIV_CLKCMU_CIS_CLK1))) $((0x1a240000 + $(sfr DMYQCH_CON_DFTMUX_TOP_QCH_CIS_CLK1))))|$(printf '%#x' $((0x1a240000 + $(sfr DMYQCH_CON_DFTMUX_TOP_QCH_CIS_CLK0))))" \
+		"$(grep -E '^\| CIS_CLK1 \|' "$SRC/docs/versions/06-camera.md" | awk -F' *\\| *' '{print $4, $5, $7}')|$(grep -E '^\| CIS_CLK0 \|' "$SRC/docs/versions/06-camera.md" | awk -F' *\\| *' '{print $7}' | tr -d '`')"
 	if nd=$(timeout 60 git -C "$SAM" show a412cfa:drivers/soc/samsung/cal-if/exynos9820/cmucal-node.c 2>/dev/null) &&
 	   ms=$(timeout 60 git -C "$SAM" show a412cfa:drivers/media/platform/exynos/fimc-is2/ischain/fimc-is-v7_0_0/setup-fimc-is-sensor.c 2>/dev/null) &&
 	   cs=$(timeout 60 git -C "$SAM" show a412cfa:drivers/media/platform/exynos/fimc-is2/sensor/module_framework/cis/fimc-is-cis-3j1.c 2>/dev/null); then
@@ -162,7 +161,7 @@ if h=$(timeout 60 git -C "$SAM" show a412cfa:include/linux/mfd/samsung/s2mpb02-r
 else SAUTE "B4-B13 SAM illisible ($SAM)"; fi
 
 # C : simulation
-mkdir -p "$T/inc/linux/gpio" "$T/inc/linux/pinctrl"
+mkdir -p "$T/inc/linux/gpio" "$T/inc/linux/pinctrl" "$T/inc/linux/regulator"
 cat > "$T/inc/linux/kernel_faux.h" <<'EOF'
 #pragma once
 #include <stdio.h>
@@ -209,10 +208,12 @@ struct mutex { int held; };
 #define mutex_lock(m) ((m)->held++)
 #define mutex_unlock(m) ((m)->held--)
 struct regmap { int x; };
+struct regulator { const char *id; unsigned int en_reg; u8 mask; int uv, use; };
 struct gpio_desc { const char *nom; int val; };
 struct pinctrl { int x; };
 struct pinctrl_state { const char *nom; };
 struct work_struct { int x; };
+struct clk { int en; unsigned long rate; };
 struct delayed_work { struct work_struct work; void (*fn)(struct work_struct *); int prevu; };
 #define INIT_DELAYED_WORK(w, f) ((w)->fn = (f), (w)->prevu = 0)
 #define to_delayed_work(w) container_of(w, struct delayed_work, work)
@@ -225,6 +226,12 @@ struct device_attribute { struct attribute attr; };
 /* les appels, faits dans sim.c */
 extern u8 sim_reg[256]; extern u32 sim_mmio[3]; extern int sim_ecritures, sim_echec_reg;
 extern char sim_journal[16384];
+struct regulator *devm_regulator_get(struct device *d, const char *id);
+int regulator_enable(struct regulator *r);
+int regulator_disable(struct regulator *r);
+int regulator_is_enabled(struct regulator *r);
+int regulator_get_voltage(struct regulator *r);
+bool of_property_present(const struct device_node *n, const char *p);
 int regmap_read(struct regmap *m, unsigned int r, unsigned int *v);
 int regmap_write(struct regmap *m, unsigned int r, unsigned int v);
 struct regmap *dev_get_regmap(struct device *d, const char *n);
@@ -251,6 +258,10 @@ struct resource *platform_get_resource(struct platform_device *p, int t, int i);
 void __iomem *devm_ioremap_resource(struct device *d, struct resource *r);
 u32 readl(const void __iomem *a);
 void writel(u32 v, void __iomem *a);
+struct clk *devm_clk_get(struct device *d, const char *id);
+int clk_prepare_enable(struct clk *c);
+void clk_disable_unprepare(struct clk *c);
+unsigned long clk_get_rate(struct clk *c);
 void usleep_range(unsigned long a, unsigned long b);
 void udelay(unsigned long a);
 bool schedule_delayed_work(struct delayed_work *w, unsigned long d);
@@ -266,7 +277,7 @@ void sim_log(const char *k, const char *f, ...) __attribute__((format(printf, 2,
 #define dev_err_probe(d, e, ...) (sim_log("err", __VA_ARGS__), (e))
 typedef long ssize_t;
 EOF
-for h in delay device i2c io module mutex of platform_device regmap workqueue gpio/consumer pinctrl/consumer; do
+for h in clk delay device i2c io module mutex of platform_device regulator/consumer workqueue gpio/consumer pinctrl/consumer; do
 	echo '#include <linux/kernel_faux.h>' > "$T/inc/linux/$h.h"
 done
 cat > "$T/sim.c" <<'EOF'
@@ -290,6 +301,15 @@ static struct i2c_adapter bus = { .dev = { .parent = &ctrl_bus } };
 static struct pinctrl pins_bus;
 static struct pinctrl_state s_on = { "on_i2c" }, s_off = { "off_i2c" };
 static int bus_on, sim_modele = 0x30a1, sim_lectures;
+static void ecrit(const char *f, ...);
+/* CIS_CLK1 du fournisseur du socle : 26 MHz, sauf mclk100 ; refusée (clkechec), absente (sanshorloge) */
+static struct clk mclk = { 0, 26000000 };
+static int sim_echec_clk, sans_horloge;
+struct clk *devm_clk_get(struct device *d, const char *id)
+{ return sans_horloge || strcmp(id, "mclk") ? IOMEM_ERR_PTR(-ENOENT) : &mclk; }
+int clk_prepare_enable(struct clk *c) { if (sim_echec_clk) return -EIO; c->en++; ecrit("clk CIS_CLK1 on"); return 0; }
+void clk_disable_unprepare(struct clk *c) { c->en--; ecrit("clk CIS_CLK1 off"); }
+unsigned long clk_get_rate(struct clk *c) { return c->rate; }
 static void (*actions[8])(void *); static void *donnees[8]; static int nactions;
 void sim_log(const char *k, const char *f, ...)
 {
@@ -301,6 +321,29 @@ static void ecrit(const char *f, ...)
 	char l[128]; va_list a; va_start(a, f); vsnprintf(l, sizeof(l), f, a); va_end(a);
 	sim_ecritures++; printf("ECRIT %s\n", l);
 }
+/* le cœur des régulateurs, sur le faux S2MPB02 : compte des utilisateurs ;
+ * le pilote du S2MPB02 écrit au premier allumage, au dernier arrêt */
+static struct regulator alims[] = {
+	{ "vddext", 0x0d, 0xc0, 1300000 }, { "vddaf", 0x2d, 0x80, 2800000 }, { "avdd", 0x2a, 0x80, 2950000 },
+	{ "dovdd", 0x23, 0x80, 1800000 }, { "dvdd", 0x22, 0x80, 1050000 },
+};
+static const char *sans_alim;
+bool of_property_present(const struct device_node *n, const char *p) { return !sans_alim || strcmp(p, sans_alim); }
+struct regulator *devm_regulator_get(struct device *d, const char *id)
+{ int i; for (i = 0; i < 5; i++) if (!strcmp(alims[i].id, id)) return &alims[i]; return IOMEM_ERR_PTR(-ENODEV); }
+int regulator_enable(struct regulator *r)
+{
+	if (r->use++) return 0;
+	if ((int)r->en_reg == sim_echec_reg) { r->use--; return -EIO; }
+	sim_reg[r->en_reg] |= r->mask; ecrit("pmic 0x%02x 0x%02x", r->en_reg, sim_reg[r->en_reg]); return 0;
+}
+int regulator_disable(struct regulator *r)
+{
+	if (!r->use || --r->use) return 0;
+	sim_reg[r->en_reg] &= ~r->mask; ecrit("pmic 0x%02x 0x%02x", r->en_reg, sim_reg[r->en_reg]); return 0;
+}
+int regulator_is_enabled(struct regulator *r) { return !!(sim_reg[r->en_reg] & r->mask); }
+int regulator_get_voltage(struct regulator *r) { return r->uv; }
 int regmap_read(struct regmap *m, unsigned int r, unsigned int *v) { *v = sim_reg[r]; return 0; }
 int regmap_write(struct regmap *m, unsigned int r, unsigned int v)
 { if ((int)r == sim_echec_reg) return -EIO; ecrit("pmic 0x%02x 0x%02x", r, v); sim_reg[r] = v; return 0; }
@@ -323,7 +366,7 @@ int i2c_transfer(struct i2c_adapter *a, struct i2c_msg *m, int n)
 	if (a != &bus || n != 2 || m[0].addr != 0x10 || m[0].flags || m[0].len != 2 || m[1].addr != 0x10 || m[1].flags != I2C_M_RD || m[1].len != 2)
 		return -EINVAL;
 	if ((sim_reg[0x0d] & 0xc0) != 0xc0 || !(sim_reg[0x22] & 0x80) || !(sim_reg[0x23] & 0x80) || !(sim_reg[0x2a] & 0x80) ||
-	    !g_reset.val || !bus_on || !(sim_mmio[0] & 2))
+	    !g_reset.val || !bus_on || !mclk.en)
 		return -ENXIO;	/* pas d'acquittement */
 	v = reg == 0 ? sim_modele : reg == 2 ? 0xa101 : 0;
 	m[1].buf[0] = v >> 8; m[1].buf[1] = v & 0xff;
@@ -369,16 +412,20 @@ int main(int argc, char **argv)
 	char texte[64];
 	int ret, i;
 	dry = argv[1][0] == '1';
-	/* état laissé par S-Boot, supposé : tout éteint, codes de tension quelconques */
-	sim_reg[0x0d] = 0x00; sim_reg[0x0e] = 0x20; sim_reg[0x22] = 0x10; sim_reg[0x23] = 0x10;
-	sim_reg[0x2a] = 0x10; sim_reg[0x2d] = 0x10; sim_reg[0x2e] = 0xa8; sim_reg[0x0c] = 0x40;
-	sim_mmio[0] = 0x1;	/* Q-channel en commande matérielle */
-	sim_mmio[1] = 0x0; sim_mmio[2] = 0x0;
+	/* état après l'enregistrement des rails : tout éteint, tensions du DT
+	 * posées par le cœur (BUCK2 0x90, LDO5 0x24, LDO6 0x30, LDO13 0x5e,
+	 * LDO16 0x58) ; BUCK1 et LDO17 remplis pour voir qu'on n'y touche pas */
+	sim_reg[0x0d] = 0x00; sim_reg[0x0e] = 0x90; sim_reg[0x22] = 0x24; sim_reg[0x23] = 0x30;
+	sim_reg[0x2a] = 0x5e; sim_reg[0x2d] = 0x58; sim_reg[0x2e] = 0xa8; sim_reg[0x0c] = 0x40;
+	if (!strcmp(cas, "partage")) { sim_reg[0x0d] = 0xc0; alims[0].use = 1; }	/* BUCK2 tenu par l'ultra grand-angle */
+	if (!strcmp(cas, "sansalim")) sans_alim = "dvdd-supply";
+	if (!strcmp(cas, "clkechec")) sim_echec_clk = 1;	/* le fournisseur refuse CIS_CLK1 */
+	if (!strcmp(cas, "sanshorloge")) sans_horloge = 1;	/* pas de clocks dans l'arbre */
 	g_reset.val = 0; g_sel.val = 1;
 	if (!strcmp(cas, "deja")) sim_reg[0x2a] = 0xde;	/* LDO13 déjà allumé */
 	if (!strcmp(cas, "echec")) sim_echec_reg = 0x2a;	/* écriture de LDO13 refusée */
 	/* CIS_CLK1 laissé à 100 MHz (la table « uud » de SAM : PLL_SHARED2_DIV2 / 4) */
-	if (!strcmp(cas, "mclk100")) { sim_mmio[1] = 0x1; sim_mmio[2] = 0x3; }
+	if (!strcmp(cas, "mclk100")) mclk.rate = 100000000;
 	if (!strcmp(cas, "idfaux")) sim_modele = 0x3109;	/* un 3P9 répondrait */
 	ret = cam_probe(&pdev);
 	printf("SONDE %d ecritures=%d\n", ret, sim_ecritures);
@@ -391,6 +438,8 @@ int main(int argc, char **argv)
 	}
 	ret = (int)marche_store(&pdev.dev, &at, "1", 1);
 	printf("MARCHE %d on=%d ecritures=%d\n", ret, cam_de()->on, sim_ecritures);
+	printf("REGM 0d=%02x 0e=%02x 22=%02x 23=%02x 2a=%02x 2d=%02x\n", sim_reg[0x0d], sim_reg[0x0e],
+	       sim_reg[0x22], sim_reg[0x23], sim_reg[0x2a], sim_reg[0x2d]);
 	if (!strcmp(cas, "id") || !strcmp(cas, "idfaux")) {
 		i = sim_ecritures;
 		ret = (int)identite_store(&pdev.dev, &at, "1", 1);
@@ -403,8 +452,8 @@ int main(int argc, char **argv)
 	else { ret = (int)marche_store(&pdev.dev, &at, "0", 1); printf("COUPE %d on=%d\n", ret, cam_de()->on); }
 	printf("FIN ecritures=%d 0x0b=%02x 0x0c=%02x 0x2e=%02x 0x12=%02x 0x14=%02x\n", sim_ecritures,
 	       sim_reg[0x0b], sim_reg[0x0c], sim_reg[0x2e], sim_reg[0x12], sim_reg[0x14]);
-	printf("REG 0d=%02x 0e=%02x 22=%02x 23=%02x 2a=%02x 2d=%02x mmio0=%x\n", sim_reg[0x0d], sim_reg[0x0e],
-	       sim_reg[0x22], sim_reg[0x23], sim_reg[0x2a], sim_reg[0x2d], sim_mmio[0]);
+	printf("REG 0d=%02x 0e=%02x 22=%02x 23=%02x 2a=%02x 2d=%02x clk=%d\n", sim_reg[0x0d], sim_reg[0x0e],
+	       sim_reg[0x22], sim_reg[0x23], sim_reg[0x2a], sim_reg[0x2d], mclk.en);
 	return 0;
 }
 EOF
@@ -412,8 +461,8 @@ cp "$C" "$T/pilote.c"
 cc() { gcc -std=gnu11 -Wall -Wno-unused-function -Wno-unused-variable -I"$T/inc" -o "$2" "$T/sim.c" -include /dev/null "${@:3}" 2> "$T/gcc.txt" && return 0; head -20 "$T/gcc.txt"; return 1; }
 if cc x "$T/sim"; then
 	OK "C0 pilote compilé pour la simulation"
-	# état du faux CMU : CIS_CLK1 à 26 MHz (OSCCLK, diviseur 1), sauf mclk100
-	for d in 1 0; do for k in normal deja echec delai arret retrait mclk100 id idfaux idcoupe; do
+	# fausse horloge du socle : CIS_CLK1 à 26 MHz, sauf mclk100
+	for d in 1 0; do for k in normal deja echec delai arret retrait mclk100 id idfaux idcoupe partage sansalim clkechec sanshorloge; do
 		"$T/sim" $d $k > "$T/s-$d-$k.txt"
 	done; done
 	egal "C1 sonde : aucune écriture (dry=1, dry=0) ; identité « aucune »" "SONDE 0 ecritures=0|SONDE 0 ecritures=0|aucune|aucune" \
@@ -422,31 +471,26 @@ if cc x "$T/sim"; then
 		"FIN ecritures=0|FIN ecritures=0" "$(grep -h '^FIN' "$T/s-1-normal.txt" "$T/s-1-mclk100.txt" | cut -d' ' -f1-2 | paste -sd'|')"
 	# journal de dry=1 : la séquence exacte annoncée
 	att=$(cat <<'EOF'
-dry: would write 0x0e: 0x20 -> 0x90
-dry: would write 0x0d: 0x00 -> 0xc0
+dry: would enable VDD_EXT_1P3_PB02 (BUCK2)
 dry: would set subcam_sel gpg4-3 to 0
-dry: would write 0x2d: 0x10 -> 0x58
-dry: would write 0x2d: 0x58 -> 0xd8
-dry: would write 0x2a: 0x10 -> 0x5e
-dry: would write 0x2a: 0x5e -> 0xde
-dry: would write 0x23: 0x10 -> 0x30
-dry: would write 0x23: 0x30 -> 0xb0
-dry: would write 0x22: 0x10 -> 0x24
-dry: would write 0x22: 0x24 -> 0xa4
+dry: would enable VDDAF_2.8V_VT (LDO16)
+dry: would enable VDDA_2.95V_VT (LDO13)
+dry: would enable VDDIO_1.8V_VT (LDO6)
+dry: would enable VDDD_1.05V_VT (LDO5)
 dry: would select pin state on_i2c (gpc0-4/5, fonction 2)
 dry: would set reset gpg2-5 to 1
 dry: would select pin state mclk (gpc1-5, fonction 2)
-dry: would write 0x1a24300c: 0x1 -> 0x6
+dry: would enable CIS_CLK1
 dry: would set subcam_sel gpg4-3 to 0
-dry: would write 0x1a24300c: 0x6 -> 0x1
+dry: would disable CIS_CLK1
 dry: would select pin state repos (gpc1-5)
 dry: would set reset gpg2-5 to 0
 dry: would select pin state off_i2c (gpc0-4/5, fonction 0)
-dry: would write 0x2d: 0xd8 -> 0x58
-dry: would write 0x22: 0xa4 -> 0x24
-dry: would write 0x2a: 0xde -> 0x5e
-dry: would write 0x23: 0xb0 -> 0x30
-dry: would write 0x0d: 0xc0 -> 0x00
+dry: would disable VDDAF_2.8V_VT (LDO16)
+dry: would disable VDDD_1.05V_VT (LDO5)
+dry: would disable VDDA_2.95V_VT (LDO13)
+dry: would disable VDDIO_1.8V_VT (LDO6)
+dry: would disable VDD_EXT_1P3_PB02 (BUCK2)
 EOF
 )
 	egal "C3 dry=1 : journal complet, marche dans l'ordre de Samsung (broches I2C comprises) puis arrêt" "$att" "$(grep '^info: dry:' "$T/s-1-normal.txt" | sed 's/^info: //')"
@@ -455,24 +499,19 @@ EOF
 	egal "C5 dry=0, CIS_CLK1 à 100 MHz : ARRET, aucune écriture" \
 		"MARCHE -1 on=0 ecritures=0|1" "$(grep '^MARCHE' "$T/s-0-mclk100.txt")|$(grep -c 'ARRET: MCLK not established' "$T/s-0-mclk100.txt")"
 	ecr=$(cat <<'EOF'
-ECRIT pmic 0x0e 0x90
 ECRIT pmic 0x0d 0xc0
 ECRIT gpio sel 0
 ATTEND 2000
-ECRIT pmic 0x2d 0x58
 ECRIT pmic 0x2d 0xd8
-ECRIT pmic 0x2a 0x5e
 ECRIT pmic 0x2a 0xde
-ECRIT pmic 0x23 0x30
 ECRIT pmic 0x23 0xb0
-ECRIT pmic 0x22 0x24
 ECRIT pmic 0x22 0xa4
 ATTEND 1000
 ECRIT pins on_i2c
 ATTEND 10
 ECRIT gpio reset 1
 ECRIT pins mclk
-ECRIT mmio 0 0x6
+ECRIT clk CIS_CLK1 on
 ATTEND 9000
 DELAI 30
 EOF
@@ -480,11 +519,10 @@ EOF
 	egal "C6 dry=0, MCLK à 26 MHz : écritures et attentes exactes, dans l'ordre de Samsung" "$ecr" \
 		"$(sed -n '/^SONDE/,/^MARCHE/p' "$T/s-0-normal.txt" | grep -E '^(ECRIT|ATTEND|DELAI)')"
 	egal "C7 dry=0 : tensions et marche relues (BUCK2 1,3 V ; LDO16 2,8 ; LDO13 2,95 ; LDO6 1,8 ; LDO5 1,05)" \
-		"0d=c0 0e=90 22=a4 23=b0 2a=de 2d=d8" \
-		"$(sed -n '/^SONDE/,/^MARCHE/p' "$T/s-0-normal.txt" | grep '^ECRIT pmic' | awk '{ v[$3] = $4 } END { printf "0d=%s 0e=%s 22=%s 23=%s 2a=%s 2d=%s", substr(v["0x0d"],3), substr(v["0x0e"],3), substr(v["0x22"],3), substr(v["0x23"],3), substr(v["0x2a"],3), substr(v["0x2d"],3) }')"
+		"REGM 0d=c0 0e=90 22=a4 23=b0 2a=de 2d=d8" "$(grep '^REGM' "$T/s-0-normal.txt")"
 	arr=$(cat <<'EOF'
 ECRIT gpio sel 0
-ECRIT mmio 0 0x1
+ECRIT clk CIS_CLK1 off
 ECRIT pins repos
 ECRIT gpio reset 0
 ECRIT pins off_i2c
@@ -496,8 +534,8 @@ ECRIT pmic 0x0d 0x00
 EOF
 )
 	for k in normal delai arret retrait id; do
-		egal "C8 dry=0, arrêt ($k) : ordre de Samsung, Q-channel rendu, broches I2C en entrée, tout éteint" "$arr|REG 0d=00 0e=90 22=24 23=30 2a=5e 2d=58 mmio0=1" \
-			"$(sed -n '/^MARCHE/,/^FIN/p' "$T/s-0-$k.txt" | grep '^ECRIT')|$(grep '^REG' "$T/s-0-$k.txt")"
+		egal "C8 dry=0, arrêt ($k) : ordre de Samsung, CIS_CLK1 rendue, broches I2C en entrée, tout éteint" "$arr|REG 0d=00 0e=90 22=24 23=30 2a=5e 2d=58 clk=0" \
+			"$(sed -n '/^MARCHE/,/^FIN/p' "$T/s-0-$k.txt" | grep '^ECRIT')|$(grep "^REG " "$T/s-0-$k.txt")"
 	done
 	egal "C9 alimentation déjà allumée (LDO13) : ARRET avant toute écriture (dry=1 et 0)" \
 		"MARCHE -16 on=0 ecritures=0|MARCHE -16 on=0 ecritures=0|1" \
@@ -522,10 +560,20 @@ EOF
 		"$(grep -h '^IDCOUPE' "$T/s-0-idcoupe.txt" "$T/s-1-idcoupe.txt" | paste -sd'|')|$(grep -c 'ARRET: identity read with the camera off' "$T/s-0-idcoupe.txt")"
 	egal "C17 aucune lecture du capteur hors de « identite » (tous les autres cas)" "" \
 		"$(grep -l '^I2C ' "$T"/s-*.txt | grep -vE 's-0-(id|idfaux)\.txt$')"
+	egal "C18 BUCK2 déjà tenu par l'ultra grand-angle : marche, BUCK2 jamais écrit, laissé allumé à l'arrêt" \
+		"MARCHE 1 on=1|0|REG 0d=c0 0e=90 22=24 23=30 2a=5e 2d=58 clk=0" \
+		"$(grep '^MARCHE' "$T/s-0-partage.txt" | cut -d' ' -f1-3)|$(grep -c '^ECRIT pmic 0x0d' "$T/s-0-partage.txt")|$(grep '^REG ' "$T/s-0-partage.txt")"
+	egal "C19 alimentation absente de l'arbre (dvdd-supply) : sonde refusée, rien écrit" \
+		"SONDE -22 ecritures=0|1" "$(grep '^SONDE' "$T/s-0-sansalim.txt")|$(grep -c 'no dvdd-supply' "$T/s-0-sansalim.txt")"
+	egal "C20 horloge absente de l'arbre (clocks, « mclk ») : sonde refusée, rien écrit" \
+		"SONDE -2 ecritures=0|1" "$(grep '^SONDE' "$T/s-0-sanshorloge.txt")|$(grep -c 'CIS_CLK1 (clocks, clock-names "mclk")' "$T/s-0-sanshorloge.txt")"
+	egal "C21 CIS_CLK1 refusée par le fournisseur : broche MCLK au repos, reset, broches I2C, alimentations défaites, horloge jamais rendue" \
+		"ECRIT pins repos|ECRIT gpio reset 0|ECRIT pins off_i2c|0|MARCHE -5 on=0|REG 0d=00 0e=90 22=24 23=30 2a=5e 2d=58 clk=0" \
+		"$(sed -n '/^ECRIT pins mclk/,/^MARCHE/p' "$T/s-0-clkechec.txt" | grep -E '^ECRIT (pins|gpio reset)' | sed 1d | paste -sd'|')|$(grep -c 'clk CIS_CLK1 off' "$T/s-0-clkechec.txt")|$(grep '^MARCHE' "$T/s-0-clkechec.txt" | cut -d' ' -f1-3)|$(grep '^REG ' "$T/s-0-clkechec.txt")"
 else KO "C0 compilation de la simulation"; fi
 
 # D : objet noyau
-if [ -f "$OUT_CAM/include/generated/autoconf.h" ] && grep -q '^CONFIG_REGMAP_I2C=y' "$OUT_CAM/.config"; then
+if [ -f "$OUT_CAM/include/generated/autoconf.h" ] && grep -q '^CONFIG_REGULATOR=y' "$OUT_CAM/.config"; then
 	mkdir -p "$T/m"; cp "$C" "$SRC/kernel/beyond1lte/camera/Kbuild" "$T/m/"
 	if make -s -C "$LINUX" O="$OUT_CAM" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- M="$T/m" W=1 \
 		cam-avant-b1lte.o > "$T/cc.txt" 2>&1 && [ -f "$T/m/cam-avant-b1lte.o" ] && ! grep -q 'warning:' "$T/cc.txt"; then

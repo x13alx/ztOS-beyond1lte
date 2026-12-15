@@ -1,0 +1,4 @@
+# shell 12 (veille, horloge) : les essais qui ne sont pas déjà dans s01-demandes.liste
+zclock|test-zclock-b1lte.sh|
+rtc-b1lte|test-rtc-b1lte.sh|
+cpuidle-s2idle|test-cpuidle-s2idle.sh|

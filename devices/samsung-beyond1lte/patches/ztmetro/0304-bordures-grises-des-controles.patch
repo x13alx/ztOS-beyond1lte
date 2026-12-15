@@ -1,0 +1,195 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0304 de ztMETRO (bordures gris clair
+des contrôles du cœur, core/ztedge.h).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132, 0300 à 0303.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s03-coeur, ztOS 0.6, shell 3), à la demande du shell 5 :
+docs/versions/06-s05-fragments/0500-coeur-bordures.diff de sa branche, relu en
+entier et repris ici ; décision de x13alx (etude-applis-systeme.md) : une bordure
+est gris clair, jamais blanche, plus claire sous le doigt.
+- core/ztedge.h (écrit par le shell 5 pour son 0500) : ZT_EDGE_REST #8a8a8a,
+  ZT_EDGE_TOUCH #c8c8c8, ZT_EDGE_W 1,5 point, ZT_EDGE_FILL 0,16 ; zt_edge,
+  zt_edge_rect, zt_edge_ring. Cairo seul. Il entre dans le cœur ici, parce que
+  0304 passe avant 0500 : le 0500 du shell 5 ne le crée plus (recalage).
+- zmc_toggle : cadre gris (curseur blanc gardé). zmc_textbox : fond 0,12,
+  bordure grise, plus claire en saisie, texte blanc. zmc_button : bordure
+  grise ; appuyé, fond 0,16 et bordure plus claire, texte blanc. zmc_round_button :
+  anneau gris, le glyphe garde la couleur de l'appelant. zmc_picker : contour
+  gris, plus clair liste ouverte.
+- Le style ztRetrofit (points) n'est pas touché.
+
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -51,6 +51,7 @@
+ #include "viewporter-client-protocol.h"
+ #include "../retro/dm-chrome.h"
+ #include "zrnmetrocore.h"
++#include "ztedge.h"	/* ztOS 0304: the edges, light grey (shell 5, 0500) */
+ #include "zrnboard.h"
+ #include "zrnmetrogpu.h"
+ #include "zrnmetrorender.h"
+@@ -685,10 +686,8 @@ void zmc_toggle(cairo_t *cr, double x, d
+ 		}
+ 		return;
+ 	}
+-	cairo_set_source_rgb(cr, 1, 1, 1);
+-	cairo_set_line_width(cr, 2);
+-	cairo_rectangle(cr, x + 1, y + 1, 52, 22);
+-	cairo_stroke(cr);
++	/* ztOS 0304 (0500): the frame light grey (the knob stays white) */
++	zt_edge_rect(cr, x, y, 54, 24, false);
+ 	if (on) {
+ 		zmc_set_rgb(cr, zmc.accent);
+ 	} else {
+@@ -4064,18 +4063,17 @@ double zmc_textbox(cairo_t *cr, double y
+ 	if (dotmatrix()) {
+ 		/* lit dots on a dim box: black type on lit dots cannot be read */
+ 		cairo_set_source_rgb(cr, focused ? 0.3 : 0.16, focused ? 0.3 : 0.16, focused ? 0.3 : 0.16);
+-	} else if (focused) {
+-		cairo_set_source_rgb(cr, 1, 1, 1);
+ 	} else {
+-		cairo_set_source_rgb(cr, 0.78, 0.78, 0.78);
++		/* ztOS 0304 (0500): a dark box edged in light grey, lighter while it is
++		 * typed into (no bright slab any more); its text is white */
++		cairo_set_source_rgb(cr, 0.12, 0.12, 0.12);
+ 	}
+ 	cairo_rectangle(cr, MARGIN, y, w, h);
+ 	cairo_fill(cr);
+-	if (dotmatrix()) {
+-		cairo_set_source_rgb(cr, 1, 1, 1);
+-	} else {
+-		cairo_set_source_rgb(cr, 0, 0, 0);
++	if (!dotmatrix()) {
++		zt_edge_rect(cr, MARGIN, y, w, h, focused);
+ 	}
++	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	char shown[160];
+ 	snprintf(shown, sizeof(shown), "%s%s", value, focused ? "|" : "");
+ 	zmc_text(cr, shown, FONT_REGULAR, 17, MARGIN + 8, y + 8, 0);
+@@ -4900,7 +4898,7 @@ void zmc_letter_board(bool (*has)(int i)
+ 
+ 
+ double zmc_button(cairo_t *cr, double x, double y, double w, const char *label, int action, int arg) {
+-	const double h = 40, line = 2;
++	const double h = 40;
+ 	bool down = zmc.button_down && zmc.pressed.action == action && zmc.pressed.arg == arg &&
+ 		zmc.pressed.button;
+ 	cairo_save(cr);
+@@ -4928,16 +4926,15 @@ double zmc_button(cairo_t *cr, double x,
+ 		}
+ 		return y + h + 12;
+ 	}
+-	cairo_set_source_rgb(cr, 1, 1, 1);
++	/* ztOS 0304 (0500): a light grey edge; pressed, a lighter edge over a faint fill
++	 * (no white slab with black text any more) */
+ 	if (down) {
++		cairo_set_source_rgb(cr, ZT_EDGE_FILL, ZT_EDGE_FILL, ZT_EDGE_FILL);
+ 		cairo_rectangle(cr, x, y, w, h);
+ 		cairo_fill(cr);
+-		cairo_set_source_rgb(cr, 0, 0, 0);
+-	} else {
+-		cairo_set_line_width(cr, line);
+-		cairo_rectangle(cr, x + line / 2, y + line / 2, w - line, h - line);
+-		cairo_stroke(cr);
+ 	}
++	zt_edge_rect(cr, x, y, w, h, down);
++	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	zmc_text_centred(cr, label, FONT_SEMIBOLD, 14.5, x + w / 2, y + 10);
+ 	cairo_restore(cr);
+ 	if (zmc.n_hits < MAX_HITS) {
+@@ -4974,10 +4971,12 @@ void zmc_round_button(cairo_t *cr, doubl
+ 		return;
+ 	}
+ 	cairo_save(cr);
++	/* ztOS 0304 (0500): the ring light grey; the glyph keeps the colour it was called with */
++	cairo_pattern_t *ink = cairo_pattern_reference(cairo_get_source(cr));
++	zt_edge_ring(cr, cx, y + d / 2, d / 2, false);
++	cairo_set_source(cr, ink);
++	cairo_pattern_destroy(ink);
+ 	cairo_set_line_width(cr, 2.2);
+-	cairo_new_path(cr);	/* (text leaves a current point: the ring would be joined to it) */
+-	cairo_arc(cr, cx, y + d / 2, d / 2 - 1.1, 0, 2 * M_PI);
+-	cairo_stroke(cr);
+ 	cairo_translate(cr, cx, y + d / 2);
+ 	round_glyph(cr, glyph);
+ 	cairo_restore(cr);
+@@ -5102,10 +5101,8 @@ double zmc_picker(cairo_t *cr, double y,
+ 	cairo_set_source_rgba(cr, 1, 1, 1, p);
+ 	cairo_rectangle(cr, x, y, w, h);
+ 	cairo_fill(cr);
+-	cairo_set_source_rgb(cr, 1, 1, 1);
+-	cairo_set_line_width(cr, 2);
+-	cairo_rectangle(cr, x + 1, y + 1, w - 2, h - 2);
+-	cairo_stroke(cr);
++	/* ztOS 0304 (0500): the outline light grey, lighter while the list is open */
++	zt_edge_rect(cr, x, y, w, h, p > 0.001);
+ 	cairo_save(cr);
+ 	cairo_rectangle(cr, x, y, w, h);
+ 	cairo_clip(cr);
+--- /dev/null
++++ b/core/ztedge.h
+@@ -0,0 +1,61 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * ztedge: the edge of a control (a button, a box, a ring), the same grey
++ * everywhere in ztMETRO.
++ *
++ * Added for ztOS (Galaxy S10), 2026-12-14, with Claude (Anthropic): written by
++ * shell 5 for its 0500 (Settings), put in the core by 0304 (shell 3), which
++ * also gives the core's own controls these edges.
++ * x13alx's decision (docs/etudes/etude-applis-systeme.md): an edge is light
++ * grey, never pure white nor red, and lighter under the finger. Until now each
++ * edge was written where it is drawn, nearly always white, 2 points wide,
++ * which is harsh on the AMOLED panel.
++ *
++ * The values are the mock-ups' (docs/etudes/visuels/applis-systeme/gen6.py:
++ * "border:1.5px solid #8a8a8a"); the touched one is not given there: #c8c8c8,
++ * until x13alx has judged it on the phone (docs/etudes/etude-06-interface.md,
++ * 5.3, question 1).
++ *
++ * This header needs cairo only, not ZrnMetroCore: the shell (ztmetro.c), which
++ * does not include the core, can use it as the apps do.
++ *
++ * A mark that says "this one is chosen" is not an edge: it keeps the accent
++ * colour, or white over a swatch of colour (where the accent would not show).
++ */
++#ifndef ZTEDGE_H
++#define ZTEDGE_H
++
++#include <math.h>
++#include <stdbool.h>
++
++#include <cairo.h>
++
++#define ZT_EDGE_REST	(0x8a / 255.0)	/* #8a8a8a: an edge nobody touches */
++#define ZT_EDGE_TOUCH	(0xc8 / 255.0)	/* #c8c8c8: under the finger, or the box typed into */
++#define ZT_EDGE_W	1.5		/* points */
++#define ZT_EDGE_FILL	0.16		/* what a touched button is filled with (no white any more) */
++
++/* the colour and the width of an edge, for the path stroked next */
++static inline void zt_edge(cairo_t *cr, bool touched) {
++	double k = touched ? ZT_EDGE_TOUCH : ZT_EDGE_REST;
++	cairo_set_source_rgb(cr, k, k, k);
++	cairo_set_line_width(cr, ZT_EDGE_W);
++}
++
++/* the edge of the box x, y, w, h, drawn inside it */
++static inline void zt_edge_rect(cairo_t *cr, double x, double y, double w, double h, bool touched) {
++	zt_edge(cr, touched);
++	cairo_new_path(cr);
++	cairo_rectangle(cr, x + ZT_EDGE_W / 2, y + ZT_EDGE_W / 2, w - ZT_EDGE_W, h - ZT_EDGE_W);
++	cairo_stroke(cr);
++}
++
++/* a ring of radius r about cx, cy, drawn inside it */
++static inline void zt_edge_ring(cairo_t *cr, double cx, double cy, double r, bool touched) {
++	zt_edge(cr, touched);
++	cairo_new_path(cr);
++	cairo_arc(cr, cx, cy, r - ZT_EDGE_W / 2, 0, 2 * M_PI);
++	cairo_stroke(cr);
++}
++
++#endif

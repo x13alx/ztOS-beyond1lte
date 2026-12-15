@@ -1,0 +1,11 @@
+# Galaxy S10 (beyond1lte), ztOS 0.6 : une action du mode USB (charge,
+# transfert, verrou, deverrou), lancée par la session active (polkit :
+# 51-zmtp.rules ; le shell et Paramètres). docs/versions/06-mtp.md, section 4.
+# Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14.
+[Unit]
+Description=zmtp-b1lte (Galaxy S10) : %i
+After=zmtp-b1lte.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/zmtp-b1lte %i

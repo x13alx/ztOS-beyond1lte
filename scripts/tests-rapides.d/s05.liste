@@ -1,0 +1,3 @@
+# Essais rapides du shell 5 (Paramètres) : nom|script|option
+parametres-06|test-parametres-06.sh|--no-render
+ztos-temoin|test-ztos-temoin.sh|

@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte): USI16 of PERIC1 in SPI mode, SPI17 on it, and
+ * the BCM4775 sensor hub driven by zshub (ztOS 0.6, line 9;
+ * docs/etudes/capteurs-06.md). Included by scripts/build-boot-b1lte.sh only
+ * with HUB=1, after "#define HUB_SPI_HZ" (the USI16 clock read on the phone,
+ * 200 MHz on BOOT #73, never guessed). Without HUB=1 none of this exists.
+ *
+ * Revised 2026-12-12 for zshub (the 2026-12-06 version for H2b had no usi
+ * node and no pin states). Every value from this phone's device tree
+ * (releves/06-live.dts, out of Git), cross-checked with
+ * pulpoff/linux-beyond0lte afb7f3a2a (B0: mobian/uboot/exynos9820.dtsi
+ * usi16 l.937-970, exynos9820-beyond0lte.dts l.718-747):
+ *
+ * - USI16 (W1, W2 of capteurs-06.md, written only after mode=on, see
+ *   below): SW_CONF is one word at
+ *   SYSREG_PERIC1 + 0x1048 (B0 samsung,sysreg <&sysreg_peric1 0x1048>), as a
+ *   syscon of its own like the Bluetooth's (exynos9820-beyond1lte-bt.dtsi);
+ *   the 7.3.7 exynos-usi driver writes SW_CONF = 2 (USI_V2_SW_CONF_SPI, mask
+ *   7) and clears bit 0 (RESET) of USI_CON at 0x109700c4; no clkreq-on
+ *   (B0 has none), so USI_OPTION is not written. The USI registers start at
+ *   0x109700c0 (B0 reg <0x109700c0 0x20>), so SPI17 stops at 0x30 (B0).
+ * - SPI17: spi@10970000 l.11364-11378, SPI 0x1aa = 426; pins spi17-bus
+ *   (l.3236: gph0-0..2) and spi17-cs-func (l.3254: gph0-3), function 2, no
+ *   pull, drive 0. The chip select stays the controller's (function 2, as
+ *   the stock pin state); B0 drives gph0-3 as a GPIO instead: the fallback
+ *   if the controller's chip select does not suit the hub.
+ * - The hub, sensorhub@0 (stock BCM4773@0 l.11380-11411): 25 MHz, mode 3;
+ *   its six stock pin states (l.178-196, 2286-2308), function, pull and
+ *   drive as read; the power-down settings of the three PERIC0 pins as
+ *   read too (con-pdn 3 = hold for pwr-en and mcu-req, 2 = input for
+ *   mcu-resp; pud-pdn 0), as the Bluetooth's bt-wake: the hub keeps power
+ *   and the AP's lines stay as they are in deep sleep. The ALIVE pins
+ *   (gpa0, gpa1, gpa4) have no such fields and stay powered:
+ *     host-req  gpa1-7  EINT (0xf), pull-down, drv 3   input, IRQ
+ *     ap-sleep  gpa0-5  output, no pull                 held high
+ *     shub-int  gpa4-0  EINT, no pull, drv 3            not used yet
+ *     pwr-en    gpg0-2  output, pull-down, drv 3        low until power-up
+ *     mcu-req   gpg4-1  output, no pull, drv 3
+ *     mcu-resp  gpg4-2  input, no pull, drv 3
+ *   No vdd-supply: LDO21M (vdd_mcu_1p8) is regulator-always-on
+ *   (l.12472-12480) and stock never switches it off; the S2MPS19 is not
+ *   held by our kernel yet (line 1, socle). zshub takes one if given.
+ * - The clocks: fixed at HUB_SPI_HZ until the socle (line 1) brings the
+ *   PERIC1 CMU; then spi-s3c64xx's clk_set_rate will set the 25 MHz.
+ *
+ * NOTHING HERE WRITES AT BOOT (x13alx's decision of 2026-12-12: no write
+ * without /var/lib/ztos/hub.on). The usi node is status = "disabled": no
+ * driver probes it, so exynos-usi does not touch SW_CONF or USI_CON (W1,
+ * W2), spi-s3c64xx never sees SPI17 (W3 and its registers), and the hub's
+ * pin states are never applied (W4-W7). The pin-state nodes themselves are
+ * inert: pinctrl-samsung only learns their names at boot (a state added
+ * later could not be looked up), it writes a pin only when a device that
+ * names the state probes. Only zshub loaded with mode=on (zshub-b1lte, from
+ * /var/lib/ztos/hub.on) turns the usi node to "okay" through an
+ * of_changeset; the OF core then creates it, exynos-usi writes W1 and W2,
+ * populates SPI17 (W3), and the hub probes with its states (W4-W7). On
+ * unload, the change is reverted: exynos-usi puts USI16 back in reset
+ * (USI_CON bit 0 set, USI_OPTION CLKSTOP_ON), its own unconfigure.
+ * controle_dtb_hub (build-boot-b1lte.sh) refuses a DTB where it is not
+ * "disabled".
+ *
+ * udev never loads zshub (modprobe.d blacklist): zshub-b1lte does, with
+ * mode=off, sim (the default) or on from the markers in /var/lib/ztos.
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-06, revised 2026-12-12.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/soc/samsung,exynos-usi.h>
+
+#ifndef HUB_SPI_HZ
+#error "HUB_SPI_HZ (USI16_IPCLK_HZ read on the phone) is not defined"
+#endif
+
+/ {
+	/* stands in for the USI16 clocks (CLKCMU_PERIC1_IP, mux 0x108002a0, div 0x10801830) */
+	usi16_ipclk: clock-usi16-ipclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <HUB_SPI_HZ>;
+		clock-output-names = "usi16_ipclk";
+	};
+};
+
+&soc {
+	sysreg_usi16: syscon@10821048 {
+		compatible = "samsung,exynos9820-peric1-sysreg", "syscon";
+		reg = <0x10821048 0x4>;
+	};
+
+	usi16: usi@109700c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x109700c0 0x20>;
+		ranges;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		clocks = <&usi16_ipclk>, <&usi16_ipclk>;
+		clock-names = "pclk", "ipclk";
+		samsung,sysreg = <&sysreg_usi16 0x0>;
+		samsung,mode = <USI_MODE_SPI>;
+		status = "disabled";	/* zshub mode=on only */
+
+		spi17: spi@10970000 {
+			compatible = "samsung,exynos850-spi";
+			reg = <0x10970000 0x30>;
+			interrupts = <GIC_SPI 426 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&usi16_ipclk>, <&usi16_ipclk>;
+			clock-names = "spi", "spi_busclk0";
+			samsung,spi-src-clk = <0>;
+			num-cs = <1>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&spi17_bus &spi17_cs_func>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			sensorhub@0 {
+				compatible = "brcm,bcm4775-shub";
+				reg = <0>;
+				spi-max-frequency = <25000000>;
+				spi-cpol;
+				spi-cpha;
+				pinctrl-names = "default";
+				pinctrl-0 = <&shub_host_req &shub_ap_sleep &shub_int
+					     &shub_pwr_en &shub_mcu_req &shub_mcu_resp>;
+				pwr-en-gpios = <&gpg0 2 GPIO_ACTIVE_HIGH>;
+				mcu-req-gpios = <&gpg4 1 GPIO_ACTIVE_HIGH>;
+				mcu-resp-gpios = <&gpg4 2 GPIO_ACTIVE_HIGH>;
+				host-req-gpios = <&gpa1 7 GPIO_ACTIVE_HIGH>;
+				ap-sleep-gpios = <&gpa0 5 GPIO_ACTIVE_HIGH>;
+				/*
+				 * The hub gives Android's axes (upright: y = +1 g);
+				 * iio-sensor-proxy wants upright: y = -1 g (its
+				 * test-orientation.c). The matrix is B0's, in service
+				 * on the S10e with this hub (pulpoff/linux-beyond0lte
+				 * e4852ec, 61-s10e-sensors.rules l.3): x and y
+				 * negated, z kept. The 2026-12-12 version negated z
+				 * too, by deduction; nothing is measured on this
+				 * phone yet (2026-12-14, shell 16). The hub session
+				 * (hub.sh axes, phone held four ways) settles it.
+				 */
+				mount-matrix = "-1", "0", "0",
+					       "0", "-1", "0",
+					       "0", "0", "1";
+			};
+		};
+	};
+};
+
+&pinctrl_alive {
+	shub_host_req: shub-host-req-pins {
+		samsung,pins = "gpa1-7";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <1>;
+		samsung,pin-drv = <3>;
+	};
+
+	shub_ap_sleep: shub-ap-sleep-pins {
+		samsung,pins = "gpa0-5";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+	};
+
+	shub_int: shub-int-pins {
+		samsung,pins = "gpa4-0";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <3>;
+	};
+};
+
+&pinctrl_peric0 {
+	shub_pwr_en: shub-pwr-en-pins {
+		samsung,pins = "gpg0-2";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <1>;
+		samsung,pin-drv = <3>;
+		samsung,pin-con-pdn = <3>;
+		samsung,pin-pud-pdn = <0>;
+	};
+
+	shub_mcu_req: shub-mcu-req-pins {
+		samsung,pins = "gpg4-1";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <3>;
+		samsung,pin-con-pdn = <3>;
+		samsung,pin-pud-pdn = <0>;
+	};
+
+	shub_mcu_resp: shub-mcu-resp-pins {
+		samsung,pins = "gpg4-2";
+		samsung,pin-function = <0>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <3>;
+		samsung,pin-con-pdn = <2>;
+		samsung,pin-pud-pdn = <0>;
+	};
+};
+
+&pinctrl_peric1 {
+	spi17_bus: spi17-bus-pins {
+		samsung,pins = "gph0-2", "gph0-1", "gph0-0";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+
+	spi17_cs_func: spi17-cs-func-pins {
+		samsung,pins = "gph0-3";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};

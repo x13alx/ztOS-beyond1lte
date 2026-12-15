@@ -1,0 +1,1402 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0503 de ztMETRO (Paramètres :
+pages Bluetooth sur zbt, appareils sans nom masqués, page de détails).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132
+et 0500 à 0502.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, lot 4), d'après
+docs/etudes/etude-06-bluetooth.md, lignes 3.2 et 3.3 (lot BT-2), sur zbt, le
+client de bluetoothd du shell 16 (applis/commun/bt.c, bt.h).
+- DEMANDE AU SCRIPT D'IMAGE : copier applis/commun/bt.c et bt.h du dépôt
+  dans ztmetro/zbt/ avant la compilation de ztMETRO. Sans eux, ztsettings ne
+  se compile pas (le Makefile les nomme). libsystemd est déjà dans l'image
+  (ztnotifyd s'y lie).
+- Nouveau settings/btpage.h : tout le Bluetooth de Paramètres, qui sort de
+  ztsettings.c. Plus aucun bluetoothctl lancé (deux à quatre programmes
+  toutes les 15 s) : zbt écoute les signaux de bluetoothd par D-Bus.
+- Liste entière (plus de plafond à 24 avant le tri), connectés puis
+  appairés d'abord ; type en clair sous chaque nom.
+- Appareils qui ne donnent aucun nom masqués, sauf appairés ou connectés ;
+  leur nombre est dit ; interrupteur « afficher les appareils sans nom »
+  (clé bt_unnamed, propre à Paramètres, non dite au shell).
+- Un toucher ouvre la page de l'appareil (Q4, recommandation de l'étude) :
+  état, type, fabricant (et la limite de ce nom quand il vient des données
+  annoncées), adresse et sa nature, signal, batterie, services ; boutons
+  associer / connecter / déconnecter, et « oublier cet appareil » pour tout
+  appareil connu, associé ou non. L'appui long garde son menu, avec
+  « oublier » pour tous (Q5 : pas de glissement).
+- Chaque issue est celle de bluetoothd : « oublié » seulement sur réussite ;
+  « associé, mais connexion impossible » distinct de « association
+  impossible » ; la raison dite (code faux, refusé, injoignable…).
+- Une association qui demande un code le montre ici (à comparer, à taper,
+  à taper en face) ; Paramètres est l'agent des associations qu'il lance
+  (ZBT_AGENT, pas l'agent par défaut : recommandé au shell plus tard).
+- Plus de « Now discoverable as … » : depuis 0126 le téléphone n'est jamais
+  visible (Q10 non tranchée : aucun bouton).
+- L'état voulu reste dans ~/.config/ztmetro/bluetooth (0126), que la tuile
+  du shell lit.
+- Actions et page neuves à la fin de leurs énumérations.
+- Textes neufs en français et en allemand.
+Essai : scripts/test-parametres-06.sh (pages Bluetooth en natif, sur un faux
+bluetoothd, test-parametres-06.d/faux-bluez.c).
+
+diff --git a/Makefile b/Makefile
+index 5cdf2b4..c464f31 100644
+--- a/Makefile
++++ b/Makefile
+@@ -76,8 +76,10 @@ settings/ztos-passwd: settings/ztos-passwd.c
+ camera/ztcamera: camera/ztcamera.c $(CORE_DEPS)
+ 	$(APP_BUILD) -o $@ camera/ztcamera.c $(CORE) $(APP_LIBS)
+ 
+-settings/ztsettings: settings/ztsettings.c settings/boostpage.h settings/passcodepage.h passcoded/passcode-proto.h $(CORE_DEPS)
+-	$(APP_BUILD) $(shell pkg-config --cflags fontconfig) -o $@ settings/ztsettings.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs fontconfig)
++# ztOS 0503: the Bluetooth pages (settings/btpage.h) speak to bluetoothd through zbt (zbt/bt.c,
++# applis/commun/bt.c of the ztOS repository, copied here when the image is built), on sd-bus
++settings/ztsettings: settings/ztsettings.c settings/boostpage.h settings/passcodepage.h settings/devpages.h settings/btpage.h zbt/bt.c zbt/bt.h passcoded/passcode-proto.h $(CORE_DEPS)
++	$(APP_BUILD) $(shell pkg-config --cflags fontconfig libsystemd) -o $@ settings/ztsettings.c zbt/bt.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs fontconfig libsystemd)
+ 
+ devtest/zrndevtest: devtest/zrndevtest.c $(CORE_DEPS)
+ 	$(APP_BUILD) -o $@ devtest/zrndevtest.c $(CORE) $(APP_LIBS)
+diff --git a/core/ztlang-de.h b/core/ztlang-de.h
+index d83404b..04d1b19 100644
+--- a/core/ztlang-de.h
++++ b/core/ztlang-de.h
+@@ -341,8 +341,6 @@
+ { "could not connect to %.40s: check the password", "keine Verbindung mit %.40s: Kennwort prüfen" },
+ { "connecting to %.40s...", "Verbindung mit %.40s wird hergestellt..." },
+ { "connected to %.60s", "mit %.60s verbunden" },
+-{ "could not pair with %.60s", "Kopplung mit %.60s nicht möglich" },
+-{ "could not connect to %.60s", "Verbindung mit %.60s nicht möglich" },
+ { "pairing with %.60s…", "Kopplung mit %.60s…" },
+ { "connecting to %.60s…", "Verbindung mit %.60s…" },
+ { "disconnecting %.60s…", "Trennen von %.60s…" },
+@@ -376,7 +374,6 @@
+ { "could not connect to %.40s: no Wi-Fi adapter", "keine Verbindung mit %.40s: kein WLAN-Adapter" },
+ { "could not connect to %.40s", "keine Verbindung mit %.40s" },
+ { "bluetooth", "Bluetooth" },
+-{ "Now discoverable as \"ztOS Bluetooth Device\". Your phone is searching for Bluetooth devices.", "Jetzt sichtbar als \"ztOS Bluetooth Device\". Ihr Telefon sucht nach Bluetooth-Geräten." },
+ { "No devices.", "Keine Geräte." },
+ { "The modem's daemon (ztoscorenetworkingd) is not running.", "Der Modemdienst (ztoscorenetworkingd) läuft nicht." },
+ { "Data connection", "Datenverbindung" },
+@@ -1839,3 +1836,89 @@
+ { "no readings", "keine Messwerte" },
+ { "Kernel log", "Kernel-Protokoll" },
+ { "Shell log", "Protokoll der Oberfläche" },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0503): the Bluetooth pages on zbt (btpage.h) ---- */
++{ "Unknown type", "Unbekannter Typ" },
++{ "Computer", "Computer" },
++{ "Tablet", "Tablet" },
++{ "Headset", "Headset" },
++{ "Headphones", "Kopfhörer" },
++{ "Speaker", "Lautsprecher" },
++{ "Mouse", "Maus" },
++{ "Game controller", "Controller" },
++{ "Watch", "Uhr" },
++{ "Sensor", "Sensor" },
++{ "Television", "Fernseher" },
++{ "Car", "Auto" },
++{ "Printer", "Drucker" },
++{ "Other", "Andere" },
++{ "Bluetooth is not available", "Bluetooth ist nicht verfügbar" },
++{ "something else is under way", "etwas anderes läuft gerade" },
++{ "Bluetooth is off", "Bluetooth ist aus" },
++{ "it already is", "das ist es schon" },
++{ "the device is no longer known", "das Gerät ist nicht mehr bekannt" },
++{ "the pairing was cancelled", "die Kopplung wurde abgebrochen" },
++{ "the device refused", "das Gerät hat abgelehnt" },
++{ "the codes did not match", "die Codes stimmten nicht überein" },
++{ "nobody answered in time", "niemand hat rechtzeitig geantwortet" },
++{ "the device does not answer (off, or too far)", "das Gerät antwortet nicht (aus oder zu weit weg)" },
++{ "nothing on it to connect to", "nichts darauf, womit verbunden werden kann" },
++{ "it is not connected", "es ist nicht verbunden" },
++{ "Bluetooth did not answer", "Bluetooth hat nicht geantwortet" },
++{ "an error", "ein Fehler" },
++{ "sound", "Ton" },
++{ "sending sound", "Tonübertragung" },
++{ "calls", "Anrufe" },
++{ "play and pause", "Wiedergabe und Pause" },
++{ "keyboard and pointer", "Tastatur und Zeiger" },
++{ "connection sharing", "Verbindungsfreigabe" },
++{ "battery level", "Akkustand" },
++{ "contacts and messages", "Kontakte und Nachrichten" },
++{ "paired with %.60s, connecting…", "mit %.60s gekoppelt, Verbindung wird hergestellt…" },
++{ "disconnected from %.60s", "von %.60s getrennt" },
++{ "could not pair with %.60s: %s", "Kopplung mit %.60s nicht möglich: %s" },
++{ "paired with %.60s, but it could not be trusted: %s", "mit %.60s gekoppelt, aber nicht als vertrauenswürdig markiert: %s" },
++{ "paired with %.60s, but could not connect: %s", "mit %.60s gekoppelt, aber keine Verbindung möglich: %s" },
++{ "could not connect to %.60s: %s", "Verbindung mit %.60s nicht möglich: %s" },
++{ "could not disconnect %.60s: %s", "%.60s konnte nicht getrennt werden: %s" },
++{ "could not forget %.60s: %s", "%.60s konnte nicht entfernt werden: %s" },
++{ "Bluetooth could not be turned on or off: %s", "Bluetooth konnte nicht ein- oder ausgeschaltet werden: %s" },
++{ "could not search for devices: %s", "Gerätesuche nicht möglich: %s" },
++{ "This device is no longer known to Bluetooth.", "Dieses Gerät ist Bluetooth nicht mehr bekannt." },
++{ "forgetting %.60s…", "%.60s wird entfernt…" },
++{ "%.60s: %s", "%.60s: %s" },
++{ "the device", "das Gerät" },
++{ "Pairing with %.60s. Does it show %s?", "Kopplung mit %.60s. Zeigt es %s an?" },
++{ "Type %s on %.60s, then press Enter on it.", "Geben Sie %s auf %.60s ein und drücken Sie dort die Eingabetaste." },
++{ "Type the six digits %.60s shows.", "Geben Sie die sechs Ziffern ein, die %.60s anzeigt." },
++{ "Type the PIN code of %.60s (often 0000 or 1234).", "Geben Sie die PIN von %.60s ein (oft 0000 oder 1234)." },
++{ "%.60s wants to pair with this phone.", "%.60s möchte sich mit diesem Telefon koppeln." },
++{ "%.60s wants to connect to this phone.", "%.60s möchte sich mit diesem Telefon verbinden." },
++{ "Code", "Code" },
++{ "pair", "koppeln" },
++{ "allow", "zulassen" },
++{ "refuse", "ablehnen" },
++{ "Connected, battery %d%%, %s", "Verbunden, Akku %d %%, %s" },
++{ "Connected, %s", "Verbunden, %s" },
++{ "Paired, %s", "Gekoppelt, %s" },
++{ "Bluetooth is not available: its service (bluetoothd) is not running.", "Bluetooth ist nicht verfügbar: Sein Dienst (bluetoothd) läuft nicht." },
++{ "No Bluetooth adapter: the radio has not started.", "Kein Bluetooth-Adapter: Das Funkmodul ist nicht gestartet." },
++{ "Searching for devices. This phone is not visible to them.", "Suche nach Geräten. Dieses Telefon ist für sie nicht sichtbar." },
++{ "This phone is not visible to other devices.", "Dieses Telefon ist für andere Geräte nicht sichtbar." },
++{ "No devices found yet.", "Noch keine Geräte gefunden." },
++{ "Show devices without a name", "Geräte ohne Namen anzeigen" },
++{ "%d hidden", "%d ausgeblendet" },
++{ "forget", "entfernen" },
++{ "Type", "Typ" },
++{ "Maker", "Hersteller" },
++{ "Address", "Adresse" },
++{ "Services", "Dienste" },
++{ "Paired, not connected", "Gekoppelt, nicht verbunden" },
++{ "Not paired", "Nicht gekoppelt" },
++{ "Taken from what the device announces: often the maker of its software or its chip, not of the device itself.", "Aus dem, was das Gerät meldet: oft der Hersteller seiner Software oder seines Chips, nicht des Geräts selbst." },
++{ "random, it changes", "zufällig, sie ändert sich" },
++{ "public", "öffentlich" },
++{ "%d dBm", "%d dBm" },
++{ "not said yet", "noch nicht bekannt" },
++{ "forget this device", "dieses Gerät entfernen" },
++{ "Forgetting removes it and its pairing key. If it is still on nearby, it shows again in the list, unpaired.", "Beim Entfernen werden das Gerät und sein Kopplungsschlüssel gelöscht. Ist es noch in der Nähe eingeschaltet, erscheint es wieder in der Liste, ungekoppelt." },
++{ "Exynos 9820 (%d cores), %s", "Exynos 9820 (%d Kerne), %s" },
+diff --git a/core/ztlang-fr.h b/core/ztlang-fr.h
+index c771055..7d7326c 100644
+--- a/core/ztlang-fr.h
++++ b/core/ztlang-fr.h
+@@ -351,8 +351,6 @@
+ { "could not connect to %.40s: check the password", "connexion à %.40s impossible : vérifiez le mot de passe" },
+ { "connecting to %.40s...", "connexion à %.40s..." },
+ { "connected to %.60s", "connecté à %.60s" },
+-{ "could not pair with %.60s", "appairage avec %.60s impossible" },
+-{ "could not connect to %.60s", "connexion à %.60s impossible" },
+ { "pairing with %.60s…", "appairage avec %.60s…" },
+ { "connecting to %.60s…", "connexion à %.60s…" },
+ { "disconnecting %.60s…", "déconnexion de %.60s…" },
+@@ -387,8 +385,6 @@
+ { "could not connect to %.40s: no Wi-Fi adapter", "connexion à %.40s impossible : aucun adaptateur Wi-Fi" },
+ { "could not connect to %.40s", "connexion à %.40s impossible" },
+ { "bluetooth", "bluetooth" },
+-{ "Now discoverable as \"ztOS Bluetooth Device\". Your phone is searching for Bluetooth devices.",
+-  "Visible en tant que \"ztOS Bluetooth Device\". Votre téléphone recherche des appareils Bluetooth." },
+ { "No devices.", "Aucun appareil." },
+ { "The modem's daemon (ztoscorenetworkingd) is not running.", "Le service du modem (ztoscorenetworkingd) n'est pas lancé." },
+ { "Data connection", "Connexion de données" },
+@@ -1860,3 +1856,89 @@
+ { "no readings", "aucune lecture" },
+ { "Kernel log", "Journal du noyau" },
+ { "Shell log", "Journal de l'interface" },
++/* ---- ztOS (Galaxy S10), 2026-12-14 (0503): the Bluetooth pages on zbt (btpage.h) ---- */
++{ "Unknown type", "Type inconnu" },
++{ "Computer", "Ordinateur" },
++{ "Tablet", "Tablette" },
++{ "Headset", "Casque micro" },
++{ "Headphones", "Écouteurs" },
++{ "Speaker", "Enceinte" },
++{ "Mouse", "Souris" },
++{ "Game controller", "Manette" },
++{ "Watch", "Montre" },
++{ "Sensor", "Capteur" },
++{ "Television", "Télévision" },
++{ "Car", "Voiture" },
++{ "Printer", "Imprimante" },
++{ "Other", "Autre" },
++{ "Bluetooth is not available", "le Bluetooth n'est pas disponible" },
++{ "something else is under way", "une autre opération est en cours" },
++{ "Bluetooth is off", "le Bluetooth est désactivé" },
++{ "it already is", "c'est déjà le cas" },
++{ "the device is no longer known", "l'appareil n'est plus connu" },
++{ "the pairing was cancelled", "l'association a été annulée" },
++{ "the device refused", "l'appareil a refusé" },
++{ "the codes did not match", "les codes ne correspondaient pas" },
++{ "nobody answered in time", "personne n'a répondu à temps" },
++{ "the device does not answer (off, or too far)", "l'appareil ne répond pas (éteint, ou trop loin)" },
++{ "nothing on it to connect to", "rien à quoi se connecter sur cet appareil" },
++{ "it is not connected", "il n'est pas connecté" },
++{ "Bluetooth did not answer", "le Bluetooth n'a pas répondu" },
++{ "an error", "une erreur" },
++{ "sound", "son" },
++{ "sending sound", "envoi de son" },
++{ "calls", "appels" },
++{ "play and pause", "lecture et pause" },
++{ "keyboard and pointer", "clavier et pointeur" },
++{ "connection sharing", "partage de connexion" },
++{ "battery level", "niveau de batterie" },
++{ "contacts and messages", "contacts et messages" },
++{ "paired with %.60s, connecting…", "associé à %.60s, connexion…" },
++{ "disconnected from %.60s", "déconnecté de %.60s" },
++{ "could not pair with %.60s: %s", "impossible d'associer %.60s : %s" },
++{ "paired with %.60s, but it could not be trusted: %s", "associé à %.60s, mais impossible de lui faire confiance : %s" },
++{ "paired with %.60s, but could not connect: %s", "associé à %.60s, mais connexion impossible : %s" },
++{ "could not connect to %.60s: %s", "connexion à %.60s impossible : %s" },
++{ "could not disconnect %.60s: %s", "impossible de déconnecter %.60s : %s" },
++{ "could not forget %.60s: %s", "impossible d'oublier %.60s : %s" },
++{ "Bluetooth could not be turned on or off: %s", "impossible d'activer ou de désactiver le Bluetooth : %s" },
++{ "could not search for devices: %s", "recherche d'appareils impossible : %s" },
++{ "This device is no longer known to Bluetooth.", "Cet appareil n'est plus connu du Bluetooth." },
++{ "forgetting %.60s…", "oubli de %.60s…" },
++{ "%.60s: %s", "%.60s : %s" },
++{ "the device", "l'appareil" },
++{ "Pairing with %.60s. Does it show %s?", "Association avec %.60s. Affiche-t-il %s ?" },
++{ "Type %s on %.60s, then press Enter on it.", "Tapez %s sur %.60s, puis Entrée sur celui-ci." },
++{ "Type the six digits %.60s shows.", "Tapez les six chiffres affichés par %.60s." },
++{ "Type the PIN code of %.60s (often 0000 or 1234).", "Tapez le code PIN de %.60s (souvent 0000 ou 1234)." },
++{ "%.60s wants to pair with this phone.", "%.60s veut s'associer à ce téléphone." },
++{ "%.60s wants to connect to this phone.", "%.60s veut se connecter à ce téléphone." },
++{ "Code", "Code" },
++{ "pair", "associer" },
++{ "allow", "autoriser" },
++{ "refuse", "refuser" },
++{ "Connected, battery %d%%, %s", "Connecté, batterie %d %%, %s" },
++{ "Connected, %s", "Connecté, %s" },
++{ "Paired, %s", "Associé, %s" },
++{ "Bluetooth is not available: its service (bluetoothd) is not running.", "Le Bluetooth n'est pas disponible : son service (bluetoothd) ne tourne pas." },
++{ "No Bluetooth adapter: the radio has not started.", "Aucun adaptateur Bluetooth : la radio n'a pas démarré." },
++{ "Searching for devices. This phone is not visible to them.", "Recherche d'appareils. Ce téléphone n'est pas visible pour eux." },
++{ "This phone is not visible to other devices.", "Ce téléphone n'est pas visible des autres appareils." },
++{ "No devices found yet.", "Aucun appareil trouvé pour l'instant." },
++{ "Show devices without a name", "Afficher les appareils sans nom" },
++{ "%d hidden", "%d masqués" },
++{ "forget", "oublier" },
++{ "Type", "Type" },
++{ "Maker", "Fabricant" },
++{ "Address", "Adresse" },
++{ "Services", "Services" },
++{ "Paired, not connected", "Associé, non connecté" },
++{ "Not paired", "Non associé" },
++{ "Taken from what the device announces: often the maker of its software or its chip, not of the device itself.", "Tiré de ce que l'appareil annonce : souvent le fabricant de son logiciel ou de sa puce, pas de l'appareil lui-même." },
++{ "random, it changes", "aléatoire, elle change" },
++{ "public", "publique" },
++{ "%d dBm", "%d dBm" },
++{ "not said yet", "pas encore connu" },
++{ "forget this device", "oublier cet appareil" },
++{ "Forgetting removes it and its pairing key. If it is still on nearby, it shows again in the list, unpaired.", "L'oublier le retire avec sa clé d'association. S'il est encore allumé à proximité, il revient dans la liste, non associé." },
++{ "Exynos 9820 (%d cores), %s", "Exynos 9820 (%d cœurs), %s" },
+diff --git a/settings/btpage.h b/settings/btpage.h
+new file mode 100644
+index 0000000..4dbfadf
+--- /dev/null
++++ b/settings/btpage.h
+@@ -0,0 +1,634 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * btpage: the Bluetooth pages of Settings, on zbt (zbt/bt.h: our client of
++ * bluetoothd over D-Bus, applis/commun/bt.c of the ztOS repository, copied
++ * into the tree as zbt/ when the image is built). Included by ztsettings.c,
++ * after its pages, its actions and picker().
++ *
++ * Added for ztOS (Galaxy S10), 2026-12-14 (0503), with Claude (Anthropic),
++ * after docs/etudes/etude-06-bluetooth.md, lines 3.2 and 3.3 (BT-2). Until
++ * now the page ran bluetoothctl (two to four programs every 15 s), cut the
++ * list at 24 devices before sorting it, showed devices with no name by their
++ * address, and said "forgot" before knowing. Now:
++ *  - the list comes from bluetoothd's signals, uncut, connected and paired
++ *    first; devices that give no name are hidden (unless paired or
++ *    connected), with a switch to show them (bt_unnamed in the config);
++ *  - a tap opens the device's page (Q4, the study's way): its type, its
++ *    maker, its address, its signal, what it can do, and its buttons: pair,
++ *    connect or disconnect, and forget, for any device known, paired or not;
++ *    tap and hold in the list keeps the menu (Q5: no swipe);
++ *  - every outcome is the one bluetoothd gave, said apart: "could not pair"
++ *    is not "paired, but could not connect";
++ *  - a pairing that needs a code shows it here, to compare or to type
++ *    (Settings is the agent for the pairings it starts: ZBT_AGENT);
++ *  - the phone is never made visible (0126; Q10 not decided).
++ * Whether Bluetooth is wanted on stays in ~/.config/ztmetro/bluetooth (0126),
++ * which the shell's tile also writes.
++ */
++#ifndef BTPAGE_H
++#define BTPAGE_H
++
++#include <poll.h>
++#include <stdarg.h>
++
++#include "../zbt/bt.h"
++
++#define BT_ROWS	64	/* drawn at most (zbt has no limit; the rest is counted) */
++
++static struct {
++	struct zbt *z;
++	bool tried;			/* opened, or failed to: not tried again at each draw */
++	struct zbt_etat e;
++	char sel[128];			/* the device page's device (its D-Bus path) */
++	char rows[BT_ROWS][128];	/* the list's devices as last drawn, by path */
++	int n_rows;
++	int menu;			/* the row whose menu is open, or -1 */
++	char status[200];		/* the last outcome, in words */
++	char status_for[128];		/* the device it is about ("": Bluetooth itself) */
++	/* a pairing's request, copied when it comes (the device may go) */
++	bool asking;
++	enum zbt_demande_type ask;
++	char ask_code[17], ask_name[96];
++	char typed[17];
++	bool typing;
++	char acting[96];		/* the name of the device last acted on (gone once forgotten) */
++} bt = { .menu = -1 };
++
++/* ztOS (Galaxy S10) 0126: whether Bluetooth is wanted on, kept in the
++ * person's data (~/.config/ztmetro/bluetooth, "on" or "off"; none: off). The
++ * shell (its tile) writes the same file, and turns it on at the start of a
++ * session only if it says "on" (bluetoothd itself no longer does:
++ * /etc/bluetooth/main.conf AutoEnable=false). */
++static void bt_save(bool on) {
++	char path[512];
++	const char *home = getenv("HOME");
++	if (!home) return;
++	snprintf(path, sizeof(path), "%s/.config/ztmetro", home);
++	mkdir(path, 0700);
++	snprintf(path, sizeof(path), "%s/.config/ztmetro/bluetooth", home);
++	FILE *f = fopen(path, "w");
++	if (f) {
++		fputs(on ? "on\n" : "off\n", f);
++		fclose(f);
++	}
++}
++
++/* ---- words: zbt gives keys and flags, the page says them in English, through ZT_() ---- */
++
++static const char *const BT_TYPE_WORDS[ZBT_T_NB] = {
++	[ZBT_T_INCONNU] = "Unknown type", [ZBT_T_TELEPHONE] = "Phone", [ZBT_T_ORDINATEUR] = "Computer",
++	[ZBT_T_TABLETTE] = "Tablet", [ZBT_T_CASQUE] = "Headset", [ZBT_T_ECOUTEURS] = "Headphones",
++	[ZBT_T_ENCEINTE] = "Speaker", [ZBT_T_CLAVIER] = "Keyboard", [ZBT_T_SOURIS] = "Mouse",
++	[ZBT_T_MANETTE] = "Game controller", [ZBT_T_MONTRE] = "Watch", [ZBT_T_CAPTEUR] = "Sensor",
++	[ZBT_T_TELEVISION] = "Television", [ZBT_T_VOITURE] = "Car", [ZBT_T_IMPRIMANTE] = "Printer",
++	[ZBT_T_AUTRE] = "Other",
++};
++
++static const char *bt_type_word(enum zbt_type t) {
++	return t >= 0 && t < ZBT_T_NB && BT_TYPE_WORDS[t] ? BT_TYPE_WORDS[t] : "Unknown type";
++}
++
++/* why something did not happen, as bluetoothd said it */
++static const char *bt_why(enum zbt_issue i) {
++	switch (i) {
++	case ZBT_OK: return "done";
++	case ZBT_E_SERVICE: return "Bluetooth is not available";
++	case ZBT_E_OCCUPE: return "something else is under way";
++	case ZBT_E_PAS_PRET: return "Bluetooth is off";
++	case ZBT_E_DEJA: return "it already is";
++	case ZBT_E_INCONNU: return "the device is no longer known";
++	case ZBT_E_AUTH_ANNULEE: return "the pairing was cancelled";
++	case ZBT_E_AUTH_REFUSEE: return "the device refused";
++	case ZBT_E_AUTH_ECHEC: return "the codes did not match";
++	case ZBT_E_AUTH_DELAI: return "nobody answered in time";
++	case ZBT_E_INJOIGNABLE: return "the device does not answer (off, or too far)";
++	case ZBT_E_PROFIL: return "nothing on it to connect to";
++	case ZBT_E_NON_CONNECTE: return "it is not connected";
++	case ZBT_E_DELAI: return "Bluetooth did not answer";
++	case ZBT_E_AUTRE: break;
++	}
++	return "an error";
++}
++
++static const struct { uint32_t bit; const char *word; } BT_SERVICE_WORDS[] = {
++	{ ZBT_S_AUDIO, "sound" }, { ZBT_S_SOURCE, "sending sound" }, { ZBT_S_MAINS_LIBRES, "calls" },
++	{ ZBT_S_COMMANDES, "play and pause" }, { ZBT_S_SAISIE, "keyboard and pointer" },
++	{ ZBT_S_FICHIERS, "files" }, { ZBT_S_RESEAU, "connection sharing" },
++	{ ZBT_S_BATTERIE, "battery level" }, { ZBT_S_CONTACTS, "contacts and messages" },
++};
++
++/* the outcome, kept for the page that shows it (format through ZT_()) */
++static void bt_say(const char *about, const char *format, ...) __attribute__((format(printf, 2, 3)));
++static void bt_say(const char *about, const char *format, ...) {
++	va_list ap;
++	va_start(ap, format);
++	vsnprintf(bt.status, sizeof(bt.status), format, ap);
++	va_end(ap);
++	snprintf(bt.status_for, sizeof(bt.status_for), "%s", about ? about : "");
++	zmc_redraw();
++}
++
++static const char *bt_alias(const char *path) {
++	const struct zbt_appareil *a = bt.z && path ? zbt_trouver(bt.z, path) : NULL;
++	return a ? a->alias : "";
++}
++
++/* ---- zbt's callbacks (only from zbt_traiter) ---- */
++
++static void bt_on_state(void *u) {
++	(void)u;
++	if (bt.z) zbt_etat(bt.z, &bt.e);
++	zmc_redraw();
++}
++
++static void bt_on_device(void *u, const struct zbt_appareil *a, enum zbt_evenement ev) {
++	(void)u;
++	if (ev == ZBT_EV_RETRAIT && !strcmp(a->chemin, bt.sel) && zmc.page == PAGE_BT_DEVICE) {
++		/* the device page's device is gone (forgotten, or out of range and dropped) */
++		bt.sel[0] = 0;
++	}
++	zmc_redraw();
++}
++
++static void bt_on_outcome(void *u, enum zbt_op op, const char *path, enum zbt_issue issue, const char *error) {
++	(void)u;
++	const char *name = bt_alias(path)[0] ? bt_alias(path) : bt.acting;
++	if (error) fprintf(stderr, "ztsettings: bluetooth: %s\n", error);	/* (no address in it) */
++	if (issue == ZBT_OK) {
++		switch (op) {
++		case ZBT_OP_APPAIRER: bt_say(path, ZT_("paired with %.60s, connecting…"), name); break;
++		case ZBT_OP_CONNECTER: bt_say(path, ZT_("connected to %.60s"), name); break;
++		case ZBT_OP_DECONNECTER: bt_say(path, ZT_("disconnected from %.60s"), name); break;
++		case ZBT_OP_OUBLIER:
++			bt_say("", ZT_("forgot %.60s"), name);
++			if (path && !strcmp(path, bt.sel)) {
++				bt.sel[0] = 0;
++				if (zmc.page == PAGE_BT_DEVICE) zmc_go(PAGE_BLUETOOTH, -1);
++			}
++			break;
++		default: break;	/* power, search, the agent: the page shows them */
++		}
++		return;
++	}
++	const char *why = ZT_(bt_why(issue));
++	switch (op) {
++	case ZBT_OP_APPAIRER: bt_say(path, ZT_("could not pair with %.60s: %s"), name, why); break;
++	case ZBT_OP_CONFIANCE: bt_say(path, ZT_("paired with %.60s, but it could not be trusted: %s"), name, why); break;
++	case ZBT_OP_CONNECTER: {
++		const struct zbt_appareil *a = path ? zbt_trouver(bt.z, path) : NULL;
++		bt_say(path, a && a->appaire ? ZT_("paired with %.60s, but could not connect: %s") :
++			ZT_("could not connect to %.60s: %s"), name, why);
++		break;
++	}
++	case ZBT_OP_DECONNECTER: bt_say(path, ZT_("could not disconnect %.60s: %s"), name, why); break;
++	case ZBT_OP_OUBLIER: bt_say(path, ZT_("could not forget %.60s: %s"), name, why); break;
++	case ZBT_OP_ALIMENTER: bt_say("", ZT_("Bluetooth could not be turned on or off: %s"), why); break;
++	case ZBT_OP_RECHERCHER: bt_say("", ZT_("could not search for devices: %s"), why); break;
++	default: break;	/* the agent: pairings this page starts still run, with no code to show */
++	}
++}
++
++static void bt_on_request(void *u, const struct zbt_demande *d) {
++	(void)u;
++	if (d->type == ZBT_D_FIN) {
++		bt.asking = false;
++		if (bt.typing) zmc_keyboard(false);
++		bt.typing = false;
++	} else {
++		bt.asking = true;
++		bt.ask = d->type;
++		snprintf(bt.ask_code, sizeof(bt.ask_code), "%s", d->code);
++		snprintf(bt.ask_name, sizeof(bt.ask_name), "%s", d->appareil ? d->appareil->alias : "");
++		bt.typed[0] = 0;
++		bt.typing = d->type == ZBT_D_SAISIR_CODE || d->type == ZBT_D_SAISIR_PIN;
++		if (bt.typing) zmc_keyboard(true);
++	}
++	zmc_redraw();
++}
++
++static const struct zbt_rappels BT_CALLBACKS = {
++	.etat = bt_on_state, .appareil = bt_on_device, .issue = bt_on_outcome, .demande = bt_on_request,
++};
++
++static void bt_ready(int fd, void *data) {
++	(void)data;
++	if (bt.z && zbt_traiter(bt.z) < 0) {
++		/* the bus is gone: closed, opened again when a page asks */
++		zmc_watch_fd(fd, NULL, NULL);
++		zbt_fermer(bt.z);
++		bt.z = NULL;
++		bt.tried = false;
++		memset(&bt.e, 0, sizeof(bt.e));
++		bt.asking = false;
++		zmc_redraw();
++	}
++}
++
++/* Opened once, for the life of the app: nothing runs, bluetoothd tells. */
++static void bt_open(void) {
++	if (bt.z || bt.tried) return;
++	bt.tried = true;
++	bt.z = zbt_ouvrir(&BT_CALLBACKS, NULL, ZBT_AGENT);
++	if (!bt.z) {
++		fprintf(stderr, "ztsettings: bluetooth: no system bus (%s)\n", strerror(errno));
++		return;
++	}
++	zbt_etat(bt.z, &bt.e);
++	zmc_watch_fd(zbt_fd(bt.z), bt_ready, NULL);
++}
++
++/* zbt's own deadlines (an answer awaited, services resolving): met while a
++ * Bluetooth page is open; the page's timer is the app's one timer */
++static void bt_tick(void) {
++	if (zmc.page != PAGE_BLUETOOTH && zmc.page != PAGE_BT_DEVICE) {
++		zmc_every(0, NULL);
++		return;
++	}
++	if (bt.z) bt_ready(zbt_fd(bt.z), NULL);
++}
++
++static bool bt_page(int page) {
++	return page == PAGE_BLUETOOTH || page == PAGE_BT_DEVICE;
++}
++
++/* the hub's line */
++static void bt_summary(char *out, size_t size) {
++	if (!bt.z || !bt.e.service || !bt.e.adaptateur) {
++		snprintf(out, size, "%s", ZT_("not available"));
++	} else if (!bt.e.allume) {
++		snprintf(out, size, "off");
++	} else if (bt.e.connectes) {
++		snprintf(out, size, ZT_("connected to %s"), bt.e.nom_connecte);
++	} else {
++		snprintf(out, size, "on");
++	}
++}
++
++/* ---- what a tap does ---- */
++
++/* the device's main action: pair (the search stopped first), connect or disconnect */
++static void bt_act(const char *path, bool forget) {
++	const struct zbt_appareil *a = bt.z && path[0] ? zbt_trouver(bt.z, path) : NULL;
++	if (!a) {
++		bt_say("", "%s", ZT_("This device is no longer known to Bluetooth."));
++		return;
++	}
++	char name[96];
++	snprintf(name, sizeof(name), "%s", a->alias);
++	snprintf(bt.acting, sizeof(bt.acting), "%s", a->alias);
++	enum zbt_issue r;
++	if (forget) {
++		r = zbt_oublier(bt.z, path);
++		if (r == ZBT_OK) bt_say(path, ZT_("forgetting %.60s…"), name);
++	} else if (a->connecte) {
++		r = zbt_deconnecter(bt.z, path);
++		if (r == ZBT_OK) bt_say(path, ZT_("disconnecting %.60s…"), name);
++	} else if (a->appaire) {
++		r = zbt_connecter(bt.z, path);
++		if (r == ZBT_OK) bt_say(path, ZT_("connecting to %.60s…"), name);
++	} else {
++		if (bt.e.recherche) zbt_rechercher(bt.z, false);	/* a pairing goes better without a search */
++		r = zbt_appairer(bt.z, path);
++		if (r == ZBT_OK) bt_say(path, ZT_("pairing with %.60s…"), name);
++	}
++	if (r != ZBT_OK) bt_say(path, ZT_("%.60s: %s"), name, ZT_(bt_why(r)));	/* nothing was sent */
++}
++
++static void bt_answer(bool yes) {
++	if (!bt.asking || !bt.z) return;
++	if (bt.ask == ZBT_D_AFFICHER) {
++		if (!yes) zbt_annuler_appairage(bt.z);	/* the code is typed over there: here, only cancel */
++	} else {
++		zbt_repondre(bt.z, yes, bt.typing && yes ? bt.typed : NULL);
++	}
++	bt.asking = false;
++	if (bt.typing) zmc_keyboard(false);
++	bt.typing = false;
++	zmc_redraw();
++}
++
++/* a key, while a code is asked for: true if it was the code's */
++static bool bt_typed(const char *text) {
++	if (!bt_page(zmc.page) || !bt.asking || !bt.typing) return false;
++	size_t len = strlen(bt.typed);
++	bool digits = bt.ask == ZBT_D_SAISIR_CODE;	/* six digits; a PIN may hold letters */
++	if (text[0] == '\b') {
++		if (len) bt.typed[len - 1] = 0;
++	} else if (text[0] == '\n') {
++		if (len) bt_answer(true);
++	} else if (len < (digits ? 6 : 16) && (digits ? text[0] >= '0' && text[0] <= '9' : text[0] > ' ')) {
++		bt.typed[len] = text[0];
++		bt.typed[len + 1] = 0;
++	}
++	zmc_redraw();
++	return true;
++}
++
++/* ---- drawing ---- */
++
++/* the request of a pairing under way: on both pages, at the top */
++static double bt_draw_request(cairo_t *cr, double y) {
++	if (!bt.asking) return y;
++	char line[300];
++	const char *name = bt.ask_name[0] ? bt.ask_name : ZT_("the device");
++	switch (bt.ask) {
++	case ZBT_D_CONFIRMER:
++		snprintf(line, sizeof(line), ZT_("Pairing with %.60s. Does it show %s?"), name, bt.ask_code);
++		break;
++	case ZBT_D_AFFICHER:
++		snprintf(line, sizeof(line), ZT_("Type %s on %.60s, then press Enter on it."), bt.ask_code, name);
++		break;
++	case ZBT_D_SAISIR_CODE:
++		snprintf(line, sizeof(line), ZT_("Type the six digits %.60s shows."), name);
++		break;
++	case ZBT_D_SAISIR_PIN:
++		snprintf(line, sizeof(line), ZT_("Type the PIN code of %.60s (often 0000 or 1234)."), name);
++		break;
++	case ZBT_D_AUTORISER:
++		snprintf(line, sizeof(line), ZT_("%.60s wants to pair with this phone."), name);
++		break;
++	default:
++		snprintf(line, sizeof(line), ZT_("%.60s wants to connect to this phone."), name);
++		break;
++	}
++	zmc_accent(cr);
++	y += zmc_text(cr, line, FONT_SEMILIGHT, 19, MARGIN, y, zmc.width - 2 * MARGIN) + 12;
++	if (bt.typing) {
++		y = zmc_textbox(cr, y, bt.ask == ZBT_D_SAISIR_CODE ? "Code" : "PIN code", bt.typed, true, ACT_BT_CODE_FIELD, 0);
++	}
++	double w = (zmc.width - 2 * MARGIN - 12) / 2;
++	const char *yes = bt.ask == ZBT_D_CONFIRMER ? "yes" : bt.typing ? "pair" : "allow";
++	const char *no = bt.ask == ZBT_D_CONFIRMER ? "no" : bt.typing || bt.ask == ZBT_D_AFFICHER ? "cancel" : "refuse";
++	if (bt.ask == ZBT_D_AFFICHER) {
++		y = zmc_button(cr, MARGIN, y, w, no, ACT_BT_ANSWER, 0);
++	} else {
++		zmc_button(cr, MARGIN, y, w, yes, ACT_BT_ANSWER, 1);
++		y = zmc_button(cr, MARGIN + w + 12, y, w, no, ACT_BT_ANSWER, 0);
++	}
++	return y + 10;
++}
++
++/* the line under a device's name in the list */
++static void bt_row_detail(const struct zbt_appareil *a, char *out, size_t size) {
++	const char *type = ZT_(bt_type_word(a->type));
++	if (a->connecte && a->batterie >= 0) {
++		snprintf(out, size, ZT_("Connected, battery %d%%, %s"), a->batterie, type);
++	} else if (a->connecte) {
++		snprintf(out, size, ZT_("Connected, %s"), type);
++	} else if (a->appaire) {
++		snprintf(out, size, ZT_("Paired, %s"), type);
++	} else {
++		snprintf(out, size, "%s", type);
++	}
++}
++
++/* Bluetooth not there: said once, plainly, on both pages */
++static bool bt_draw_unavailable(cairo_t *cr, double *y) {
++	const char *why = !bt.z || !bt.e.service ? "Bluetooth is not available: its service (bluetoothd) is not running." :
++		!bt.e.adaptateur ? "No Bluetooth adapter: the radio has not started." : NULL;
++	if (!why) return false;
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	*y += zmc_text(cr, why, FONT_REGULAR, 14, MARGIN, *y, zmc.width - 2 * MARGIN) + 18;
++	return true;
++}
++
++/* As Windows Phone 8.1 has it: "Status" with its switch, then the devices in
++ * one flat list, the name large and its state under it. The page looks for
++ * devices while it is open. Tap: the device's page; tap and hold: a menu. */
++static double draw_bluetooth(cairo_t *cr) {
++	double y = zmc_header(cr, "bluetooth");
++	if (bt_draw_unavailable(cr, &y)) return y;
++	y = zmc_switch(cr, y, "Status", bt.e.allume, ACT_BT_POWER);
++	if (bt.status[0] && !bt.status_for[0]) {
++		zmc_accent(cr);
++		y += zmc_text(cr, bt.status, FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
++	}
++	if (!bt.e.allume) return y;
++	y = bt_draw_request(cr, y);
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, bt.e.recherche ? "Searching for devices. This phone is not visible to them." :
++		"This phone is not visible to other devices.", FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 18;
++	if (bt.status[0] && bt.status_for[0]) {
++		zmc_accent(cr);
++		y += zmc_text(cr, bt.status, FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
++	}
++	const struct zbt_appareil *list[BT_ROWS];
++	size_t n = zbt_liste(bt.z, list, BT_ROWS, app.bt_unnamed ? ZBT_L_SANS_NOM : 0);
++	bt.n_rows = (int)(n < BT_ROWS ? n : BT_ROWS);
++	double menu_at = -1;
++	for (int i = 0; i < bt.n_rows; i++) {
++		const struct zbt_appareil *a = list[i];
++		snprintf(bt.rows[i], sizeof(bt.rows[i]), "%s", a->chemin);
++		cairo_set_source_rgb(cr, 1, 1, 1);
++		zmc_text_line(cr, a->alias, FONT_SEMILIGHT, 26, MARGIN, y, zmc.width - 2 * MARGIN);
++		char line[160];
++		bt_row_detail(a, line, sizeof(line));
++		if (a->connecte) zmc_accent(cr);
++		else cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		zmc_text_line(cr, line, FONT_REGULAR, 14, MARGIN, y + 34, zmc.width - 2 * MARGIN);
++		zmc_add_hit(0, y - 4, zmc.width, 64, ACT_BT_DEVICE, i);
++		if (i == bt.menu) menu_at = y + 60;
++		y += 70;
++	}
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	if (n == 0) {
++		y += zmc_text(cr, bt.e.recherche ? "No devices found yet." : "No devices.", FONT_REGULAR, 14, MARGIN, y,
++			zmc.width - 2 * MARGIN) + 20;
++	} else if (n > BT_ROWS) {
++		char more[80];
++		snprintf(more, sizeof(more), ZT_("and %d more"), (int)(n - BT_ROWS));
++		y += zmc_text(cr, more, FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 20;
++	}
++	/* devices that give no name: hidden unless asked for */
++	size_t unnamed = zbt_sans_nom(bt.z);
++	if (unnamed || app.bt_unnamed) {
++		y += 10;
++		y = zmc_switch(cr, y, "Show devices without a name", app.bt_unnamed, ACT_BT_UNNAMED);
++		if (!app.bt_unnamed) {
++			char hidden[80];
++			snprintf(hidden, sizeof(hidden), ZT_("%d hidden"), (int)unnamed);
++			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++			y += zmc_text(cr, hidden, FONT_REGULAR, 13, MARGIN, y - 8, 0) + 8;
++		}
++	}
++	if (bt.menu >= 0 && bt.menu < bt.n_rows && menu_at >= 0) {
++		const struct zbt_appareil *a = zbt_trouver(bt.z, bt.rows[bt.menu]);
++		if (a) {
++			const char *items[2] = { a->connecte ? "disconnect" : a->appaire ? "connect" : "pair", "forget" };
++			zmc_menu(cr, menu_at, items, 2, ACT_BT_MENU, ACT_BT_MENU_CLOSE);
++		}
++	}
++	return y + 20;
++}
++
++/* One device: what it is, and what can be done with it. */
++static double draw_bt_device(cairo_t *cr) {
++	const struct zbt_appareil *a = bt.z && bt.sel[0] ? zbt_trouver(bt.z, bt.sel) : NULL;
++	double y = zmc_header(cr, a ? a->alias : "device");
++	if (bt_draw_unavailable(cr, &y)) return y;
++	if (!a) {
++		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++		y += zmc_text(cr, bt.status[0] ? bt.status : "This device is no longer known to Bluetooth.", FONT_REGULAR, 14,
++			MARGIN, y, zmc.width - 2 * MARGIN) + 18;
++		return y;
++	}
++	y = bt_draw_request(cr, y);
++	if (bt.status[0] && !strcmp(bt.status_for, a->chemin)) {
++		zmc_accent(cr);
++		y += zmc_text(cr, bt.status, FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
++	}
++	char value[200], maker[96];
++	y = zmc_field(cr, y, "State", a->connecte ? "Connected" : a->appaire ? "Paired, not connected" : "Not paired");
++	y = zmc_field(cr, y, "Type", bt_type_word(a->type));
++	bool sure = false;
++	if (zbt_fabricant(a, maker, sizeof(maker), &sure)) {
++		y = zmc_field(cr, y, "Maker", maker);
++		if (!sure) {
++			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++			y += zmc_text(cr, "Taken from what the device announces: often the maker of its software or its chip, "
++				"not of the device itself.", FONT_REGULAR, 12.5, MARGIN, y - 8, zmc.width - 2 * MARGIN) + 10;
++		}
++	} else {
++		y = zmc_field(cr, y, "Maker", "unknown");
++	}
++	snprintf(value, sizeof(value), "%s (%s)", a->adresse, ZT_(a->adresse_aleatoire ? "random, it changes" : "public"));
++	y = zmc_field(cr, y, "Address", value);
++	if (a->a_rssi) {
++		snprintf(value, sizeof(value), ZT_("%d dBm"), a->rssi);
++		y = zmc_field(cr, y, "Signal", value);
++	}
++	if (a->batterie >= 0) {
++		snprintf(value, sizeof(value), "%d %%", a->batterie);
++		y = zmc_field(cr, y, "Battery", value);
++	}
++	value[0] = 0;
++	for (size_t i = 0; i < sizeof(BT_SERVICE_WORDS) / sizeof(BT_SERVICE_WORDS[0]); i++) {
++		if (!(a->services & BT_SERVICE_WORDS[i].bit)) continue;
++		size_t at = strlen(value);
++		snprintf(value + at, sizeof(value) - at, "%s%s", at ? ", " : "", ZT_(BT_SERVICE_WORDS[i].word));
++	}
++	y = zmc_field(cr, y, "Services", value[0] ? value : "not said yet");
++	y += 8;
++	if (bt.e.allume) {
++		y = zmc_button(cr, MARGIN, y, zmc.width - 2 * MARGIN,
++			a->connecte ? "disconnect" : a->appaire ? "connect" : "pair", ACT_BT_DETAIL, 0);
++	}
++	y = zmc_button(cr, MARGIN, y, zmc.width - 2 * MARGIN, "forget this device", ACT_BT_DETAIL, 1);
++	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
++	y += zmc_text(cr, "Forgetting removes it and its pairing key. If it is still on nearby, it shows again in the "
++		"list, unpaired.", FONT_REGULAR, 12.5, MARGIN, y, zmc.width - 2 * MARGIN) + 10;
++	return y + 20;
++}
++
++/* ---- from ztsettings.c ---- */
++
++/* the actions of the two pages; false: not one of them */
++static bool bt_activate(int action, int arg) {
++	switch (action) {
++	case ACT_BT_POWER: {
++		/* 0126: kept in the person's data; never made visible to everyone */
++		bool on = !bt.e.allume;
++		bt_save(on);
++		bt.status[0] = 0;
++		enum zbt_issue r = bt.z ? zbt_alimenter(bt.z, on) : ZBT_E_SERVICE;
++		if (r != ZBT_OK) bt_say("", ZT_("Bluetooth could not be turned on or off: %s"), ZT_(bt_why(r)));
++		return true;
++	}
++	case ACT_BT_SCAN:
++		if (bt.z) zbt_rechercher(bt.z, true);
++		return true;
++	case ACT_BT_DEVICE:	/* Q4: a tap opens the device's page */
++		if (arg < 0 || arg >= bt.n_rows) return true;
++		snprintf(bt.sel, sizeof(bt.sel), "%s", bt.rows[arg]);
++		bt.menu = -1;
++		if (strcmp(bt.status_for, bt.sel)) bt.status[0] = 0;
++		zmc_go(PAGE_BT_DEVICE, 1);
++		return true;
++	case ACT_BT_FORGET:
++		if (arg >= 0 && arg < bt.n_rows) bt_act(bt.rows[arg], true);
++		return true;
++	case ACT_BT_MENU_CLOSE:
++		bt.menu = -1;
++		return true;
++	case ACT_BT_MENU: {
++		int which = bt.menu;
++		bt.menu = -1;
++		if (which >= 0 && which < bt.n_rows) bt_act(bt.rows[which], arg == 1);
++		return true;
++	}
++	case ACT_BT_DETAIL:
++		bt_act(bt.sel, arg == 1);
++		return true;
++	case ACT_BT_ANSWER:
++		bt_answer(arg == 1);
++		return true;
++	case ACT_BT_CODE_FIELD:
++		if (bt.typing) zmc_keyboard(true);
++		return true;
++	case ACT_BT_UNNAMED:
++		app.bt_unnamed = !app.bt_unnamed;
++		config_save();
++		return true;
++	}
++	return false;
++}
++
++static void bt_arrived(int page) {
++	bt_open();
++	if (page == PAGE_BLUETOOTH) {
++		bt.menu = -1;
++		if (bt.status_for[0]) bt.status[0] = 0;	/* a device's outcome stays on its page */
++		/* looking for others while the list is open (0126: not made visible) */
++		if (bt.z && bt.e.allume && !bt.e.recherche) zbt_rechercher(bt.z, true);
++		zmc_every(500, bt_tick);
++	} else if (page == PAGE_BT_DEVICE) {
++		zmc_every(500, bt_tick);
++	} else if (bt.z && bt.e.recherche) {
++		zbt_rechercher(bt.z, false);	/* the list left: the search ends with it */
++	}
++	if (!bt_page(page) && bt.typing) {
++		zmc_keyboard(false);
++		bt.typing = false;
++	}
++}
++
++/* back from the device's page: to the list */
++static bool bt_back(void) {
++	if (zmc.page != PAGE_BT_DEVICE) return false;
++	zmc_go(PAGE_BLUETOOTH, -1);
++	return true;
++}
++
++/* --render bluetooth / bluetooth-device: what bluetoothd says, waited for
++ * (2 s at most): its adapter, then 0.3 s with no device more;
++ * ZT_RENDER_BT_DEVICE names the device's page's device (its name), else the
++ * first of the list */
++static void bt_render_prepare(int page) {
++	bt_open();
++	if (!bt.z) return;
++	uint32_t start = zmc_now_ms(), quiet_from = start;
++	size_t seen = 0;
++	while (zmc_now_ms() - start < 2000) {
++		struct pollfd p = { .fd = zbt_fd(bt.z), .events = (short)zbt_evenements(bt.z) };
++		poll(&p, 1, 50);
++		if (zbt_traiter(bt.z) < 0) break;
++		zbt_etat(bt.z, &bt.e);
++		const struct zbt_appareil *list[BT_ROWS];
++		size_t now = zbt_liste(bt.z, list, BT_ROWS, ZBT_L_SANS_NOM);
++		if (now != seen) quiet_from = zmc_now_ms();
++		seen = now;
++		if (bt.e.adaptateur && zmc_now_ms() - quiet_from >= 300) break;
++	}
++	if (page != PAGE_BT_DEVICE) return;
++	const struct zbt_appareil *list[BT_ROWS];
++	size_t n = zbt_liste(bt.z, list, BT_ROWS, ZBT_L_SANS_NOM);
++	const char *want = getenv("ZT_RENDER_BT_DEVICE");
++	for (size_t i = 0; i < n && i < BT_ROWS; i++) {
++		if (!want || !strcmp(list[i]->alias, want)) {
++			snprintf(bt.sel, sizeof(bt.sel), "%s", list[i]->chemin);
++			break;
++		}
++	}
++}
++
++#endif
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 6099e8f..a35f1f0 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -128,6 +128,11 @@
+  *   sensors, hardware and logs, read only, with nothing shown twice (the memory, the load, the
+  *   battery and the heat stay on the measurements page). ACT_DEV_OPEN_TEST keeps its number
+  *   and does nothing; "developer tests" no longer has a line for it.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0503): the Bluetooth pages are btpage.h's, on zbt
++ *   (bluetoothd over D-Bus) instead of bluetoothctl: the whole list, devices with no name hidden
++ *   (bt_unnamed shows them), a page per device (its type, maker, address, what it can do;
++ *   pair, connect, disconnect, forget), every outcome as bluetoothd gave it, and the codes of a
++ *   pairing shown or typed here.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -240,6 +245,7 @@ enum page {
+ 	PAGE_DEV_SENSORS,
+ 	PAGE_DEV_HARDWARE,
+ 	PAGE_DEV_JOURNAL,
++	PAGE_BT_DEVICE,	/* ztOS 0503: one Bluetooth device (btpage.h) */
+ };
+ 
+ enum action {
+@@ -377,6 +383,11 @@ enum action {
+ 	ACT_BATTERY_SOUND,
+ 	ACT_UI_SOUNDS,
+ 	ACT_DEV_LOG,		/* ztOS 0502: arg an index in DEVP_LOG_NAMES (devpages.h) */
++	/* ztOS 0503 (btpage.h) */
++	ACT_BT_DETAIL,		/* the device page's buttons: arg 0 pair, connect or disconnect; 1 forget */
++	ACT_BT_ANSWER,		/* a pairing's request: arg 1 yes, 0 no */
++	ACT_BT_CODE_FIELD,
++	ACT_BT_UNNAMED,		/* devices with no name: shown or hidden */
+ };
+ 
+ /* The kinds of touch that can be felt, each with a switch of its own; the
+@@ -472,6 +483,7 @@ static struct {
+ 	bool key_sound;
+ 	/* ztOS 0501: the other families of system sounds; the shell reads them */
+ 	bool lock_sound, shutter_sound, battery_sound, ui_sounds;
++	bool bt_unnamed;	/* ztOS 0503: Bluetooth devices that give no name, shown */
+ 	int kb_layout;		/* ztOS 0007: 0 by the language, 1 AZERTY, 2 QWERTY */
+ 	int media_vol;
+ 	int ring_vol;
+@@ -1306,6 +1318,8 @@ static void config_load(void) {
+ 			app.battery_sound = strcmp(val, "off") != 0 && strcmp(val, "0") != 0;
+ 		} else if (strcmp(key, "ui_sounds") == 0) {
+ 			app.ui_sounds = strcmp(val, "off") != 0 && strcmp(val, "0") != 0;
++		} else if (strcmp(key, "bt_unnamed") == 0) {	/* ztOS 0503: off unless "on" */
++			app.bt_unnamed = strcmp(val, "on") == 0;
+ 		} else if (strcmp(key, "keyboard_layout") == 0) {
+ 			app.kb_layout = !strcmp(val, "azerty") ? 1 : !strcmp(val, "qwerty") ? 2 : 0;
+         } else if (strcmp(key, "ring_volume") == 0) {
+@@ -1517,6 +1531,7 @@ static uint64_t shell_sum(const char *path) {
+ 		*eq = 0;
+ 		char *key = trim(line), *value = trim(eq + 1);
+ 		if (!strcmp(key, "notify_sound") || !strcmp(key, "cable_sound")) continue;
++		if (!strcmp(key, "bt_unnamed")) continue;	/* ztOS 0503: Settings' own */
+ 		uint64_t h = 1469598103934665603ull;
+ 		for (const char *s = key; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211ull;
+ 		h = (h ^ '=') * 1099511628211ull;
+@@ -1530,8 +1545,8 @@ static uint64_t shell_sum(const char *path) {
+ static void config_save(void) {
+ 	static const int timeouts[] = { 30, 60, 180, 300, 0 };
+ 	/* ztOS 0045: + clock, clock_ampm, date_order; 0049: + cable_sound, notify_sound, boot_sound;
+-	 * 0501: + lock_sound, shutter_sound, battery_sound, ui_sounds */
+-	enum { N_KEYS = 38 + N_HAPTIC_GROUPS };
++	 * 0501: + lock_sound, shutter_sound, battery_sound, ui_sounds; 0503: + bt_unnamed */
++	enum { N_KEYS = 39 + N_HAPTIC_GROUPS };
+ 	struct { const char *key; char value[300]; bool written; } keys[N_KEYS] = {
+ 		{ .key = "accent" }, { .key = "columns" }, { .key = "haptics" },
+ 		{ .key = "brightness" }, { .key = "timeout" },
+@@ -1603,6 +1618,8 @@ static void config_save(void) {
+ 			snprintf(keys[34 + i + N_HAPTIC_GROUPS].value, 32, "%s", on[i] ? "on" : "off");
+ 		}
+ 	}
++	keys[38 + N_HAPTIC_GROUPS].key = "bt_unnamed";	/* ztOS 0503 */
++	snprintf(keys[38 + N_HAPTIC_GROUPS].value, 32, "%s", app.bt_unnamed ? "on" : "off");
+ 	keys[30 + N_HAPTIC_GROUPS].key = "date_order";
+ 	snprintf(keys[30 + N_HAPTIC_GROUPS].value, 32, "%s", DATE_ORDER_KEYS[app.date_order % 4]);
+ 	snprintf(keys[0].value, 32, "%s", ACCENTS[app.accent].name);
+@@ -4263,250 +4280,8 @@ static int wifi_menu_items(const struct network *n, const char *items[3]) {
+ 	return count;
+ }
+ 
+-/* ---- Bluetooth (bluetoothctl; the controller is bluetooth/README.md's) ------ */
+-
+-#define MAX_BT 24
+-struct bt_device {
+-	char mac[18], name[64], icon[32];
+-	bool paired, connected;
+-};
+-static struct {
+-	bool on, loading;
+-	struct bt_device dev[MAX_BT];
+-	int n;
+-	char status[120];
+-	/* ztOS (Galaxy S10) 0126: the device a pairing, connecting, disconnecting
+-	 * or forgetting is for, and which: its "@result ok|failed" line says
+-	 * what came of it */
+-	char doing_name[64];
+-	int doing;
+-} bt;
+-enum { BT_DOING_NONE, BT_DOING_PAIR, BT_DOING_CONNECT, BT_DOING_OTHER };
+-
+-/* ztOS (Galaxy S10) 0126: whether Bluetooth is wanted on, kept in the
+- * person's data (~/.config/ztmetro/bluetooth, "on" or "off"; none: off). The
+- * shell (its tile) writes the same file, and turns it on at the start of a
+- * session only if it says "on" (bluetoothd itself no longer does:
+- * /etc/bluetooth/main.conf AutoEnable=false). */
+-static void bt_save(bool on) {
+-	char path[512];
+-	const char *home = getenv("HOME");
+-	if (!home) return;
+-	snprintf(path, sizeof(path), "%s/.config/ztmetro", home);
+-	mkdir(path, 0700);
+-	snprintf(path, sizeof(path), "%s/.config/ztmetro/bluetooth", home);
+-	FILE *f = fopen(path, "w");
+-	if (f) {
+-		fputs(on ? "on\n" : "off\n", f);
+-		fclose(f);
+-	}
+-}
+-
+-/* "yes|no", then "@devices" and one "MAC|name|paired|connected|icon" each */
+-#define BT_QUERY "p=$(bluetoothctl show 2>/dev/null | sed -n 's/.*Powered: //p'); echo \"${p:-no}\"; " \
+-	"echo @devices; bluetoothctl devices 2>/dev/null | while read -r _ mac name; do " \
+-	"i=$(bluetoothctl info \"$mac\" 2>/dev/null); " \
+-	"echo \"$mac|$name|$(echo \"$i\" | sed -n 's/.*Paired: //p')|$(echo \"$i\" | sed -n 's/.*Connected: //p')|" \
+-	"$(echo \"$i\" | sed -n 's/.*Icon: //p')\"; done"
+-static FILE *bt_pipe;
+-static char bt_buf[8192];
+-static size_t bt_len;
+-/* ztOS (Galaxy S10) 0126: asked while a look (or an 8-10 s search) was
+- * running, it was dropped: Bluetooth turned off during a search came back
+- * on, a pairing tapped then never ran. Now it waits here and runs next. */
+-static char bt_pending[2048];
+-static bool bt_pending_set;
+-static void bt_refresh(const char *first);
+-
+-static void bt_parse(char *text) {
+-	bool devices = false;
+-	bt.n = 0;
+-	for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
+-		if (strncmp(line, "@result ", 8) == 0) {
+-			/* 0126: what came of the action, said instead of "pairing…" */
+-			bool ok = strcmp(line + 8, "ok") == 0;
+-			if (bt.doing == BT_DOING_PAIR || bt.doing == BT_DOING_CONNECT) {
+-				snprintf(bt.status, sizeof(bt.status), ok ? ZT_("connected to %.60s") :
+-					bt.doing == BT_DOING_PAIR ? ZT_("could not pair with %.60s") :
+-					ZT_("could not connect to %.60s"), bt.doing_name);
+-			} else if (bt.doing == BT_DOING_OTHER && ok) {
+-				bt.status[0] = 0;
+-			}
+-			bt.doing = BT_DOING_NONE;
+-		} else if (strcmp(line, "@devices") == 0) {
+-			devices = true;
+-		} else if (!devices) {
+-			bt.on = strncmp(line, "yes", 3) == 0;
+-		} else if (bt.n < MAX_BT) {
+-			char *f[5] = { line, "", "", "", "" };
+-			for (int i = 1; i < 5; i++) {
+-				char *bar = strchr(f[i - 1], '|');
+-				if (!bar) break;
+-				*bar = 0;
+-				f[i] = bar + 1;
+-			}
+-			struct bt_device *d = &bt.dev[bt.n++];
+-			snprintf(d->mac, sizeof(d->mac), "%s", f[0]);
+-			snprintf(d->name, sizeof(d->name), "%s", f[1][0] ? f[1] : f[0]);
+-			d->paired = strncmp(f[2], "yes", 3) == 0;
+-			d->connected = strncmp(f[3], "yes", 3) == 0;
+-			snprintf(d->icon, sizeof(d->icon), "%s", f[4]);
+-		}
+-	}
+-	/* connected first, then paired, then the rest */
+-	for (int i = 1; i < bt.n; i++) {
+-		struct bt_device d = bt.dev[i];
+-		int rank = d.connected * 2 + d.paired, j = i;
+-		while (j > 0 && bt.dev[j - 1].connected * 2 + bt.dev[j - 1].paired < rank) {
+-			bt.dev[j] = bt.dev[j - 1];
+-			j--;
+-		}
+-		bt.dev[j] = d;
+-	}
+-}
+-
+-static void bt_ready(int fd, void *data) {
+-	ssize_t n = read(fd, bt_buf + bt_len, sizeof(bt_buf) - 1 - bt_len);
+-	if (n > 0) {
+-		bt_len += (size_t)n;
+-		if (bt_len < sizeof(bt_buf) - 1) return;
+-	}
+-	zmc_watch_fd(fd, NULL, NULL);
+-	pclose(bt_pipe);
+-	bt_pipe = NULL;
+-	bt_buf[bt_len] = 0;
+-	bt_parse(bt_buf);
+-	bt.loading = false;
+-	zmc_busy(false);
+-	zmc_redraw();
+-	if (bt_pending_set) {
+-		char next[sizeof(bt_pending)];
+-		snprintf(next, sizeof(next), "%s", bt_pending);
+-		bt_pending_set = false;
+-		bt_refresh(next[0] ? next : NULL);
+-	}
+-}
+-
+-/* Ask again, after running `first` (a shell command, or NULL). */
+-static void bt_refresh(const char *first) {
+-	if (bt_pipe) {
+-		/* 0126: the last one asked runs after the one running */
+-		snprintf(bt_pending, sizeof(bt_pending), "%s", first ? first : "");
+-		bt_pending_set = true;
+-		return;
+-	}
+-	char command[2048];
+-	snprintf(command, sizeof(command), "%s%s" BT_QUERY, first ? first : "", first ? "; " : "");
+-	bt_pipe = popen(command, "r");
+-	if (!bt_pipe) return;
+-	bt_len = 0;
+-	bt.loading = true;
+-	zmc_watch_fd(fileno(bt_pipe), bt_ready, NULL);
+-	if (zmc.page == PAGE_BLUETOOTH) {
+-		zmc_busy(true);	/* (the hub's line fills in by itself) */
+-	}
+-}
+-
+-/* A MAC address, as bluetoothctl prints it, is safe in a command: checked. */
+-static bool bt_mac_ok(const char *mac) {
+-	if (strlen(mac) != 17) return false;
+-	for (int i = 0; i < 17; i++) {
+-		if (i % 3 == 2 ? mac[i] != ':' : !isxdigit((unsigned char)mac[i])) return false;
+-	}
+-	return true;
+-}
+-
+-static void bt_summary(char *out, size_t size) {
+-	if (!bt.on) {
+-		snprintf(out, size, "off");
+-		return;
+-	}
+-	for (int i = 0; i < bt.n; i++) {
+-		if (bt.dev[i].connected) {
+-			snprintf(out, size, ZT_("connected to %s"), bt.dev[i].name);
+-			return;
+-		}
+-	}
+-	snprintf(out, size, "on");
+-}
+-
+-/* The connected device's battery, as ztos-bt-state has it (-1: not said). */
+-static int bt_battery(void) {
+-	char path[256], line[64];
+-	const char *runtime = getenv("XDG_RUNTIME_DIR");
+-	snprintf(path, sizeof(path), "%s/ztos-bt", runtime ? runtime : "/tmp");
+-	FILE *f = fopen(path, "r");
+-	int battery = -1;
+-	while (f && fgets(line, sizeof(line), f)) {
+-		if (strncmp(line, "battery=", 8) == 0 && line[8] >= '0' && line[8] <= '9') battery = atoi(line + 8);
+-	}
+-	if (f) fclose(f);
+-	return battery;
+-}
+-
+-static int bt_menu = -1;	/* the device whose menu is open, or -1 */
+-
+-/* As Windows Phone 8.1 has it: "Status" with its switch, the line that says
+- * the phone can be found, then the devices in one flat list, the name large
+- * and its state under it. The page looks for devices by itself while it is
+- * open. Tap: pair, connect or disconnect; tap and hold: a menu. */
+-static double draw_bluetooth(cairo_t *cr) {
+-	double y = zmc_header(cr, "bluetooth");
+-	y = zmc_switch(cr, y, "Status", bt.on, ACT_BT_POWER);
+-	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-	if (!bt.on) {
+-		return y;
+-	}
+-	y += zmc_text(cr, "Now discoverable as \"ztOS Bluetooth Device\". Your phone is searching for "
+-		"Bluetooth devices.", FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 18;
+-	if (bt.status[0]) {
+-		zmc_set_rgb(cr, ACCENTS[app.accent].color);
+-		y += zmc_text(cr, bt.status, FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
+-	}
+-	int battery = bt_battery();
+-	double menu_at = -1;
+-	for (int i = 0; i < bt.n; i++) {
+-		struct bt_device *d = &bt.dev[i];
+-		cairo_set_source_rgb(cr, 1, 1, 1);
+-		zmc_text_line(cr, d->name, FONT_SEMILIGHT, 26, MARGIN, y, zmc.width - 2 * MARGIN);
+-		char line[64];
+-		if (d->connected && battery >= 0) {
+-			snprintf(line, sizeof(line), ZT_("Connected, battery %d%%"), battery);
+-		} else {
+-			snprintf(line, sizeof(line), "%s", d->connected ? "Connected" : d->paired ? "Not connected" :
+-				"Tap to pair");
+-		}
+-		if (d->connected) {
+-			zmc_set_rgb(cr, ACCENTS[app.accent].color);
+-		} else {
+-			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-		}
+-		zmc_text(cr, line, FONT_REGULAR, 14, MARGIN, y + 34, 0);
+-		zmc_add_hit(0, y - 4, zmc.width, 64, ACT_BT_DEVICE, i);
+-		if (i == bt_menu) {
+-			menu_at = y + 60;
+-		}
+-		y += 70;
+-	}
+-	if (bt.n == 0) {
+-		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+-		y += zmc_text(cr, "No devices.", FONT_REGULAR,
+-			14, MARGIN, y, zmc.width - 2 * MARGIN) + 20;
+-	}
+-	if (bt_menu >= 0 && bt_menu < bt.n && menu_at >= 0) {
+-		struct bt_device *d = &bt.dev[bt_menu];
+-		const char *items[2] = { d->connected ? "disconnect" : d->paired ? "connect" : "pair", "delete" };
+-		zmc_menu(cr, menu_at, items, d->paired ? 2 : 1, ACT_BT_MENU, ACT_BT_MENU_CLOSE);
+-	}
+-	return y + 20;
+-}
+-
+-/* While the page is open: look again every 15 s (8 s of searching). */
+-static void bt_tick(void) {
+-	if (zmc.page == PAGE_BLUETOOTH && bt.on && bt_menu < 0) {
+-		bt_refresh("bluetoothctl --timeout 8 scan on >/dev/null 2>&1");
+-	}
+-}
++/* ---- Bluetooth: btpage.h, on zbt (ztOS 0503; it was bluetoothctl here) ---- */
++#include "btpage.h"
+ 
+ static double draw_wifi(cairo_t *cr) {
+ 	double y = zmc_header(cr, "Wi-Fi");
+@@ -5279,6 +5054,7 @@ static double draw_date(cairo_t *cr) {
+ }
+ 
+ static void typed(const char *text) {
++	if (bt_typed(text)) return;	/* ztOS 0503: a pairing's code */
+ 	if (zmc.page == PAGE_PASSCODE_ENTRY && pc.typing) { pc_type(text); return; }	/* ztOS 0021 */
+     if (zmc.page == PAGE_DATE && date_focus >= 0 && !date_pipe) {
+         char *field = date_fields[date_focus]; size_t len = strlen(field);
+@@ -7201,6 +6977,7 @@ static double render_page_content(cairo_t *cr, int p) {
+ 	case PAGE_DISPLAY: return draw_display(cr);
+ 	case PAGE_WIFI: return draw_wifi(cr);
+ 	case PAGE_BLUETOOTH: return draw_bluetooth(cr);
++	case PAGE_BT_DEVICE: return draw_bt_device(cr);	/* ztOS 0503 */
+ 	case PAGE_MOBILE: return draw_mobile(cr);
+ 	case PAGE_SIM_PIN: return draw_sim_pin(cr);	/* ztOS 0127 */
+ 	case PAGE_AUDIO: return draw_audio(cr);
+@@ -7595,66 +7372,11 @@ static void activate(int action, int arg) {
+ 		app.haptics = !app.haptics;
+ 		config_save();
+ 		break;
+-	case ACT_BT_POWER:
+-		/* ztOS (Galaxy S10) 0126: at once, not after a search that is running
+-		 * (which is stopped first); kept in the person's data; never made
+-		 * visible to everyone by itself (x13alx, 2026-12-13: privacy) */
+-		bt.on = !bt.on;
+-		bt.status[0] = 0;
+-		bt.doing = BT_DOING_NONE;
+-		bt_save(bt.on);
+-		if (system(bt.on ? "bluetoothctl power on >/dev/null 2>&1 &" :
+-			"(pkill -f '^bluetoothctl --timeout'; bluetoothctl scan off; bluetoothctl power off) >/dev/null 2>&1 &") != 0) {}
+-		bt_refresh(bt.on ? "sleep 1; bluetoothctl --timeout 8 scan on >/dev/null 2>&1" : "sleep 1");
++	case ACT_BT_POWER: case ACT_BT_SCAN: case ACT_BT_DEVICE: case ACT_BT_FORGET:
++	case ACT_BT_MENU: case ACT_BT_MENU_CLOSE:
++	case ACT_BT_DETAIL: case ACT_BT_ANSWER: case ACT_BT_CODE_FIELD: case ACT_BT_UNNAMED:	/* ztOS 0503 */
++		bt_activate(action, arg);
+ 		break;
+-	case ACT_BT_MENU_CLOSE:
+-		bt_menu = -1;
+-		break;
+-	case ACT_BT_MENU: {
+-		int which = bt_menu;
+-		bt_menu = -1;
+-		if (which < 0 || which >= bt.n) break;
+-		activate(arg == 1 ? ACT_BT_FORGET : ACT_BT_DEVICE, which);
+-		return;
+-	}
+-	case ACT_BT_SCAN:
+-		snprintf(bt.status, sizeof(bt.status), "searching for 10 seconds…");
+-		bt_refresh("bluetoothctl --timeout 10 scan on >/dev/null 2>&1");
+-		zmc_redraw();
+-		break;
+-	case ACT_BT_DEVICE:
+-	case ACT_BT_FORGET: {
+-		if (arg < 0 || arg >= bt.n || !bt_mac_ok(bt.dev[arg].mac)) break;
+-		struct bt_device *d = &bt.dev[arg];
+-		char cmd[400];
+-		if (action == ACT_BT_FORGET) {
+-			snprintf(cmd, sizeof(cmd), "bluetoothctl remove %s >/dev/null 2>&1 && echo '@result ok' || echo '@result failed'", d->mac);
+-			snprintf(bt.status, sizeof(bt.status), ZT_("forgot %.60s"), d->name);
+-			bt.doing = BT_DOING_NONE;
+-		} else if (d->connected) {
+-			snprintf(cmd, sizeof(cmd), "bluetoothctl disconnect %s >/dev/null 2>&1 && echo '@result ok' || echo '@result failed'", d->mac);
+-			snprintf(bt.status, sizeof(bt.status), ZT_("disconnecting %.60s…"), d->name);
+-			bt.doing = BT_DOING_OTHER;
+-		} else if (d->paired) {
+-			snprintf(cmd, sizeof(cmd), "bluetoothctl connect %s >/dev/null 2>&1 && echo '@result ok' || echo '@result failed'", d->mac);
+-			snprintf(bt.status, sizeof(bt.status), ZT_("connecting to %.60s…"), d->name);
+-			bt.doing = BT_DOING_CONNECT;
+-		} else {
+-			/* headsets pair with "just works": no code to compare ; 0126:
+-			 * the search stopped first, and the outcome said (@result) */
+-			snprintf(cmd, sizeof(cmd), "pkill -f '^bluetoothctl --timeout' ; "
+-				"if bluetoothctl --agent NoInputNoOutput pair %s >/dev/null 2>&1 && "
+-				"bluetoothctl trust %s >/dev/null 2>&1 && bluetoothctl connect %s >/dev/null 2>&1; "
+-				"then echo '@result ok'; else echo '@result failed'; fi",
+-				d->mac, d->mac, d->mac);
+-			snprintf(bt.status, sizeof(bt.status), ZT_("pairing with %.60s…"), d->name);
+-			bt.doing = BT_DOING_PAIR;
+-		}
+-		snprintf(bt.doing_name, sizeof(bt.doing_name), "%s", d->name);
+-		bt_refresh(cmd);
+-		zmc_redraw();
+-		break;
+-	}
+ 	case ACT_WIFI_RADIO:
+ 		if (app.wifi_on) {
+ 			if (system("nmcli radio wifi off 2>/dev/null &") != 0) {}
+@@ -8344,6 +8066,7 @@ static bool back(void) {
+ 	if (zmc.page == PAGE_APP_DETAIL && app_direct) return false;
+ 	if (zmc.page == PAGE_APP_DETAIL) { zmc_go(PAGE_INSTALLED_APPS, -1); return true; }
+ 	if (pc_back()) return true;	/* ztOS 0021: entry and key pages, back to the passcode page */
++	if (bt_back()) return true;	/* ztOS 0503: a device's page, back to the list */
+ 	if (zmc.page == PAGE_INSTALLED_APPS) { zmc_go(PAGE_APPS, -1); return true; }
+ 	zmc_every(0, NULL);	/* the performance page's refresh, if it was running */
+ 	/* ztOS 0076: the developer options are under "about", what they opened under them */
+@@ -8456,16 +8179,9 @@ static void arrived(int page) {
+ 		zmc_every(0, NULL);
+ 		apn_load();
+ 	}
+-	if (page == PAGE_BLUETOOTH) {
+-		/* looking for others while it is open; ztOS (Galaxy S10) 0126: no
+-		 * longer made visible to everyone by itself (x13alx: privacy) */
+-		bt.status[0] = 0;
+-		bt_menu = -1;
+-		bt_refresh(bt.on ? "bluetoothctl --timeout 8 scan on >/dev/null 2>&1" : NULL);
+-		zmc_every(15000, bt_tick);
+-	} else if (page == PAGE_MAIN) {
+-		bt_refresh(NULL);	/* the hub's line says whether it is on */
+-	}
++	/* ztOS 0503: the hub's line and the two pages read zbt (opened once); the
++	 * list's search ends when it is left */
++	if (page == PAGE_MAIN || bt_page(page) || bt.z) bt_arrived(page);
+ 	if (page == PAGE_WIFI) {
+ 		wifi_refresh(NULL);
+ 	} else if (page == PAGE_PERF) {
+@@ -8511,8 +8227,8 @@ static void arrived(int page) {
+ 
+ /* A finger held on something: a network's menu. */
+ static bool held(int action, int arg) {
+-	if (zmc.page == PAGE_BLUETOOTH && action == ACT_BT_DEVICE && arg >= 0 && arg < bt.n && bt_menu < 0) {
+-		bt_menu = arg;
++	if (zmc.page == PAGE_BLUETOOTH && action == ACT_BT_DEVICE && arg >= 0 && arg < bt.n_rows && bt.menu < 0) {
++		bt.menu = arg;	/* ztOS 0503: pair, connect or disconnect; forget */
+ 		return true;
+ 	}
+ 	if (zmc.page == PAGE_WIFI && action == ACT_WIFI_CONNECT && arg >= 0 && arg < app.n_networks &&
+@@ -8535,7 +8251,7 @@ static const struct zmc_app settings = {
+ /* Pages by name: --render PAGE, and `ztsettings PAGE` (Hyperscan opens one). */
+ static const struct { const char *name; enum page page; } pages[] = {
+ 	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "app", PAGE_APP_DETAIL }, { "app-logs", PAGE_APP_LOGS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "display", PAGE_DISPLAY },
+-	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "sim-pin", PAGE_SIM_PIN }, { "audio", PAGE_AUDIO }, { "sounds", PAGE_SOUNDS },
++	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "bluetooth-device", PAGE_BT_DEVICE }, { "mobile", PAGE_MOBILE }, { "sim-pin", PAGE_SIM_PIN }, { "audio", PAGE_AUDIO }, { "sounds", PAGE_SOUNDS },
+ 	{ "ringtones", PAGE_RINGTONES },	/* ztOS 0065 */
+ 	{ "wallpaper-preview", PAGE_WALL_PREVIEW }, { "lock-wallpaper-preview", PAGE_WALL_PREVIEW },	/* ztOS 0111 (render) */
+ 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
+@@ -8624,6 +8340,7 @@ static int render_to_file(const char *name, const char *path) {
+ 						appinfo.dirs[k].kb);
+ 			}
+ 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
++			if (bt_page(pages[i].page)) bt_render_prepare(pages[i].page);	/* ztOS 0503 */
+ 			if (pages[i].page >= PAGE_PASSCODE && pages[i].page <= PAGE_PASSCODE_KEY) pc_render_prepare(pages[i].page);
+ 			if (pages[i].page == PAGE_WALLS) app.wall_target = strcmp(name, "lock-wallpapers") == 0 ? 2 : 1;
+ 			if (pages[i].page == PAGE_WALL_PREVIEW) {

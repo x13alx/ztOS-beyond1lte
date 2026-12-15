@@ -62,6 +62,20 @@
  * shadow update; a pitch DECON cannot read is refused at atomic check.
  * pitch_dry=1 (the default, rule 11 of the project) only logs the value
  * that would be written: S-Boot's 1440x3040 stays, as before.
+ *
+ * ztOS 0.6, 2026-12-12 (line 13, docs/versions/06-gpu-video.md section 10;
+ * x13alx's decision: one DRM device, two outputs): a second pipe, DECON2
+ * (0x19050000) on the VGRFS channel into the DisplayPort link (zdp-b1lte),
+ * built only when a "samsung,exynos9820-dp" node is available and its
+ * bridge bound. Model read in full: pulpoff/linux-beyond0lte e4852ec,
+ * drivers/gpu/drm/tiny/exynos9820-decon-kms.c (DECON2 part, after
+ * Samsung's dpu20/cal_9820 decon_reg_init/start/stop for DECON_OUT_DP and
+ * dpp_reg_init). Different from it: nothing of DECON2, VGRFS or the DP
+ * link is read or written at probe (B0 reads DECON2's GLOBAL_CONTROL
+ * there); no interrupt (the flip ends when DECON2 takes the shadow
+ * registers, polled like DECON0's); no IOMMU (VGRFS reads our CMA buffers
+ * by physical address, as GF0 does); dp_dry=1 (the default) refuses every
+ * mode set on that output before any access.
  */
 #include <linux/aperture.h>
 #include <linux/backlight.h>
@@ -70,12 +84,15 @@
 #include <linux/dma-mapping.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/workqueue.h>
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_bridge.h>
+#include <drm/drm_bridge_connector.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fbdev_dma.h>
 #include <drm/drm_file.h>
@@ -91,6 +108,17 @@
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_simple_kms_helper.h>
 #include <drm/drm_vblank.h>
+
+/*
+ * ztOS 0.6, 2026-12-14 (lot M5, shell 13): the DisplayPort output is built
+ * only with BX_DECON_DP (make ... BX_DECON_DP=y, Kbuild), which build-boot
+ * passes with the DP pieces (zdp-b1lte, drm_display_helper). Without it,
+ * bx-decon is the screen driver of before, with no link to
+ * drm_display_helper: a BOOT built without the DP wiring keeps its screen.
+ */
+#ifdef BX_DECON_DP
+#include "../dp/zdp-b1lte.h"
+#endif
 
 #define DRIVER_NAME "exynos"
 
@@ -168,6 +196,18 @@ MODULE_PARM_DESC(panel_sleep, "also sleep in/out, with the panel's init sequence
  * ztOS, 2026-12-03 (docs/etudes/etude-cadence.md): how long a page flip takes.
  * Clock reads only (ktime_get), no register is read or written for it.
  */
+/*
+ * ztOS 0.6 (line 13, rule 11): the DisplayPort output in simulation by
+ * default. 1: the DECON2 pipe exists (when the DP bridge is there) but every
+ * mode set on it is refused at atomic check, before any access; 0: DECON2,
+ * VGRFS and the link are driven (marche D4, x13alx's agreement). Fixed at load.
+ */
+#ifdef BX_DECON_DP
+static int bx_dp_dry = 1;
+module_param_named(dp_dry, bx_dp_dry, int, 0444);
+MODULE_PARM_DESC(dp_dry, "1 (default): DisplayPort mode sets refused, DECON2 never touched; 0: real");
+#endif
+
 static int bx_timing;
 module_param_named(timing, bx_timing, int, 0644);
 MODULE_PARM_DESC(timing, "1: every 2 s, a summary of the page flips in the kernel log");
@@ -263,6 +303,18 @@ struct bx_decon {
 	bool te_idle_said;	/* te_idle_dry=1: "would mask" logged once */
 	u32 src_size;		/* IDMA_SRC_SIZE as programmed (S-Boot's at probe) */
 	u32 src_size_dry;	/* last value logged by pitch_dry=1, 0 if none */
+
+	/* ztOS 0.6: DECON2 into the DisplayPort link (bx_dp_*), dp_lock */
+	struct drm_simple_display_pipe dp_pipe;
+	struct drm_bridge *dp_bridge;	/* NULL: no DisplayPort output */
+	int (*dp_stream_on)(struct drm_bridge *b, const struct drm_display_mode *m);
+	void (*dp_stream_off)(struct drm_bridge *b);
+	int (*dp_link_dry)(struct drm_bridge *b);
+	void __iomem *decon2;		/* 0x19050000 */
+	void __iomem *vgrfs_dpp;	/* 0x19026000; its IDMA is dma + 0x6000 */
+	struct mutex dp_lock;
+	bool dp_running;
+	u32 dp_saved_270;		/* DECON0 DP_CONNECTION_CONTROL before us */
 };
 
 #include "bx-bl-table.h"
@@ -918,6 +970,9 @@ static int bx_pipe_check(struct drm_simple_display_pipe *pipe,
 
 	if (!fb)
 		return 0;
+	/* ztOS 0.6: what mode_config forced alone before the DisplayPort output */
+	if (fb->width != PANEL_W || fb->height != PANEL_H)
+		return -EINVAL;
 	if (fb->offsets[0]) {
 		drm_dbg_kms(pipe->crtc.dev, "fb offset %u refused: DECON reads from the buffer's start\n",
 			    fb->offsets[0]);
@@ -1157,6 +1212,428 @@ static const struct drm_driver bx_drm_driver = {
 	.minor = 0,
 };
 
+#ifdef BX_DECON_DP
+/* ------------------------------------------------------- DisplayPort: DECON2
+ * ztOS 0.6 (line 13). DECON2 ("decon_t", 0x19050000, out_type 2 = DP in
+ * the stock tree, releves/06-live.dts l.8602-8626) scans one buffer out
+ * through window 4 on channel 1, VGRFS (dpp1: IDMA 0x19076000, DPP
+ * 0x19026000, l.8364-8367), into the DP link, which makes the timing.
+ * S-Boot never starts it. Window 4's position registers sit in DECON0's
+ * space (shared window bank), as does DP_CONNECTION_CONTROL: bx_dp_init()
+ * only builds this pipe when DECON0 neither uses window 4 nor channel 1
+ * (from what the probe already read). Every register below is in the
+ * write list of docs/versions/06-gpu-video.md 10.3 (rule 11); none is
+ * touched while dp_dry is 1 or the link module's dry is not 0.
+ */
+#define DECON2_PHYS			0x19050000
+#define VGRFS_DPP_PHYS			0x19026000
+#define BX_DP_CHAN			1	/* VGRFS, bx_idma_offset[1] = 0x6000 */
+#define BX_DP_WIN			4
+#define BX_DP_MAX_W			1920
+#define BX_DP_MAX_H			1080
+
+/* DECON2 (regs-decon.h), the registers B0 e4852ec drives too */
+#define D2_GLOBAL_CONTROL		0x0000
+#define  D2_GC_TEN_BPC			BIT(20)
+#define  D2_GC_CMD_MODE			BIT(8)
+#define  D2_GC_RUN_STATUS		BIT(4)
+#define  D2_GC_EN			BIT(1)
+#define  D2_GC_EN_F			BIT(0)
+#define D2_SRAM_SHARE_ENABLE		0x0030
+#define  D2_SRAM1_3_SHARE		(BIT(16) | BIT(20) | BIT(24))
+#define D2_INTERRUPT_ENABLE		0x0040
+#define D2_INTERRUPT_PENDING		0x004c
+#define  D2_INT_FRAME_DONE		BIT(13)
+#define  D2_INT_FRAME_START		BIT(12)
+#define D2_EXTRA_INT_PENDING		0x0050
+#define D2_SHADOW_REG_UPDATE_REQ	0x0060
+#define  D2_SHADOW_GLOBAL		BIT(31)
+#define D2_HW_SW_TRIG_CONTROL		0x0070
+#define D2_SCALED_SIZE_CONTROL_0	0x00a0
+#define D2_CLOCK_CONTROL_0		0x00f0
+#define  D2_CC_CG_QACTIVE_MASK		(0x11111 | BIT(24) | BIT(28))
+#define D2_OUTFIFO_SIZE_CONTROL_0	0x0120
+#define D2_OUTFIFO_TH_CONTROL_0		0x012c
+#define D2_OUTFIFO_DATA_ORDER		0x0130
+#define  D2_OUTFIFO_SWAP_MASK		GENMASK(6, 4)
+#define D2_BLENDER_BG_IMAGE_SIZE_0	0x0200
+#define D2_DATA_PATH_CONTROL_0		0x0214
+#define  D2_WIN_EN(w)			BIT(4 * (w))
+#define  D2_WIN_MAPCOLOR_EN(w)		BIT(4 * (w) + 1)
+#define D2_DATA_PATH_CONTROL_1		0x0218
+#define  D2_WIN_CHMAP(w, ch)		(((ch) & 7) << (4 * (w)))
+#define  D2_WIN_CHMAP_MASK(w)		(7 << (4 * (w)))
+#define D2_DATA_PATH_CONTROL_2		0x0230
+#define  D2_NOCOMP_DPIF			0x008
+/* in DECON0's space */
+#define D0_DP_CONNECTION_CONTROL	0x0270
+#define  D0_SEL_DP0_MASK		GENMASK(2, 0)
+#define D0_WIN_CONTROL_0(w)		(0x1000 + (w) * 0x30)
+#define D0_WIN_CONTROL_1(w)		(0x1004 + (w) * 0x30)
+#define D0_WIN_START_TIME(w)		(0x1018 + (w) * 0x30)
+
+/* the VGRFS IDMA (DPU_DMA page 0x6000) and its DPP */
+#define IDMA_ENABLE			0x0000
+#define  IDMA_CLOCK_GATE_EN		BIT(9)
+#define IDMA_IRQ			0x0004
+#define  IDMA_ALL_IRQ_MASK		(0x3fb << 1)
+#define  IDMA_IRQ_ENABLE		BIT(0)
+#define IDMA_OUT_CON			0x000c
+#define  IDMA_OUT_FRAME_ALPHA		GENMASK(31, 24)
+#define IDMA_SRC_OFFSET			0x0014
+#define IDMA_DYNAMIC_GATING_EN		0x0058
+#define IDMA_IN_CON_XRGB8888		(0x02000000 | (4 << 11))	/* S-Boot's IN_CON, format 4 */
+#define DPP_ENABLE			0x0000
+#define  DPP_CLOCK_GATE_EN		(7 << 8)
+#define DPP_IRQ				0x0004
+#define  DPP_ALL_IRQ_MASK		(0x21 << 1)
+#define  DPP_IRQ_ENABLE			BIT(0)
+#define DPP_IN_CON			0x0008
+#define DPP_IMG_SIZE			0x0018
+#define DPP_SCALED_IMG_SIZE		0x002c
+#define DPP_MAIN_H_RATIO		0x0044
+#define DPP_MAIN_V_RATIO		0x0048
+#define DPP_V_COEF(n, s, x)		(0x200 + (n) * 0x4 + (s) * 0x24 + (x) * 0x200)
+#define DPP_H_COEF(n, s, x)		(0x290 + (n) * 0x4 + (s) * 0x24 + (x) * 0x200)
+#define DPP_VGRF_HDR_CON		0x0600
+#define DPP_DYNAMIC_GATING_EN		0x0a54
+#define DPP_LINECNT_CON			0x0d00
+
+/* Samsung's dpp_coef.h, ratio 1:1 (selection 0), phases 0..8: the scaler
+ * passes pixels through unchanged, but its taps must hold these */
+static const s16 bx_dp_h_coef[9][8] = {
+	{   0,   0,   0, 512,   0,   0,   0,   0 },
+	{  -2,   8, -25, 509,  30,  -9,   2,  -1 },
+	{  -4,  14, -46, 499,  64, -19,   5,  -1 },
+	{  -5,  20, -62, 482, 101, -30,   8,  -2 },
+	{  -6,  23, -73, 458, 142, -41,  12,  -3 },
+	{  -6,  25, -80, 429, 185, -53,  15,  -3 },
+	{  -6,  26, -83, 395, 228, -63,  19,  -4 },
+	{  -6,  25, -82, 357, 273, -71,  21,  -5 },
+	{  -5,  23, -78, 316, 316, -78,  23,  -5 },
+};
+
+static const s16 bx_dp_v_coef[9][4] = {
+	{   0, 512,   0,   0 },
+	{ -15, 508,  20,  -1 },
+	{ -25, 495,  45,  -3 },
+	{ -31, 473,  75,  -5 },
+	{ -33, 443, 110,  -8 },
+	{ -33, 408, 148, -11 },
+	{ -31, 367, 190, -14 },
+	{ -27, 324, 234, -19 },
+	{ -23, 279, 279, -23 },
+};
+
+static void bx_rmw(void __iomem *base, u32 reg, u32 mask, u32 val)
+{
+	writel((readl(base + reg) & ~mask) | (val & mask), base + reg);
+}
+
+static void __iomem *bx_dp_idma(struct bx_decon *priv)
+{
+	return priv->dma + bx_idma_offset[BX_DP_CHAN];
+}
+
+/* dpp_reg_init() and the size-independent part of dpp_reg_configure_params() */
+static void bx_dp_vgrfs_init(struct bx_decon *priv)
+{
+	void __iomem *dma = bx_dp_idma(priv), *dpp = priv->vgrfs_dpp;
+	int i, j, k;
+
+	bx_rmw(dma, IDMA_IRQ, IDMA_ALL_IRQ_MASK | IDMA_IRQ_ENABLE, IDMA_IRQ_ENABLE);
+	bx_rmw(dma, IDMA_ENABLE, IDMA_CLOCK_GATE_EN, 0);
+	writel(0, dma + IDMA_DYNAMIC_GATING_EN);
+	bx_rmw(dma, IDMA_OUT_CON, IDMA_OUT_FRAME_ALPHA, IDMA_OUT_FRAME_ALPHA);
+	bx_rmw(dpp, DPP_IRQ, DPP_ALL_IRQ_MASK | DPP_IRQ_ENABLE, DPP_IRQ_ENABLE);
+	bx_rmw(dpp, DPP_ENABLE, DPP_CLOCK_GATE_EN, 0);
+	writel(0, dpp + DPP_DYNAMIC_GATING_EN);
+	bx_rmw(dpp, DPP_LINECNT_CON, 0x3, 0x1);
+	writel(1 << 20, dpp + DPP_MAIN_H_RATIO);
+	writel(1 << 20, dpp + DPP_MAIN_V_RATIO);
+	for (i = 0; i < 9; i++)
+		for (k = 0; k < 2; k++) {
+			for (j = 0; j < 8; j++)
+				writel((u32)(s32)bx_dp_h_coef[i][j], dpp + DPP_H_COEF(i, j, k));
+			for (j = 0; j < 4; j++)
+				writel((u32)(s32)bx_dp_v_coef[i][j], dpp + DPP_V_COEF(i, j, k));
+		}
+	writel(0, dpp + DPP_VGRF_HDR_CON);
+	writel(0, dpp + DPP_IN_CON);
+}
+
+/* the buffer; DECON2 takes it with its next shadow update */
+static void bx_dp_set_fb(struct bx_decon *priv, const struct drm_framebuffer *fb)
+{
+	void __iomem *dma = bx_dp_idma(priv);
+	u32 size = (fb->height << 16) | fb->width;
+
+	writel(0, dma + IDMA_SRC_OFFSET);
+	writel(IDMA_SRC_HEIGHT(fb->height) | IDMA_SRC_WIDTH(fb->pitches[0] / 4),
+	       dma + IDMA_SRC_SIZE);
+	writel(size, dma + IDMA_IMG_SIZE);
+	writel(size, priv->vgrfs_dpp + DPP_IMG_SIZE);
+	writel(size, priv->vgrfs_dpp + DPP_SCALED_IMG_SIZE);
+	writel((u32)to_drm_gem_dma_obj(fb->obj[0])->dma_addr, dma + IDMA_IN_BASE_ADDR_Y);
+	writel(IDMA_IN_CON_XRGB8888, dma + IDMA_IN_CON);
+}
+
+static int bx_dp_wait_latch(struct bx_decon *priv)
+{
+	u32 v;
+
+	return readl_poll_timeout(priv->decon2 + D2_SHADOW_REG_UPDATE_REQ, v,
+				  !(v & (D2_SHADOW_GLOBAL | BIT(BX_DP_WIN))),
+				  SHADOW_POLL_US, SHADOW_TIMEOUT_US);
+}
+
+/* decon_reg_init(2) for DECON_OUT_DP, window 4 on VGRFS, decon_reg_start() */
+static int bx_dp_decon2_start(struct bx_decon *priv, const struct drm_display_mode *m,
+			      const struct drm_framebuffer *fb)
+{
+	void __iomem *d2 = priv->decon2, *d0 = priv->decon;
+	u32 size = (m->vdisplay << 16) | m->hdisplay, v;
+	int ret;
+
+	bx_dp_vgrfs_init(priv);
+	bx_dp_set_fb(priv, fb);
+
+	bx_rmw(d2, D2_CLOCK_CONTROL_0, D2_CC_CG_QACTIVE_MASK, 0);
+	writel(D2_SRAM1_3_SHARE, d2 + D2_SRAM_SHARE_ENABLE);
+	bx_rmw(d2, D2_GLOBAL_CONTROL, D2_GC_CMD_MODE, 0);		/* video mode */
+	writel(size, d2 + D2_BLENDER_BG_IMAGE_SIZE_0);
+	writel(size, d2 + D2_SCALED_SIZE_CONTROL_0);
+	bx_rmw(d2, D2_HW_SW_TRIG_CONTROL, DECON_HW_TRIG_EN, DECON_HW_TRIG_EN);
+	bx_rmw(d2, D2_OUTFIFO_DATA_ORDER, D2_OUTFIFO_SWAP_MASK, 0);	/* RGB for DP */
+	bx_rmw(d2, D2_DATA_PATH_CONTROL_2, GENMASK(25, 24) | GENMASK(7, 0), D2_NOCOMP_DPIF);
+	writel(size, d2 + D2_OUTFIFO_SIZE_CONTROL_0);
+	bx_rmw(d2, D2_OUTFIFO_TH_CONTROL_0, 0x7, 0x5);
+	bx_rmw(d2, D2_GLOBAL_CONTROL, D2_GC_TEN_BPC | D2_GC_EN_F, 0);
+	/* no interrupt used: pending cleared, none enabled */
+	writel(D2_INT_FRAME_DONE | D2_INT_FRAME_START, d2 + D2_INTERRUPT_PENDING);
+	writel(BIT(8) | BIT(4), d2 + D2_EXTRA_INT_PENDING);
+	writel(0, d2 + D2_INTERRUPT_ENABLE);
+	priv->dp_saved_270 = readl(d0 + D0_DP_CONNECTION_CONTROL);
+	bx_rmw(d0, D0_DP_CONNECTION_CONTROL, D0_SEL_DP0_MASK, 2);
+
+	/* window 4, full screen, blend "copy" (DECON0's window 5 has the same) */
+	writel(0x102, d0 + D0_WIN_CONTROL_0(BX_DP_WIN));
+	writel(0, d0 + D0_WIN_CONTROL_1(BX_DP_WIN));
+	writel(0, d0 + WIN_START_POSITION(BX_DP_WIN));
+	writel(((m->vdisplay - 1) << 16) | (m->hdisplay - 1), d0 + WIN_END_POSITION(BX_DP_WIN));
+	writel(0, d0 + D0_WIN_START_TIME(BX_DP_WIN));
+	bx_rmw(d2, D2_DATA_PATH_CONTROL_1, D2_WIN_CHMAP_MASK(BX_DP_WIN),
+	       D2_WIN_CHMAP(BX_DP_WIN, BX_DP_CHAN));
+	bx_rmw(d2, D2_DATA_PATH_CONTROL_0, D2_WIN_EN(BX_DP_WIN) | D2_WIN_MAPCOLOR_EN(BX_DP_WIN),
+	       D2_WIN_EN(BX_DP_WIN));
+
+	/* decon_reg_start(): the link already has its LH channel on */
+	bx_rmw(d2, D2_GLOBAL_CONTROL, D2_GC_EN | D2_GC_EN_F, D2_GC_EN | D2_GC_EN_F);
+	writel(D2_SHADOW_GLOBAL | BIT(BX_DP_WIN), d2 + D2_SHADOW_REG_UPDATE_REQ);
+	ret = readl_poll_timeout(d2 + D2_GLOBAL_CONTROL, v, v & D2_GC_RUN_STATUS, 10, 20000);
+	if (ret)
+		drm_err(&priv->drm, "DECON2 did not start (%08x)\n", v);
+	return ret;
+}
+
+/* decon_reg_stop(): window off, per-frame off, idle, DECON0's DP select back */
+static void bx_dp_decon2_stop(struct bx_decon *priv)
+{
+	void __iomem *d2 = priv->decon2;
+	u32 v;
+
+	bx_rmw(d2, D2_DATA_PATH_CONTROL_0, D2_WIN_EN(BX_DP_WIN), 0);
+	writel(D2_SHADOW_GLOBAL | BIT(BX_DP_WIN), d2 + D2_SHADOW_REG_UPDATE_REQ);
+	bx_rmw(d2, D2_GLOBAL_CONTROL, D2_GC_EN_F, 0);
+	if (readl_poll_timeout(d2 + D2_GLOBAL_CONTROL, v, !(v & D2_GC_RUN_STATUS), 100, 100000))
+		drm_err(&priv->drm, "DECON2 did not stop (%08x)\n", v);
+	bx_rmw(priv->decon, D0_DP_CONNECTION_CONTROL, D0_SEL_DP0_MASK, priv->dp_saved_270);
+}
+
+/* both dry switches at 0, or nothing at all */
+static bool bx_dp_real(struct bx_decon *priv)
+{
+	return priv->dp_stream_on && READ_ONCE(bx_dp_dry) == 0 &&
+	       priv->dp_link_dry(priv->dp_bridge) == 0;
+}
+
+static int bx_dp_check(struct drm_simple_display_pipe *pipe, struct drm_plane_state *ps,
+		       struct drm_crtc_state *cs)
+{
+	struct bx_decon *priv = container_of(pipe, struct bx_decon, dp_pipe);
+	const struct drm_framebuffer *fb = ps->fb;
+
+	if (!cs->active)
+		return 0;
+	if (!bx_dp_real(priv)) {
+		drm_dbg_kms(&priv->drm, "DisplayPort: dp_dry=%d, link dry=%d: mode set refused\n",
+			    READ_ONCE(bx_dp_dry), priv->dp_link_dry(priv->dp_bridge));
+		return -EINVAL;
+	}
+	if (cs->mode.hdisplay > BX_DP_MAX_W || cs->mode.vdisplay > BX_DP_MAX_H)
+		return -EINVAL;
+	/* one full-screen buffer of our own, read from its start, whole pixels */
+	if (fb && (fb->width != cs->mode.hdisplay || fb->height != cs->mode.vdisplay ||
+		   fb->offsets[0] || fb->pitches[0] % 4 || fb->pitches[0] / 4 > BX_SRC_F_W_MAX))
+		return -EINVAL;
+	return 0;
+}
+
+static void bx_dp_enable(struct drm_simple_display_pipe *pipe, struct drm_crtc_state *cs,
+			 struct drm_plane_state *ps)
+{
+	struct bx_decon *priv = container_of(pipe, struct bx_decon, dp_pipe);
+	const struct drm_display_mode *m = &cs->adjusted_mode;
+
+	mutex_lock(&priv->dp_lock);
+	/* Samsung's order: the link and its LH channel first, then DECON2 */
+	if (bx_dp_real(priv) && ps->fb && !priv->dp_stream_on(priv->dp_bridge, m)) {
+		if (bx_dp_decon2_start(priv, m, ps->fb)) {
+			bx_dp_decon2_stop(priv);
+			priv->dp_stream_off(priv->dp_bridge);
+		} else {
+			priv->dp_running = true;
+			drm_info(&priv->drm, "DisplayPort: %s@%d\n", m->name, drm_mode_vrefresh(m));
+		}
+	}
+	mutex_unlock(&priv->dp_lock);
+	bx_send_event(&pipe->crtc);
+}
+
+static void bx_dp_disable(struct drm_simple_display_pipe *pipe)
+{
+	struct bx_decon *priv = container_of(pipe, struct bx_decon, dp_pipe);
+
+	mutex_lock(&priv->dp_lock);
+	if (priv->dp_running) {
+		bx_dp_decon2_stop(priv);
+		priv->dp_stream_off(priv->dp_bridge);
+		priv->dp_running = false;
+	}
+	mutex_unlock(&priv->dp_lock);
+	bx_send_event(&pipe->crtc);
+}
+
+/* the event once DECON2 has taken the buffer, as for the panel */
+static void bx_dp_update(struct drm_simple_display_pipe *pipe, struct drm_plane_state *old)
+{
+	struct bx_decon *priv = container_of(pipe, struct bx_decon, dp_pipe);
+	struct drm_framebuffer *fb = pipe->plane.state->fb;
+
+	mutex_lock(&priv->dp_lock);
+	if (priv->dp_running && fb && fb != old->fb) {
+		if (bx_dp_wait_latch(priv)) {
+			drm_err_ratelimited(&priv->drm, "DECON2: previous update stuck, flip skipped\n");
+		} else {
+			bx_dp_set_fb(priv, fb);
+			writel(D2_SHADOW_GLOBAL | BIT(BX_DP_WIN),
+			       priv->decon2 + D2_SHADOW_REG_UPDATE_REQ);
+			if (bx_dp_wait_latch(priv))
+				drm_err_ratelimited(&priv->drm, "DECON2: flip did not latch in 50 ms\n");
+		}
+	}
+	mutex_unlock(&priv->dp_lock);
+	bx_send_event(&pipe->crtc);
+}
+
+static const struct drm_simple_display_pipe_funcs bx_dp_funcs = {
+	.check = bx_dp_check,
+	.enable = bx_dp_enable,
+	.disable = bx_dp_disable,
+	.update = bx_dp_update,
+};
+
+/*
+ * The DisplayPort output, when everything for it is there; the panel never
+ * waits for it nor fails with it. Mappings only, no access: the windows
+ * DECON0 uses come from the probe's own reads (path0, path1).
+ */
+static void bx_dp_init(struct bx_decon *priv, u32 path0, u32 path1)
+{
+	struct drm_device *drm = &priv->drm;
+	struct device *dev = drm->dev;
+	struct drm_connector *conn;
+	struct device_node *np;
+	int i, ret;
+
+	np = of_find_compatible_node(NULL, NULL, "samsung,exynos9820-dp");
+	if (!np || !of_device_is_available(np)) {
+		of_node_put(np);
+		return;
+	}
+	priv->dp_bridge = of_drm_find_and_get_bridge(np);
+	of_node_put(np);
+	if (!priv->dp_bridge) {
+		drm_info(drm, "DisplayPort: zdp-b1lte not bound, no external output\n");
+		return;
+	}
+	for (i = 0; i < DECON_MAX_WIN; i++)
+		if ((path0 & DECON_WIN_EN(i)) &&
+		    (i == BX_DP_WIN || DECON_WIN_CHMAP(path1, i) == BX_DP_CHAN)) {
+			drm_warn(drm, "DisplayPort: DECON0 uses window %d on channel %u, no external output\n",
+				 i, DECON_WIN_CHMAP(path1, i));
+			goto err_bridge;
+		}
+	priv->dp_stream_on = symbol_get(zdp_b1lte_stream_on);
+	priv->dp_stream_off = symbol_get(zdp_b1lte_stream_off);
+	priv->dp_link_dry = symbol_get(zdp_b1lte_dry);
+	if (!priv->dp_stream_on || !priv->dp_stream_off || !priv->dp_link_dry)
+		goto err_symbols;
+	priv->decon2 = devm_ioremap(dev, DECON2_PHYS, 0x1000);
+	priv->vgrfs_dpp = devm_ioremap(dev, VGRFS_DPP_PHYS, 0x1000);
+	if (!priv->decon2 || !priv->vgrfs_dpp)
+		goto err_symbols;
+	if (drmm_mutex_init(drm, &priv->dp_lock))
+		goto err_symbols;
+
+	ret = drm_simple_display_pipe_init(drm, &priv->dp_pipe, &bx_dp_funcs, bx_formats,
+					   ARRAY_SIZE(bx_formats), NULL, NULL);
+	if (!ret)
+		ret = drm_bridge_attach(&priv->dp_pipe.encoder, priv->dp_bridge, NULL,
+					DRM_BRIDGE_ATTACH_NO_CONNECTOR);
+	if (ret)
+		goto err_pipe;
+	conn = drm_bridge_connector_init(drm, &priv->dp_pipe.encoder);
+	if (IS_ERR(conn)) {
+		ret = PTR_ERR(conn);
+		goto err_pipe;
+	}
+	ret = drm_connector_attach_encoder(conn, &priv->dp_pipe.encoder);
+	if (ret)
+		goto err_pipe;
+	/* the second output's sizes; the panel's plane keeps its own (bx_pipe_check) */
+	drm->mode_config.min_width = 640;
+	drm->mode_config.min_height = 480;
+	drm->mode_config.max_width = max(PANEL_W, BX_DP_MAX_W);
+	drm_info(drm, "DisplayPort output on DECON2, dp_dry=%d, link dry=%d\n",
+		 READ_ONCE(bx_dp_dry), priv->dp_link_dry(priv->dp_bridge));
+	return;
+
+err_pipe:
+	/* the half-built pipe goes with the device (drmm); the output stays off */
+	drm_warn(drm, "DisplayPort: pipe not built (%d), no external output\n", ret);
+	priv->dp_stream_on = NULL;	/* the symbols stay held: the pipe may still call */
+	return;
+err_symbols:
+	if (priv->dp_stream_on)
+		symbol_put(zdp_b1lte_stream_on);
+	if (priv->dp_stream_off)
+		symbol_put(zdp_b1lte_stream_off);
+	if (priv->dp_link_dry)
+		symbol_put(zdp_b1lte_dry);
+	drm_warn(drm, "DisplayPort: zdp-b1lte symbols or mappings missing, no external output\n");
+err_bridge:
+	drm_bridge_put(priv->dp_bridge);
+	priv->dp_bridge = NULL;
+}
+
+#else
+/* built without BX_DECON_DP: no DisplayPort output (lot M5) */
+static void bx_dp_init(struct bx_decon *priv, u32 path0, u32 path1)
+{
+}
+#endif /* BX_DECON_DP */
+
 /* ---------------------------------------------------------------- probe */
 
 static int bx_decon_probe(struct platform_device *pdev)
@@ -1256,6 +1733,8 @@ static int bx_decon_probe(struct platform_device *pdev)
 					   &priv->connector);
 	if (ret)
 		goto err_black;
+	/* ztOS 0.6: the DisplayPort output, if its node and bridge are there */
+	bx_dp_init(priv, path0, path1);
 	drm_mode_config_reset(drm);
 
 	/* before the fbdev client switches the pipe on (ztOS, 2026-12-04) */

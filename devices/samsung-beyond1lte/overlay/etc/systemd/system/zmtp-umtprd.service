@@ -1,0 +1,37 @@
+# Galaxy S10 (beyond1lte), ztOS 0.6 : le répondeur MTP (uMTP-Responder,
+# umtprd, GPL-3.0), démarré et arrêté par zmtp-b1lte seulement, avec la
+# configuration qu'il écrit (/run/zmtp/umtprd.conf : les dossiers de
+# l'utilisateur, « locked »). Ne voit en écriture que /home et la fonction
+# FunctionFS. Écrit pour ztOS beyond1lte par x13alx, avec Claude
+# (Anthropic), 2026-12-14 (shell 13).
+[Unit]
+Description=umtprd (Galaxy S10) : transfert de fichiers par USB
+ConditionPathExists=/run/zmtp/umtprd.conf
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/umtprd -conf /run/zmtp/umtprd.conf
+Restart=no
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home /dev/ffs-mtp
+# M5 (revue du shell 11) : umtprd reste root (sa file de commandes en 0600 ne
+# doit pas être à l'utilisateur : toute appli pourrait y écrire « unlock ») ;
+# il ne VOIT plus ce qui compte hors de /home, même par un lien posé dans un
+# dossier montré : /var (la copie de NV et son IMEI, les témoins), /root,
+# /run (seule sa configuration y est rendue), les secrets de /etc
+TemporaryFileSystem=/var:ro /root:ro /srv:ro /opt:ro /mnt:ro /media:ro /run:ro
+BindReadOnlyPaths=/run/zmtp/umtprd.conf
+InaccessiblePaths=-/etc/shadow -/etc/gshadow -/etc/ssh -/etc/NetworkManager/system-connections -/boot
+ProtectProc=invisible
+ProtectKernelLogs=yes
+RestrictSUIDSGID=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+# umtprd écrit les fichiers montrés avec l'UID et le GID de l'utilisateur
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID

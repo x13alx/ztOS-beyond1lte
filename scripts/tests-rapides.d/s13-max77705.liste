@@ -1,0 +1,12 @@
+sondes|test-sondes-b1lte.sh|
+topsys|test-topsys-b1lte.sh|
+chargeur|test-chargeur-b1lte.sh|
+zchgnoyau|test-zchgnoyau-b1lte.sh|
+prise|test-prise-b1lte.sh|
+dp|test-dp-b1lte.sh|
+sim-dp|test-sim-dp-d3.sh|
+sim-phy|test-sim-phy-usb.sh|
+noyau06|test-noyau06-b1lte.sh|
+zdecon|test-zdecon-b1lte.sh|
+sim-decon2|test-sim-decon2.sh|
+mtp|test-zmtp-b1lte.sh|

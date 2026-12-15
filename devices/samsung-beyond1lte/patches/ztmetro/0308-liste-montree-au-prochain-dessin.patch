@@ -1,0 +1,108 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0308 de ztMETRO (zmc_list_show tient
+la ligne demandée jusqu'au prochain dessin de la liste).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132, 0300 à 0307.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s03-coeur, ztOS 0.6, shell 3), à la demande du shell 25 (Galerie).
+- zmc_list_show calculait le défilement avec la hauteur de ligne de la liste
+  dessinée en dernier. Juste après un cran de pincement (la grille change la
+  hauteur de ses rangs), la ligne demandée tombait ailleurs.
+- La ligne demandée est gardée ; au prochain dessin de la liste de cette page
+  en avant (cache de la page, ou image de la page de devant), le défilement
+  est refait avec les rangs de ce dessin. D'ici là, comme avant.
+- Une liste figée (zmc_list_freeze) n'est pas recalculée : c'est une image.
+
+--- a/core/zrnmetrocore.h
++++ b/core/zrnmetrocore.h
+@@ -464,7 +464,10 @@ struct zmc_list {
+ /* returns where the list ends */
+ double zmc_list(cairo_t *cr, double y, const struct zmc_list *list);
+ /* when `page` next arrives (going back, or as the next zmc_go to it), show
+- * `row` at the top of the list: its place is otherwise kept while away */
++ * `row` at the top of the list: its place is otherwise kept while away.
++ * ztOS 0308: the place is worked out again at the next drawing of that
++ * page's list, with the rows' height of that drawing (a grid that has just
++ * changed its number of columns has taller or shorter rows) */
+ void zmc_list_show(int page, int row);
+ /* something drawn over a list at where it is now, such as zmc_menu: from here
+  * until zmc_list_freeze(false) the page is one picture of this moment, which
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -855,6 +855,11 @@ static bool vl_skip;		/* a second pass,
+ static double vl_saved[LIST_PAGES];	/* where each list was left, or is to be shown */
+ static double vl_mem_top, vl_mem_row;
+ static int vl_mem_count;
++/* ztOS 0308: a row zmc_list_show asked for, kept until the list of its page
++ * is drawn again, in front (vl_front: the page whose cache or picture is
++ * being drawn as the one in front, -1 otherwise) */
++static struct { bool set; int page, row; } vl_show;
++static int vl_front = -1;
+ static uint64_t vl_heads_rev = 1;
+ static int vl_heads_count = -1;
+ static int vl_heads_mem[LIST_HEADS], vl_heads_n;
+@@ -926,6 +931,19 @@ double zmc_list(cairo_t *cr, double y, c
+ 	vl_mem_top = y;
+ 	vl_mem_row = list->row_h;
+ 	vl_mem_count = list->count;
++	/* ztOS 0308: the row asked for, placed with this drawing's rows */
++	if (vl_show.set && vl_front >= 0 && vl_show.page == vl_front) {
++		double at = y + vl_show.row * list->row_h - HEADER_H;
++		double max = y + list->count * list->row_h + 24 - zmc.height;
++		double to = at < 0 ? 0 : at > max && max > 0 ? max : at;
++		vl_saved[vl_front] = to;
++		if (vl_front == zmc.page && !zmc.anim_active) {
++			zmc.scroll = to;
++			zmc.fling = false;
++			zmc.vel = 0;
++		}
++		vl_show.set = false;
++	}
+ 	if (vl_heads_rev != list->revision || vl_heads_count != list->count) {
+ 		vl_heads_rev = list->revision;
+ 		vl_heads_count = list->count;
+@@ -970,6 +988,10 @@ double zmc_list(cairo_t *cr, double y, c
+ 
+ void zmc_list_show(int page, int row) {
+ 	if (page < 0 || page >= LIST_PAGES) return;
++	/* ztOS 0308: placed again at the list's next drawing; meanwhile, as before */
++	vl_show.set = true;
++	vl_show.page = page;
++	vl_show.row = row;
+ 	double at = vl_mem_top + row * vl_mem_row - HEADER_H;
+ 	double max = vl_mem_top + vl_mem_count * vl_mem_row + 24 - zmc.height;
+ 	vl_saved[page] = at < 0 ? 0 : at > max && max > 0 ? max : at;
+@@ -1388,6 +1410,7 @@ static cairo_surface_t *cache_snapshot(i
+ static cairo_surface_t *page_snapshot(int page, double scroll, int scale) {
+ 	zmc_list_lock(true);
+ 	vl_begin(scroll > 0 ? scroll : 0);
++	vl_front = page == zmc.page && scroll == 0 ? page : -1;	/* ztOS 0308 */
+ 	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
+ 		zmc.width * scale, zmc.height * scale);
+ 	cairo_t *cr = cairo_create(surface);
+@@ -1413,6 +1436,7 @@ static cairo_surface_t *page_snapshot(in
+ 	zmc.app->render(cr, page);
+ 	vl_skip = false;
+ 	cairo_destroy(cr);
++	vl_front = -1;	/* ztOS 0308 */
+ 	zmc_list_lock(false);
+ 	return surface;
+ }
+@@ -1673,6 +1697,7 @@ static void cache_ensure(int scale) {
+ 	uint32_t began = now_ms();
+ 	double held_at = zmc.scroll > 0 ? zmc.scroll : 0;
+ 	zmc_list_lock(true);
++	vl_front = vl_frozen ? -1 : zmc.page;	/* ztOS 0308 (a frozen list is a picture of it) */
+ 	/* ztOS 0007: the shell may still be reading the page's memory (with the
+ 	 * software renderer, it reads it as it composes): painting it over in
+ 	 * place showed a page half drawn, a list's box in two pieces, an edge
+@@ -1732,6 +1757,7 @@ static void cache_ensure(int scale) {
+ 		}
+ 		h = need;	/* longer than what we had: once more, with room */
+ 	}
++	vl_front = -1;	/* ztOS 0308 */
+ 	zmc_list_lock(false);
+ 	zmc.cache_stale = false;
+ 	cache_gen++;

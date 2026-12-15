@@ -1,0 +1,223 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : ztnotifyd, rien de ce qui vient
+du dehors ne finit une ligne vers le shell. Défaut trouvé au lot 6 (lecture des
+lecteurs de tubes et de prises, et de tout texte venu de l'extérieur qui finit
+dans une commande ou une ligne de tube).
+
+ztnotifyd passe au shell, par son tube de commande, ce que disent les
+notifications D-Bus, les lecteurs de musique (MPRIS) et le push (ntfy). Une
+ligne de ce tube est une commande du shell (« launch », « restart »…).
+
+1. Pochette d'un morceau (signal_player) : l'adresse file:// que donne le
+   lecteur (mpris:artUrl) avait ses échappements défaits (« %0A » devient un
+   saut de ligne) puis entrait telle quelle dans la ligne « signal …|image=… ».
+   Le nom du fichier (une musique téléchargée) ou la page web qui joue
+   choisissait donc une ligne de plus, une commande du shell. Rejoué au banc
+   sur l'ancien ztnotifyd.c inclus en entier : la ligne « launch reboot » part
+   vers le shell. Maintenant : un chemin avec « | » ou un caractère de contrôle
+   n'est pas pris (path_fit), la tuile n'a pas d'image.
+2. Les champs (clean pour les notifications et les lecteurs, plain pour les
+   tuiles) : seuls « | », \n, \r et \t étaient remplacés ; maintenant tout
+   caractère de contrôle (field_char).
+3. Ligne « media » : les quatre champs étaient joints par « | » puis recoupés ;
+   un titre contenant « | » mettait l'artiste à la place du lecteur, et les
+   boutons du shell (playerctl -p) commandaient le lecteur ainsi nommé.
+   Maintenant chaque champ est nettoyé à part (media_out).
+4. Push : même découpage naïf que le tube du shell avant 0403 ; une ligne de
+   plus de 8 191 octets laissait sa fin prise pour un événement (au banc, une
+   ligne parasite partait au shell). Maintenant elle est jetée entière
+   (push_lines, memchr).
+
+Banc : scripts/test-notifyd-0405.sh (ztnotifyd.c inclus en entier, sd-bus
+remplacé par un en-tête vide ; avant : 4 KO, après : 8 OK), appelé par
+scripts/test-accueil-06.sh.
+
+--- a/notifyd/ztnotifyd.c
++++ b/notifyd/ztnotifyd.c
+@@ -40,6 +40,14 @@
+  * players once (playerctl, as ever) and tells the shell, then ends; no bus of
+  * its own, for the tests (sd-bus does not connect under qemu-user). The shell
+  * shows what is playing in the action centre and on the lock screen too.
++ *
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0405): nothing from outside ends
++ * a line to the shell any more. An album art path (file://, its escapes
++ * undone) with a newline or a "|" in it is not used (path_fit): its newline
++ * started a command of the shell's. Every control character in a field is a
++ * space (field_char). The "media" line's fields are cleaned one by one, never
++ * joined and cut again (media_out). A push line too long for its buffer is
++ * dropped whole (push_lines).
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -68,6 +76,14 @@ static long now_ms(void)
+ 	return ts.tv_sec * 1000L + ts.tv_nsec / 1000000;
+ }
+ 
++/* ztOS (Galaxy S10), 0405: one character of a field: "|" ends a field, and
++ * any control character is a space (a newline ends the line, and what
++ * follows it would be a command of the shell's) */
++static char field_char(char c)
++{
++	return c == '|' ? '/' : (unsigned char)c < 0x20 || c == 0x7f ? ' ' : c;
++}
++
+ /* A field of a line to the shell: nothing in it may end the field or the line. */
+ static void clean(char *out, size_t size, const char *in)
+ {
+@@ -80,7 +96,7 @@ static void clean(char *out, size_t size, const char *in)
+ 		} else if (*in == '>' && tag) {
+ 			tag = false;
+ 		} else if (!tag) {
+-			out[o++] = *in == '|' ? '/' : *in == '\n' || *in == '\r' || *in == '\t' ? ' ' : *in;
++			out[o++] = field_char(*in);
+ 		}
+ 	}
+ 	out[o] = 0;
+@@ -207,10 +223,24 @@ static void plain(char *out, size_t size, const char *in)
+ {
+ 	size_t o = 0;
+ 	for (; in && *in && o + 1 < size; in++)
+-		out[o++] = *in == '|' ? '/' : (*in == '\n' || *in == '\r' || *in == '\t') ? ' ' : *in;
++		out[o++] = field_char(*in);	/* (0405: every control character) */
+ 	out[o] = 0;
+ }
+ 
++/* ztOS 0405: a picture's path fit to go in a line to the shell as it is: no
++ * "|" and no control character. The path comes from the player's metadata
++ * (mpris:artUrl), its escapes undone: "%0A" in a file:// address was a
++ * newline in the middle of the "signal" line, and what followed it a command
++ * of the shell's (one the file's name, or a web page, had chosen). A path
++ * that is not fit is not changed into another one: there is no picture. */
++static bool path_fit(const char *path)
++{
++	for (const char *c = path; *c; c++)
++		if (*c == '|' || (unsigned char)*c < 0x20 || *c == 0x7f)
++			return false;
++	return true;
++}
++
+ /* Album art by address: a file is used where it is; a web address is fetched
+  * once, in the background, to $XDG_RUNTIME_DIR/ztos-art/ (the media is looked
+  * at again when it has come). Returns the file's path, or "" until there is one. */
+@@ -305,6 +335,10 @@ static void signal_player(const char *name, const char *status, const char *titl
+ 	if (!key[0])
+ 		return;
+ 	art_path(p, sizeof(p), art_url);
++	if (p[0] && !path_fit(p)) {
++		fprintf(stderr, "ztnotifyd: tile %s: the picture's path is not fit for a line: none\n", key);
++		p[0] = 0;	/* ztOS 0405 */
++	}
+ 	if (p[0])
+ 		snprintf(img, sizeof(img), "|image=%s", p);
+ 	plain(t, sizeof(t), title[0] ? title : "Unknown");
+@@ -333,10 +367,24 @@ static void signal_player(const char *name, const char *status, const char *titl
+ 	}
+ }
+ 
++/* ztOS (Galaxy S10), 0405: the shell's "media" line from the four fields,
++ * each cleaned on its own. They were put together with "|" first and cut
++ * apart again after: a title with a "|" in it pushed the artist into the
++ * player's place, and the shell's buttons then worked the player it named. */
++static void media_out(char *out, size_t size, const char *st, const char *ti, const char *ar, const char *pl)
++{
++	char s[24], t[100], a[80], p[40];
++	clean(s, sizeof(s), st);
++	clean(t, sizeof(t), ti);
++	clean(a, sizeof(a), ar);
++	clean(p, sizeof(p), pl);
++	snprintf(out, size, "media %s|%s|%s|%s", s, t, a, p);
++}
++
+ /* playerctl knows every player's dialect; asked once per change, for all of them. */
+ static void media_look(void)
+ {
+-	char line[1400], out[400], cur[400] = "";
++	char line[1400], out[400], cur[4][300] = { "", "", "", "" };
+ 	int best = 0;
+ 	for (int i = 0; i < MAX_PLAYERS; i++)
+ 		told[i].seen = false;
+@@ -359,7 +407,11 @@ static void media_look(void)
+ 		int rank = !strcmp(f[1], "Playing") ? 2 : 1;
+ 		if (rank > best) {
+ 			best = rank;
+-			snprintf(cur, sizeof(cur), "%s|%s|%s|%s", f[1], f[2], f[3], f[0]);
++			/* (0405: kept apart, never joined and cut again) */
++			snprintf(cur[0], sizeof(cur[0]), "%.299s", f[1]);
++			snprintf(cur[1], sizeof(cur[1]), "%.299s", f[2]);
++			snprintf(cur[2], sizeof(cur[2]), "%.299s", f[3]);
++			snprintf(cur[3], sizeof(cur[3]), "%.299s", f[0]);
+ 		}
+ 	}
+ 	if (p)
+@@ -370,20 +422,8 @@ static void media_look(void)
+ 			told[i].key[0] = told[i].sent[0] = 0;
+ 		}
+ 	}
+-	/* (clean: no "|" in a field, as the line before had it) */
+-	char *fields[4] = { cur, NULL, NULL, NULL };
+-	for (int k = 1; k < 4 && fields[k - 1]; k++) {
+-		fields[k] = strchr(fields[k - 1], '|');
+-		if (fields[k])
+-			*fields[k]++ = 0;
+-	}
+ 	if (best) {
+-		char st[24], ti[100], ar[80], pl[40];
+-		clean(st, sizeof(st), fields[0]);
+-		clean(ti, sizeof(ti), fields[1] ? fields[1] : "");
+-		clean(ar, sizeof(ar), fields[2] ? fields[2] : "");
+-		clean(pl, sizeof(pl), fields[3] ? fields[3] : "");
+-		snprintf(out, sizeof(out), "media %s|%s|%s|%s", st, ti, ar, pl);
++		media_out(out, sizeof(out), cur[0], cur[1], cur[2], cur[3]);	/* ztOS 0405 */
+ 	} else {
+ 		snprintf(out, sizeof(out), "media none");
+ 	}
+@@ -560,6 +600,31 @@ static void push_line(const char *line)
+ 	shell_tell("notify Push|%s|%s", t, b);
+ }
+ 
++/* ztOS (Galaxy S10), 0405: the lines read so far, each an event, but a line
++ * too long for the buffer, dropped whole: its end was taken for an event of
++ * its own (as the shell's control pipe did, 0403). memchr: a 0 inside a line
++ * does not hide its newline. */
++static bool push_skip;
++static void push_lines(void)
++{
++	char *start = push_buf, *end = push_buf + push_len, *nl;
++	while ((nl = memchr(start, '\n', (size_t)(end - start)))) {
++		*nl = 0;
++		if (push_skip)
++			push_skip = false;	/* the end of the long one */
++		else
++			push_line(start);
++		start = nl + 1;
++	}
++	push_len = (size_t)(end - start);
++	memmove(push_buf, start, push_len);
++	if (push_len == sizeof(push_buf) - 1) {
++		push_len = 0;
++		push_skip = true;	/* until its newline */
++	}
++	push_buf[push_len] = 0;
++}
++
+ static void push_readable(void)
+ {
+ 	ssize_t n = read(fileno(push_pipe), push_buf + push_len, sizeof(push_buf) - 1 - push_len);
+@@ -575,17 +640,7 @@ static void push_readable(void)
+ 	if (n < 0)
+ 		return;
+ 	push_len += (size_t)n;
+-	push_buf[push_len] = 0;
+-	char *start = push_buf, *nl;
+-	while ((nl = strchr(start, '\n'))) {
+-		*nl = 0;
+-		push_line(start);
+-		start = nl + 1;
+-	}
+-	push_len = strlen(start);
+-	memmove(push_buf, start, push_len + 1);
+-	if (push_len == sizeof(push_buf) - 1)
+-		push_len = 0;
++	push_lines();	/* ztOS 0405 */
+ }
+ 
+ static void on_hup(int sig)

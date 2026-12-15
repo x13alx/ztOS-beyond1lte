@@ -1,0 +1,146 @@
+#!/bin/bash
+# ztopsys-b1lte : les interruptions système (topsys) de la MAX77705 du
+# Galaxy S10 (beyond1lte) au démarrage. 0.6, partie A
+# (docs/versions/06-max77705-irq.md). Écrit pour ztOS beyond1lte par x13alx,
+# avec Claude (Anthropic), 2026-12-12. Notre code, sur le modèle de
+# zvib-b1lte.
+#
+#   ztopsys-b1lte charger   (ztopsys-b1lte.service)
+#     1. mode : « off » si topsys.off (l'emporte toujours) ; « on » si
+#        topsys.on ; sinon « dry » (DÉFAUT) : rien n'est chargé, ce qui
+#        serait fait est dit. Chaque témoin est cherché d'abord dans
+#        /var/lib/ztos (forme B : /etc en lecture seule), puis dans
+#        /etc/ztos ; aucun n'est dans l'image (controle_topsys). Le mode dry
+#        du module (son défaut) se prend à la main, en séance.
+#     2. (on) garde anti-boucle commune (zgarde-b1lte) : demander
+#        l'interruption TOP démasque une source du cœur (0x23 bit 1) ; une
+#        tempête ou un blocage compte comme un échec ; « bloque » au 2e.
+#     3. contrôles : max77705-topsys-b1lte de CE noyau (extra/), le nœud
+#        topsys dans l'arbre en marche (BOOT TOPSYS=1), le module pas déjà
+#        chargé ;
+#     4. modprobe max77705-topsys-b1lte mode=reel ; attente du pilote lié en
+#        mode reel (ZT_ATTENTE s) ; /run/ztopsys-b1lte.charge ; garde levée.
+#   ztopsys-b1lte etat      le mode, la garde, le module, ses attributs
+#     (mode, arme, masque, sysovlo, sysint) ; rien lu dans le matériel.
+#
+# Variables de test (scripts/test-topsys-b1lte.sh) : ZT_ZTOS, ZT_DONNEES,
+# ZT_ETAT, ZT_RUN, ZT_SYS, ZT_DT, ZT_KREL, ZT_MODULES, ZT_MODPROBE, ZT_SYNC,
+# ZT_SLEEP, ZT_KMSG, ZT_ATTENTE (10 s), ZT_GARDE_LIB.
+set -u
+ZT_ZTOS=${ZT_ZTOS:-/etc/ztos}
+ZT_DONNEES=${ZT_DONNEES:-/var/lib/ztos}
+ZT_ETAT=${ZT_ETAT:-/var/lib/ztopsys-b1lte}
+ZT_RUN=${ZT_RUN:-/run}
+ZT_SYS=${ZT_SYS:-/sys}
+ZT_DT=${ZT_DT:-/sys/firmware/devicetree/base}
+ZT_KREL=${ZT_KREL:-$(uname -r)}
+ZT_MODULES=${ZT_MODULES:-/usr/lib/modules}
+ZT_MODPROBE=${ZT_MODPROBE:-modprobe}
+ZT_SYNC=${ZT_SYNC:-sync}
+ZT_SLEEP=${ZT_SLEEP:-sleep}
+ZT_KMSG=${ZT_KMSG:-/dev/kmsg}
+ZT_ATTENTE=${ZT_ATTENTE:-10}
+ZT_GARDE_LIB=${ZT_GARDE_LIB:-/usr/local/lib/ztos/zgarde-b1lte}
+KO=max77705-topsys-b1lte
+NOEUD=soc@0/i2c@15d60000/pmic@66/topsys
+
+dit() {	# dans le journal de l'unité, et dans celui du noyau
+	echo "ztopsys-b1lte: $*"
+	{ echo "ztopsys-b1lte: $*" > "$ZT_KMSG"; } 2>/dev/null || true
+}
+# interrupteur NOM : le chemin du témoin NOM, d'abord dans les données
+# ($ZT_DONNEES), puis dans l'image ($ZT_ZTOS) ; code 1 s'il n'est nulle part
+interrupteur() {
+	if [ -e "$ZT_DONNEES/$1" ]; then echo "$ZT_DONNEES/$1"
+	elif [ -e "$ZT_ZTOS/$1" ]; then echo "$ZT_ZTOS/$1"
+	else return 1; fi
+}
+# mode : off, on, ou dry (défaut) ; topsys.off (données ou image)
+# l'emporte toujours, même sur un topsys.on de l'autre dossier
+mode() {
+	if interrupteur topsys.off > /dev/null; then echo off; return; fi
+	if interrupteur topsys.on > /dev/null; then echo on; else echo dry; fi
+}
+charge() { [ -e "$ZT_SYS/module/${KO//-/_}" ]; }
+# lie : le dossier du périphérique lié au pilote, s'il y en a exactement un
+lie() {
+	local d n=0 r=
+	for d in "$ZT_SYS"/bus/platform/drivers/$KO/*; do
+		[ -e "$d/mode" ] || continue
+		n=$((n + 1)); r=$d
+	done
+	[ "$n" = 1 ] && echo "$r"
+}
+
+fin_propre() {	# un échec net (pas un blocage) : la garde n'a pas lieu d'être
+	[ "$MODE" = on ] && [ -n "${GARDE:-}" ] && zgarde_leve "$ZT_ETAT"
+	dit "$*"
+	exit 0
+}
+
+charger() {
+	MODE=$(mode)
+	case $MODE in
+	off) dit "desactive ($(interrupteur topsys.off)) : rien n'est charge"; exit 0 ;;
+	dry) dit "SIMULATION (defaut) : rien n'est charge ; reel : $ZT_DONNEES/topsys.on (accord de x13alx)" ;;
+	on) dit "MODE REEL ($(interrupteur topsys.on))" ;;
+	esac
+	local r i=0 d
+	if [ "$MODE" = on ]; then
+		[ -r "$ZT_GARDE_LIB" ] || { dit "garde commune absente ($ZT_GARDE_LIB) : rien n'est fait"; exit 0; }
+		# shellcheck source=/dev/null
+		. "$ZT_GARDE_LIB"
+		GARDE=1
+		ZGARDE_SYNC=$ZT_SYNC
+		if [ -e "$ZT_ETAT/bloque" ]; then
+			dit "BLOQUE depuis $(cat "$ZT_ETAT/bloque") ; reprise : rm $ZT_ETAT/bloque"; exit 0
+		fi
+		if [ -e "$ZT_ETAT/en-cours" ]; then
+			r=$(zgarde_reste "$ZT_ETAT" "blocage pendant le chargement du topsys")
+			case $r in
+			alim) dit "marque restee d'une coupure d'alimentation (batterie presque vide) : pas un echec" ;;
+			essai) dit "marque restee : 1er echec, nouvel essai" ;;
+			*) dit "marque restee : 2e echec de suite, BLOQUE ; reprise : rm $ZT_ETAT/bloque"; exit 0 ;;
+			esac
+		fi
+		zgarde_marque "$ZT_ETAT" || { dit "marque en-cours impossible : rien n'est fait"; exit 0; }
+	fi
+	[ -e "$ZT_MODULES/$ZT_KREL/extra/$KO.ko" ] ||
+		fin_propre "rien a charger : pas de $KO.ko pour le noyau $ZT_KREL (BOOT construit avec TOPSYS=1 ?)"
+	[ -e "$ZT_DT/$NOEUD" ] || fin_propre "noeud $NOEUD absent de l'arbre : BOOT sans TOPSYS=1"
+	! charge || fin_propre "$KO deja charge (pas par ce script) : rien n'est fait"
+	if [ "$MODE" != on ]; then
+		dit "simulation : chargerait $KO mode=reel (interruption TOP demandee, SYSOVLO arme au retrait du cable)"
+		exit 0
+	fi
+	"$ZT_MODPROBE" "$KO" mode=reel || fin_propre "modprobe $KO mode=reel : echec"
+	while ! d=$(lie) || [ "$(cat "$d/mode" 2>/dev/null)" != reel ]; do
+		i=$((i + 1))
+		[ "$i" -le "$ZT_ATTENTE" ] || fin_propre "pilote $KO non lie en mode reel apres $ZT_ATTENTE s (dmesg)"
+		"$ZT_SLEEP" 1
+	done
+	: > "$ZT_RUN/ztopsys-b1lte.charge"
+	zgarde_leve "$ZT_ETAT"
+	dit "topsys charge (${d##*/}, masque $(cat "$d/masque" 2>/dev/null), arme $(cat "$d/arme" 2>/dev/null))"
+}
+
+etat() {
+	local d a
+	echo "mode : $(mode)"
+	if [ -e "$ZT_ETAT/bloque" ]; then echo "garde : BLOQUE ($(cat "$ZT_ETAT/bloque"))"
+	elif [ -e "$ZT_ETAT/en-cours" ]; then echo "garde : marque en-cours"
+	else echo "garde : libre"; fi
+	charge && echo "module $KO : charge" || echo "module $KO : absent"
+	if d=$(lie); then
+		for a in mode arme masque sysovlo sysint; do echo "$a : $(cat "$d/$a" 2>/dev/null)"; done
+	else
+		echo "pilote : non lie"
+	fi
+	[ -e "$ZT_RUN/ztopsys-b1lte.charge" ] && echo "charge par ztopsys-b1lte : oui" || echo "charge par ztopsys-b1lte : non"
+}
+
+case ${1:-} in
+charger) charger ;;
+etat) etat ;;
+*) echo "usage : ztopsys-b1lte charger | etat" >&2; exit 2 ;;
+esac

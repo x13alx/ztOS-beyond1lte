@@ -197,9 +197,10 @@ attendu oui "packages.txt : brightnessctl" grep -qx brightnessctl "$SRC/devices/
 
 echo "== D. build-boot-b1lte.sh"
 B=$SRC/scripts/build-boot-b1lte.sh
-attendu oui "backlight.ko construit avec drm_dma_helper.ko" grep -qF 'drivers/gpu/drm/drm_dma_helper.ko drivers/video/backlight/backlight.ko >> "$LOG"' "$B"
+attendu oui "backlight.ko construit avec drm_dma_helper.ko" grep -qF 'drivers/gpu/drm/drm_dma_helper.ko drivers/video/backlight/backlight.ko ' "$B"
 attendu oui "backlight.ko copié" grep -qF 'cp "$KOUT/drivers/video/backlight/backlight.ko"' "$B"
-attendu oui "DECON_MODS : backlight d'abord" grep -qx '	DECON_MODS="backlight.ko drm_dma_helper.ko bx-decon.ko"' "$B"
+# 0.6, lot M5 (2026-12-14) : avec ou sans la sortie DP (câblage du shell 1)
+attendu oui "DECON_MODS : backlight d'abord" grep -qxE '	DECON_MODS="backlight.ko (cec.ko drm_display_helper.ko )?drm_dma_helper.ko (zdp-b1lte.ko )?bx-decon.ko"' "$B"
 attendu oui "contrôle CONFIG_BACKLIGHT_CLASS_DEVICE=m" grep -qF "grep -qx 'CONFIG_BACKLIGHT_CLASS_DEVICE=m'" "$B"
 attendu oui "contrôle bl_dry=1 (profil root)" grep -qF "grep -qx 'static bool bx_bl_dry = true;'" "$B"
 attendu oui "contrôle : ni zdecon ni pre-root ne nomment bl_dry (luminosite-2)" grep -qF "grep -v '^[[:space:]]*#' \"\$B1LTE/zdecon-b1lte.sh\" \"\$B1LTE/pre-root.sh\" | grep -q 'bl_dry' &&" "$B"

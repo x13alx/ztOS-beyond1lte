@@ -57,6 +57,9 @@ static const unsigned short sim_addrs[SIM_NADDR] = { 0x66, 0x69, 0x36, 0x25 };
 u16 sim_reg[SIM_NADDR][256];
 u16 sim_kmask[SIM_NADDR][256];
 bool sim_read_unknown[SIM_NADDR][256];
+int sim_reads[SIM_NADDR][256];
+u16 sim_rc[SIM_NADDR][256];	/* bits effacés par une lecture (registres d'interruption) */
+void (*sim_write_hook)(unsigned short addr, unsigned int reg, unsigned int val);
 
 
 struct sim_write sim_writes[512];
@@ -77,6 +80,9 @@ void sim_chip_reset(void)
 	memset(sim_reg, 0, sizeof(sim_reg));
 	memset(sim_kmask, 0, sizeof(sim_kmask));
 	memset(sim_read_unknown, 0, sizeof(sim_read_unknown));
+	memset(sim_reads, 0, sizeof(sim_reads));
+	memset(sim_rc, 0, sizeof(sim_rc));
+	sim_write_hook = NULL;
 	sim_nwrites = 0;
 	sim_nreqs = 0;
 }
@@ -100,9 +106,11 @@ static int sim_bus_read(unsigned short addr, unsigned int reg, unsigned int *val
 
 	if (i < 0 || reg > 0xff)
 		return -ENXIO;
+	sim_reads[i][reg]++;
 	if (sim_kmask[i][reg] != sim_full(addr))
 		sim_read_unknown[i][reg] = true;
 	*val = w16 ? sim_reg[i][reg] : (sim_reg[i][reg] & 0xff);
+	sim_reg[i][reg] &= ~sim_rc[i][reg];
 	return 0;
 }
 
@@ -144,6 +152,8 @@ static int sim_bus_write(unsigned short addr, unsigned int reg, unsigned int val
 		sim_fmt_old(addr, sim_reg[i][reg], sim_kmask[i][reg]), w16 ? 4 : 2, val, sim_phase);
 	sim_reg[i][reg] = val;
 	sim_kmask[i][reg] = sim_full(addr);
+	if (sim_write_hook)
+		sim_write_hook(addr, reg, val);
 	return 0;
 }
 
@@ -707,6 +717,8 @@ struct power_supply *devm_power_supply_register(struct device *d, const struct p
 
 	psy->desc = desc;
 	psy->drv_data = cfg ? cfg->drv_data : NULL;
+	psy->supplied_to = cfg ? cfg->supplied_to : NULL;
+	psy->num_supplicants = cfg ? cfg->num_supplicants : 0;
 	psy->dev.parent = d;
 	psy->dev.of_node = cfg ? cfg->fwnode : NULL;
 	psy->dev.name = desc->name;

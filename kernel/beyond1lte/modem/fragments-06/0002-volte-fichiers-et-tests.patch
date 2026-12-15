@@ -1,0 +1,60 @@
+diff --git a/devices/samsung-beyond1lte/layer.sh b/devices/samsung-beyond1lte/layer.sh
+index f8e66e6..51fadd7 100644
+--- a/devices/samsung-beyond1lte/layer.sh
++++ b/devices/samsung-beyond1lte/layer.sh
+@@ -162,13 +162,15 @@ dans_R "$R/usr/local/sbin/zvib-b1lte"
+ chmod 755 "$R/usr/local/sbin/zvib-b1lte"
+ # modem (ztOS 0.5.2, décision de x13alx du 2026-12-12 : zmodemd dans l'image) :
+ # zmodemd-b1lte (le lanceur) et zmodemd@.service, posés par la surcouche ;
+-# zmodemd (kernel/beyond1lte/modem/zmodemd, cinq fichiers, zmodem_sms.py depuis 053-sms) dans
++# zmodemd (kernel/beyond1lte/modem/zmodemd : zmodem*.py, et depuis la 0.6 la
++# VoLTE, zmodem_ims.py et zims_*.py ; née coupée, témoin volte.on) dans
+ # /usr/local/lib/zmodemd. ARRÊTÉ par défaut : l'unité n'a pas de [Install],
+ # rien ne la lie (controle_modem) ; elle se démarre à la main pour une séance.
+ dans_R "$R/usr/local/sbin/zmodemd-b1lte" "$R/usr/local/lib/zmodemd"
+ chmod 755 "$R/usr/local/sbin/zmodemd-b1lte"
+ install -d -m755 "$R/usr/local/lib/zmodemd"
+-for f in zmodemd.py zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py; do
++for f in "$K"/modem/zmodemd/zmodem*.py "$K"/modem/zmodemd/zims_*.py; do
++	f=${f##*/}
+ 	install -m644 "$K/modem/zmodemd/$f" "$R/usr/local/lib/zmodemd/$f"
+ done
+ # l'heure (ztOS 0.4.1, décision de x13alx, 2026-11-26) : 50-zb1lte-heure, posé
+@@ -1876,9 +1878,12 @@ controle_modem() {
+ 	[ -n "$l" ] && [ -n "$n" ] && [ -n "$w" ] && [ -n "$c" ] && [ -n "$m" ] &&
+ 		[ "$l" -lt "$n" ] && [ "$n" -lt "$w" ] && [ "$w" -lt "$c" ] && [ "$c" -lt "$m" ] || return 1
+ 	! grep -qE '(^|[;&|[:space:]])(rmmod|dd|mkfs[.a-z0-9]*)[[:space:]]+[[:alnum:]_$"/-]|--setrw' <<<"$code" || return 1
++	# 0.6 : exactement les fichiers du dépôt (zmodem*.py, zims_*.py), rien de plus
++	d=$(cd "$2/modem/zmodemd" 2>/dev/null && LC_ALL=C ls -d zmodem*.py zims_*.py | paste -sd' ') || return 1
++	case " $d " in *" zmodemd.py "*" zmodem_ims.py "*|*" zmodem_ims.py "*" zmodemd.py "*) ;; *) return 1 ;; esac
+ 	l=$(cd "$z" 2>/dev/null && LC_ALL=C ls -A | paste -sd' ') || return 1
+-	[ "$l" = "zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py zmodemd.py" ] || return 1
+-	for f in zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py zmodemd.py; do
++	[ "$l" = "$d" ] || return 1
++	for f in $d; do
+ 		cmp -s "$z/$f" "$2/modem/zmodemd/$f" || return 1
+ 	done
+ 	n=0
+diff --git a/scripts/test-zmodemd-lanceur-b1lte.sh b/scripts/test-zmodemd-lanceur-b1lte.sh
+index b51b918..bb97609 100755
+--- a/scripts/test-zmodemd-lanceur-b1lte.sh
++++ b/scripts/test-zmodemd-lanceur-b1lte.sh
+@@ -230,7 +230,7 @@ racine() {	# comme la couche : surcouche, lanceur 755, zmodemd, module
+ 		"$R/usr/lib/modules/7.3.7-essai/extra" "$R/etc/ztos"
+ 	cp "$UNITE" "$R/etc/systemd/system/"
+ 	install -m755 "$LANCEUR" "$R/usr/local/sbin/zmodemd-b1lte"
+-	for f in zmodemd.py zmodem_boot.py zmodem_ipc.py zmodem_nv.py zmodem_sms.py; do install -m644 "$K/modem/zmodemd/$f" "$R/usr/local/lib/zmodemd/"; done
++	for f in "$K"/modem/zmodemd/zmodem*.py "$K"/modem/zmodemd/zims_*.py; do install -m644 "$f" "$R/usr/local/lib/zmodemd/"; done
+ 	: > "$R/usr/lib/modules/7.3.7-essai/extra/zrn-modem-b1lte.ko"
+ 	ln -s /etc/systemd/system/zmodemd-b1lte@.service "$R/etc/systemd/system/multi-user.target.wants/zmodemd-b1lte@reel.service"
+ 	mkdir -p "$R/var/lib/ztos"
+@@ -280,6 +280,9 @@ faute "démon lancé sans -I" 'sed -i "s|exec \"\$PYTHON\" -I \"\$DEMON\" demon|
+ faute "zmodemd différent du dépôt" 'echo "# x" >> "$R/usr/local/lib/zmodemd/zmodemd.py"'
+ faute "un fichier de plus (cache)" 'mkdir "$R/usr/local/lib/zmodemd/__pycache__"'
+ faute "zmodem_nv.py absent" 'rm "$R/usr/local/lib/zmodemd/zmodem_nv.py"'
++faute "zims_sip.py absent (VoLTE, 0.6)" 'rm "$R/usr/local/lib/zmodemd/zims_sip.py"'
++faute "zmodem_ims.py différent du dépôt" 'echo "# x" >> "$R/usr/local/lib/zmodemd/zmodem_ims.py"'
++faute "un fichier zims de plus" 'echo x > "$R/usr/local/lib/zmodemd/zims_autre.py"'
+ faute "module absent" 'rm "$R/usr/lib/modules/7.3.7-essai/extra/zrn-modem-b1lte.ko"'
+ faute "deux noyaux dans l'image" 'mkdir -p "$R/usr/lib/modules/7.3.6-autre/extra"'
+ faute "modem.on de la 0.5.1 dans l'image" ': > "$R/etc/ztos/modem.on"'

@@ -1,0 +1,64 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 2202 de ztMETRO (« désinstaller » pour une appli Flatpak de l'utilisateur).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après les correctifs de numéro inférieur (plages des
+shells 1 à 21), sans en dépendre : il ne touche que ce qu'il cite.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s22-fichiers, ztOS 0.6, shell 22, plage 2200-2299 ; docs/etudes/etude-06-logiciels-magasin.md,
+section 7.1, « Dans ztMETRO »).
+- item_uninstall_target ne connaissait que trois genres (SDK, Android, paquet) :
+  pour une appli Flatpak, pas de « désinstaller » à l'appui long (écart 2).
+- Genre APP_REMOVE_FLATPAK, reconnu au chemin du .desktop (dossier d'export
+  de l'utilisateur, fichier <identifiant>.desktop) ; identifiant borné à
+  [A-Za-z0-9._-], avec un point, sans tiret ni point en tête.
+- uninstall_item : flatpak uninstall --user --noninteractive -y. Les données
+  (~/.var/app) restent : c'est le Store qui les retire, sur demande.
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -558,7 +558,8 @@ struct tile {
+ 	uint32_t next_flip_ms;
+ };
+ 
+-enum app_uninstall_kind { APP_REMOVE_NONE, APP_REMOVE_SDK, APP_REMOVE_ANDROID, APP_REMOVE_PACKAGE };
++enum app_uninstall_kind { APP_REMOVE_NONE, APP_REMOVE_SDK, APP_REMOVE_ANDROID, APP_REMOVE_PACKAGE,
++	APP_REMOVE_FLATPAK /* ztOS 2202 */ };
+ 
+ /* One line of the app list: an application, or the letter above a group. */
+ struct app_item {
+@@ -12406,6 +12407,21 @@ static enum app_uninstall_kind item_unin
+ 			if (safe) return APP_REMOVE_ANDROID;
+ 		}
+ 	}
++	/* ztOS 2202: an app Flatpak installed for the user; its entry is
++	 * <id>.desktop in the user's export folder */
++	const char *flat = strstr(item->desktop_path, "/.local/share/flatpak/exports/share/applications/");
++	if (flat && !strchr(flat + 49, '/')) {
++		const char *file = flat + 49;
++		size_t n = strlen(file);
++		if (n > 8 && n - 8 < 160 && !strcmp(file + n - 8, ".desktop") && file[0] != '-' && file[0] != '.') {
++			n -= 8;
++			memcpy(target, file, n); target[n] = 0;
++			bool safe = strchr(target, '.') != NULL;
++			for (size_t i = 0; i < n; i++) safe &= isalnum((unsigned char)target[i]) || target[i] == '.' || target[i] == '_' || target[i] == '-';
++			if (safe) return APP_REMOVE_FLATPAK;
++		}
++		return APP_REMOVE_NONE;
++	}
+ 	/* ztOS 0091: a package on a read-only system cannot be removed: not offered */
+ 	struct statvfs sv;
+ 	if (!item->desktop_path[0] || statvfs(item->desktop_path, &sv) != 0 || (sv.f_flag & ST_RDONLY)) {
+@@ -13773,6 +13789,12 @@ static void uninstall_item(struct zt_ser
+         snprintf(option, sizeof(option), "--runtime=%s",
+             runtime && !strncmp(runtime + 10, "waydroid", 8) ? "waydroid" : "atl");
+         run_detached("ztos-android", "remove", target, option);
++	} else if (kind == APP_REMOVE_FLATPAK) {
++		/* ztOS 2202: the app only; its data (~/.var/app) is the Store's to
++		 * remove, on request. IDs are [A-Za-z0-9._-]: no shell syntax. */
++		char script[512];
++		snprintf(script, sizeof(script), "exec flatpak uninstall --user --noninteractive -y -- '%s'", target);
++		run_detached("/bin/sh", "-c", script, NULL);
+ 	} else {
+ 		char script[512];
+ 		snprintf(script, sizeof(script), "exec ztos-auth pacman -R --noconfirm -- '%s'", target);

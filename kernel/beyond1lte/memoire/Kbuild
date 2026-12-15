@@ -1,0 +1,3 @@
+# ztOS beyond1lte : ligne 14 de la 0.6, zone sec-rdx-bootdev rendue à Linux
+# (docs/versions/06-veille.md, partie M), module hors arbre
+obj-m += zmem-b1lte.o

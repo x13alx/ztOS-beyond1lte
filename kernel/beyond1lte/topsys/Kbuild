@@ -1,0 +1,2 @@
+# ztOS beyond1lte : interruptions système (topsys) de la MAX77705 (0.6, partie A), module hors arbre
+obj-m += max77705-topsys-b1lte.o

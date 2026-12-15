@@ -1,0 +1,517 @@
+ztOS (Galaxy S10), 0.6, shell 04, 2026-12-14 : écran de verrouillage (étude
+etude-06-interface.md, point 5.7 ; maquette v6, « B23, lecture » ; étude des
+applis système et prototype-code-pin.html pour le code).
+
+1. Ce qui joue n'est plus une bande de 84 points en haut de l'écran sur un
+   noir à 40 % : c'est une rangée de 48 points sous la date, sans fond, à la
+   marge de la date (20). Titre 16 pt semi-léger, artiste 12 pt gris 0,73,
+   coupés par des points de suspension ; trois boutons de 48 × 48 à droite,
+   glyphes de 0046 à l'échelle 0,8. Le bloc de l'heure monte de 44 points pour
+   lui faire place (lock_media_lift, 300 ms sur la courbe Log 8, comme la
+   levée des notifications, lock_lift_to commun aux deux) ; la rangée des
+   notifications garde sa place sous celle-ci. Ordre : heure, date, lecture,
+   notifications. Dessin et toucher lisent la même position (lock_media_y).
+   La levée suit l'arrivée et le départ du lecteur (ligne « media » du tube).
+2. Les six cases du code sont six astérisques à six branches aux bouts ronds :
+   gris #4a4a4a vides, blancs remplis ; le chiffre tapé fait sauter son
+   astérisque (128 % et un cinquième de sa hauteur en 90 ms, puis 96 % et
+   100 %, 200 ms en tout) ; un chiffre effacé redevient gris en 90 ms sans
+   saut ; un code faux fait trembler les six en rouge #7a2020 (±9 points,
+   trois allers-retours, 300 ms), puis ils reviennent gris. Trois calques (un
+   astérisque par couleur, dessiné à sa plus grande taille) ; la trame place
+   les six (pc_render). Les chiffres ne sont gardés nulle part de plus :
+   pc_fill et pc_pop sont des nombres de 0 à 1, et pendant la vérification
+   les six restent allumés, les chiffres déjà effacés.
+3. Rendus d'essai : lock-playing.png (l'heure levée et la rangée),
+   passcode-pad.png, passcode-stars.png, et leurs valeurs dans le journal.
+
+Banc : scripts/test-accueil-06.sh (mode rapide et --compile).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -198,6 +198,10 @@
+  *   for every box newly entered ("osk show N new", a text input enabled), not only after
+  *   it was put away; and a box that takes digits gets a number pad ("kind=digits",
+  *   "kind=phone", or text-input-v3's content purpose), its "abc" key back to the letters.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0402): on the lock screen, what is playing is
++ *   one row under the date (the clock block rises for it) and no longer a band across the
++ *   top; and the six boxes of the PIN are six asterisks, the one typed hopping, the six
++ *   shaken in red on a wrong PIN.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -869,7 +873,7 @@ struct zt_server {
+ 	int osk_tab_key;		/* its index in keys, -1 none */
+ 	struct zt_layer lock_layer, keypop_layer;
+ 	struct zt_layer lock_clock_layer, lock_note_layer;	/* the Metro lock's clock block and notification row */
+-	struct zt_layer lock_media_layer;	/* ztOS 0046: what is playing, at the lock's top */
++	struct zt_layer lock_media_layer;	/* ztOS 0046: what is playing (0402: a row under the date) */
+ 	/* wallpapers (config start_wallpaper, lock_wallpaper): Start's photo
+ 	 * as a texture taller than the screen for its parallax, the lock
+ 	 * screen's as an image painted under the clock */
+@@ -1030,7 +1034,12 @@ struct zt_server {
+ 	int pc_failures;
+ 	char pc_note[160];		/* "wrong PIN", "try again in 0:30" (translated) */
+ 	float pc_shake;			/* the boxes' shake on a wrong PIN, 1 to 0 */
+-	struct zt_layer pc_layer, pc_box_layer;
++	struct zt_layer pc_layer;
++	/* ztOS 0402: six asterisks for the six boxes; how many are lit is kept
++	 * here, apart from the digits (which are wiped when they are sent) */
++	float pc_fill[PC_PIN_LEN];	/* 0 grey (not typed), 1 white */
++	float pc_pop[PC_PIN_LEN];	/* the hop of the one just typed, 0 to 1 */
++	struct zt_layer pc_star_layer[3];	/* grey, white, red */
+ 	/* the volume keys' banner */
+ 	int volume;			/* 0..30, as the phone counts it */
+ 	float volume_y;			/* 0 shown, minus its height out of sight */
+@@ -1120,6 +1129,7 @@ struct zt_server {
+ 	bool wifi_suspended_by_sleep;
+ 	float lock_y;			/* 0 covering the screen, -height pushed off the top */
+ 	float lock_lift;		/* the Metro lock's clock block: 0 low, 1 raised with the notification row shown */
++	float lock_media_lift;		/* ztOS 0402: and 1 raised again for the row of what is playing, under the date */
+ 	bool keypop;			/* the pressed key shown enlarged above the finger */
+ 	float keypop_x, keypop_y;
+ 	/* ztOS 0063: a letter held shows its accented letters over it, in the
+@@ -7719,13 +7729,42 @@ static int media_button_at(double x, double bx, double bw) {
+ 	return (int)((x - bx) / bw);
+ }
+ 
+-/* ztOS 0046: what is playing on the lock screen, a band across its top (under
+- * the status row): the title and who it is by, and the three buttons; drawn
+- * only while a player is there */
+-#define LOCK_MEDIA_Y	44.0
+-#define LOCK_MEDIA_H	84.0
+-#define LOCK_MEDIA_BW	54.0
+-#define LOCK_MEDIA_BX(server)	((server)->width - 12 - 3 * LOCK_MEDIA_BW)
++/* ztOS 0046: what is playing on the lock screen: the title and who it is by,
++ * and the three buttons; drawn only while a player is there.
++ * ztOS (Galaxy S10), 0402: no longer a band of 84 points across the top, on
++ * black at 40 %: one row of LOCK_MEDIA_H under the date, at the date's own
++ * margin, the title over who it is by at the left and three small buttons at
++ * the right, on nothing (the lock's shade under the clock is its ground), as
++ * drawn for x13alx (the v6 study, "B23, lecture"). The clock block rises by
++ * LOCK_MEDIA_PITCH to make its room, the way it rises for the notification
++ * row (lock_media_lift), and that row keeps its place under this one: the
++ * time, the date, what is playing, the notifications. Each button is
++ * LOCK_MEDIA_BW by LOCK_MEDIA_H under the finger: 48 points, 9 mm. */
++#define LOCK_MEDIA_H	48.0
++#define LOCK_MEDIA_BW	48.0
++#define LOCK_MEDIA_BX(server)	((server)->width - 10 - 3 * LOCK_MEDIA_BW)
++#define LOCK_MEDIA_PITCH	44.0	/* from the date's top to the row's, and how far the clock rises for it */
++
++/* ztOS 0402: the row's top on the lock at rest (lock_y aside), now: under
++ * the date wherever the two lifts have it */
++static double lock_media_y(struct zt_server *server) {
++	float notes = server->lock_lift < 0.0f ? 0.0f : server->lock_lift > 1.0f ? 1.0f : server->lock_lift;
++	float media = server->lock_media_lift < 0.0f ? 0.0f : server->lock_media_lift > 1.0f ? 1.0f : server->lock_media_lift;
++	return (double)server->height - 120 + LOCK_MEDIA_PITCH - LOCK_LIFT * notes - LOCK_MEDIA_PITCH * media;
++}
++
++/* ztOS 0402: the row itself, its top left at the origin */
++static void lock_media_paint(struct zt_server *server, cairo_t *cr) {
++	double bx = LOCK_MEDIA_BX(server);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	draw_text(cr, server->media_title[0] ? server->media_title : "Unknown", FONT_SEMILIGHT, 16,
++		20, 4, bx - 28, 0, false);
++	cairo_set_source_rgb(cr, 0.73, 0.73, 0.73);
++	draw_text(cr, server->media_artist, FONT_REGULAR, 12, 20, 26, bx - 28, 0, false);
++	cairo_set_source_rgb(cr, 1, 1, 1);
++	draw_media_buttons(cr, bx, LOCK_MEDIA_BW, LOCK_MEDIA_H / 2, server->media_playing, 0.8);
++}
++
+ static void draw_lock_media(struct zt_server *server) {
+ 	if (!server->media) {
+ 		return;		/* not drawn (frame_lock draws it only with a player) */
+@@ -7733,25 +7772,26 @@ static void draw_lock_media(struct zt_server *server) {
+ 	cairo_t *cr;
+ 	struct zt_buffer *buffer = zt_buffer_create(server, server->width, LOCK_MEDIA_H, &cr);
+ 	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+-	cairo_set_source_rgba(cr, 0, 0, 0, 0.4);	/* readable over any photo */
++	cairo_set_source_rgba(cr, 0, 0, 0, 0);
+ 	cairo_paint(cr);
+ 	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+-	double bx = LOCK_MEDIA_BX(server);
+-	cairo_set_source_rgb(cr, 1, 1, 1);
+-	draw_text(cr, server->media_title[0] ? server->media_title : "Unknown", FONT_SEMILIGHT, 20,
+-		20, 12, bx - 32, 0, false);
+-	cairo_set_source_rgb(cr, 0.8, 0.8, 0.8);
+-	draw_text(cr, server->media_artist, FONT_REGULAR, 14, 20, 46, bx - 32, 0, false);
+-	cairo_set_source_rgb(cr, 1, 1, 1);
+-	draw_media_buttons(cr, bx, LOCK_MEDIA_BW, LOCK_MEDIA_H / 2, server->media_playing, 1.25);
++	lock_media_paint(server, cr);
+ 	zt_buffer_show(server, &server->lock_media_layer, buffer, cr, server->width, LOCK_MEDIA_H);
+ }
+ 
++/* (ztOS 0402: the block's drawing, in screen coordinates at rest, apart from
++ * its layer: a render puts it in a picture with the row under it) */
++static void lock_clock_paint(struct zt_server *server, cairo_t *cr);
+ static void draw_lock_clock(struct zt_server *server) {
+ 	double y0 = LOCK_CLOCK_Y(server);
+ 	cairo_t *cr;
+ 	struct zt_buffer *buffer = zt_buffer_create(server, server->width, LOCK_CLOCK_H, &cr);
+ 	cairo_translate(cr, 0, -y0);	/* drawn in screen coordinates, at rest (low) */
++	lock_clock_paint(server, cr);
++	zt_buffer_show(server, &server->lock_clock_layer, buffer, cr, server->width, LOCK_CLOCK_H);
++}
++
++static void lock_clock_paint(struct zt_server *server, cairo_t *cr) {
+ 	time_t now = time(NULL);
+ 	struct tm tm;
+ 	localtime_r(&now, &tm);
+@@ -7769,7 +7809,6 @@ static void draw_lock_clock(struct zt_server *server) {
+ 	draw_text(cr, line, FONT_SEMILIGHT, 30, 20, server->height - 156, 0, 0, false);
+ 	zt_strftime(line, sizeof(line), ZT_("%B %-d"), &tm);
+ 	draw_text(cr, line, FONT_SEMILIGHT, 30, 20, server->height - 120, 0, 0, false);
+-	zt_buffer_show(server, &server->lock_clock_layer, buffer, cr, server->width, LOCK_CLOCK_H);
+ }
+ 
+ /* The row of each app's glyph (or initial) with its count, as Windows Phone's,
+@@ -7815,23 +7854,29 @@ static void draw_lock_notes(struct zt_server *server) {
+ /* Raise the clock block (and show the row) while any notification waits, and
+  * lower it again with the last gone: eased out over 300 ms when the lock
+  * screen is in view and `animated`, else at once. */
+-static void lock_lift_sync(struct zt_server *server, bool animated) {
+-	const char *names[5];
+-	int counts[5];
+-	float to = note_apps(server, names, counts, 5) > 0 ? 1.0f : 0.0f;
+-	if (anim_target(server, &server->lock_lift) == to) {
++static void lock_lift_to(struct zt_server *server, float *lift, float to, bool animated) {
++	if (anim_target(server, lift) == to) {
+ 		return;
+ 	}
+ 	if (animated && server->screen_on && server->locked && server->lock_y > -1.0f) {
+-		animate_wplog(server, &server->lock_lift, to, 300, 0, 8.0f);
++		animate_wplog(server, lift, to, 300, 0, 8.0f);
+ 	} else {
+-		server->lock_lift = to;
+-		if (animating(server, &server->lock_lift)) {
+-			animate(server, &server->lock_lift, to, 1, 0, true);
++		*lift = to;
++		if (animating(server, lift)) {
++			animate(server, lift, to, 1, 0, true);
+ 		}
+ 	}
+ }
+ 
++static void lock_lift_sync(struct zt_server *server, bool animated) {
++	const char *names[5];
++	int counts[5];
++	lock_lift_to(server, &server->lock_lift, note_apps(server, names, counts, 5) > 0 ? 1.0f : 0.0f, animated);
++	/* ztOS 0402: and again for the row of what is playing, while a player
++	 * is there: the same 300 ms, the two lifts one over the other */
++	lock_lift_to(server, &server->lock_media_lift, server->media ? 1.0f : 0.0f, animated);
++}
++
+ /* The notifications changed (one arrived, or they were cleared). */
+ static void lock_notes_changed(struct zt_server *server) {
+ 	if (server->width == 0 || retro_on(server) || !server->lock_layer.tex) {
+@@ -15483,6 +15528,11 @@ static void pc_pad_open(struct zt_server *server) {
+ 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
+ 	server->pc_note[0] = 0;
+ 	server->pc_pressed = -1;
++	for (int i = 0; i < PC_PIN_LEN; i++) {	/* ztOS 0402: the six asterisks grey, at rest */
++		anim_stop(server, &server->pc_fill[i]);
++		anim_stop(server, &server->pc_pop[i]);
++		server->pc_fill[i] = server->pc_pop[i] = 0.0f;
++	}
+ 	pc_note_wait(server);
+ 	/* the lock settles back (the finger lifted it): only the photo shows
+ 	 * round the pad, never what is under the lock; the clock and the
+@@ -15613,6 +15663,79 @@ static int pc_hit(struct zt_server *server, double x, double y) {
+ 	return row * 3 + col;
+ }
+ 
++/* ztOS 0402: the PIN's asterisks. Six branches with round ends: three strokes
++ * through the middle, 60 degrees apart, 0.63 of the size long and 0.18 thick.
++ * PC_STAR is its size at rest; its layers are drawn at PC_STAR_MAX times that,
++ * the most it grows to, so that the hop never stretches a picture. */
++#define PC_STAR		34.0f
++#define PC_STAR_GAP	10.0f
++#define PC_STAR_MAX	1.28f
++#define PC_STAR_BOX	46.0	/* PC_STAR * PC_STAR_MAX and a point around */
++#define PC_POP_MS	200
++#define PC_FADE_MS	90
++enum { PC_STAR_GREY, PC_STAR_WHITE, PC_STAR_RED };
++
++static void pc_star_paint(cairo_t *cr, double cx, double cy, double size, int colour) {
++	static const double rgb[3][3] = {
++		{ 0x4a / 255.0, 0x4a / 255.0, 0x4a / 255.0 }, { 1, 1, 1 }, { 0x7a / 255.0, 0x20 / 255.0, 0x20 / 255.0 } };
++	double r = size * 7.6 / 24;	/* half a stroke, ends apart */
++	cairo_set_source_rgb(cr, rgb[colour][0], rgb[colour][1], rgb[colour][2]);
++	cairo_set_line_width(cr, size * 4.4 / 24);
++	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
++	for (int b = 0; b < 3; b++) {
++		double a = M_PI / 2 + b * M_PI / 3;
++		cairo_move_to(cr, cx - r * cos(a), cy - r * sin(a));
++		cairo_line_to(cr, cx + r * cos(a), cy + r * sin(a));
++	}
++	cairo_stroke(cr);
++}
++
++/* The hop of the asterisk just typed, t from 0 to 1 over PC_POP_MS: up to
++ * PC_STAR_MAX and a fifth of its height higher at 0.45 (90 ms), slowing as it
++ * gets there; back down and a little under its size (0.96) at 0.75; its size
++ * at 1. */
++static float pc_pop_scale(float t) {
++	if (t <= 0.0f || t >= 1.0f) return 1.0f;
++	if (t < 0.45f) {
++		float u = t / 0.45f;
++		return 1.0f + (PC_STAR_MAX - 1.0f) * (1.0f - (1.0f - u) * (1.0f - u));
++	}
++	if (t < 0.75f) return PC_STAR_MAX + (0.96f - PC_STAR_MAX) * (t - 0.45f) / 0.30f;
++	return 0.96f + 0.04f * (t - 0.75f) / 0.25f;
++}
++
++/* (how high, in its own heights) */
++static float pc_pop_lift(float t) {
++	if (t <= 0.0f || t >= 0.75f) return 0.0f;
++	if (t < 0.45f) {
++		float u = t / 0.45f;
++		return 0.2f * (1.0f - (1.0f - u) * (1.0f - u));
++	}
++	return 0.2f * (0.75f - t) / 0.30f;
++}
++
++/* The six shaken on a wrong PIN, p from 0 to 1 over 300 ms: 9 points to the
++ * left, to the right, three times over, and back to their place. */
++static float pc_shake_dx(float p) {
++	static const float at[7] = { 0, -9, 9, -9, 9, -9, 0 };
++	if (p <= 0.0f || p >= 1.0f) return 0.0f;
++	int i = (int)(p * 6.0f);
++	float u = p * 6.0f - i;
++	u = u * u * (3.0f - 2.0f * u);	/* eased at each turn */
++	return at[i] + (at[i + 1] - at[i]) * u;
++}
++
++/* one asterisk's layer, its middle at (cx, cy), k times its size at rest */
++static void pc_star_draw(struct zt_server *server, int colour, float cx, float cy, float k, float alpha) {
++	struct zt_layer *layer = &server->pc_star_layer[colour];
++	float m[16], w = (float)PC_STAR_BOX * k / PC_STAR_MAX;
++	mat_identity(m);
++	mat_translate(m, cx - w / 2, cy - w / 2);
++	mat_scale(m, w, w);
++	quad(server, GL_TEXTURE_2D, layer->tex, m, alpha, true, false,
++		(float)layer->pw / layer->tw, (float)layer->ph / layer->th);
++}
++
+ static void draw_pc(struct zt_server *server) {
+ 	if (!server->width) return;
+ 	struct pc_geo g = pc_geo(server);
+@@ -15649,34 +15772,64 @@ static void draw_pc(struct zt_server *server) {
+ 		draw_text(cr, labels[i], word ? FONT_REGULAR : FONT_SEMILIGHT, word ? 17 : 30, x, y, g.kw, g.kh, true);
+ 	}
+ 	zt_buffer_show(server, &server->pc_layer, buffer, cr, W, H);
+-	/* the boxes, a layer of their own: they shake without a redraw */
+-	struct zt_buffer *bb = zt_buffer_create(server, W, 40, &cr);
++	/* ztOS (Galaxy S10), 0402: the six boxes are six asterisks, as drawn for
++	 * x13alx (the system apps' study, the PIN's prototype): grey while not
++	 * typed, white once typed, the one just typed hopping; a digit taken back
++	 * greys in 90 ms without a hop; a wrong PIN shakes the six in red, and
++	 * they come back grey. One asterisk in each of its three colours is a
++	 * layer; the frame places the six (pc_render), so that they hop and shake
++	 * without a redraw. What is lit follows the digits here, except while
++	 * they are being checked: sent, they are wiped, and the six stay lit
++	 * until the answer. */
++	const char *dump_name = g_dump_name;
++	g_dump_name = NULL;	/* (a render names the pad; the asterisks have a picture of their own) */
++	for (int c = 0; c < 3; c++) {
++		struct zt_buffer *sb = zt_buffer_create(server, PC_STAR_BOX, PC_STAR_BOX, &cr);
++		cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++		cairo_set_source_rgba(cr, 0, 0, 0, 0);
++		cairo_paint(cr);
++		cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++		pc_star_paint(cr, PC_STAR_BOX / 2, PC_STAR_BOX / 2, PC_STAR * PC_STAR_MAX, c);
++		zt_buffer_show(server, &server->pc_star_layer[c], sb, cr, PC_STAR_BOX, PC_STAR_BOX);
++	}
++	g_dump_name = dump_name;
+ 	int n = PC_PIN_LEN, typed = (int)strlen(server->pc_typed);
+-	double bw = 22, bgap = 10, bx = 24;
+-	for (int i = 0; i < n; i++) {
+-		if (i < typed) {
+-			cairo_set_source_rgb(cr, ar, ag, ab);
+-			cairo_rectangle(cr, bx + i * (bw + bgap), 4, bw, 30);
+-			cairo_fill(cr);
++	for (int i = 0; i < n && !server->pc_checking; i++) {
++		float want = i < typed ? 1.0f : 0.0f;
++		if (anim_target(server, &server->pc_fill[i]) == want) {
++			continue;
++		}
++		if (want > 0.0f) {
++			anim_stop(server, &server->pc_fill[i]);
++			server->pc_fill[i] = 1.0f;
++			anim_stop(server, &server->pc_pop[i]);
++			server->pc_pop[i] = 0.0f;
++			animate(server, &server->pc_pop[i], 1.0f, PC_POP_MS, 0, true);
+ 		} else {
+-			cairo_set_source_rgb(cr, 1, 1, 1);
+-			cairo_set_line_width(cr, 2);
+-			cairo_rectangle(cr, bx + i * (bw + bgap) + 1, 5, bw - 2, 28);
+-			cairo_stroke(cr);
++			animate(server, &server->pc_fill[i], 0.0f, PC_FADE_MS, 0, true);
+ 		}
+ 	}
+-	zt_buffer_show(server, &server->pc_box_layer, bb, cr, W, 40);
+ 	damage(server);
+ }
+ 
+-/* the pad drawn over the lock (render): the boxes shaken by pc_shake */
++/* the pad drawn over the lock (render): the asterisks shaken by pc_shake */
+ static void pc_render(struct zt_server *server) {
+ 	if (!server->pc_pad || !server->locked || !server->pc_layer.tex) return;
+ 	layer_draw(server, &server->pc_layer, 0, 0, 1.0f);
+-	if (server->pc_box_layer.tex) {
+-		float s = server->pc_shake;
+-		float dx = s > 0 ? 14.0f * s * sinf(s * 6.0f * (float)M_PI) : 0;
+-		layer_draw(server, &server->pc_box_layer, dx, (float)pc_geo(server).box_y, 1.0f);
++	if (!server->pc_star_layer[PC_STAR_RED].tex) return;
++	float s = server->pc_shake, dx = s > 0 ? pc_shake_dx(1.0f - s) : 0;
++	float cy = (float)pc_geo(server).box_y + PC_STAR / 2 + 2;
++	for (int i = 0; i < PC_PIN_LEN; i++) {
++		float cx = 24 + PC_STAR / 2 + i * (PC_STAR + PC_STAR_GAP) + dx;
++		if (s > 0) {		/* wrong: the six in red, as one */
++			pc_star_draw(server, PC_STAR_RED, cx, cy, 1.0f, 1.0f);
++			continue;
++		}
++		float fill = server->pc_fill[i] < 0.0f ? 0.0f : server->pc_fill[i] > 1.0f ? 1.0f : server->pc_fill[i];
++		float t = server->pc_pop[i], k = fill > 0.0f ? pc_pop_scale(t) : 1.0f;
++		float y = cy - (fill > 0.0f ? pc_pop_lift(t) * PC_STAR : 0.0f);
++		if (fill < 1.0f) pc_star_draw(server, PC_STAR_GREY, cx, y, k, 1.0f);
++		if (fill > 0.0f) pc_star_draw(server, PC_STAR_WHITE, cx, y, k, fill);
+ 	}
+ }
+ 
+@@ -15961,7 +16114,8 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+ 		if (!retro_on(server)) pc_status_refresh(server);	/* fresh by the time the swipe ends */
+ 		/* ztOS 0046: on the band of what is playing, one of its buttons (a
+ 		 * tap works it; a swipe still opens the lock) */
+-		if (!retro_on(server) && server->media && y >= LOCK_MEDIA_Y && y < LOCK_MEDIA_Y + LOCK_MEDIA_H) {
++		double media_y = lock_media_y(server);	/* ztOS 0402: under the date, where the lifts have it */
++		if (!retro_on(server) && server->media && y >= media_y && y < media_y + LOCK_MEDIA_H) {
+ 			int b = media_button_at(x, LOCK_MEDIA_BX(server), LOCK_MEDIA_BW);
+ 			if (b >= 0) p->index = 200 + b;
+ 		}
+@@ -17531,6 +17685,7 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 			}
+ 			if (server->lock_layer.tex && !retro_on(server)) {
+ 				draw_lock_media(server);
++				lock_lift_sync(server, true);	/* ztOS 0402: the clock makes room, or takes it back */
+ 			}
+ 			damage(server);
+ 		}
+@@ -20036,17 +20191,20 @@ static void render_frame(struct zt_server *server) {
+ 		/* the clock block rises by LOCK_LIFT as the notification row comes in */
+ 		float lift = server->lock_lift < 0.0f ? 0.0f : server->lock_lift > 1.0f ? 1.0f : server->lock_lift;
+ 		/* (ztOS 0021: the clock and the notification row go while the pad is up) */
++		/* ztOS 0402: and by LOCK_MEDIA_PITCH more for the row of what is playing */
++		float media_lift = server->lock_media_lift < 0.0f ? 0.0f : server->lock_media_lift > 1.0f ? 1.0f : server->lock_media_lift;
+ 		if (server->lock_clock_layer.tex && !server->pc_pad) {
+ 			layer_draw(server, &server->lock_clock_layer, 0,
+-				server->lock_y + (float)LOCK_CLOCK_Y(server) - LOCK_LIFT * lift, 1.0f);
++				server->lock_y + (float)LOCK_CLOCK_Y(server) - LOCK_LIFT * lift - (float)LOCK_MEDIA_PITCH * media_lift, 1.0f);
+ 		}
+ 		if (server->lock_note_layer.tex && lift > 0.0f && !server->pc_pad) {
+ 			layer_draw(server, &server->lock_note_layer, 0,
+ 				server->lock_y + (float)LOCK_NOTE_Y(server) + LOCK_LIFT * (1.0f - lift), lift);
+ 		}
+-		/* ztOS 0046: what is playing, at its top, while a player is there */
++		/* ztOS 0046: what is playing, while a player is there (0402: under
++		 * the date, coming in as the clock rises for it) */
+ 		if (server->media && server->lock_media_layer.tex && !server->pc_pad) {
+-			layer_draw(server, &server->lock_media_layer, 0, server->lock_y + (float)LOCK_MEDIA_Y, 1.0f);
++			layer_draw(server, &server->lock_media_layer, 0, server->lock_y + (float)lock_media_y(server), media_lift);
+ 		}
+ 		plug_over(server, server->lock_y);
+ 		pc_render(server);	/* ztOS 0021: the pad over the lock */
+@@ -21276,6 +21434,50 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 			zt_lang_code(zt_lang()), t1, t2, t3, d1, d2,
+ 			ZT_(note_title_of("store.installed")), ZT_(note_title_of("store.removed")));
+ 	}
++	/* ztOS 0402: the PIN's pad over the lock (passcode-pad.png) and its six
++	 * asterisks (passcode-stars.png: none typed; three typed, the third at
++	 * the top of its hop; the six in red, shaken to the left), and the hop
++	 * and the shake in figures */
++	{
++		snprintf(server->pc_typed, sizeof(server->pc_typed), "123");
++		g_dump_name = "passcode-pad";
++		draw_pc(server);
++		explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
++		g_dump_name = NULL;
++		double sc = server->scale > 0.0f ? server->scale : 4.0, pitch = PC_STAR + PC_STAR_GAP;
++		cairo_surface_t *pic = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
++			(int)ceil(server->width * sc), (int)ceil(3 * 64 * sc));
++		cairo_t *cr = cairo_create(pic);
++		cairo_scale(cr, sc, sc);
++		cairo_set_source_rgb(cr, 0, 0, 0);
++		cairo_paint(cr);
++		for (int row = 0; row < 3; row++) {
++			for (int i = 0; i < PC_PIN_LEN; i++) {
++				bool hop = row == 1 && i == 2;
++				double cx = 24 + PC_STAR / 2 + i * pitch + (row == 2 ? pc_shake_dx(1.0f / 6) : 0);
++				double cy = row * 64 + 36 - (hop ? pc_pop_lift(0.45f) * PC_STAR : 0);
++				pc_star_paint(cr, cx, cy, PC_STAR * (hop ? pc_pop_scale(0.45f) : 1.0f),
++					row == 2 ? PC_STAR_RED : row == 1 && i < 3 ? PC_STAR_WHITE : PC_STAR_GREY);
++			}
++		}
++		cairo_destroy(cr);
++		char path[512];
++		snprintf(path, sizeof(path), "%s/passcode-stars.png", dir);
++		cairo_surface_write_to_png(pic, path);
++		cairo_surface_destroy(pic);
++		wlr_log(WLR_INFO, "render: stars: %d of %.0f every %.0f; hop %.2f %.2f %.2f %.2f %.2f, up %.2f %.2f %.2f; shake %.0f %.0f %.0f %.0f %.0f %.0f %.0f; lit %.0f%.0f%.0f%.0f%.0f%.0f",
++			PC_PIN_LEN, PC_STAR, pitch, pc_pop_scale(0.0f), pc_pop_scale(0.45f), pc_pop_scale(0.75f),
++			pc_pop_scale(0.9f), pc_pop_scale(1.0f), pc_pop_lift(0.0f), pc_pop_lift(0.45f), pc_pop_lift(0.75f),
++			pc_shake_dx(0.0f), pc_shake_dx(1.0f / 6), pc_shake_dx(2.0f / 6), pc_shake_dx(3.0f / 6),
++			pc_shake_dx(4.0f / 6), pc_shake_dx(5.0f / 6), pc_shake_dx(1.0f),
++			server->pc_fill[0], server->pc_fill[1], server->pc_fill[2], server->pc_fill[3],
++			server->pc_fill[4], server->pc_fill[5]);
++		for (int i = 0; i < PC_PIN_LEN; i++) {
++			anim_stop(server, &server->pc_fill[i]);
++			anim_stop(server, &server->pc_pop[i]);
++			server->pc_fill[i] = server->pc_pop[i] = 0.0f;
++		}
++	}
+ 	/* ztOS 0046: what is playing, as ztnotifyd said it (ZTMETRO_MEDIA: its
+ 	 * line after "media ", read from a fake player by the test), in the
+ 	 * action centre, on the lock and in the volume banner; where taps land,
+@@ -21304,12 +21506,42 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+ 			media_button_at(lb, LOCK_MEDIA_BX(server), LOCK_MEDIA_BW),
+ 			media_button_at(lb + LOCK_MEDIA_BW, LOCK_MEDIA_BX(server), LOCK_MEDIA_BW),
+ 			media_button_at(lb + 2 * LOCK_MEDIA_BW, LOCK_MEDIA_BX(server), LOCK_MEDIA_BW));
++		/* ztOS 0402: the row under the date (lock-playing.png: the clock
++		 * block raised for it, the row in its place, on black), where it
++		 * is and that a finger on each button finds it there */
++		{
++			lock_lift_sync(server, false);	/* (a render has no lock layer to call it: at once) */
++			double sc = server->scale > 0.0f ? server->scale : 4.0, top = lock_media_y(server);
++			cairo_surface_t *pic = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
++				(int)ceil(server->width * sc), (int)ceil(server->height * sc));
++			cairo_t *cr = cairo_create(pic);
++			cairo_scale(cr, sc, sc);
++			cairo_set_source_rgb(cr, 0, 0, 0);
++			cairo_paint(cr);
++			cairo_save(cr);
++			cairo_translate(cr, 0, -LOCK_LIFT * server->lock_lift - LOCK_MEDIA_PITCH * server->lock_media_lift);
++			lock_clock_paint(server, cr);
++			cairo_restore(cr);
++			cairo_translate(cr, 0, top);
++			lock_media_paint(server, cr);
++			cairo_destroy(cr);
++			char path[512];
++			snprintf(path, sizeof(path), "%s/lock-playing.png", dir);
++			cairo_surface_write_to_png(pic, path);
++			cairo_surface_destroy(pic);
++			wlr_log(WLR_INFO, "render: lock row: lifts %.0f %.0f, top %.0f of %d, date at %.0f, row %.0f high, buttons from %.0f, %.0f wide",
++				server->lock_lift, server->lock_media_lift, top, server->height,
++				(double)server->height - 120 - LOCK_LIFT * server->lock_lift - LOCK_MEDIA_PITCH * server->lock_media_lift,
++				LOCK_MEDIA_H, LOCK_MEDIA_BX(server), LOCK_MEDIA_BW);
++		}
+ 		for (int b = 0; b < 3; b++) {
+ 			media_cmd(server, b);
+ 		}
+ 		server->screen_on = false;
+ 		ctl_command(server, (char[]){ "media none" });
+ 		server->screen_on = screen_was;
++		lock_lift_sync(server, false);	/* ztOS 0402: the clock back down */
++		wlr_log(WLR_INFO, "render: lock row gone: lift %.0f", server->lock_media_lift);
+ 		notes_layout(server);
+ 		wlr_log(WLR_INFO, "render: media none: shown %d, shade %d, notes from %.0f",
+ 			server->media, shade_hit(server, sb, my), server->note_top - shade_media_y(server));

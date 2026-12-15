@@ -201,6 +201,11 @@ grep -q 'SIMULATION (defaut)' "$Z/sortie" && grep -q 'simulation : lierait brcm/
 	grep -q 'simulation : ecrirait « on » dans power/control' "$Z/sortie" && grep -q 'simulation : modprobe bluetooth btbcm hci_uart' "$Z/sortie" &&
 	grep -q 'simulation terminee : rien n.a ete fait' "$Z/sortie" && pass "D chaque étape dite" || fail "D sortie : $(cat "$Z/sortie")"
 grep -q 'zbt-b1lte: simulation terminee' "$Z/kmsg" && pass "D aussi au journal du noyau" || fail "D kmsg"
+# 0.6, shell 16 : chaque ligne du noyau porte sa priorité (sans elle, niveau 4 :
+# un avertissement par message ordinaire) ; les messages ordinaires en user.info
+[ -s "$Z/kmsg" ] && ! grep -qv '^<1[24]>zbt-b1lte: ' "$Z/kmsg" && grep -qx '<14>zbt-b1lte: simulation terminee : rien n.a ete fait' "$Z/kmsg" &&
+	! grep -q '^<12>' "$Z/kmsg" && ! grep -q '^<1[24]>' "$Z/sortie" &&
+	pass "D kmsg : priorité sur chaque ligne, user.info pour la simulation, rien dans la sortie" || fail "D kmsg sans priorité : $(head -3 "$Z/kmsg")"
 
 echo "--- F : interrupteurs"
 neuf; : > "$Z/ztos/bt.off"; zb charger
@@ -314,6 +319,7 @@ neuf; : > "$Z/ztos/bt.on"; printf '2026-12-06 10:00:00\nbatterie inconnue\n' > "
 grep -q '1er echec, nouvel essai' "$Z/sortie" && [ "$(cat "$Z/etat/echecs")" = 1 ] && [ "$(mods)" = 3 ] && pass "G 1er échec : nouvel essai (echecs=1)" || fail "G 1er : $(cat "$Z/sortie")"
 : > "$Z/appels"; rm -f "$Z/run/zbt-b1lte.charge" "$Z/fw/brcm/BCM4362A2.hcd"; rm -rf "$Z/sys/class/bluetooth"; zb charger
 grep -q '2e echec de suite, BLOQUE' "$Z/sortie" && [ -e "$Z/etat/bloque" ] && [ "$(mods)" = 0 ] && pass "G 2e échec de suite : bloque, rien chargé" || fail "G 2e : $(cat "$Z/sortie")"
+grep -q '^<12>zbt-b1lte: marque restee : 2e echec de suite, BLOQUE' "$Z/kmsg" && pass "G BLOQUE au journal du noyau en user.warning" || fail "G kmsg : $(cat "$Z/kmsg")"
 : > "$Z/appels"; zb charger
 grep -q '^zbt-b1lte: BLOQUE' "$Z/sortie" && [ ! -s "$Z/appels" ] && pass "G bloque : rien" || fail "G bloque"
 neuf; : > "$Z/ztos/bt.on"; printf '2026-12-06 10:00:00\nbatterie capacity=3 online=0 voltage_now=3350000\n' > "$Z/etat/en-cours"; zb charger

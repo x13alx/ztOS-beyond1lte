@@ -1,0 +1,7 @@
+# ztOS 0.6, shell 12 (appareil photo) : les dépendances d'exécution de notre
+# libcamera (paquets/libcamera/PKGBUILD), demandées par leur nom pour que
+# l'image les ait avant l'installation de nos paquets (couche.d/40-s12-libcamera.sh).
+gnutls
+libunwind
+libyaml
+libyuv

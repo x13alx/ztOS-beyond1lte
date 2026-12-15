@@ -1,0 +1,9 @@
+# ztOS, shell 22 : suppressions de ThreadSanitizer en plus de celles du
+# shell 6 (applis/commun/tests/tsan.supp), pour les travaux du Store.
+# libostree et libflatpak ne sont pas instrumentées : ce qu'elles font de
+# leurs propres verrous ne doit pas passer pour une faute de notre code.
+# (Le rapport « unlock of an unlocked mutex » venu de libostree, vu le
+# 2026-12-14, n'est pris par aucune règle ci-dessous : tsan.sh le coupe pour
+# les essais du Store par report_mutex_bugs=0 ; les courses restent vues.)
+called_from_lib:libostree-1.so.1
+called_from_lib:libflatpak.so.0

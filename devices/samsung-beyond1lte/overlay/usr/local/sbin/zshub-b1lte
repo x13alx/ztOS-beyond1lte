@@ -1,0 +1,134 @@
+#!/bin/bash
+# zshub-b1lte : le hub de capteurs du Galaxy S10 (BCM4775 sur SPI17), pilote
+# zshub (ztOS 0.6, ligne 9 ; docs/etudes/capteurs-06.md). Écrit pour ztOS
+# beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12.
+#
+# Ce script n'écrit RIEN dans le matériel : il choisit le mode du module et
+# le charge. Le noyau tient le hub (un seul propriétaire) ; udev ne charge
+# jamais zshub (liste noire, zb1lte-premier-demarrage.conf).
+#
+#   zshub-b1lte charger          (zshub-b1lte.service)
+#     1. mode, d'après les témoins dans les DONNÉES (décision de x13alx du
+#        2026-12-12 ; la ligne de commande du noyau est figée, CMDLINE_FORCE) :
+#        /var/lib/ztos/hub.off  -> rien n'est chargé (l'emporte toujours) ;
+#        /var/lib/ztos/hub.on   -> zshub mode=on (accord de x13alx, W1 à W10) ;
+#        sinon                  -> zshub mode=sim (DÉFAUT) : le module dit
+#                                  au journal ce qu'il écrirait, ne touche ni
+#                                  broche ni bus, et se retire de lui-même ;
+#     2. (on) garde anti-boucle commune (/usr/local/lib/ztos/zgarde-b1lte),
+#        comme zbt-b1lte : « bloque » arrête tout, une marque « en-cours »
+#        restée compte comme un échec, « bloque » au 2e ;
+#     3. contrôles : module zshub de CE noyau, pas déjà chargé ;
+#     4. le correctif (décision de x13alx du 2026-12-12 : ni dans Git ni dans
+#        l'image ; posé UNE FOIS par la séance du hub dans les données,
+#        /var/lib/ztos/firmware/brcm/bcm4775-shub.patch, extrait au PC du
+#        boot.img d'origine HWC1 par scripts/extraire-correctif-hub-boot.sh) :
+#        copié dans /run/ztos/firmware/brcm/ (en mémoire, refait à chaque
+#        démarrage), la COPIE vérifiée contre l'empreinte épinglée (comme
+#        zvendor-firmware), puis renommée ; empreinte fausse : copie effacée,
+#        rien n'est chargé. Le chargeur du noyau y cherche en premier
+#        (firmware_class.path, posé par zvendor-firmware ; vérifié ici) ;
+#     5. modprobe industrialio, puis zshub mode=… ; compte rendu au journal.
+#   zshub-b1lte etat             le mode, la garde, le module ; rien d'écrit
+#
+# Variables (essais) : ZSHUB_DIR (/var/lib/ztos), ZSHUB_ETAT
+# (/var/lib/zshub-b1lte), ZSHUB_GARDE_LIB, ZSHUB_MODPROBE (modprobe),
+# ZSHUB_RUN (/run), ZSHUB_SYS (/sys), ZSHUB_SHA (empreinte d'essai).
+set -u
+DIR=${ZSHUB_DIR:-/var/lib/ztos}
+ETAT=${ZSHUB_ETAT:-/var/lib/zshub-b1lte}
+GARDE_LIB=${ZSHUB_GARDE_LIB:-/usr/local/lib/ztos/zgarde-b1lte}
+MODPROBE=${ZSHUB_MODPROBE:-modprobe}
+RUN=${ZSHUB_RUN:-/run}
+SYS=${ZSHUB_SYS:-/sys}
+NOMFW=brcm/bcm4775-shub.patch
+# empreinte épinglée : SAM bbd_patch_file_beyond.h = boot.img de HWC1, décalage 41 933 984
+SHA_HUB=${ZSHUB_SHA:-1ee83ff2209f8e545119aa3bb63953b633a3ccd8b164a370c4259d651caf2fe5}
+GARDE=
+
+dit() { echo "zshub-b1lte : $*"; }
+
+mode() {
+	if [ -e "$DIR/hub.off" ]; then echo off
+	elif [ -e "$DIR/hub.on" ]; then echo on
+	else echo sim; fi
+}
+
+# correctif : /var/lib/ztos/firmware -> /run/ztos/firmware, copie vérifiée ;
+# affiche le chemin posé, ou la raison du refus (code 1)
+correctif() {
+	local src=$DIR/firmware/$NOMFW dst=$RUN/ztos/firmware/$NOMFW p s
+	p=$(cat "$SYS/module/firmware_class/parameters/path" 2>/dev/null)
+	[ "$p" = "$RUN/ztos/firmware" ] || { echo "chemin des micrologiciels du noyau « $p » (zvendor-firmware n'a pas tourné ?)"; return 1; }
+	[ -f "$src" ] && [ ! -L "$src" ] || { echo "$src absent (à poser par la séance du hub)"; return 1; }
+	if [ -f "$dst" ] && [ "$(sha256sum < "$dst" | cut -d' ' -f1)" = "$SHA_HUB" ]; then
+		echo "$dst"; return 0
+	fi
+	mkdir -p "${dst%/*}" || { echo "${dst%/*} impossible à créer"; return 1; }
+	cp "$src" "$dst.new" || { rm -f "$dst.new"; echo "copie impossible"; return 1; }
+	s=$(sha256sum < "$dst.new" | cut -d' ' -f1)
+	[ "$s" = "$SHA_HUB" ] || { rm -f "$dst.new"; echo "empreinte de $src fausse ($s)"; return 1; }
+	chmod 644 "$dst.new" && mv -f "$dst.new" "$dst" || { rm -f "$dst.new"; echo "renommage impossible"; return 1; }
+	echo "$dst"
+}
+
+charger() {
+	local m f r
+	m=$(mode)
+	if [ "$m" = off ]; then
+		dit "coupé ($DIR/hub.off) : rien n'est chargé"; return 0
+	fi
+	if [ "$m" = on ]; then
+		[ -r "$GARDE_LIB" ] || { dit "garde commune absente ($GARDE_LIB) : rien n'est fait"; return 0; }
+		# shellcheck source=/dev/null
+		. "$GARDE_LIB"
+		mkdir -p "$ETAT"
+		GARDE=1
+		if [ -e "$ETAT/bloque" ]; then
+			dit "BLOQUE depuis $(cat "$ETAT/bloque") ; reprise : rm $ETAT/bloque"; return 0
+		fi
+		if [ -e "$ETAT/en-cours" ]; then
+			r=$(zgarde_reste "$ETAT" "blocage pendant le chargement du hub")
+			case $r in
+			alim) dit "marque restée d'une coupure d'alimentation : pas un échec" ;;
+			essai) dit "marque restée : 1er échec, nouvel essai" ;;
+			*) dit "marque restée : 2e échec de suite, BLOQUE ; reprise : rm $ETAT/bloque"; return 0 ;;
+			esac
+		fi
+		zgarde_marque "$ETAT" || { dit "marque en-cours impossible : rien n'est fait"; return 0; }
+	fi
+	if ! "$MODPROBE" -n zshub 2>/dev/null; then
+		dit "module zshub absent de ce noyau (BOOT sans HUB=1) : rien n'est fait"
+		[ -n "$GARDE" ] && zgarde_leve "$ETAT"
+		return 0
+	fi
+	if [ -d "$SYS/module/zshub" ]; then
+		dit "zshub déjà chargé : rien de plus"
+		[ -n "$GARDE" ] && zgarde_leve "$ETAT"
+		return 0
+	fi
+	if ! f=$(correctif); then
+		dit "correctif : $f ; rien n'est chargé"
+		[ -n "$GARDE" ] && zgarde_leve "$ETAT"
+		return 0
+	fi
+	dit "mode=$m, correctif $f"
+	"$MODPROBE" industrialio || { dit "industrialio refusé"; [ -n "$GARDE" ] && zgarde_echec "$ETAT" "industrialio"; return 1; }
+	# en sim, la sonde se retire d'elle-même (-ENODEV) : le module reste, sans appareil
+	"$MODPROBE" zshub mode="$m" || { dit "zshub refusé"; [ -n "$GARDE" ] && zgarde_echec "$ETAT" "zshub"; return 1; }
+	[ -n "$GARDE" ] && zgarde_leve "$ETAT"
+	dit "zshub chargé (mode=$m)"
+}
+
+etat() {
+	echo "mode=$(mode)"
+	echo "garde=$( [ -e "$ETAT/bloque" ] && echo bloque || { [ -e "$ETAT/en-cours" ] && echo en-cours || echo libre; })"
+	echo "module=$( [ -d "$SYS/module/zshub" ] && cat "$SYS/module/zshub/parameters/mode" 2>/dev/null || echo absent)"
+	echo "correctif=$( [ -f "$DIR/firmware/$NOMFW" ] && sha256sum < "$DIR/firmware/$NOMFW" | cut -c1-16 || echo absent)"
+}
+
+case ${1:-} in
+charger) charger ;;
+etat) etat ;;
+*) echo "usage : zshub-b1lte charger|etat" >&2; exit 2 ;;
+esac

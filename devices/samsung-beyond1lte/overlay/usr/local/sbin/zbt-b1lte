@@ -160,8 +160,14 @@ QCH_UART=0x10803038
 ALIVE=0x15850000 PERIC0=0x10430000 CMGP=0x15c30000
 
 dit() {	# dans le journal de l'unité, et dans celui du noyau
+	# 0.6, shell 16 : sans préfixe, /dev/kmsg range la ligne au niveau par
+	# défaut du noyau (4, avertissement) : chaque message ordinaire comptait
+	# comme un avertissement (relevé du shell 1 sur la 0.6.0 : 8). user.info
+	# (<14>) par défaut ; user.warning (<12>) pour AVERTISSEMENT et BLOQUE.
+	local p='<14>'
+	case $* in *AVERTISSEMENT*|*BLOQUE*) p='<12>' ;; esac
 	echo "zbt-b1lte: $*"
-	{ echo "zbt-b1lte: $*" > "$ZB_KMSG"; } 2>/dev/null || true
+	{ echo "${p}zbt-b1lte: $*" > "$ZB_KMSG"; } 2>/dev/null || true
 }
 hex() { printf '0x%08x' "$(($1))"; }
 masque_adr() { echo "xx:xx:xx:xx:xx:xx"; }	# jamais l'adresse en clair

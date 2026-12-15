@@ -1,0 +1,155 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0509 de ztMETRO (Paramètres en
+deux volets sur un écran large).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0508
+(il lui faut le 0311 du shell 3 : .pane).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, suite 1, lot 1).
+- À partir de 600 points de large, une page ouverte depuis l'accueil de
+  Paramètres garde à gauche la liste des réglages, qui défile seule (.pane du
+  0311) : un toucher y ouvre une autre page sans revenir en arrière. La
+  colonne prend 42 % de la largeur (380 points au plus), ses entrées à
+  l'échelle 0,8 (texte et zones de toucher).
+- La page elle-même est dessinée dans la place qui reste à droite (décalée,
+  plus étroite) ; ses zones de toucher sont décalées avec elle (aussi celles
+  d'un menu, qui oublie ce qu'il y avait dessous).
+- Pas de colonne : sur l'accueil et ses deux onglets ; sur les pages qui
+  couvrent la fenêtre (fonds d'écran, leur aperçu, le réseau de la page
+  « boost ») ; quand Paramètres n'est ouvert que sur une page (PIN de la
+  carte, détails d'une appli). Sous 600 points : une colonne, comme au
+  téléphone.
+- draw_main est coupé en deux : l'en-tête et main_entries (les entrées),
+  que la colonne réutilise.
+- --render : zmc.page est posé avant zmc_render_png, qui demande la colonne
+  pour zmc.page sans le poser (demandé au shell 3).
+Essai : scripts/test-parametres-06.sh ; rendus à 600 points dans
+docs/versions/06-s05-rendus/.
+
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index b62af1a..a2f9c71 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -143,6 +143,8 @@
+  *   sound during calls (ringtones + sounds); fast charging shown on the battery page, read only.
+  * Modified for ztOS (Galaxy S10), 2026-12-14 (0508): Bluetooth device names made safe before they
+  *   are drawn (btpage.h, bt_safe): whole UTF-8 characters, no control or direction characters.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0509): two panes from 600 points across: the hub's
++ *   list in a column beside the page (.pane, 0311), the page on the right (settings_render).
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -2277,8 +2279,16 @@ static int brightness_now(void);
+  * timeouts[]), for the display page's list and the main page's summary */
+ static const char *const TIMEOUT_NAMES[] = { "30 seconds", "1 minute", "3 minutes", "5 minutes", "Never" };
+ 
++static double main_entries(cairo_t *cr, double y);
++
+ static double draw_main(cairo_t *cr) {
+ 	double y = zmc_pivot_next(cr, "system", "applications", ACT_OPEN_PAGE, PAGE_APPS);
++	return main_entries(cr, y);
++}
++
++/* The hub's entries, under its title; ztOS 0509: also the column beside a
++ * page on a wide screen (settings_pane) */
++static double main_entries(cairo_t *cr, double y) {
+ 	char detail[128], wifi[96];
+ 
+ 	snprintf(detail, sizeof(detail), ZT_("accent: %s, %d columns"),
+@@ -8289,9 +8299,76 @@ static bool held(int action, int arg) {
+ 	return false;
+ }
+ 
++/* ---- ztOS 0509: two panes on a wide screen (a tablet, a desk) ----------
++ * From 600 points across, a page opened from the hub keeps the hub's list
++ * beside it, on the left, scrolling by itself (the core's .pane, 0311): a
++ * tap there opens another page without going back first. The page itself is
++ * drawn in what is left on the right (moved across, narrower; its touch
++ * places moved with it). Not for the hub's own two tabs, nor for the pages
++ * that draw over the whole window (wallpapers, their preview, the boost's
++ * network), nor when Settings was opened on one page only (the SIM's PIN,
++ * an app's details). Under 600 points: one column, as on the phone. */
++#define PANE_FROM 600
++
++#define PANE_SCALE 0.8	/* the column's entries, smaller than the page's */
++
++static double pane_width(void) {
++	double w = zmc.width * 0.42;
++	return w > 380 ? 380 : w;
++}
++
++static bool pane_page(int page) {
++	if (zmc.width < PANE_FROM || pin_only || app_direct) return false;
++	switch (page) {
++	case PAGE_MAIN: case PAGE_APPS: case PAGE_WALLS: case PAGE_WALL_PREVIEW: case PAGE_BOOST: case PAGE_SIM_PIN:
++		return false;
++	}
++	return true;
++}
++
++static double settings_pane(cairo_t *cr, int page, double *x, double *w) {
++	if (!pane_page(page)) return 0;
++	*x = 0;
++	*w = pane_width();
++	if (!cr) return 1;
++	/* the hub's entries, at the column's width and PANE_SCALE (their text,
++	 * and their touch places, which the core takes from zmc.hits after) */
++	double full = zmc.width;
++	int first = zmc.n_hits;
++	cairo_save(cr);
++	cairo_scale(cr, PANE_SCALE, PANE_SCALE);
++	zmc.width = *w / PANE_SCALE;
++	double h = main_entries(cr, 12);
++	zmc.width = full;
++	cairo_restore(cr);
++	for (int i = first; i < zmc.n_hits; i++) {
++		zmc.hits[i].x *= PANE_SCALE;
++		zmc.hits[i].y *= PANE_SCALE;
++		zmc.hits[i].w *= PANE_SCALE;
++		zmc.hits[i].h *= PANE_SCALE;
++	}
++	return h * PANE_SCALE;
++}
++
++static double settings_render(cairo_t *cr, int page) {
++	double px = 0, pw = 0;
++	if (!settings_pane(NULL, page, &px, &pw)) return render_page_content(cr, page);
++	int first = zmc.n_hits;
++	double full = zmc.width;
++	cairo_save(cr);
++	cairo_translate(cr, pw, 0);
++	zmc.width = full - pw;
++	double h = render_page_content(cr, page);
++	zmc.width = full;
++	cairo_restore(cr);
++	if (zmc.n_hits < first) first = 0;	/* (a menu forgets what was under it) */
++	for (int i = first; i < zmc.n_hits; i++) zmc.hits[i].x += pw;
++	return h;
++}
++
+ static const struct zmc_app settings = {
+ 	.app_id = "ztsettings", .title = "Settings", .caps = "SETTINGS",
+-	.render = render_page_content, .activate = activate, .slide = slide,
++	.render = settings_render, .activate = activate, .slide = slide, .pane = settings_pane,	/* ztOS 0509 */
+ 	.back = back, .arrived = arrived, .text = typed, .hold = held, .overlay = settings_overlay,
+ 	.safe_area = true,
+ };
+@@ -8403,6 +8480,16 @@ static int render_to_file(const char *name, const char *path) {
+ 			}
+ 			/* 664 points: the app area on the phone; ZT_RENDER_HEIGHT for a whole long page */
+ 			int height = getenv("ZT_RENDER_HEIGHT") ? atoi(getenv("ZT_RENDER_HEIGHT")) : 664;
++			/* ztOS 0509: the core's render asks the column for zmc.page, which it
++			 * does not set (asked of shell 3): the page drawn is the page shown */
++			zmc.page = pages[i].page;
++			/* the hub's list (the hub, or the column) says what Bluetooth is
++			 * doing, as on the phone, where arriving on the hub opens zbt
++			 * (zmc.width is set inside zmc_render_png: the width asked is read) */
++			const char *rw = getenv("ZMC_RENDER_WIDTH");
++			bool wide = rw && atoi(rw) >= PANE_FROM;
++			if (!bt_page(pages[i].page) && (pages[i].page == PAGE_MAIN || wide))
++				bt_render_prepare(PAGE_MAIN);
+ 			return zmc_render_png(&settings, pages[i].page, height > 0 ? height : 664, path);
+ 		}
+ 	}

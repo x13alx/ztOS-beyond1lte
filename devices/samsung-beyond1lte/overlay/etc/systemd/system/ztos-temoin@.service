@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic), 2026-12-14, ztOS 0.6 (shell 5)
+# Galaxy S10 (beyond1lte) : pose ou retire un témoin de /var/lib/ztos pour un
+# interrupteur de Paramètres (ztMETRO 0507). %i : donnees-ipv6-on,
+# donnees-ipv6-off, son-appel-on ou son-appel-off (ztos-temoin refuse tout
+# autre mot). Démarré par polkit pour la session active
+# (/etc/polkit-1/rules.d/50-ztos-temoins.rules : ces quatre instances, le
+# verbe start seul). Jamais lancé au démarrage : aucun lien, pas de [Install].
+[Unit]
+Description=ztos-temoin (Galaxy S10) : témoin %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ztos-temoin %i
+StateDirectory=ztos
+StateDirectoryMode=0755
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+TimeoutStartSec=15

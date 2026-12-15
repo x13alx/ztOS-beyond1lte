@@ -80,7 +80,7 @@
 	 * (0 chargeur, 1 système, 2 jauge, 3 prise), référencées par aucun
 	 * nœud dans cette version.
 	 */
-	pmic@66 {
+	max77705_coeur: pmic@66 {
 		compatible = "maxim,max77705";
 		reg = <0x66>;
 		interrupt-parent = <&gpa1>;

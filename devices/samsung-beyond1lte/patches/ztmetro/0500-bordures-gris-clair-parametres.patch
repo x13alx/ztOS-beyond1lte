@@ -1,0 +1,132 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0500 de ztMETRO (bordures gris
+clair, plus claires au toucher : l'en-tête commun et Paramètres).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132 (et 0400 du shell 4 s'il est là).
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s05-parametres, ztOS 0.6, shell 5, lot 1), d'après
+docs/etudes/etude-06-interface.md, 5.3 : les bordures ne sont plus blanches
+(dures sur la dalle AMOLED) mais gris clair, et plus claires sous le doigt.
+- core/ztedge.h (créé par 0304 du shell 3 depuis le 2026-12-14 ; recalage du shell 1) : ZT_EDGE_REST #8a8a8a, ZT_EDGE_TOUCH #c8c8c8,
+  ZT_EDGE_W 1,5 point, ZT_EDGE_FILL 0,16 (fond d'un bouton touché), et
+  zt_edge, zt_edge_rect, zt_edge_ring. Il ne dépend que de cairo : le shell
+  (ztmetro.c), qui n'inclut pas le cœur, peut s'en servir comme les applis.
+- Paramètres : la boîte de la couleur d'accentuation, les deux boutons ronds
+  de l'aperçu d'un fond (annuler, appliquer) et les cases vides du code
+  passent par ztedge.h. La boîte et les boutons ronds s'éclaircissent sous
+  le doigt (edge_hit : un toucher « button », que le cœur redessine à l'appui
+  et au lever, sans bascule).
+- La marque de l'accent ou de la palette choisie reste blanche, 3 points :
+  une marque de choix n'est pas une bordure (recommandation de l'étude).
+- Le numéro 0500 est le premier de la plage prise par le shell 5 (0500 à
+  0599) ; le shell 1 peut le recaler.
+- Hors de ce correctif (fichiers d'autres shells) : les widgets du cœur
+  (zrnmetrocore.c), le shell (ztmetro.c), Messages et le Store. Livrés en
+  fragments : docs/versions/06-s05-fragments/.
+Essai : scripts/test-parametres-06.sh.
+
+--- a/settings/passcodepage.h
++++ b/settings/passcodepage.h
+@@ -418,10 +418,8 @@ static double draw_passcode_entry(cairo_t *cr)
+ 				cairo_rectangle(cr, bx, y + 2, 22, 30);
+ 				cairo_fill(cr);
+ 			} else {
+-				cairo_set_source_rgb(cr, 1, 1, 1);
+-				cairo_set_line_width(cr, 2);
+-				cairo_rectangle(cr, bx + 1, y + 3, 20, 28);
+-				cairo_stroke(cr);
++				/* ztOS 0500: an empty box's edge, light grey (core/ztedge.h) */
++				zt_edge_rect(cr, bx, y + 2, 22, 30, false);
+ 			}
+ 		}
+ 		y += 44;
+diff --git a/settings/ztsettings.c b/settings/ztsettings.c
+index 88a79de..41dcb73 100644
+--- a/settings/ztsettings.c
++++ b/settings/ztsettings.c
+@@ -113,6 +113,10 @@
+  *   record (temperatures, the battery's use over the last hour); read only.
+  * Modified for ztOS (Galaxy S10), 2026-12-12 (0113): the battery's state is zbatt's also when
+  *   the gauge says "Unknown" (the kernel's gauge with no charger driver), not "unknown".
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0500): the edges drawn here (the accent's box,
++ *   the photo preview's two round buttons, the passcode's empty boxes) are light grey, lighter
++ *   under the finger (core/ztedge.h), no longer white; the mark around the accent or the
++ *   palette chosen is not an edge and stays white.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+@@ -151,8 +155,20 @@
+ 
+ #include "zrnmetrocore.h"
+ #include "zrnboard.h"
++#include "ztedge.h"	/* ztOS 0500 */
+ #include "../background-apps.h"
+ 
++/* ztOS 0500: a place that answers a touch and whose edge is lighter under the
++ * finger. As a zmc_button's, its hit has the page drawn again when the finger
++ * comes down and when it lifts (it does not tilt); returns whether the finger
++ * is on it now. */
++static bool edge_hit(double x, double y, double w, double h, int action, int arg) {
++	if (zmc.n_hits < ZMC_MAX_HITS) {
++		zmc.hits[zmc.n_hits++] = (struct zmc_hit){ x, y, w, h, action, arg, false, true };
++	}
++	return zmc.button_down && zmc.pressed.button && zmc.pressed.action == action && zmc.pressed.arg == arg;
++}
++
+ /* A file in the session's runtime directory: $XDG_RUNTIME_DIR, or
+  * /run/user/<our UID> when whatever started us did not set it. */
+ static const char *runtime_file(char *out, size_t size, const char *name) {
+@@ -3682,11 +3698,18 @@ static void wall_preview_lock(cairo_t *cr, double bottom) {
+ /* a round button of the bar, its glyph (0 a cross, 1 a tick) and its word */
+ static void wall_preview_button(cairo_t *cr, double cx, double y, int glyph, const char *word, int action) {
+ 	double r = 19, cy = y + 8 + r;
++	/* ztOS 0500: the ring light grey, lighter under the finger; the glyph and
++	 * the word stay white */
++	bool down = edge_hit(cx - 60, y, 120, WALL_PREVIEW_BAR, action, 0);
++	if (down) {
++		cairo_set_source_rgb(cr, ZT_EDGE_FILL, ZT_EDGE_FILL, ZT_EDGE_FILL);
++		cairo_new_path(cr);
++		cairo_arc(cr, cx, cy, r, 0, 2 * M_PI);
++		cairo_fill(cr);
++	}
++	zt_edge_ring(cr, cx, cy, r + ZT_EDGE_W / 2, down);
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	cairo_set_line_width(cr, 2);
+-	cairo_new_path(cr);
+-	cairo_arc(cr, cx, cy, r, 0, 2 * M_PI);
+-	cairo_stroke(cr);
+ 	if (glyph == 0) {
+ 		cairo_move_to(cr, cx - 6, cy - 6);
+ 		cairo_line_to(cr, cx + 6, cy + 6);
+@@ -3700,7 +3723,6 @@ static void wall_preview_button(cairo_t *cr, double cx, double y, int glyph, con
+ 	cairo_stroke(cr);
+ 	double tw = zmc_text_width(word, FONT_REGULAR, 11);
+ 	zmc_text(cr, word, FONT_REGULAR, 11, cx - tw / 2, cy + r + 4, 0);
+-	zmc_add_hit(cx - 60, y, 120, WALL_PREVIEW_BAR, action, 0);
+ }
+ 
+ static double draw_wall_preview(cairo_t *cr) {
+@@ -3906,10 +3928,9 @@ static double draw_theme(cairo_t *cr) {
+ 	 * opens the full-screen picker (UIXMobile!ListPicker in full mode) */
+ 	y += 20;
+ 	accent_box_y = y;
+-	cairo_set_source_rgb(cr, 1, 1, 1);
+-	cairo_set_line_width(cr, 2);
+-	cairo_rectangle(cr, MARGIN + 1, y + 1, zmc.width - 2 * MARGIN - 2, 40);
+-	cairo_stroke(cr);
++	/* ztOS 0500: the box's edge light grey, lighter under the finger */
++	bool box_down = edge_hit(0, y - 4, zmc.width, 50, ACT_ACCENT_OPEN, 0);
++	zt_edge_rect(cr, MARGIN, y, zmc.width - 2 * MARGIN, 42, box_down);
+ 	if (zmc.style == ZMC_STYLE_DOTMATRIX) dm_map_raw++;
+ 	zmc_set_rgb(cr, zmc.style == ZMC_STYLE_DOTMATRIX ? dm_palettes[app.palette][0] : ACCENTS[app.accent].color);
+ 	cairo_rectangle(cr, MARGIN + 10, y + 10, 22, 22);
+@@ -3917,7 +3938,6 @@ static double draw_theme(cairo_t *cr) {
+ 	if (zmc.style == ZMC_STYLE_DOTMATRIX) dm_map_raw--;
+ 	cairo_set_source_rgb(cr, 1, 1, 1);
+ 	zmc_text(cr, zmc.style == ZMC_STYLE_DOTMATRIX ? dm_palette_names[app.palette] : ACCENTS[app.accent].name, FONT_REGULAR, 16, MARGIN + 42, y + 10, 0);
+-	zmc_add_hit(0, y - 4, zmc.width, 50, ACT_ACCENT_OPEN, 0);
+ 	y += 62;
+ 	double gap = 8;
+ 

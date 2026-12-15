@@ -180,7 +180,10 @@ controle_modules() {
 	[ ! -e "$d/max77693-haptic.ko" ] || MODS_KO=$(tr ' ' '\n' <<<"$MODS_KO $MODS_VIB" | LC_ALL=C sort | paste -sd' ')
 	# (0.5.2 : zrn-modem-b1lte, le modem, avec MODEM=1 ; controle_modem de
 	# layer.sh l'exige ensuite dans l'image)
-	for m in zrepos-b1lte.ko zrtc-b1lte.ko s2mpb02-flash-b1lte.ko zrn-modem-b1lte.ko; do
+	# (0.6, fragment chien-mémoire du shell 12 : zmem-b1lte et s3c2410_wdt,
+	# dans tout BOOT root ou sysdata de la 0.6 ; chargés seulement par leurs
+	# services, s3c2410_wdt sur liste noire, contrôlés par layer.sh)
+	for m in zrepos-b1lte.ko zrtc-b1lte.ko s2mpb02-flash-b1lte.ko zrn-modem-b1lte.ko zmem-b1lte.ko s3c2410_wdt.ko; do
 		[ ! -e "$d/$m" ] || MODS_KO=$(tr ' ' '\n' <<<"$MODS_KO $m" | LC_ALL=C sort | paste -sd' ')
 	done
 	attendu="SHA256SUMS boot.sha256 $MODS_KO $MODS_IDX kernel.build kernel.release"
@@ -190,6 +193,14 @@ controle_modules() {
 	[ "$l" = "$(tr ' ' '\n' <<<"boot.sha256 $MODS_KO $MODS_IDX kernel.build kernel.release" | LC_ALL=C sort | tr '\n' ' ')" ] ||
 		{ non "SHA256SUMS ne couvre pas exactement les autres fichiers"; return 1; }
 	(cd "$d" && sha256sum -c --quiet --strict SHA256SUMS >/dev/null 2>&1) || { non "SHA256SUMS faux"; return 1; }
+	# 0.6 (2026-12-14, 4G sans données des images a, b, c : module du modem
+	# sans pktproc pris dans un dossier de relevés ; shell 15, 544f5af) :
+	# jamais un dossier de relevés comme source, le module du modem porte
+	# pktproc (correctif 0004), et la source de chaque module est dite
+	case $(realpath -e "$d") in */releves/*) non "dossier de relevés refusé comme source des modules ($(realpath -e "$d")) : prendre la sortie gardée du BOOT"; return 1 ;; esac
+	[ ! -e "$d/zrn-modem-b1lte.ko" ] || [ "$(grep -ac 'zrn pktproc' "$d/zrn-modem-b1lte.ko")" -ge 1 ] ||
+		{ non "zrn-modem-b1lte.ko sans pktproc (correctif 0004)"; return 1; }
+	for m in $MODS_KO; do echo "build-b1lte-image: module $m $(sha256sum < "$d/$m" | cut -c1-12) de $(realpath -e "$d")" >&2; done
 	# ztOS 0.4.1 : les index, fichiers ordinaires non vides ; modules.order :
 	# exactement nos modules, tels qu'installés (extra/X.ko), une fois chacun ;
 	# modules.builtin (celui du noyau) : un chemin « kernel/….ko » par ligne
@@ -430,6 +441,12 @@ case $(realpath -m "$WORK") in
 /|/mnt/*|"$SRC"|"$SRC"/*) die "WORKDIR=$WORK : ni la racine, ni /mnt (Windows : droits et liens perdus), ni le dépôt" ;;
 esac
 [ -s "$DEVSRC/layer.sh" ] && [ -s "$DEVSRC/packages.txt" ] || die "couche $DEVSRC incomplète"
+# ztOS 0.6 (lot O0, 2026-12-14) : les fragments des lots (paquets.d/, couche.d/ ;
+# docs/versions/06-shells/fragments.md), vérifiés ici, avant tout le reste
+# shellcheck source=fragments-b1lte.sh
+. "$SRC/scripts/fragments-b1lte.sh"
+PAQUETS=$(fragments_paquets "$DEVSRC") || die "liste des paquets refusée (packages.txt, paquets.d/)"
+fragments_couche_liste "$DEVSRC" > /dev/null || die "fragments de la couche refusés (couche.d/)"
 # verrouillage par code (lot 3) : le démon et son outil, compilés après ztMETRO
 [ -s "$DEVSRC/passcoded/zrn-passcoded.c" ] && [ -s "$DEVSRC/passcoded/zrn-passcode.c" ] ||
 	die "couche $DEVSRC : passcoded/zrn-passcoded.c ou zrn-passcode.c absent"
@@ -571,7 +588,9 @@ controle_fw() {
 }
 
 # commande dans le chroot (aussi utilisée par cleanup)
-ch() { chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin HOME=/root LANG=C.UTF-8 "$@"; }
+# ZT_EMULE=1 : tout ce qui tourne ici passe par qemu-user ; les essais des
+# applis ne jugent alors pas les durées (0.6, charge-temps.h, test-charge)
+ch() { chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin HOME=/root LANG=C.UTF-8 ZT_EMULE=1 "$@"; }
 cleanup() {
 	# gpg-agent lancé par pacman-key dans le chroot : il tiendrait des
 	# fichiers ouverts sous $R
@@ -679,7 +698,15 @@ if ch pacman -Qq linux-aarch64 >/dev/null 2>&1; then
 	ch $P -Rdd linux-aarch64 >/dev/null
 fi
 ch $P -Syu
-ch $P -S --needed $(grep -v '^#' "$DEVSRC/packages.txt")
+# ztOS 0.6 (lot O0) : packages.txt, puis les fragments de paquets.d/ (ajouts
+# et retraits), liste faite et vérifiée plus haut (fragments_paquets)
+# shellcheck disable=SC2086 # un paquet par mot, voulu
+ch $P -S --needed $PAQUETS
+# 0.6 : la racine est réutilisée d'une construction à l'autre ; un paquet déjà là par
+# dépendance (sqlite) n'est pas marqué par -S --needed : tous ceux de la liste
+# sont marqués demandés par leur nom (relu plus bas par pacman -Qqe)
+# shellcheck disable=SC2086
+ch pacman -D --asexplicit $PAQUETS > /dev/null
 # linux-firmware et ses paquets découpés : -Rns sans -dd, donc pacman
 # s'arrête (et le script avec) si un autre paquet en dépend
 QQ=$(ch pacman -Qq)	# un échec de pacman arrête le script (set -e)
@@ -690,14 +717,20 @@ if [ "${#FWPKG[@]}" -gt 0 ]; then
 fi
 QQ=$(ch pacman -Qq)
 ! grep -E '^linux-firmware(-|$)' <<<"$QQ" || die "linux-firmware encore installé"
-# 0.5.3.1 : Angelfish, navigateur système, et ce qui le met dans la liste des
-# applis (son entrée, son programme, son icône) ; sa place dans le journal
-grep -qx angelfish <<<"$QQ" && [ -x "$R/usr/bin/angelfish" ] &&
-	grep -qx 'Exec=angelfish %u' "$R/usr/share/applications/org.kde.angelfish.desktop" &&
-	! grep -qE '^(NoDisplay=true|Hidden=true|OnlyShowIn=)' "$R/usr/share/applications/org.kde.angelfish.desktop" &&
-	[ -s "$R/usr/share/icons/hicolor/scalable/apps/org.kde.angelfish.svg" ] ||
-	die "Angelfish absent, ou son entrée, son programme ou son icône manquent"
-say "Angelfish $(ch pacman -Q angelfish | cut -d' ' -f2), qt6-webengine $(ch pacman -Qi qt6-webengine | sed -n 's/^Installed Size *: //p')"
+# 0.6 : Angelfish et Qt retirés (packages.txt). Aucun des paquets retirés ne
+# doit revenir par une dépendance ; xdg-open et libsqlite3, qui ne tenaient
+# qu'à des dépendances, sont demandés par leur nom et relus ici
+for p in angelfish qt6-webengine pyside6 qt6-svg qt6-wayland qt6-declarative qt6-base; do
+	! grep -qx "$p" <<<"$QQ" || die "$p est dans l'image : Angelfish et Qt sont retirés depuis la 0.6 (demandé par : $(ch pacman -Qi "$p" | sed -n 's/^Required By *: //p'))"
+done
+! [ -e "$R/usr/bin/angelfish" ] && ! [ -e "$R/usr/share/applications/org.kde.angelfish.desktop" ] ||
+	die "Angelfish : son programme ou son entrée sont encore dans l'image"
+QE=$(ch pacman -Qqe)
+grep -qx xdg-utils <<<"$QE" && [ -x "$R/usr/bin/xdg-open" ] ||
+	die "xdg-utils absent ou pas demandé par son nom (xdg-open, appelé par le shell)"
+grep -qx sqlite <<<"$QE" && ls "$R"/usr/lib/libsqlite3.so.* >/dev/null 2>&1 ||
+	die "sqlite absent ou pas demandé par son nom (base des applications)"
+say "sans Angelfish ni Qt : $(wc -l <<<"$QQ") paquets, $(du -sm --one-file-system "$R/usr" | cut -f1) Mio sous /usr ; xdg-utils $(ch pacman -Q xdg-utils | cut -d' ' -f2), sqlite $(ch pacman -Q sqlite | cut -d' ' -f2)"
 # premier contrôle des micrologiciels dès les paquets (échec en 20 min, pas en 1 h)
 controle_fw
 ch gpgconf --homedir /etc/pacman.d/gnupg --kill all >/dev/null 2>&1 || true
@@ -716,6 +749,15 @@ for p in "${ZPATCHES[@]}"; do
 	patch -d "$B/ztmetro" -p1 --forward --fuzz=0 --no-backup-if-mismatch --reject-file=- -s < "$p" ||
 		die "correctif ${p##*/} : ne s'applique pas exactement à ztmetro de $BX_COMMIT"
 done
+# 0503 (shell 5) : zbt, le client Bluetooth du shell 16, compilé dans Paramètres
+# (le Makefile corrigé par 0503 nomme zbt/bt.c) ; posé après les correctifs
+mkdir -p "$B/ztmetro/zbt"
+cp "$SRC/applis/commun/bt.c" "$SRC/applis/commun/bt.h" "$B/ztmetro/zbt/" ||
+	die "zbt (applis/commun/bt.c) absent : 0503 ne se compile pas sans lui"
+# 0416 (shell 4) : le dessin des astérisques du code (pièce du shell 6, cairo seul)
+mkdir -p "$B/ztmetro/zc"
+install -m644 "$SRC/applis/commun/zc-pin-dessin.c" "$SRC/applis/commun/zc-pin.h" "$B/ztmetro/zc/" ||
+	die "zc-pin-dessin.c absent : 0416 ne se compile pas sans lui"
 ch sh -c 'cd /usr/src/ztos/ztmetro && make clean >/dev/null 2>&1; make -j"$(nproc)" all && make check-arch'
 # verrouillage par code (lot 3, 2026-12-04) : zrn-passcoded et zrn-passcode,
 # sources de la couche (passcoded/, reprises de ztOS 582c62c), compilés ici
@@ -729,6 +771,14 @@ ch sh -c 'cd /usr/src/ztos/passcoded &&
 	cc $F -o zrn-passcode zrn-passcode.c'
 install -Dm755 "$B/passcoded/zrn-passcoded" "$R/usr/local/sbin/zrn-passcoded"
 install -Dm755 "$B/passcoded/zrn-passcode" "$R/usr/local/sbin/zrn-passcode"
+# veille légère (0.6, ligne 1.7 ; shell 12, lot 3) : zveille,
+# kernel/beyond1lte/veille/zveille.c, compilé ici, sans avertissement admis ;
+# son unité (couche) est coupée sans /var/lib/ztos/veille.on
+[ -s "$SRC/kernel/beyond1lte/veille/zveille.c" ] || die "kernel/beyond1lte/veille/zveille.c absent"
+install -d "$B/zveille"
+install -m644 "$SRC/kernel/beyond1lte/veille/zveille.c" "$B/zveille/"
+ch sh -c 'cd /usr/src/ztos/zveille && cc -O2 -std=gnu11 -Wall -Wextra -Wshadow -Werror -o zveille zveille.c'
+install -Dm755 "$B/zveille/zveille" "$R/usr/local/sbin/zveille"
 Z=$B/ztmetro
 for b in ztmetro apps/ztapps settings/ztsettings settings/ztos-passwd auth/ztos-polkit-agent \
 		sounds/ztos-sounds splash/ztos-splash devtest/zrndevtest devices/ztdevices files/ztfiles \
@@ -751,6 +801,11 @@ done
 install -m644 "$Z/settings/ztsettings.desktop" "$A/"
 install -Dm644 "$Z/store/data/sections" "$R/etc/ztstore/sections"
 install -Dm644 "$Z/csf/components" "$R/etc/ztoscoresensorframework/components"
+# ztOS 0.6 (shell 3, socle des applis) : applis/, compilées sur le cœur corrigé
+# de $B/ztmetro, testées dans la racine arm64, installées ; avant l'effacement
+# de $B (applis/image/etape-applis.sh, fichier du shell 3)
+# shellcheck source=../applis/image/etape-applis.sh
+. "$SRC/applis/image/etape-applis.sh"
 rm -rf --one-file-system "${B:?}"
 
 # --- surcouches de ztOS (pas celle de beyondx), puis notre couche ---
@@ -1006,6 +1061,11 @@ controle_lampe "$R" ||
 	die "lampe : règle udev 90-zb1lte-lampe absente, lien ou modifiée, une autre règle nomme white:torch, ou s2mpb02-flash-b1lte nommé dans modprobe.d hors de la liste noire de zlampe-b1lte.conf"
 controle_zlampe "$R" ||
 	die "lampe : zlampe-b1lte, son unité, lampe.on ou sa liste noire absents ou modifiés"
+# les tables de l'ultra grand-angle (ztOS 0.6, ligne 12 ; controle_tables_cam
+# de layer.sh, sur l'image finie) : absentes sans zcam-s5k-b1lte, sinon
+# seulement dans /usr/lib/firmware/ztos, exactes, avec leur provenance
+controle_tables_cam "$R" ||
+	die "tables du S5K3P9 : présentes sans zcam-s5k-b1lte (ou l'inverse), ailleurs que /usr/lib/firmware/ztos, conteneur ZTS5K faux, ou provenance absente ou différente"
 # le pas de ligne des tampons en vrai d'office (version corrective de la 0.5,
 # décision de x13alx du 2026-12-06 ; controle_pitch de layer.sh, relu sur
 # l'image finie)
@@ -1026,6 +1086,9 @@ controle_console "$R" ||
 # (controle_console_serie de layer.sh)
 controle_console_serie "$R" ||
 	die "console série : témoin dans l'image, surcharge de serial-getty@ttyGS0 absente, modifiée ou doublée, getty de ttyGS0 non lié, port série retiré du gadget, ztos-console-serie absent, non exécutable ou trop large (sudo, gadget, autre unité, autre écriture), son unité liée ou avec un [Install], ou règle polkit autre que « start » de ztos-console-serie@on|off par la session active"
+# ztOS 0.6 (lot O0) : les contrôles des fragments de couche.d/, relus sur
+# l'image finie (fragments-b1lte.sh)
+fragments_couche_controler "$R"
 
 # --- rangement ---
 say "rangement"
@@ -1061,6 +1124,8 @@ if [ "$PARTS" = deux ]; then
 	forme_b "$R" || die "forme B : racine inattendue (base de pacman, DBPath déjà réglé, pièces du Store absentes ou en lien, /usr/local/libexec/ztstore avec autre chose que ztstore-aur, ou /usr/lib/ztos/pacman déjà là)"
 	controle_forme_b "$R" ||
 		die "forme B : zboot-grow, zsuper ou ZR_ARCH restant, fstab avec /, base de pacman mal placée, pièce d'installation du Store restante (ztstore-helper, ztstore-aur, ztstore-install@, ztstore-admin@, 50-ztstore.rules), machine-id non vide, clé d'hôte SSH, ou micrologiciels hors de /run/ztos/firmware"
+	# ztOS 0.6 (lot O0) : les fragments acceptent aussi la forme B
+	fragments_couche_controler "$R"
 fi
 cleanup
 trap - EXIT

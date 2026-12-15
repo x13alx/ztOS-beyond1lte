@@ -1,0 +1,61 @@
+
+===== séance du son des appels, marche M3
+ok  BOOT #130 : pilote de la 0.6 (call_voies)
+ok  départ : seance_son, vss_cp, call_mode = N 1 2 (call_libre Y, call_voies 1)
+ok  pilote : seance_son=N vss_cp=1 call_mode=2
+ok  batterie 74 %
+ok  zmodemd installé : SonDAppel présent
+
+===== M3 : zmodemd de l'image arrêté
+
+===== M3 : pilote rechargé avec seance_son=1 vss_cp=1 call_mode=2 call_voies=1
+ok  pilote retiré
+ok  pilote : seance_son=Y vss_cp=1 call_mode=2
+ok  VSS du CP projeté
+
+===== M3 : zmodemd de la séance, depuis /run (rien sur le disque)
+ok  essai.py lisible
+ok  modem en ligne (zmodemd de la séance)
+ok  S1 : ABOX_START_VSS envoyé (marque remise à zéro avant)
+zmodemd de la séance : inscrit home après 31 s
+modem=en ligne sim=ready registered=home tech=lte call=idle
+
+===== M3 : l'appel
+ok  appel décroché (call=active)
+call_diag : call=1 vss_cp=1 mark=00000000 nsrc0=8 nsrc1=8 route2=00000000 spum0=00008110 uaif0=00000007 uaif1=00000007 rdma4=00000001 rx_buf=18d29f10 rx=4210 wdma2=00000001 tx_buf=18d29010 tx=3150 wdma3=00000001 ref=900 rdma7=00000001 spk=800 vi0=300 vi1=0 vi2=120
+call_diag : call=1 vss_cp=1 mark=00000000 nsrc0=8 nsrc1=8 route2=00000000 spum0=00008110 uaif0=00000007 uaif1=00000007 rdma4=00000001 rx_buf=18d29f10 rx=12 wdma2=00000001 tx_buf=18d29010 tx=2900 wdma3=00000001 ref=40 rdma7=00000001 spk=30 vi0=20 vi1=0 vi2=110
+tube : « speaker on » envoyé
+tube : « speaker off » envoyé
+tube : « mute on » envoyé
+tube : « mute off » envoyé
+ok  appel fini (call=idle)
+ok  S10 : call=0 au pilote
+
+===== M3 : journal du zmodemd de la séance
+Dec 20 10:20:00.000000 ztos python3[900]: zmodemd: son d appel (REEL, ecrit) : call=1
+
+===== M3 : journal du pilote pendant l'essai
+Dec 20 10:20:01.000000 ztos kernel: snd-zrn-abox-b1lte: call: the realtime graph waited 1100 ms
+Dec 20 10:20:01.100000 ztos kernel: snd-zrn-abox-b1lte: call #4: audio mode IN_CALL: ipc 1 ch 0 type 80 (0x2 0 0) (sent, 0)
+Dec 20 10:20:01.110000 ztos kernel: snd-zrn-abox-b1lte: call #5: sound type VOICE: ipc 1 ch 0 type 96 (0 0 0) (sent, 0)
+Dec 20 10:20:01.120000 ztos kernel: snd-zrn-abox-b1lte: call #6: rx: RDMA4 out to SIFS0: sfr+0200 <- 00200002 (written)
+Dec 20 10:20:01.121000 ztos kernel: snd-zrn-abox-b1lte: call #7: rx: RDMA4's bank: sfr+0230 <- 02000000 (written)
+Dec 20 10:20:01.122000 ztos kernel: snd-zrn-abox-b1lte: call #14: rx: RDMA4 through its converter: sfr+0200 <- 00300002 (written)
+Dec 20 10:20:01.123000 ztos kernel: snd-zrn-abox-b1lte: call #15: the microphones for the earpiece (on, 0)
+Dec 20 10:20:01.124000 ztos kernel: snd-zrn-abox-b1lte: call #16: tx: NSRC0 and NSRC1 take UAIF0: sfr+0044 <- 00009188 (written)
+Dec 20 10:20:01.125000 ztos kernel: snd-zrn-abox-b1lte: call #17: tx: SIFM0, SIFM1 to WDMA, NSRC0, NSRC1 converters: sfr+0300 <- 00008110 (written)
+Dec 20 10:20:01.126000 ztos kernel: snd-zrn-abox-b1lte: call #22: DSP control WDMA1_EN=On (set, 0)
+Dec 20 10:20:01.127000 ztos kernel: snd-zrn-abox-b1lte: call #26: rx RDMA4 open: ipc 2 ch 4 type 11 (0 0 0) (sent, 0)
+Dec 20 10:21:00.000000 ztos kernel: snd-zrn-abox-b1lte: call #40: tx: sources as found: sfr+0044 <- 00009100 (written)
+Dec 20 10:21:00.001000 ztos kernel: snd-zrn-abox-b1lte: call #42: rx: stream 4 as found: sfr+0200 <- 01f00002 (written)
+
+===== remise de l'état d'origine
+zmodemd de la séance : inactive
+ok  pilote retiré
+ok  pilote : seance_son=N vss_cp=1 call_mode=2
+ok  pilote rechargé comme au démarrage (N 1 2)
+ok  mic_mode 3 comme avant
+zmodemd-b1lte@reel.service : inactive (pas relancé par la remise)
+ok  /run/zseance-son et /dev/shm/zseance-son retirés
+== resultat M3 : CONFORME
+FIN_SEANCE_SON

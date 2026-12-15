@@ -19,14 +19,25 @@
 # Si le stockage ne répond pas, la recovery démarre quand même, en mode sans
 # stockage : redémarrer, éteindre et le mode téléchargement restent
 # possibles, l'installation et la remise à zéro échouent et l'écran le dit.
+#
+# Shell par USB (2026-12-14, décision de x13alx) : fermé par défaut. Si ztOS a
+# demandé ce redémarrage pour une installation depuis le PC (témoin dans les
+# données, lu et effacé par « usb-shell demande »), il est ouvert avant
+# l'écran, et l'écran le montre allumé (--usb-ouvert). Avant zsysver : rien
+# d'autre n'est monté quand zdata ouvre userdata.
 if /bin/zufs > /run/zufs-recovery.log 2>&1; then
+	U=
+	if [ -x /etc/zrecovery/usb-shell ] && /etc/zrecovery/usb-shell demande > /dev/null 2>&1; then
+		U=--usb-ouvert
+		echo "zrecovery-ui : shell par USB ouvert (demande de ztOS)" >> /run/zrecovery.log
+	fi
 	/bin/zsysver /run/zr-systeme > /run/zsysver.log 2>&1
 	case $? in
-	0) exec /bin/zrecovery --systeme /run/zr-systeme >> /run/zrecovery.log 2>&1 ;;
+	0) exec /bin/zrecovery --systeme /run/zr-systeme $U >> /run/zrecovery.log 2>&1 ;;
 	3) echo "zrecovery-ui : system reste monte, mode sans stockage" >> /run/zrecovery.log
-	   exec /bin/zrecovery --sans-stockage >> /run/zrecovery.log 2>&1 ;;
+	   exec /bin/zrecovery --sans-stockage $U >> /run/zrecovery.log 2>&1 ;;
 	esac
-	exec /bin/zrecovery >> /run/zrecovery.log 2>&1
+	exec /bin/zrecovery $U >> /run/zrecovery.log 2>&1
 fi
 echo "zrecovery-ui : zufs a echoue, mode sans stockage" >> /run/zrecovery.log
 exec /bin/zrecovery --sans-stockage >> /run/zrecovery.log 2>&1

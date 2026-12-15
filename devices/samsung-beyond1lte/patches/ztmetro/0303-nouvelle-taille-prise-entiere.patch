@@ -1,0 +1,296 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0303 de ztMETRO (nouvelle taille de
+fenêtre prise entière, rappel .resized de struct zmc_app, rendus de grand écran).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132, 0300 à 0302.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s03-coeur, ztOS 0.6, shell 3 ; docs/etudes/etude-06-pieces-communes.md).
+Inspiré du redimensionnement à chaud de l'amont ztOS (commit 39d6a59,
+zmc_apply_resize, lu en entier) ; écrit pour notre arbre, sans sa mise en page
+paysage (titre de 64 points, board_fit), qui reste à faire avec le shell.
+- Une nouvelle taille (écran tourné, ligne de navigation, grand écran) était
+  écrite dans zmc.width sur-le-champ, y compris pendant qu'un fil dessine la
+  page d'arrivée ; les images des onglets et de la page de derrière gardaient
+  l'ancienne taille, un doigt restait posé sur une ligne déplacée.
+- La taille attend maintenant et est prise entre deux images (resize_take) :
+  doigts lâchés (curseur validé, .touch et .pinch annulés), glissement
+  d'onglets et changement de page terminés, menu et tableau fermés, images de
+  l'ancienne taille oubliées, puis .resized() si l'appli l'a. Pendant le fil
+  du changement de page, elle attend le tour de boucle suivant.
+- La première taille (premier configure) est prise comme avant.
+- zmc_render_png : ZMC_RENDER_WIDTH jusqu'à 2560 points (1000 avant) et
+  ZMC_RENDER_SCALE (1 à 4), pour essayer tablette et ordinateur au banc.
+- zmc_test_resize : pour les tests sans écran.
+- Non fait ici : la règle d'échelle (elle est dans ztmetro.c, le shell) et le
+  plafond d'échelle à 4.
+
+--- a/core/zrnmetrocore.h
++++ b/core/zrnmetrocore.h
+@@ -118,6 +118,13 @@ struct zmc_app {
+ 	 * a safe_area app's navigation line is left black. While a page turns
+ 	 * the foot stays as it was; the new page's is drawn when it has arrived. */
+ 	double (*footer)(cairo_t *cr, int page);
++	/* ztOS 0303: the window has a new size (zmc.width, zmc.height: the
++	 * screen turned, a larger screen, a window resized), taken whole between
++	 * two frames: drop what was measured or drawn for the old one. By then
++	 * the finger has been let go, what was moving has landed, a board and a
++	 * menu are closed; the page is drawn again afterwards. The size of the
++	 * first page is not told this way: lay out from zmc.width in .render. */
++	void (*resized)(void);
+ };
+ 
+ struct zmc_buffer {
+@@ -318,6 +325,9 @@ void zmc_present(void);
+  * (after zmc_render_png, which lays the page out): phase 0 down, 1 move,
+  * 2 up, 3 cancel; x, y in window points. */
+ void zmc_test_touch(int phase, int id, double x, double y, uint32_t time);
++/* ztOS 0303: a new size as the shell would give it, taken at once, for tests
++ * without a screen. */
++void zmc_test_resize(int width, int height);
+ 
+ /* Named Windows Phone transitions, from the Lumia 530 firmware. Draw one frame
+  * at progress t (0..1) of `source` over the rectangle (x,y,w,h, points), on the
+--- a/core/zrnmetrocore.c
++++ b/core/zrnmetrocore.c
+@@ -2737,8 +2737,16 @@ static void gpu_prepare_destination(int
+ 	zmg_prepare(zmc.anim_to_surface, cache_gen);
+ }
+ 
++static bool resizing;	/* ztOS 0303: a new size is being taken (resize_take) */
++
+ static void present(void) {
+ 	if (!zmc.configured) return;
++	if (resizing) {
++		/* asked for from an app's callback while the size is taken: the
++		 * frame comes when all of it is, at the new size */
++		zmc.dirty = true;
++		return;
++	}
+ 	if (zmc.frame) {
+ 		zmc.dirty = true;
+ 		return;
+@@ -3723,7 +3731,10 @@ static const struct wl_seat_listener sea
+ 	.name = seat_name,
+ };
+ 
+-static bool configure_resized;
++/* ztOS 0303: a size the shell asked for, kept until it can be taken whole */
++static bool resize_pending;
++static int resize_w, resize_h;
++static bool resize_take(void);
+ static bool toplevel_active;
+ static bool toplevel_ever_active;
+ static bool settle_when_configured;
+@@ -3735,7 +3746,6 @@ static void xdg_surface_configure(void *
+ 		/* Snapshot the first page before the shell uncovers the window. The
+ 		 * shell and client use the same monotonic reveal time. */
+ 		zmc.configured = true;
+-		configure_resized = false;
+ 		int speed = 100;
+ 		const char *speed_env = getenv("ZTMETRO_MENU_SPEED");
+ 		if (speed_env) {
+@@ -3768,13 +3778,14 @@ static void xdg_surface_configure(void *
+ 				if (zmc.anim_target_pending) gpu_prepare_destination(zmc.anim_to);
+ 				zmc.anim_start = now_ms() - zmc.anim_total;
+ 			}
+-			if (configure_resized) zmc.cache_stale = true;
+-			configure_resized = false;
++			/* (gpu_prepare_destination has waited for the turn's thread) */
++			resize_take();
+ 			present();
+ 		}
+ 	}
+-	if (configure_resized) {
+-		configure_resized = false;
++	/* ztOS 0303: a new size, taken now, between events, unless the page
++	 * turn's thread is drawing; then at the main loop's next round */
++	if (resize_take()) {
+ 		zmc_redraw();
+ 	}
+ }
+@@ -3797,13 +3808,20 @@ static void xdg_toplevel_configure(void
+ 	if (active) toplevel_ever_active = true;
+ 	toplevel_active = active;
+ 	zmc.active = active;	/* apps pause what they hold when they lose the front */
+-	if (width > 0 && height > 0) {
+-		configure_resized |= zmc.width != width || zmc.height != height;
++	if (width > 0 && height > 0 && !zmc.configured) {
++		/* nothing drawn yet: the first page is laid out at this size */
+ 		zmc.width = width;
+ 		zmc.height = height;
+ 		if (zmg_ready()) {
+ 			zmg_size(width, height, zmc.scale);	/* (before anything is drawn: zmg_size) */
+ 		}
++	} else if (width > 0 && height > 0) {
++		/* ztOS 0303: not in the middle of what is being drawn (the size was
++		 * changed here at once, under a page turn's thread too): kept, and
++		 * taken whole in xdg_surface_configure */
++		resize_w = width;
++		resize_h = height;
++		resize_pending = width != zmc.width || height != zmc.height;
+ 	}
+ 	safe_load();	/* (the line may have been switched on or off) */
+ }
+@@ -5121,6 +5139,131 @@ double zmc_picker(cairo_t *cr, double y,
+ 	return y + h + 18;
+ }
+ 
++/* ---- ztOS 0303: a new size ---------------------------------------------------
++ *
++ * The shell gives the window another size (the screen turned, the navigation
++ * line switched, a larger screen). It was written into zmc.width at once,
++ * whatever was going on: the tabs' pictures and the page behind stayed at the
++ * old size, a finger stayed on a row that had moved, and a page being drawn
++ * on the turn's thread saw the width change under it. The size now waits
++ * (resize_pending) and is taken here, between two frames, so that a frame is
++ * laid out for one size throughout: the finger is let go (what it was on is
++ * elsewhere now), what was moving lands, a board and a menu are closed, every
++ * picture of the old size is dropped, and the app is told (.resized). The
++ * page is drawn again at the next frame. False: nothing to take, or not yet. */
++static bool resize_take(void) {
++	if (!resize_pending || bg.busy || resizing) {
++		return false;
++	}
++	resizing = true;
++	resize_pending = false;
++	/* the fingers, as on a cancel but at once: no press easing out over a row
++	 * that has moved. A slider keeps the value it was dragged to. */
++	hold_at = 0;
++	held = false;
++	board_touch_cancel();
++	foot.down = false;
++	if (pinch.active) {
++		pinch.active = false;
++		pinch_tell(3);
++	}
++	pinch.has_spent = false;
++	if (app_touch_id >= 0) {
++		int32_t id = app_touch_id;
++		app_touch_id = -1;
++		zmc.app->touch(3, id, 0, 0, 0);
++	}
++	if (zmc.touching && zmc.sliding && zmc.app->slide && zmc.slider.w > 0) {
++		int value = (int)lround((zmc.last_y - zmc.slider.x) / zmc.slider.w * 100);
++		zmc.app->slide(zmc.slider.action, value < 0 ? 0 : value > 100 ? 100 : value, true);
++	}
++	zmc.touching = false;
++	zmc.sliding = false;
++	slider_live = -1;
++	zmc.button_down = false;
++	zmc.moved = false;
++	zmc.axis = 0;
++	zmc.press_from = zmc.press_to = 0;
++	zmc.press_start = 0;
++	zmc.fling = false;
++	zmc.vel = 0;
++	/* a menu over the page was placed for the old size: closed, as a tap
++	 * beside it closes it (zmc_menu's last hit covers everything) */
++	for (int i = zmc.n_hits - 1; i >= 0; i--) {
++		struct zmc_hit *h = &zmc.hits[i];
++		if (h->h >= 100000 && h->x == 0 && h->y == 0) {
++			if (h->action && zmc.app->activate) {
++				zmc.app->activate(h->action, h->arg);
++			}
++			break;
++		}
++	}
++	/* the tabs: a slide lands where it was going, counted at the old width;
++	 * a drag under the finger goes back */
++	if (zmc.slide_active) {
++		long k = lround(-zmc.slide_target / zmc.width);
++		zmc.slide_active = false;
++		if (k % 2 != 0) {
++			pivot_done();
++		}
++	}
++	zmc.swiping = zmc.spring = false;
++	zmc.swipe_dx = 0;
++	/* a page change or the entrance ends now (present() finishes it at the
++	 * next frame, the page drawn at the new size); a destination not drawn
++	 * yet is not drawn at the old one */
++	if (zmc.anim_active) {
++		zmc.anim_target_pending = false;
++		zmc.anim_prepared = false;
++		zmc.anim_cache_ready = false;
++		zmc.anim_start = now_ms() - zmc.anim_total;
++	}
++	if (bd.state != BOARD_HIDDEN) {
++		void (*closed)(void) = bd.b.closed;
++		bool chosen = bd.apply != NULL;
++		board_forget();	/* (runs the choice, and closed() after it) */
++		if (closed && !chosen) {
++			closed();
++		}
++		bd.touched = false;
++	}
++	/* the size itself; the rows' thread reads it while it draws a row */
++	zmc_list_lock(true);
++	zmc.width = resize_w;
++	zmc.height = resize_h;
++	zmc_list_lock(false);
++	/* what was drawn at the old size: the list's rows and those drawn ahead
++	 * on their thread, both tabs, the page behind. The page itself is made
++	 * again by cache_ensure (stale, and its width no longer the window's). */
++	vl_slots_set = false;
++	pthread_mutex_lock(&vl_q);
++	for (int i = 0; i < VL_READY; i++) {
++		if (!vl_ready[i].busy) {
++			vl_ready[i].row = -1;
++		}
++	}
++	pthread_mutex_unlock(&vl_q);
++	pivot_forget();
++	back_forget();
++	zmc.n_hits = 0;		/* nothing of the old layout to tap until it is drawn again */
++	foot.n_hits = 0;
++	zmc.cache_stale = true;
++	osk_told = -1;		/* the box being typed into is told again where it ends */
++	if (zmc.app->resized) {
++		zmc.app->resized();
++	}
++	resizing = false;
++	zmc.dirty = true;
++	return true;
++}
++
++void zmc_test_resize(int width, int height) {
++	resize_w = width;
++	resize_h = height;
++	resize_pending = width != zmc.width || height != zmc.height;
++	resize_take();
++}
++
+ void zmc_watch_fd(int fd, void (*ready)(int fd, void *data), void *data) {
+ 	for (int i = 0; i < MAX_SOURCES; i++) {
+ 		if (sources[i].ready && sources[i].fd == fd) {
+@@ -5157,9 +5300,16 @@ int zmc_render_png(const struct zmc_app
+ 	/* ztOS 0006: --render only, the width the shell would give at another
+ 	 * scale (1440 px at 3.5 = 411 points); on the phone the shell sets it */
+ 	const char *rw = getenv("ZMC_RENDER_WIDTH");
+-	if (rw && atoi(rw) >= 200 && atoi(rw) <= 1000) {
++	/* ztOS 0303: up to 2560 points (a desk screen; it stopped at 1000), and
++	 * ZMC_RENDER_SCALE, 1 to 4 pixels to the point (4 was the only one:
++	 * 1920 points made a picture 7680 px wide) */
++	if (rw && atoi(rw) >= 200 && atoi(rw) <= 2560) {
+ 		zmc.width = atoi(rw);
+ 	}
++	const char *rs = getenv("ZMC_RENDER_SCALE");
++	if (rs && atoi(rs) >= 1 && atoi(rs) <= 4) {
++		zmc.scale = atoi(rs);
++	}
+ 	zmc.accent = zmc_config_accent();
+ 	zmc_config_style();
+ 	safe_load();	/* (ZTOS_SAFE_BOTTOM=18 without a shell: how it looks over the line) */
+@@ -5262,6 +5412,10 @@ int zmc_run(const struct zmc_app *app, i
+ 
+ 	/* the display, the app's own descriptors and its timer; asleep otherwise */
+ 	while (zmc.running) {
++		/* ztOS 0303: a new size that had to wait for the page turn's thread */
++		if (resize_pending && zmc.configured && resize_take()) {
++			zmc_redraw();
++		}
+ 		while (wl_display_prepare_read(zmc.display) != 0) {
+ 			wl_display_dispatch_pending(zmc.display);
+ 		}

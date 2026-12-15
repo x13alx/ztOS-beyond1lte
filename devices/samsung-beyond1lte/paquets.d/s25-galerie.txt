@@ -1,0 +1,2 @@
+# ztOS 0.6, shell 25 (Galerie) : la vidéo intégrée passe par libmpv.
+mpv

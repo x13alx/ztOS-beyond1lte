@@ -28,7 +28,9 @@
 #     décision de x13alx du 2026-12-12 : écoulé nul, 2 s, passage d'une
 #     seconde, d'une minute, de minuit, écoulé négatif ou de plus de 30 s,
 #     date sans %N), écriture (écart de 2 s au plus, heure non sûre,
-#     arrêt), /run/zclock-b1lte ;
+#     arrêt), /run/zclock-b1lte ; socle (0.6, demande R7 du shell 11) :
+#     marque /run/zsocle-b1lte/acpm, heure lue par rtc0 (since_epoch) et
+#     écrite par un faux hwclock, plus aucun « zacpm-b1lte rtc » ;
 #   C unités et layer.sh : controle_horloge, extrait TEL QUEL de layer.sh,
 #     sur une racine posée par le VRAI bloc de layer.sh, puis sur des pièges.
 #     Depuis ztOS 0.4.5 (décision de x13alx du 2026-12-04) : clock.on posé par
@@ -520,8 +522,8 @@ echo "== B. zclock-b1lte"
 attendu oui "syntaxe (dash -n)" dash -n "$ZC"
 attendu oui "syntaxe (bash -n)" bash -n "$ZC"
 mkdir -p "$T/b/bin" "$T/b/run/systemd/timesync" "$T/b/etc" "$T/b/var/lib/systemd/timesync"
-sed -e "s#^ZACPM=.*#ZACPM=$T/b/bin/zacpm-b1lte#; s#^ETAT=/run/#ETAT=$T/b/run/#; s#^BUILD=/etc/#BUILD=$T/b/etc/#; s#^TSCLOCK=/var/#TSCLOCK=$T/b/var/#; s#^SYNC=/run/#SYNC=$T/b/run/#" "$ZC" > "$T/zc.sh"
-[ "$(grep -c "$T/b/" "$T/zc.sh")" = 5 ] || { echo "chemins de zclock non redirigés"; exit 1; }
+sed -e "s#^ZACPM=.*#ZACPM=$T/b/bin/zacpm-b1lte#; s#^ETAT=/run/#ETAT=$T/b/run/#; s#^BUILD=/etc/#BUILD=$T/b/etc/#; s#^TSCLOCK=/var/#TSCLOCK=$T/b/var/#; s#^SYNC=/run/#SYNC=$T/b/run/#; s#^SYS=/sys\$#SYS=$T/b/sys#; s#^SOCLE=/run/#SOCLE=$T/b/run/#; s#^HWCLOCK=hwclock\$#HWCLOCK=$T/b/bin/hwclock#" "$ZC" > "$T/zc.sh"
+[ "$(grep -c "$T/b/" "$T/zc.sh")" = 8 ] || { echo "chemins de zclock non redirigés"; exit 1; }
 cat > "$T/b/bin/zacpm-b1lte" <<EOS
 #!/bin/sh
 echo "ZACPM \$*" >> $T/b/log
@@ -547,6 +549,13 @@ case "\$*" in
 *) exec /usr/bin/date "\$@" ;;
 esac
 EOS
+# faux hwclock (socle) : noté ; avec ZF_HWSET=N, rtc0 relit N après l'écriture
+cat > "$T/b/bin/hwclock" <<EOS
+#!/bin/sh
+echo "HWCLOCK \$*" >> $T/b/log
+[ -n "\${ZF_HWSET:-}" ] && echo "\$ZF_HWSET" > $T/b/sys/class/rtc/rtc0/since_epoch
+exit \${ZF_HWRC:-0}
+EOS
 cat > "$T/b/bin/systemctl" <<EOS
 #!/bin/sh
 echo "SYSTEMCTL \$*" >> $T/b/log
@@ -567,7 +576,7 @@ etat() { grep -qx "$1" "$ETATF"; }
 log() { grep -qF -- "$1" "$T/b/log"; }
 sans_date() { ! log "DATE "; }
 sans_set() { ! log "ZACPM rtc set"; }
-sans_lecture() { ! grep -qx "ZACPM rtc " "$T/b/log"; }
+sans_lecture() { ! grep -qx "ZACPM rtc" "$T/b/log"; }	# « rtc » seul (avant le 2026-12-14 : « rtc  », jamais trouvé)
 propre() { rm -f "$BUILDF" "$TSF" "$SYNCF" "$ETATF"; }
 
 # --- démarrage
@@ -712,6 +721,133 @@ ecr "ZRTC_SYS : RTC 3 s en avance au RUDR : rtc set appelé" -3 ZF_MODE=on ZF_SY
 	'log "ZACPM rtc set" && etat ecriture_ecart_s=-3'
 ecr "sans ZRTC_SYS : écart compté après la lecture, comme avant" 4 -- \
 	'log "ZACPM rtc set" && etat ecriture_ecart_s=4 && has "ecart 4 s apres la lecture (sync)"'
+
+# --- écriture par le noyau (ztOS 0.6, ligne 1.7, décision de x13alx du
+# 2026-12-14) : module zrtc-b1lte sur rtc0, mode rudr ou alarme,
+# ecrire_heure=1 : plus de zacpm-b1lte rtc ni de rtc set ; la RTC est relue
+# par le noyau (since_epoch) et l'écart publié
+noyau() {	# noyau ECRIRE_HEURE MODE NOM [SINCE_EPOCH]
+	rm -rf "${T:?}/b/sys"; mkdir -p "$T/b/sys/module/zrtc_b1lte/parameters" "$T/b/sys/class/rtc/rtc0"
+	echo "$1" > "$T/b/sys/module/zrtc_b1lte/parameters/ecrire_heure"
+	echo "$2" > "$T/b/sys/module/zrtc_b1lte/parameters/mode"
+	echo "$3" > "$T/b/sys/class/rtc/rtc0/name"
+	[ -z "${4-}" ] || echo "$4" > "$T/b/sys/class/rtc/rtc0/since_epoch"
+}
+sans_zacpm_rtc() { sans_set && sans_lecture; }
+touch -d "2027-03-01 09:59:00 UTC" "$SYNCF"
+noyau Y alarme "zrtc-b1lte 203c000.rtc" "$N"
+zc "ecrire sync" ZF_MODE=on ZF_EPOCH=$((N - 10)) ZC_NOW=$N
+verifie "noyau : ecrire_heure=1, écart 0 s : ni lecture ni rtc set par zacpm, etat=noyau" \
+	eval 'code 0 && sans_zacpm_rtc && etat ecriture_etat=noyau && etat ecriture_moment=sync && etat ecriture_ecart_s=0 && has "le noyau ecrit la RTC (zrtc-b1lte, ecrire_heure=1) : RTC 2027-03-01 10:00:00 UTC, ecart 0 s (sync) ; rien n"'
+verifie "noyau : le mode est encore demandé à zacpm (coupure clock.off), rien d'autre" eval '[ "$(grep -c "^ZACPM" "$T/b/log")" = 1 ] && log "ZACPM rtc mode"'
+verifie "noyau : les lignes du démarrage restent, une seule ecriture_etat" eval 'etat etat=regle && [ "$(grep -c "^ecriture_etat=" "$ETATF")" = 1 ]'
+noyau Y alarme "zrtc-b1lte 203c000.rtc" "$((N - 40))"
+zc "ecrire sync" ZF_MODE=on ZC_NOW=$N
+verifie "noyau : écart 40 s à la synchronisation (pas encore réécrite) : etat=noyau, rien écrit" \
+	eval 'sans_zacpm_rtc && etat ecriture_etat=noyau && etat ecriture_ecart_s=40 && has "pas encore reecrite ou heure non sure"'
+zc "ecrire arret" ZF_MODE=on ZC_NOW=$N
+verifie "noyau : écart 40 s à l'arrêt, heure sûre : le noyau n'a pas écrit, etat=noyau-ecart, rien écrit" \
+	eval 'code 0 && sans_zacpm_rtc && etat ecriture_etat=noyau-ecart && etat ecriture_moment=arret && etat ecriture_ecart_s=40 && has "A PAS ECRIT (journalctl -k | grep zrtc)"'
+zc "ecrire arret" ZF_MODE=on ZC_NOW=$N ZF_TS=3
+verifie "noyau : écart 40 s à l'arrêt, heure non sûre (timesyncd arrêté) : etat=noyau, pas d'alarme" \
+	eval 'sans_zacpm_rtc && etat ecriture_etat=noyau && ! has "A PAS ECRIT"'
+noyau Y alarme "zrtc-b1lte 203c000.rtc" "$((N + 2))"
+zc "ecrire arret" ZF_MODE=on ZC_NOW=$N
+verifie "noyau : écart -2 s à l'arrêt : etat=noyau" eval 'etat ecriture_etat=noyau && etat ecriture_ecart_s=-2 && etat ecriture_moment=arret'
+noyau Y rudr "zrtc-b1lte 203c000.rtc" "$N"
+zc "ecrire sync" ZF_MODE=on ZC_NOW=$N
+verifie "noyau : mode rudr du module : le noyau écrit aussi" eval 'sans_zacpm_rtc && etat ecriture_etat=noyau'
+noyau Y alarme "zrtc-b1lte 203c000.rtc"
+zc "ecrire sync" ZF_MODE=on ZC_NOW=$N
+verifie "noyau : rtc0 illisible : etat=erreur, rien écrit par zacpm" eval 'code 0 && sans_zacpm_rtc && etat ecriture_etat=erreur && grep -q "^ecriture_raison=rtc0 illisible" "$ETATF"'
+noyau Y alarme "zrtc-b1lte 203c000.rtc" "$N"
+zc "ecrire sync" ZF_MODE=off ZC_NOW=$N
+verifie "noyau : clock.off : zclock ne lit rien (le noyau, lui, se coupe par heure.off)" eval 'sans_zacpm_rtc && has "coupe : RTC non ecrite"'
+# coupure et replis : comme en 0.5.x
+noyau N alarme "zrtc-b1lte 203c000.rtc" "$N"
+zc "ecrire sync" ZF_MODE=on ZF_EPOCH=$((N - 10)) ZC_NOW=$N
+verifie "ecrire_heure=0 (heure.off) : comme en 0.5.x, rtc set par zacpm" eval 'log "ZACPM rtc set" && etat ecriture_etat=ecrite && etat ecriture_ecart_s=10'
+noyau Y dry "zrtc-b1lte 203c000.rtc" "$N"
+zc "ecrire sync" ZF_MODE=on ZF_EPOCH=$((N - 10)) ZC_NOW=$N
+verifie "module en simulation (mode dry) : comme en 0.5.x" eval 'log "ZACPM rtc set" && etat ecriture_etat=ecrite'
+noyau Y read "zrtc-b1lte 203c000.rtc" "$N"
+zc "ecrire sync" ZF_MODE=on ZF_EPOCH=$((N - 10)) ZC_NOW=$N
+verifie "module en mode read (set_time refusé) : comme en 0.5.x" eval 'log "ZACPM rtc set" && etat ecriture_etat=ecrite'
+noyau Y alarme "rtc-autre 203c000.rtc" "$N"
+zc "ecrire sync" ZF_MODE=on ZF_EPOCH=$((N - 10)) ZC_NOW=$N
+verifie "rtc0 tenu par un autre pilote : comme en 0.5.x" eval 'log "ZACPM rtc set" && etat ecriture_etat=ecrite'
+rm -rf "${T:?}/b/sys"
+zc "ecrire sync" ZF_MODE=on ZF_EPOCH=$((N - 10)) ZC_NOW=$N
+verifie "module pas chargé (BOOT d'essai, rtc.off) : comme en 0.5.x" eval 'log "ZACPM rtc set" && etat ecriture_etat=ecrite'
+verifie "zclock-b1lte : jamais d'écriture dans /sys ni de rtcwake" bash -c '! grep -v "^[[:space:]]*#" "$1" | grep -qE "> *\"?\$SYS|rtcwake"' _ "$ZC"
+verifie "zclock-b1lte : hwclock seulement dans ecrire_socle (le socle tient l'ACPM)" bash -c '
+	[ "$(awk "/^[a-z_]*\(\) *\{/ { f = \$1 } /\"\\\$HWCLOCK\"/ { print f }" "$1" | sort -u | paste -sd" ")" = "ecrire_socle()" ]' _ "$ZC"
+
+# --- socle (0.6, demande R7 du shell 11) : marque /run/zsocle-b1lte/acpm,
+# rtc0 au pilote rtc-s5m ; zacpm-b1lte refuserait (code 5) : seul « rtc mode »
+socle() {	# socle NOM [SINCE_EPOCH] : la marque et rtc0
+	rm -rf "${T:?}/b/sys"; mkdir -p "$T/b/sys/class/rtc/rtc0" "$T/b/run/zsocle-b1lte"
+	: > "$T/b/run/zsocle-b1lte/acpm"
+	[ -z "$1" ] || echo "$1" > "$T/b/sys/class/rtc/rtc0/name"
+	[ -z "${2-}" ] || echo "$2" > "$T/b/sys/class/rtc/rtc0/since_epoch"
+}
+seul_mode() { [ "$(grep -c "^ZACPM" "$T/b/log")" = 1 ] && log "ZACPM rtc mode"; }
+sans_hw() { ! log "HWCLOCK"; }
+propre; echo "construite 2027-01-10T08:00Z" > "$BUILDF"
+socle s2mps19-rtc "$E"
+zc demarrage ZF_MODE=rudr ZC_NOW=$B0
+verifie "socle, démarrage : heure lue par rtc0, posée (date -u -s @E), source=noyau, seul « rtc mode » demandé à zacpm" \
+	eval 'code 0 && log "DATE -u -s @$E" && etat etat=regle && etat source=noyau && seul_mode && has "(noyau, rtc0)"'
+zc demarrage ZF_MODE=on ZC_NOW=$B0
+verifie "socle, démarrage, mode on : posée" eval 'log "DATE -u -s @$E" && etat etat=regle'
+zc demarrage ZF_MODE=dry ZC_NOW=$B0
+verifie "socle, démarrage, dry : simulation, horloge non touchée" eval 'sans_date && etat etat=simulation && has "reglerait" && seul_mode'
+zc demarrage ZF_MODE=read ZC_NOW=$B0
+verifie "socle, démarrage, read : lue, non posée (etat=fige)" eval 'sans_date && etat etat=fige'
+zc demarrage ZF_MODE=off ZC_NOW=$B0
+verifie "socle, démarrage, off : rien lu" eval 'sans_date && etat etat=arret'
+socle s2mps19-rtc 1546344000
+zc demarrage ZC_NOW=$B0
+verifie "socle, démarrage : 2019 (initialisation) refusée" eval 'sans_date && etat etat=refuse && grep -q "^raison=annee 2019" "$ETATF"'
+socle s2mps19-rtc
+zc demarrage ZC_NOW=$B0
+verifie "socle, démarrage : rtc0 illisible (RTC perdue) : etat=erreur, rien posé, pas de repli sur zacpm" eval 'code 0 && sans_date && etat etat=erreur && seul_mode'
+socle "zrtc-b1lte 203c000.rtc" "$E"
+zc demarrage ZC_NOW=$B0
+verifie "socle, démarrage : rtc0 encore à zrtc-b1lte : etat=erreur (socle sans rtc0)" eval 'sans_date && etat etat=erreur && grep -q "^raison=socle sans rtc0" "$ETATF" && seul_mode'
+socle ""
+zc demarrage ZC_NOW=$B0
+verifie "socle, démarrage : pas de rtc0 : etat=erreur, rien lu" eval 'sans_date && etat etat=erreur && seul_mode'
+# écriture : heure sûre comme plus haut (synchronisée, timesyncd actif)
+touch -d "2027-02-01 00:00:00 UTC" "$TSF"; touch -d "2027-03-01 09:59:00 UTC" "$SYNCF"
+socle s2mps19-rtc "$((N - 10))"
+zc "ecrire sync" ZF_MODE=on ZC_NOW=$N ZF_HWSET=$N
+verifie "socle, écriture, écart 10 s, on : hwclock --systohc --utc -f /dev/rtc0, relue, etat=ecrite, rien par zacpm" \
+	eval 'code 0 && log "HWCLOCK --systohc --utc -f /dev/rtc0" && etat ecriture_etat=ecrite && etat ecriture_ecart_s=10 && etat ecriture_source=noyau && seul_mode'
+socle s2mps19-rtc "$((N - 10))"
+zc "ecrire arret" ZF_MODE=on ZC_NOW=$N ZF_HWSET=$((N - 10))
+verifie "socle, écriture non confirmée (rtc0 relue toujours 10 s derrière) : etat=erreur" \
+	eval 'code 0 && etat ecriture_etat=erreur && grep -q "^ecriture_raison=relecture apres hwclock" "$ETATF" && has "NON CONFIRMEE"'
+socle s2mps19-rtc "$((N - 10))"
+zc "ecrire sync" ZF_MODE=on ZC_NOW=$N ZF_HWRC=1
+verifie "socle, hwclock en échec : etat=erreur" eval 'etat ecriture_etat=erreur && grep -q "^ecriture_raison=hwclock --systohc" "$ETATF"'
+socle s2mps19-rtc "$((N - 2))"
+zc "ecrire sync" ZF_MODE=on ZC_NOW=$N
+verifie "socle, écart 2 s : rien à écrire, hwclock jamais appelé" eval 'sans_hw && etat ecriture_etat=inutile && etat ecriture_ecart_s=2'
+socle s2mps19-rtc "$((N - 10))"
+zc "ecrire sync" ZF_MODE=rudr ZC_NOW=$N
+verifie "socle, mode rudr : écriture affichée seulement (etat=simulation), hwclock jamais appelé" eval 'sans_hw && etat ecriture_etat=simulation && has "ecrirait par"'
+zc "ecrire sync" ZF_MODE=on ZC_NOW=$N ZF_TS=3
+verifie "socle, heure non sûre (timesyncd arrêté) : rien lu ni écrit" eval 'sans_hw && etat ecriture_etat=non-sure'
+socle "" 
+zc "ecrire arret" ZF_MODE=on ZC_NOW=$N
+verifie "socle sans rtc0 : rien écrit, etat=erreur" eval 'sans_hw && etat ecriture_etat=erreur && seul_mode'
+# sans la marque : le chemin d'avant (repli), rien par hwclock
+rm -rf "${T:?}/b/run/zsocle-b1lte" "${T:?}/b/sys"
+zc "ecrire sync" ZF_MODE=on ZF_EPOCH=$((N - 10)) ZC_NOW=$N
+verifie "sans la marque du socle : comme en 0.5.x (zacpm-b1lte rtc set), hwclock jamais appelé" eval 'log "ZACPM rtc set" && sans_hw && etat ecriture_etat=ecrite'
+zc demarrage ZF_EPOCH=$E ZC_NOW=$B0
+verifie "sans la marque du socle, démarrage : lecture par zacpm-b1lte, comme avant" eval 'grep -qx "ZACPM rtc" "$T/b/log" && log "DATE -u -s @$E"' 
 
 # ===================================================================
 echo "== C. unités et layer.sh"

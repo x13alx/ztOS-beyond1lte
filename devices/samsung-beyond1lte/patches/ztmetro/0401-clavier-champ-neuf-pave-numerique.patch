@@ -1,0 +1,454 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0401 de ztMETRO (clavier : remis
+sur les lettres à chaque nouveau champ ; pavé numérique pour les champs qui
+n'attendent que des chiffres). Côté compositeur seul.
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132
+et 0400.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s04-accueil, ztOS 0.6, ligne 5.1 du récapitulatif, ligne 18 du
+plan ; étude : docs/etudes/etude-06-interface.md, section 5.1, qui proposait
+deux correctifs, 0133 et 0134 : ils touchent les mêmes fonctions, un seul
+ici).
+- Cause du clavier resté sur la page du champ d'avant : l'état (symboles,
+  émojis, majuscule) n'était remis à zéro qu'à la fermeture du clavier
+  (osk_show). D'un champ à l'autre le clavier reste monté, et la ligne
+  « osk show N » ne faisait que déplacer l'appli (osk_lift).
+- osk_reset : ce bloc, sorti en fonction. osk_fresh : le même état remis
+  pour un autre champ, clavier monté (touche tenue lâchée, première page,
+  redessiné).
+- Tube de commande : « osk show N [new] [kind=digits|phone] » (osk_words).
+  « new » : le focus est passé à un autre champ. Sans « new » ni genre
+  changé, rien ne change (le même champ qui a bougé, un défilement) :
+  l'ancienne forme « osk show N » garde son comportement. Les mots inconnus
+  sont ignorés.
+- text-input-v3 (GTK, Qt, navigateurs) : le but du contenu est lu
+  (input_kind : chiffres, nombre, PIN : pavé « chiffres » ; téléphone : pavé
+  « téléphone »), à l'activation du champ, à un commit qui change de but, et
+  aux deux retours du clavier par un toucher. Un champ activé remet la
+  première page même clavier déjà monté. L'en-tête de wlroots ne donne pas
+  l'énumération du protocole : ses numéros (2, 3, 4, 9) sous nos noms.
+- Pavé (osk_layout, osk_numeric) : quatre rangées de quatre touches, même
+  hauteur que les lettres (l'appli ne saute pas). 1 2 3 / 4 5 6 / 7 8 9 ;
+  à droite effacer, un signe, « abc », entrée. Chiffres : , 0 . et le
+  moins ; téléphone : * 0 # et le plus. « abc » ramène aux lettres ; de là
+  « &123 » ouvre les symboles comme avant ; le pavé revient au champ
+  suivant. Pas de point du mode curseur sur le pavé. Jamais de pavé pour la
+  saisie du shell (recherche, Hyperscan, mot de passe demandé) ni un
+  terminal (osk_pad_wanted). Une autre appli au premier plan : le genre du
+  champ d'avant est oublié.
+- Ce correctif ne change rien tant que personne n'annonce : le cœur
+  (zrnmetrocore, shell 3) doit envoyer « new » et « kind= », Paramètres
+  (shell 5) annoncer ses champs à chiffres. Les applis text-input qui
+  donnent un but en profitent tout de suite.
+- L'amont (Zerone-Laboratories/ztOS 39d6a59) n'a ni pavé numérique ni
+  lecture de content_type. Notre code.
+- Essais : scripts/test-accueil-06.sh (contrôles du texte ; osk_words,
+  osk_layout, osk_reset, osk_pad_wanted, osk_caps_shift et la touche de
+  page extraits tels quels, essayés par le gcc du PC ; --compile : rendus
+  keyboard-digits.png et keyboard-phone.png).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -194,6 +194,10 @@
+  *   app's own tile or row if it is on the screen, else none. The last tile tapped no longer
+  *   stays the one held back for what the action centre, a notification, the switcher or
+  *   the control pipe opens.
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0401): the keyboard is on its letters again
++ *   for every box newly entered ("osk show N new", a text input enabled), not only after
++ *   it was put away; and a box that takes digits gets a number pad ("kind=digits",
++ *   "kind=phone", or text-input-v3's content purpose), its "abc" key back to the letters.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -749,6 +753,17 @@ struct touch_point {
+ 
+ /* ---- the on-screen keyboard's keys ---------------------------------------- */
+ 
++/* ztOS (Galaxy S10), 0401: what the box being typed into takes. An app of
++ * ours says so on the control pipe ("osk show N kind=digits|phone"), any
++ * other through text-input-v3's content purpose; said by neither, text. */
++enum osk_kind { OSK_TEXT, OSK_DIGITS, OSK_PHONE };
++/* text-input-v3's purposes that take digits (the protocol's own numbers:
++ * wlroots' header leaves its enum out) */
++#define TI_PURPOSE_DIGITS	2
++#define TI_PURPOSE_NUMBER	3
++#define TI_PURPOSE_PHONE	4
++#define TI_PURPOSE_PIN		9
++
+ enum key_action {
+ 	ACT_CHAR,	/* sends keycode, with shift when the key says so */
+ 	ACT_SHIFT, ACT_PAGE, ACT_CTRL, ACT_ALT, ACT_EMOJI,
+@@ -1345,6 +1360,10 @@ struct zt_server {
+ 	bool osk_symbols;
+ 	bool osk_symbols2;		/* OmonullOS: the second symbols page */
+ 	bool osk_emoji;
++	/* ztOS 0401: what the box with the focus takes (enum osk_kind), and the
++	 * number pad up for it (its "abc" key leaves it for the letters) */
++	int osk_kind;
++	bool osk_numeric;
+ 	int key_height;
+ 	bool key_sound;
+ 	int kb_layout;			/* ztOS 0007: 0 by the language, 1 AZERTY, 2 QWERTY */
+@@ -9322,13 +9341,37 @@ static void osk_layout(struct zt_server *server) {
+         { "space", NULL, KEY_SPACE, false, ACT_CHAR, 3.9 },
+         { ".", NULL, KEY_DOT, false, ACT_CHAR, 0.8 },
+         { NULL, "enter", KEY_ENTER, false, ACT_CHAR, 1.4 } };
++	/* ztOS (Galaxy S10), 0401: the number pad, for a box that takes digits
++	 * only: four rows of four wide keys, as tall as the letters (the app does
++	 * not move when the page changes). 1 to 9 as on a phone; at the right,
++	 * backspace, a sign, "abc" (the letters, for a box that said digits and
++	 * wants more: nobody is shut in) and enter. Digits: , 0 . and the minus;
++	 * a phone number: * 0 # and the plus. */
++	static const struct osk_key n1[] = { K("1", KEY_1), K("2", KEY_2), K("3", KEY_3),
++		{ NULL, "backspace", KEY_BACKSPACE, false, ACT_CHAR, 1 } };
++	static const struct osk_key n2[] = { K("4", KEY_4), K("5", KEY_5), K("6", KEY_6),
++		K("-", KEY_MINUS) };
++	static const struct osk_key n2p[] = { K("4", KEY_4), K("5", KEY_5), K("6", KEY_6),
++		KS("+", KEY_EQUAL) };
++	static const struct osk_key n3[] = { K("7", KEY_7), K("8", KEY_8), K("9", KEY_9),
++		{ "abc", NULL, 0, false, ACT_PAGE, 1 } };
++	static const struct osk_key n4[] = { K(",", KEY_COMMA), K("0", KEY_0), K(".", KEY_DOT),
++		{ NULL, "enter", KEY_ENTER, false, ACT_CHAR, 1 } };
++	static const struct osk_key n4p[] = { KS("*", KEY_8), K("0", KEY_0), KS("#", KEY_3),
++		{ NULL, "enter", KEY_ENTER, false, ACT_CHAR, 1 } };
+ 	server->n_keys = 0;
+ 	double y = KEY_GAP;
+ 	if (server->osk_terminal) {
+ 		osk_row(server, term, sizeof(term) / sizeof(term[0]), y, TERM_ROW_H, 0);
+ 		y += TERM_ROW_H;
+ 	}
+-	if (server->osk_emoji) {
++	if (server->osk_numeric) {
++		bool phone = server->osk_kind == OSK_PHONE;
++		osk_row(server, n1, 4, y, server->key_height, 0);
++		osk_row(server, phone ? n2p : n2, 4, y + server->key_height, server->key_height, 0);
++		osk_row(server, n3, 4, y + 2 * server->key_height, server->key_height, 0);
++		osk_row(server, phone ? n4p : n4, 4, y + 3 * server->key_height, server->key_height, 0);
++	} else if (server->osk_emoji) {
+         struct osk_key row[8];
+         for (int r = 0; r < 3; r++) {
+             for (int i = 0; i < 8; i++) {
+@@ -9563,7 +9606,7 @@ static void draw_osk(struct zt_server *server) {
+ 				if (letter && label[0] >= 'a' && label[0] <= 'z' && server->osk_shift) {
+ 					label[0] -= 32;
+ 				}
+-				draw_text(bcr, label, FONT_REGULAR, server->osk_emoji && key->action == ACT_CHAR ? 24 : letter ? 20 : 13, key->x, key->y,
++				draw_text(bcr, label, FONT_REGULAR, server->osk_emoji && key->action == ACT_CHAR ? 24 : letter ? (server->osk_numeric ? 26 : 20) : 13, key->x, key->y,
+ 					key->w, key->h, true);
+ 			}
+ 		}
+@@ -9607,7 +9650,7 @@ static void draw_osk(struct zt_server *server) {
+ 			if (letter && label[0] >= 'a' && label[0] <= 'z' && server->osk_shift) {
+ 				label[0] -= 32;
+ 			}
+-			draw_text(cr, label, FONT_REGULAR, server->osk_emoji && key->action == ACT_CHAR ? 24 : letter ? 20 : 13, key->x, key->y,
++			draw_text(cr, label, FONT_REGULAR, server->osk_emoji && key->action == ACT_CHAR ? 24 : letter ? (server->osk_numeric ? 26 : 20) : 13, key->x, key->y,
+ 				key->w, key->h, true);
+ 		}
+ 	}
+@@ -9619,13 +9662,17 @@ static void draw_osk(struct zt_server *server) {
+         draw_text(cr, "move cursor", FONT_REGULAR, 16, 0, 0,
+             server->width, server->osk_h, true);
+     }
+-    /* The corner dot stays small; its invisible touch target is larger. */
+-    cairo_set_source_rgb(cr, 0, 0, 0);
+-    cairo_arc(cr, osk_dot_x(server), osk_dot_y(server), 10, 0, 2 * M_PI);
+-    cairo_fill(cr);
+-    set_rgb(cr, server->accent);
+-    cairo_arc(cr, osk_dot_x(server), osk_dot_y(server), 3.5, 0, 2 * M_PI);
+-    cairo_fill(cr);
++    /* The corner dot stays small; its invisible touch target is larger.
++     * (ztOS 0401: not on the number pad, where it would sit in the middle
++     * of the 7 and the key under it; the letters, by "abc", have it) */
++    if (!server->osk_numeric) {
++        cairo_set_source_rgb(cr, 0, 0, 0);
++        cairo_arc(cr, osk_dot_x(server), osk_dot_y(server), 10, 0, 2 * M_PI);
++        cairo_fill(cr);
++        set_rgb(cr, server->accent);
++        cairo_arc(cr, osk_dot_x(server), osk_dot_y(server), 3.5, 0, 2 * M_PI);
++        cairo_fill(cr);
++    }
+ 	zt_buffer_show(server, &server->osk_layer, buffer, cr, server->width, server->osk_h);
+ 	osk_tab_draw(server);
+ 	draw_keypop(server);
+@@ -9790,10 +9837,84 @@ static void app_configure(struct zt_server *server, struct zt_toplevel *toplevel
+ 	}
+ }
+ 
++/* ztOS (Galaxy S10), 0401: the words after "osk show" on the control pipe:
++ * the box's bottom (read by the caller), then "new" when the focus went to
++ * another box, and "kind=digits" or "kind=phone" for what it takes. Words
++ * not known are passed over: a later core may say more. */
++static int osk_words(const char *words, bool *fresh) {
++	int kind = OSK_TEXT;
++	*fresh = false;
++	while (*words) {
++		while (*words == ' ') {
++			words++;
++		}
++		size_t n = strcspn(words, " ");
++		if (n == 3 && strncmp(words, "new", 3) == 0) {
++			*fresh = true;
++		} else if (n == 11 && strncmp(words, "kind=digits", 11) == 0) {
++			kind = OSK_DIGITS;
++		} else if (n == 10 && strncmp(words, "kind=phone", 10) == 0) {
++			kind = OSK_PHONE;
++		}
++		words += n;
++	}
++	return kind;
++}
++
++/* ztOS (Galaxy S10), 0401: the keyboard as it is for a box nobody has typed
++ * into yet: the letters, nothing held down. What osk_show did when the
++ * keyboard went, made a function: it is also done for another box while the
++ * keyboard stays up (osk_fresh), which used to keep the last box's page. */
++static void osk_reset(struct zt_server *server) {
++	server->osk_shift = server->osk_ctrl = server->osk_alt = false;
++	server->osk_caps = false;	/* ztOS 0040: put away, caps lock goes */
++	server->osk_symbols = false;
++	server->osk_symbols2 = false;
++	server->osk_emoji = false;
++	server->osk_numeric = false;
++	server->key_prefix[0] = 0;
++}
++
++/* ztOS 0401: whether the number pad is what comes up: an app's box said it
++ * takes digits; never for the shell's own typing (search, Hyperscan, a
++ * password asked) nor a terminal */
++static bool osk_pad_wanted(struct zt_server *server) {
++	return server->osk_kind != OSK_TEXT && server->shown && !server->osk_terminal &&
++		!server->hyper && !server->searching && !server->auth_active;
++}
++
++/* ztOS 0401: another box has the focus, the keyboard already up: its first
++ * page again (the pad for digits, else the letters). A finger on a key at
++ * that moment types nothing: the key under it is no longer the one pressed. */
++static void osk_fresh(struct zt_server *server) {
++	osk_reset(server);
++	if (!server->osk_visible) {
++		return;
++	}
++	for (int i = 0; i < MAX_TOUCH; i++) {
++		if (server->touches[i].used && server->touches[i].role == ROLE_KEY) {
++			server->touches[i].index = -1;
++		}
++	}
++	if (server->key_repeat_timer) {
++		wl_event_source_timer_update(server->key_repeat_timer, 0);
++	}
++	server->repeat_index = -1;
++	server->osk_pressed = -1;
++	osk_accent_close(server);
++	server->osk_numeric = osk_pad_wanted(server);
++	wlr_log(WLR_INFO, "keyboard: another box, %s", server->osk_numeric ?
++		(server->osk_kind == OSK_PHONE ? "the phone pad" : "the number pad") : "the letters");
++	osk_layout(server);
++	draw_osk(server);
++	damage(server);
++}
++
+ static void osk_show(struct zt_server *server, bool visible) {
+ 	if (visible && server->width == 0) {
+ 		return;
+ 	}
++	bool was = server->osk_visible;	/* (ztOS 0401) */
+ 	if (visible != server->osk_visible) {
+ 		wlr_log(WLR_INFO, "keyboard %s%s", visible ? "shown" : "hidden",
+ 			visible && server->osk_terminal ? " (terminal row)" : "");
+@@ -9810,15 +9931,17 @@ static void osk_show(struct zt_server *server, bool visible) {
+ 		draw_nav(server);	/* the search button shows the keyboard while it is up */
+ 	}
+ 	if (visible) {
++		/* ztOS 0401: coming up for a box of digits, the number pad; never
++		 * left up for what is not such a box (Hyperscan over an app) */
++		if (!osk_pad_wanted(server)) {
++			server->osk_numeric = false;
++		} else if (!was) {
++			server->osk_numeric = true;
++		}
+ 		osk_layout(server);
+ 		draw_osk(server);
+ 	} else {
+-		server->osk_shift = server->osk_ctrl = server->osk_alt = false;
+-		server->osk_caps = false;	/* ztOS 0040: put away, caps lock goes */
+-		server->osk_symbols = false;
+-		server->osk_symbols2 = false;
+-		server->osk_emoji = false;
+-		server->key_prefix[0] = 0;
++		osk_reset(server);	/* (ztOS 0401: what was written out here) */
+ 	}
+ 	/* an app moving itself with the keyboard is a frame or two late to the
+ 	 * screen (it draws, then we do): the keyboard waits for it */
+@@ -10116,6 +10239,9 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
+     bg_reload();
+     if (toplevel) toplevel->background_hidden = false;
+ 	struct zt_toplevel *t, *previous = server->shown;
++	if (toplevel != previous) {
++		server->osk_kind = OSK_TEXT;	/* ztOS 0401: the last app's box is not this one's */
++	}
+ 	wl_list_for_each(t, &server->toplevels, link) {
+ 		if (t->mapped) {
+ 			wlr_xdg_toplevel_set_activated(t->xdg_toplevel, t == toplevel);
+@@ -11477,6 +11603,7 @@ static void hyper_tap(struct zt_server *server, double x, double y) {
+ 
+ /* shift as it is with no key just typed: down only under caps lock, on the letters */
+ static bool osk_caps_shift(struct zt_server *server) {
++	if (server->osk_numeric) return false;	/* ztOS 0401: never on the number pad */
+ 	return server->osk_caps && !server->osk_symbols && !server->osk_emoji;
+ }
+ 
+@@ -11554,7 +11681,10 @@ static void osk_activate(struct zt_server *server, int index) {
+ 		break;
+ 	case ACT_PAGE:
+ 		server->osk_emoji = false;
+-		server->osk_symbols = !server->osk_symbols;
++		/* ztOS 0401: the pad's "abc": the letters, and from them "&123" is
++		 * the symbols as ever (the pad comes back with the next box) */
++		server->osk_symbols = server->osk_numeric ? false : !server->osk_symbols;
++		server->osk_numeric = false;
+ 		server->osk_symbols2 = false;
+ 		server->osk_shift = osk_caps_shift(server);	/* (ztOS 0040) */
+ 		osk_layout(server);
+@@ -12046,9 +12176,39 @@ static bool input_box(struct zt_server *server, struct zt_text_input *ti, double
+ 	return true;
+ }
+ 
++/* ztOS (Galaxy S10), 0401: what a text input's box takes, from the content
++ * purpose its app gave (GTK, Qt, a browser): digits, a number or a PIN, the
++ * number pad; a phone number, the phone pad; anything else, or no purpose
++ * given, text. */
++static int input_kind(struct zt_text_input *ti) {
++	if (!(ti->input->current.features & WLR_TEXT_INPUT_V3_FEATURE_CONTENT_TYPE)) {
++		return OSK_TEXT;
++	}
++	switch (ti->input->current.content_type.purpose) {
++	case TI_PURPOSE_DIGITS:
++	case TI_PURPOSE_NUMBER:
++	case TI_PURPOSE_PIN:
++		return OSK_DIGITS;
++	case TI_PURPOSE_PHONE:
++		return OSK_PHONE;
++	default:
++		return OSK_TEXT;
++	}
++}
++
+ static void text_input_commit(struct wl_listener *listener, void *data) {
+ 	struct zt_text_input *ti = wl_container_of(listener, ti, commit);
+ 	struct zt_server *server = ti->server;
++	/* ztOS 0401: the app in front went to another of its boxes with no
++	 * enable between (one that takes something else): its first page */
++	if (ti->input->current_enabled && server->shown &&
++			ti->input->focused_surface == server->shown->xdg_toplevel->base->surface) {
++		int kind = input_kind(ti);
++		if (kind != server->osk_kind) {
++			server->osk_kind = kind;
++			osk_fresh(server);
++		}
++	}
+ 	double bottom;
+ 	if (!input_box(server, ti, &bottom)) {
+ 		return;
+@@ -12079,6 +12239,12 @@ static void text_input_enable(struct wl_listener *listener, void *data) {
+ 		 * was, and a line below it is kept in view */
+ 		server->osk_box_bottom = server->client_tap_y + 36;
+ 	}
++	/* ztOS 0401: a box newly entered: what it takes, and the keyboard's
++	 * first page even when it was up for the box before */
++	server->osk_kind = input_kind(ti);
++	if (server->osk_visible) {
++		osk_fresh(server);
++	}
+ 	osk_show(server, true);
+ }
+ 
+@@ -12115,6 +12281,7 @@ static struct zt_text_input *enabled_input(struct zt_server *server, struct wlr_
+ static void text_input_disable(struct wl_listener *listener, void *data) {
+ 	struct zt_text_input *ti = wl_container_of(listener, ti, disable);
+ 	ti->server->osk_pending = false;
++	ti->server->osk_kind = OSK_TEXT;	/* ztOS 0401: no box any more */
+ 	if (!ti->server->osk_terminal) {
+ 		osk_show(ti->server, false);
+ 	}
+@@ -15949,7 +16116,8 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+             return;
+         }
+         double dot_y = server->height - NAV_H - server->osk_h + osk_dot_y(server);
+-        if (!server->auth_active && hypot(x - osk_dot_x(server), y - dot_y) <= 14) {
++        if (!server->auth_active && !server->osk_numeric &&	/* (ztOS 0401: no dot on the pad) */
++                hypot(x - osk_dot_x(server), y - dot_y) <= 14) {
+             /* Existing key contacts must not commit when trackpad mode starts. */
+             for (int i = 0; i < MAX_TOUCH; i++)
+                 if (server->touches[i].used && server->touches[i].role == ROLE_KEY)
+@@ -16106,11 +16274,13 @@ static void touch_begin(struct zt_server *server, int32_t id, double x, double y
+ 			if (!field || !input_box(server, field, &server->osk_box_bottom)) {
+ 				server->osk_box_bottom = server->client_tap_y + 36;
+ 			}
++			server->osk_kind = field ? input_kind(field) : OSK_TEXT;	/* ztOS 0401 */
+ 			osk_show(server, true);
+ 		} else if (!server->osk_visible && (field = field_tapped(server, surface, sy))) {
+ 			/* the keyboard put away while the field kept its focus: a tap
+ 			 * on that field brings it back, though no enable comes again */
+ 			input_box(server, field, &server->osk_box_bottom);
++			server->osk_kind = input_kind(field);	/* ztOS 0401 */
+ 			osk_show(server, true);
+ 		}
+ 	}
+@@ -17281,9 +17451,22 @@ static void ctl_command(struct zt_server *server, char *line) {
+ 			if (show && sscanf(line + 8, "%lf", &y) == 1) {
+ 				server->osk_box_bottom = y;	/* where the box ends, in the app */
+ 			}
++			/* ztOS (Galaxy S10), 0401: "osk show N [new] [kind=digits|phone]".
++			 * "new": the focus went to another box (the line alone, as
++			 * before, may be the same box that moved: nothing changes
++			 * then); kind: what the box takes, text when not said. */
++			bool fresh = false;
++			int kind = show ? osk_words(line + 8, &fresh) : OSK_TEXT;
++			if (kind != server->osk_kind) {
++				fresh = true;
++			}
++			server->osk_kind = kind;
+ 			if (show != server->osk_visible) {
+ 				osk_show(server, show);
+ 			} else {
++				if (show && fresh) {
++					osk_fresh(server);	/* another box: its first page */
++				}
+ 				osk_lift(server);	/* the same keyboard, another box (or it moved) */
+ 			}
+ 		}
+@@ -21144,6 +21327,30 @@ static int render_to_files(struct zt_server *server, const char *dir) {
+     osk_layout(server);
+     draw_osk(server);
+     server->osk_symbols = server->osk_symbols2 = false;
++	{
++		/* ztOS (Galaxy S10), 0401: the number pad and the phone pad
++		 * (keyboard-digits, keyboard-phone), and in the journal what the
++		 * control pipe's words give and how many keys each page has */
++		bool f1, f2, f3, f4;
++		int k1 = osk_words(" 300", &f1), k2 = osk_words(" 300 new", &f2),
++			k3 = osk_words(" 300 new kind=digits", &f3), k4 = osk_words(" 300 kind=phone later=1", &f4);
++		double letters_h = server->osk_h;
++		server->osk_kind = OSK_DIGITS;
++		server->osk_numeric = true;
++		osk_layout(server);
++		g_dump_name = "keyboard-digits";
++		draw_osk(server);
++		int n_digits = server->n_keys;
++		double digits_h = server->osk_h;
++		server->osk_kind = OSK_PHONE;
++		osk_layout(server);
++		g_dump_name = "keyboard-phone";
++		draw_osk(server);
++		wlr_log(WLR_INFO, "render: pad: words %d%d %d%d %d%d %d%d; keys %d %d; height %.0f %.0f %.0f",
++			k1, f1, k2, f2, k3, f3, k4, f4, n_digits, server->n_keys, letters_h, digits_h, server->osk_h);
++		server->osk_kind = OSK_TEXT;
++		osk_reset(server);
++	}
+     g_dump_name = "keyboard-terminal";
+     server->osk_terminal = true;
+     osk_layout(server);

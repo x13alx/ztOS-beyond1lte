@@ -163,10 +163,18 @@ attend 1 "recovery-apres ARRET : mode de la réinstallation illisible" env PATH=
 # script (sinon les tabulations lancent la complétion et figent la session :
 # défaut vu par x13alx le 2026-12-12), fin dès la ligne VERDICT (053-defauts)
 P1=$D/scripts/verdict-052-systeme.ps1
-a=$(grep -n "Send-Ligne 'set +o emacs +o vi; stty -echo'" "$P1" | cut -d: -f1)
+a=$(grep -n "Send-Ligne 'set +o emacs +o vi; stty -echo; PS2='" "$P1" | cut -d: -f1)
 b=$(grep -n 'Send-Ligne "bash -s \$Version \$Boot \$BootImage <<' "$P1" | cut -d: -f1)
 [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && bon || mauvais "ps1 : édition de ligne pas coupée avant le script"
 grep -q "Send-Ligne 'exit'" "$P1" && grep -q 'BaseStream.Close()' "$P1" && ! grep -q "Start-Sleep -Milliseconds 500\$" <(sed -n '/Send-Ligne .exit./,$p' "$P1") && bon || mauvais "ps1 : fin de session"
+# 0.6 : le verdict est la seule ligne affichée, il arrivait derrière les invites
+# de suite de bash (« > ») et une séquence OSC : invite vidée avant l'envoi
+# (ci-dessus, PS2=), séquences retirées et invites acceptées par le .ps1 (joué
+# pour de vrai par scripts/test-verdict-systeme.ps1, côté Windows), et une
+# ligne vide avant le verdict dans le script du téléphone
+grep -qF "(?:> ?)*(VERDICT systeme (?:OK|ARRET)[^\n]*)\n'" "$P1" && grep -qF '$v = Get-Verdict $recu.ToString()' "$P1" && grep -qF "'\][^\x07\x1B]*(?:\x07|'" "$P1" && ! grep -q "'(?m)^VERDICT systeme" "$P1" && bon || mauvais "ps1 : motif du verdict (invite, invites de suite, séquences d'échappement)"
+# 0.6 : VERSION_ID attendu = ZTOS_VERSION plus « -ZTOS_STAGE », comme version.sh
+grep -qF "\$vf['ZTOS_VERSION'] + \$(if (\$vf['ZTOS_STAGE']) { '-' + \$vf['ZTOS_STAGE'] } else { '' })" "$P1" && bon || mauvais "ps1 : VERSION_ID attendu sans l'étape"
 
 # --- le téléphone : verdict-052-systeme.sh dans une fausse racine ----------
 R=$T/r
@@ -197,6 +205,12 @@ tel() { env ZV_R="$R" ZV_FINDMNT="$T/findmnt" ZV_SYSTEMCTL="$T/systemctl" ZV_UNA
 attend 0 "VERDICT systeme OK : ztOS 0.5.2, noyau #103 .*données gardées (sda31, .* 4 disques et partitions en ro=1, 0 unité" tel 0.5.2 103
 attend 1 "systeme ARRET : usage" tel 0.5.2
 attend 1 "ARRET : os-release dit VERSION_ID « 0.5.2 », attendu 0.5.1" tel 0.5.1 103
+# 0.6 : os-release porte l'étape (« 0.5.2-alpha ») ; l'attendu doit la porter aussi
+osr 0.5.2-alpha "7.3.7-ztos0.5.2-beyond1lte #103"
+attend 0 "VERDICT systeme OK : ztOS 0.5.2-alpha, noyau #103 " tel 0.5.2-alpha 103
+attend 1 "ARRET : os-release dit VERSION_ID « 0.5.2-alpha », attendu 0.5.2 : l'étape manque dans la valeur attendue (donner « 0.5.2-alpha »)" tel 0.5.2 103
+attend 1 "ARRET : os-release dit VERSION_ID « 0.5.2-alpha », attendu 0.5.20$" tel 0.5.20 103
+osr 0.5.2 "7.3.7-ztos0.5.2-beyond1lte #103"
 UV="#97 SMP" attend 1 "ARRET : noyau en marche « #97 », attendu #103" tel 0.5.2 103
 osr 0.5.2 "7.3.7-ztos0.5.2-beyond1lte #102"
 attend 1 "ARRET : ZTOS_KERNEL « 7.3.7-ztos0.5.2-beyond1lte #102 »" tel 0.5.2 103

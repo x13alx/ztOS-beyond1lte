@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy S10 (beyond1lte), ztOS 0.6: the socle, step S6: CPU frequency
+ * scaling by the kernel through the ACPM, and the cooling of the BIG and MID
+ * thermal zones (docs/versions/06-socle.md section 19, docs/etudes/
+ * etude-06-socle-securite.md 1.1).
+ * Included by scripts/build-boot-b1lte.sh only with SOCLE=1 AND TMU=1, after
+ * exynos9820-beyond1lte-socle.dtsi and exynos9820-beyond1lte-tmu.dtsi.
+ *
+ * What it does on the phone, without the witness /var/lib/ztos/socle.on:
+ * nothing. The driver of the "dvfs" node (zt_cpufreq_exynos9820, a module,
+ * blacklisted) is loaded by zsocle-b1lte only with the witness; the node is
+ * a child of the ACPM node, so its device does not even exist until the
+ * kernel has taken the ACPM. Without a cpufreq driver the CPUs register no
+ * cooling device, and the cooling maps below stay unbound: the thermal zones
+ * work as in the installed BOOT (trip seen, nothing lowered).
+ *
+ * Values, per cluster (all in service on this phone through zacpm-b1lte.sh
+ * and zgov-b1lte since ztOS 0.5.1; docs/etudes/etude-dvfs.md 3.1, 3.2, 5.4):
+ *   - ztos,domain: the DVFS domain of the APM: cpucl0 2, cpucl1 3, cpucl2 4
+ *     (Samsung a412cfaf8 cal-if/exynos9820/acpm_dvfs_exynos9820.h; B0
+ *     e4852ec3 drivers/clk/samsung/clk-acpm.c);
+ *   - ztos,pll: PLL_CON0 of the cluster, READ only: little PLL_CPUCL0
+ *     0x1d020160, or APLL_CPUCL0 0x1d020100 when bit 0 of MUX_PLL_CPUCL0
+ *     0x1d021008 is set; mid 0x1d030120; big 0x1d120120 (Samsung
+ *     cmucal-sfr.c; read on 2026-12-14: 442, 507 and 520 MHz,
+ *     docs/materiel/releves-06-preparatifs.md section 3);
+ *   - ztos,floor-khz: 442, 507, 520 MHz, the lowest level;
+ *   - ztos,ceiling-khz: 1 053, 1 222, 1 378 MHz, the level S-Boot leaves and
+ *     the "Standard" ceiling of zgov-b1lte: levels above are boost levels
+ *     (off until /sys/devices/system/cpu/cpufreq/boost is set);
+ *   - ztos,max-khz: 1 950 (stock max-freq, releves/06-live.dts l.13209),
+ *     2 210, 2 080 MHz (the big cores never above the HIU threshold):
+ *     levels above are never in the table.
+ * ztos,acpm-channel 0: the DVFS channel (releves/06-live.dts l.7578-7582;
+ * completion by polling, read on 2026-12-14). ztos,fvmap 0x29000: the
+ * firmware's frequency table in the APM SRAM (0x1ec00 + 0xa400), read only.
+ * No operating-points table: the levels are read on this chip, not copied.
+ * No assigned-clock-rates anywhere: nothing is asked at boot.
+ *
+ * Cooling: the passive trips of the stock ROM (83 degrees, BIG and MID) now
+ * lower their own cluster, every state allowed; the G3D's (88 degrees) lowers
+ * the GPU through panfrost's devfreq. LITTLE and ISP have no passive trip in
+ * the stock tree.
+ *
+ * The G3D (step S6 bis, 06-socle.md section 23): node "g3d", driver
+ * zt_g3d_exynos9820 (a module, blacklisted, loaded by zsocle-b1lte with the
+ * witness only). Domain 10 (Samsung acpm_dvfs_exynos9820.h, dvfs_g3d);
+ * PLL_G3D 0x1a240140, read only (read on this phone: 0x80600412, 156 MHz);
+ * floor 156 MHz (S-Boot), max 572 MHz (decision 2 on the GPU). The GPU node
+ * itself is NOT changed here, only "#cooling-cells": without the witness the
+ * GPU keeps its fixed 156 MHz clock and has no devfreq, as today. With the
+ * witness, the driver points the GPU node at its clock and at
+ * zt_gpu_opp (an OF changeset, before zgpu-b1lte loads panfrost), after
+ * checking every OPP against the firmware's table. The OPP rates are the G3D
+ * levels read in the APM SRAM on this phone (zacpm[dvfs-on], 2026-12-14:
+ * 702 676 650 598 572 433 377 325 260 200 156 100 MHz), from 156 to 572;
+ * no voltage (the firmware picks it).
+ *
+ * Written for ztOS (Galaxy S10) by x13alx, with Claude (Anthropic),
+ * 2026-12-14.
+ */
+
+#include <dt-bindings/thermal/thermal.h>
+
+&acpm_ipc {
+	zt_dvfs: dvfs {
+		compatible = "ztos,exynos9820-cpufreq";
+		ztos,acpm-channel = <0>;
+		ztos,fvmap = <0x29000>;
+
+		little {
+			ztos,domain = <2>;
+			cpus = <&cpu0 &cpu1 &cpu2 &cpu3>;
+			ztos,pll = <0x1d020160>;
+			ztos,pll-mux = <0x1d021008>;
+			ztos,pll-alt = <0x1d020100>;
+			ztos,floor-khz = <442000>;
+			ztos,ceiling-khz = <1053000>;
+			ztos,max-khz = <1950000>;
+		};
+
+		mid {
+			ztos,domain = <3>;
+			cpus = <&cpu4 &cpu5>;
+			ztos,pll = <0x1d030120>;
+			ztos,floor-khz = <507000>;
+			ztos,ceiling-khz = <1222000>;
+			ztos,max-khz = <2210000>;
+		};
+
+		big {
+			ztos,domain = <4>;
+			cpus = <&cpu6 &cpu7>;
+			ztos,pll = <0x1d120120>;
+			ztos,floor-khz = <520000>;
+			ztos,ceiling-khz = <1378000>;
+			ztos,max-khz = <2080000>;
+		};
+	};
+
+	zt_g3d: g3d {
+		compatible = "ztos,exynos9820-g3d";
+		#clock-cells = <0>;
+		ztos,acpm-channel = <0>;
+		ztos,fvmap = <0x29000>;
+		ztos,domain = <10>;
+		ztos,pll = <0x1a240140>;
+		ztos,floor-khz = <156000>;
+		ztos,max-khz = <572000>;
+		ztos,gpu = <&gpu>;
+		ztos,opp-table = <&zt_gpu_opp>;
+	};
+};
+
+/* referenced by the driver only (OF changeset with the witness) */
+&zt_dvfs {
+	ztos,g3d-clock = <&zt_g3d>;
+};
+
+/ {
+	zt_gpu_opp: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-156000000 {
+			opp-hz = /bits/ 64 <156000000>;
+		};
+		opp-200000000 {
+			opp-hz = /bits/ 64 <200000000>;
+		};
+		opp-260000000 {
+			opp-hz = /bits/ 64 <260000000>;
+		};
+		opp-325000000 {
+			opp-hz = /bits/ 64 <325000000>;
+		};
+		opp-377000000 {
+			opp-hz = /bits/ 64 <377000000>;
+		};
+		opp-433000000 {
+			opp-hz = /bits/ 64 <433000000>;
+		};
+		opp-572000000 {
+			opp-hz = /bits/ 64 <572000000>;
+		};
+	};
+};
+
+&gpu {
+	#cooling-cells = <2>;
+};
+
+&cpu0 { #cooling-cells = <2>; };
+&cpu1 { #cooling-cells = <2>; };
+&cpu2 { #cooling-cells = <2>; };
+&cpu3 { #cooling-cells = <2>; };
+&cpu4 { #cooling-cells = <2>; };
+&cpu5 { #cooling-cells = <2>; };
+&cpu6 { #cooling-cells = <2>; };
+&cpu7 { #cooling-cells = <2>; };
+
+/ {
+	thermal-zones {
+		big-thermal {
+			cooling-maps {
+				map0 {
+					trip = <&big_passif>;
+					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		g3d-thermal {
+			cooling-maps {
+				map0 {
+					trip = <&g3d_passif>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		mid-thermal {
+			cooling-maps {
+				map0 {
+					trip = <&mid_passif>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+	};
+};

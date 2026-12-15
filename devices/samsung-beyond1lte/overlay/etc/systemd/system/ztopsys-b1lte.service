@@ -1,0 +1,17 @@
+# Galaxy S10 (beyond1lte) : les interruptions système (topsys) de la
+# MAX77705 au démarrage (0.6, partie A, branche 06-max77705-irq). SIMULATION par défaut (règle 11) : aucun
+# module chargé tant que topsys.on n'existe pas (/var/lib/ztos d'abord, puis
+# /etc/ztos ; accord de x13alx) ;
+# coupure : topsys.off (l'un ou l'autre dossier, l'emporte toujours) ; garde anti-boucle
+# commune (zgarde-b1lte). Voir /usr/local/sbin/ztopsys-b1lte. Écrit pour ztOS
+# beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-12. Activé par
+# layer.sh (lien dans multi-user.target.wants), pas par [Install].
+[Unit]
+Description=ztopsys-b1lte (Galaxy S10) : topsys de la MAX77705 au démarrage
+After=systemd-udevd.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ztopsys-b1lte charger
+TimeoutStartSec=60

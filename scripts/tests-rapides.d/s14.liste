@@ -1,0 +1,13 @@
+# shell 14 (son), 0.6 : les essais de ses lots, natifs, quelques secondes chacun
+# (son-appel, micro, son-jack : déjà dans tests-rapides.sh ; zcodec-ecran : s01-demandes)
+zson|test-zson-b1lte.sh|
+son-bt|test-son-bt-b1lte.sh|
+son-bt-appel|test-son-bt-appel-b1lte.sh|
+seance-son-appel|test-seance-son-appel.sh|
+son-capture-appel|test-son-capture-appel-b1lte.sh|
+son-alarme|test-son-alarme-b1lte.sh|
+juge-seance-son|test-juge-seance-son.sh|
+son-endurance|test-son-endurance-b1lte.sh|
+son-vol0db|test-son-vol0db-b1lte.sh|
+zson-alarme|test-zson-alarme-b1lte.sh|
+son-m3|test-son-m3-b1lte.sh|

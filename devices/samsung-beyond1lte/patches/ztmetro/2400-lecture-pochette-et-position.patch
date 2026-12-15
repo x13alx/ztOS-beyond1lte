@@ -1,0 +1,144 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 2400 de ztMETRO (ztnotifyd : la
+pochette, la durée et la position de ce qui joue, pour la carte du centre de
+notifications et la rangée de l'écran verrouillé de la maquette v6 ; champs de
+la ligne « media » nettoyés avant d'être assemblés).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132,
+0300 à 0303 (seul 0046 touche avant lui notifyd/ztnotifyd.c).
+Licence : celle du fichier modifié, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s24-musique, ztOS 0.6, shell 24 ; docs/etudes/etude-06-musique.md,
+parties 3.9 et 3.10, question 6). Banc : applis/musique/tests/test-chaine-mpris.py
+(le vrai ztnotifyd et le vrai playerctl contre le démon de Musique).
+- Après la ligne « media », une ligne « mediainfo POCHETTE|DUREE_MS|POSITION_MS|
+  INSTANT_MS » pour le lecteur montré : la pochette en chemin de fichier (vide
+  sans pochette locale), la durée (0 si inconnue), la position lue à INSTANT_MS
+  (CLOCK_MONOTONIC, ms). Le shell calcule la position du moment lui-même :
+  aucun tic, comme pour le reste de la lecture.
+- La ligne n'est envoyée que s'il y a un lecteur, et seulement aux moments où
+  ztnotifyd regarde déjà (un lecteur a dit quelque chose). Un shell qui ne la
+  connaît pas l'ignore (ctl_command n'a pas de cas par défaut).
+- Le signal Seeked d'un lecteur fait regarder à nouveau : un saut dans le
+  morceau ne change aucune propriété, seule la position bouge.
+- Défaut du 0046 corrigé : les champs étaient assemblés avec « | » puis
+  redécoupés avant d'être nettoyés ; un titre contenant « | » décalait
+  l'artiste et le nom du lecteur (« Une Artiste/ztmusique »), et les boutons
+  du shell (playerctl -p) visaient un lecteur inexistant. Chaque champ est
+  maintenant rendu sûr avant l'assemblage, par plain() et non clean() : un
+  titre contenant « < » (« Morceau <Live> ») n'est plus amputé.
+- Coût : deux champs de plus dans la même commande playerctl ; aucun
+  processus de plus.
+
+Recalé le 2026-12-14 par le shell 1 sur 0405 (shell 4) : la découpe des champs
+de 0405 (media_out) est gardée ; 2400 n'ajoute plus que la durée, la position,
+la pochette et la ligne « mediainfo ».
+
+--- a/notifyd/ztnotifyd.c
++++ b/notifyd/ztnotifyd.c
+@@ -41,6 +41,15 @@
+  * its own, for the tests (sd-bus does not connect under qemu-user). The shell
+  * shows what is playing in the action centre and on the lock screen too.
+  *
++ * ztOS 2400 (0.6, 2026-12-14): with the "media" line, a second one for the
++ * card of the action centre as the v6 mock-up draws it (art, progress bar):
++ * "mediainfo ART|LENGTH_MS|POSITION_MS|AT_MS". ART is a file path or empty;
++ * LENGTH_MS 0 when unknown; the position was POSITION_MS at AT_MS
++ * (CLOCK_MONOTONIC, ms), so while it plays the shell draws
++ * POSITION_MS + (now - AT_MS) itself: nothing ticks. It is told after "media",
++ * only when there is a player; a shell that does not know it ignores it.
++ * A player's Seeked signal is now a reason to look again (the position moved).
++ *
+  * Modified for ztOS (Galaxy S10), 2026-12-14 (0405): nothing from outside ends
+  * a line to the shell any more. An album art path (file://, its escapes
+  * undone) with a newline or a "|" in it is not used (path_fit): its newline
+@@ -209,6 +218,7 @@ static const sd_bus_vtable notifications
+ 
+ static long media_look_at;	/* a player said something: look, a moment later */
+ static char media_told[400];
++static char info_told[500];	/* ztOS 2400: the last "mediainfo" line */
+ 
+ static int media_changed(sd_bus_message *m, void *userdata, sd_bus_error *error)
+ {
+@@ -382,18 +392,29 @@ static void media_out(char *out, size_t
+ }
+ 
+ /* playerctl knows every player's dialect; asked once per change, for all of them. */
++/* ztOS 2400: microseconds as playerctl writes them ("212000000", or empty) to ms */
++static long long us_to_ms(const char *s)
++{
++	char *end;
++	long long v = strtoll(s, &end, 10);
++	return end != s && v > 0 ? v / 1000 : 0;
++}
++
+ static void media_look(void)
+ {
+-	char line[1400], out[400], cur[4][300] = { "", "", "", "" };
++	char line[1400], out[400], cur[4][300] = { "", "", "", "" }, info[500] = "";
+ 	int best = 0;
+ 	for (int i = 0; i < MAX_PLAYERS; i++)
+ 		told[i].seen = false;
++	/* ztOS 2400: the length and the position too, and when the position was read */
++	long read_at = now_ms();
+ 	FILE *p = popen("playerctl -a metadata --format "
+-		"'{{playerInstance}}\x1f{{status}}\x1f{{title}}\x1f{{artist}}\x1f{{album}}\x1f{{mpris:artUrl}}' 2>/dev/null", "r");
++		"'{{playerInstance}}\x1f{{status}}\x1f{{title}}\x1f{{artist}}\x1f{{album}}\x1f{{mpris:artUrl}}"
++		"\x1f{{mpris:length}}\x1f{{position}}' 2>/dev/null", "r");
+ 	while (p && fgets(line, sizeof(line), p)) {
+-		char *f[6] = { line, "", "", "", "", "" };
++		char *f[8] = { line, "", "", "", "", "", "", "" };
+ 		line[strcspn(line, "\n")] = 0;
+-		for (int k = 1; k < 6; k++) {
++		for (int k = 1; k < 8; k++) {
+ 			char *sep = strchr(f[k - 1], '\x1f');
+ 			if (!sep)
+ 				break;
+@@ -412,6 +433,12 @@ static void media_look(void)
+ 			snprintf(cur[1], sizeof(cur[1]), "%.299s", f[2]);
+ 			snprintf(cur[2], sizeof(cur[2]), "%.299s", f[3]);
+ 			snprintf(cur[3], sizeof(cur[3]), "%.299s", f[0]);
++			/* ztOS 2400: a file's art only (a web one is the tile's, once fetched) */
++			char art[330], a[330];
++			art_path(art, sizeof(art), f[5]);
++			plain(a, sizeof(a), art);
++			snprintf(info, sizeof(info), "mediainfo %s|%lld|%lld|%ld", a, us_to_ms(f[6]),
++				us_to_ms(f[7]), read_at);
+ 		}
+ 	}
+ 	if (p)
+@@ -432,6 +459,15 @@ static void media_look(void)
+ 		shell_tell("%s", out);
+ 		fprintf(stderr, "ztnotifyd: %.60s\n", out);
+ 	}
++	/* ztOS 2400: after "media", so that a shell has the player before its details.
++	 * The instant changes at each look: told at each look that finds a player,
++	 * and looks happen only when a player says something. */
++	if (best && strcmp(info, info_told)) {
++		snprintf(info_told, sizeof(info_told), "%s", info);
++		shell_tell("%s", info);
++	} else if (!best) {
++		info_told[0] = 0;
++	}
+ }
+ 
+ /* ---- 3. push ---------------------------------------------------------------- */
+@@ -697,6 +733,9 @@ int main(int argc, char **argv)
+ 			"arg0namespace='org.mpris.MediaPlayer2'", media_changed, NULL);
+ 		sd_bus_add_match(bus, NULL, "type='signal',path='/org/mpris/MediaPlayer2',"
+ 			"interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'", media_changed, NULL);
++		/* ztOS 2400: a jump in the track says nothing else; the position has moved */
++		sd_bus_add_match(bus, NULL, "type='signal',path='/org/mpris/MediaPlayer2',"
++			"interface='org.mpris.MediaPlayer2.Player',member='Seeked'", media_changed, NULL);
+ 		media_look_at = now_ms() + 1000;
+ 	}
+ 	push_config();
+@@ -706,6 +745,7 @@ int main(int argc, char **argv)
+ 		if (resend) {
+ 			resend = 0;
+ 			media_told[0] = 0;
++			info_told[0] = 0;	/* ztOS 2400 */
+ 			for (int i = 0; i < MAX_PLAYERS; i++)
+ 				told[i].sent[0] = 0;
+ 			media_look_at = now_ms() + 300;

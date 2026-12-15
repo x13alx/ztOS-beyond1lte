@@ -19,12 +19,48 @@
 # VERSION_ID = ZTOS_VERSION, plus « -ZTOS_STAGE » s'il y a une étape (comme
 # scripts/version.sh ; corrige l'écart « 0.5.2 » contre « 0.5.2-alpha »), et
 # le numéro du BOOT = ZTOS_BOOT.
+#
+# 2026-12-14 (0.6, shell 2) : le script du téléphone n'affiche qu'UNE ligne, le
+# verdict ; elle arrivait collée derrière l'invite de bash, ses invites de
+# suite (« > », une par ligne du script envoyé) et une séquence d'échappement
+# (OSC 3008, le contexte que bash annonce avant chaque commande), vu dans les
+# deux relevés bruts du 2026-12-13 : pas reconnue, 7 min d'attente, puis « pas
+# de verdict ». Trois corrections : l'invite de suite est vidée avant l'envoi
+# (PS2=) ; le script du téléphone passe à la ligne avant son verdict ; et ici
+# les séquences d'échappement sont retirées avant la recherche, qui accepte le
+# verdict derrière une invite. Deux modes sans téléphone, pour
+# scripts\test-verdict-systeme.ps1 :
+#   -Attendu          affiche les valeurs attendues (VERSION), sans rien ouvrir
+#   -Rejoue FICHIER   cherche le verdict dans un relevé brut déjà enregistré
 param(
 	[string]$Port = '',
 	[string]$Version = '',
 	[int]$Boot = 0,
-	[int]$BootImage = 0
+	[int]$BootImage = 0,
+	[switch]$Attendu,
+	[string]$Rejoue = ''
 )
+# La ligne du verdict, une fois les séquences d'échappement retirées : en
+# début de ligne, ou derrière une invite (« … $ » ou « … # ») et des invites de
+# suite (« > > > VERDICT … »). Jamais au milieu d'une ligne de script renvoyée
+# en écho : là, le mot est précédé d'autre chose. La ligne doit être finie
+# (retour à la ligne reçu).
+$MotifVerdict = '(?m)^(?:[^\n]{0,120}[$#] )?(?:> ?)*(VERDICT systeme (?:OK|ARRET)[^\n]*)\n'
+function Get-Verdict([string]$t) {
+	$e = [string][char]27
+	$t = $t -replace "`r", ''
+	$t = [regex]::Replace($t, $e + '\][^\x07\x1B]*(?:\x07|' + $e + '\\)', '')	# OSC … ST ou BEL
+	$t = [regex]::Replace($t, $e + 'P[^\x1B]*' + $e + '\\', '')	# DCS … ST
+	$t = [regex]::Replace($t, $e + '\[[0-9;?!]*[ -/]*[@-~]', '')	# CSI
+	$t = [regex]::Replace($t, $e + '[78=>]', '')
+	return [regex]::Match($t, $MotifVerdict).Groups[1].Value
+}
+if ($Rejoue) {
+	$v = Get-Verdict (Get-Content -Raw -Encoding utf8 $Rejoue)
+	if (-not $v) { Write-Host "VERDICT systeme ARRET : pas de verdict dans $Rejoue"; exit 1 }
+	Write-Host $v
+	if ($v -match '^VERDICT systeme OK') { exit 0 } else { exit 1 }
+}
 $ErrorActionPreference = 'Stop'
 $racine = Split-Path -Parent $PSScriptRoot
 if (-not $Version -or $Boot -eq 0) {
@@ -36,7 +72,9 @@ if (-not $Version -or $Boot -eq 0) {
 	if (-not $Version) { $Version = $vf['ZTOS_VERSION'] + $(if ($vf['ZTOS_STAGE']) { '-' + $vf['ZTOS_STAGE'] } else { '' }) }
 	if ($Boot -eq 0) { $Boot = [int]$vf['ZTOS_BOOT'] }
 }
-$script = Join-Path $racine 'scripts\telephone\verdict-052-systeme.sh'
+if ($BootImage -eq 0) { $BootImage = $Boot }
+if ($Attendu) { Write-Host "attendu : VERSION_ID=$Version BOOT=$Boot image=$BootImage"; exit 0 }
+$script =Join-Path $racine 'scripts\telephone\verdict-052-systeme.sh'
 $dossier = Join-Path $racine 'releves\installation-052'
 New-Item -ItemType Directory -Force $dossier | Out-Null
 $brut = Join-Path $dossier ("systeme-{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
@@ -94,17 +132,23 @@ try {
 	# tabulation du script lance la complétion de bash (« Display all …
 	# possibilities? »), qui avale la suite et fige la session sans rien
 	# afficher (défaut vu par x13alx le 2026-12-12). Les tabulations passent alors
-	# telles quelles.
-	Send-Ligne 'set +o emacs +o vi; stty -echo'
+	# telles quelles. PS2 vidé : plus d'invite « > » à chaque ligne du script
+	# envoyé, la ligne du verdict arrive seule sur sa ligne.
+	Send-Ligne 'set +o emacs +o vi; stty -echo; PS2='
 	Start-Sleep -Milliseconds 500
-	if ($BootImage -eq 0) { $BootImage = $Boot }
 	Send-Ligne "bash -s $Version $Boot $BootImage <<'ZV052FIN'"
 	foreach ($l in ($texte -split "`n")) { Send-Ligne $l; Start-Sleep -Milliseconds 15 }
 	Send-Ligne 'ZV052FIN'
 	Write-Host "relevé en cours sur le téléphone (au plus 7 min ; l'attente de fin de démarrage compte)…"
 	# fin dès la ligne VERDICT reçue, sans attendre la fin de la session
-	$ok = Wait-Motif '(?m)^VERDICT systeme (OK|ARRET)[^\r\n]*\r?\n' 420
-	$v = [regex]::Match(($recu.ToString() -replace "`r", ''), '(?m)^VERDICT systeme (OK|ARRET)[^\n]*').Value
+	$v = ''
+	$fin = (Get-Date).AddSeconds(420)
+	while (-not $v -and (Get-Date) -lt $fin) {
+		[void](Wait-Motif 'VERDICT systeme (OK|ARRET)[^\n]*\n' 5)
+		$v = Get-Verdict $recu.ToString()
+		if (-not $v) { Start-Sleep -Milliseconds 500 }
+	}
+	$ok = [bool]$v
 	try { Send-Ligne 'stty echo; set -o emacs'; Send-Ligne 'exit' } catch { }
 	if (-not $ok -or -not $v) { Write-Verdict "VERDICT systeme ARRET : pas de verdict du téléphone en 7 min (relevé brut : $brut)"; exit 1 }
 	Write-Host $v

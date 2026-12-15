@@ -1,0 +1,225 @@
+ztOS (Galaxy S10, beyond1lte) : correctif 0400 de ztMETRO (animation de
+lancement : la tuile retenue est celle de l'appli lancée, plus la dernière
+tuile touchée de l'accueil).
+
+Provenance : omonullos-beyondx (https://github.com/urinbayevoff/omonullos-beyondx),
+commit b05e159, dossier ztmetro/, lui-même tiré de ztOS
+(https://github.com/Zerone-Laboratories/ztOS). S'applique après 0001 à 0132.
+Licence : celle des fichiers modifiés, GPL-2.0-or-later.
+Écrit pour ztOS beyond1lte par x13alx, avec Claude (Anthropic), 2026-12-14
+(branche 06-s04-accueil, ztOS 0.6, ligne 5.2 du récapitulatif ; étude :
+docs/etudes/etude-06-interface.md, section 5.2). Numéros 0400 à 0499 : la
+plage du shell 04 de la 0.6.
+- Cause : la tuile (tapped) ou la ligne (tapped_item) qui part la dernière
+  n'était écrite que par launch_tile et launch_item, et jamais remise à -1
+  par un lancement. Tout ce qui ouvre une appli sans toucher sa tuile
+  (« paramètres » du centre de contrôle, une notification, le sélecteur, la
+  ligne, « launch » et « focus » du tube, l'écran du PIN de la carte,
+  Hyperscan, « infos de l'appli ») retenait donc la dernière tuile touchée.
+- launch_origin : l'origine nommée par un toucher (origin_set, posé par
+  launch_tile et launch_item) est lue une fois puis oubliée. Sans nom :
+  la tuile de l'appli (tile_of, commande entière) si elle est à l'écran ;
+  la liste à l'écran, sa ligne si elle y est ; sinon aucune, et chaque
+  tuile part à son rang. Appelée par launch() à chaque lancement et par
+  show_toplevel quand l'accueil doit partir (rappel d'une appli ouverte).
+- launch_cmd ne cherche plus de tuile par strstr (« ztsettings » pouvait
+  désigner une tuile « ztsettings app X ») : launch() trouve la tuile par
+  la commande entière. « tous les paramètres » du centre de contrôle garde
+  son retour haptique (il venait de launch_tile).
+- Sans tuile retenue, l'attente de fin de départ (80 + 55 ms) n'est plus
+  comptée : start_out_ms et turn_at passent par tapped_tail_ms.
+- Inspiré de l'amont (Zerone-Laboratories/ztOS 39d6a59, launch() : origine
+  du « launch flip » nommée, lue puis remise à zéro à chaque lancement) ;
+  l'amont ne traite pas le tourniquet du portrait. Notre code.
+- Essais : scripts/test-accueil-06.sh (contrôles du texte ; launch_origin,
+  tapped_tail_ms, tile_of et turn_at extraits tels quels et essayés par le
+  gcc du PC ; --compile : ztmetro compilé dans la racine arm64).
+
+--- a/ztmetro.c
++++ b/ztmetro.c
+@@ -189,6 +189,11 @@
+  *   else. The SDK's and Android's apps, in the data, keep it.
+  * Modified for ztOS (Galaxy S10), 2026-12-12 (0113): Power Management's tile takes zbatt's
+  *   state when the gauge says "Unknown" (the kernel's gauge with no charger driver).
++ * Modified for ztOS (Galaxy S10), 2026-12-14 (0400): the tile or the row that leaves last
++ *   when an app is launched is that launch's own (launch_origin): named by a tap, else the
++ *   app's own tile or row if it is on the screen, else none. The last tile tapped no longer
++ *   stays the one held back for what the action centre, a notification, the switcher or
++ *   the control pipe opens.
+  */
+ #define _GNU_SOURCE
+ #include "core/zrnboard.h"
+@@ -1186,6 +1191,7 @@ struct zt_server {
+ 	bool vp_on;			/* a vanishing point of its own for the next quads */
+ 	float vp_x, vp_y;
+ 	int tapped;			/* tile that leaves last, or -1 */
++	bool origin_set;		/* ztOS 0400: tapped and tapped_item are the launch's own (launch_origin) */
+ 	float app_angle, app_alpha;	/* of the app in front, or the one leaving */
+ 	struct zt_toplevel *leaving;	/* still drawn while it swings out */
+ 	/* OmonullOS: the app following a finger up the line: 0 whole, 1 the
+@@ -9916,10 +9922,18 @@ static float start_rows(struct zt_server *server) {
+ 	return fmaxf(calc, (float)(visible / pitch) + 1.0f);
+ }
+ 
++/* ztOS (Galaxy S10), 0400: the tapped tile's wait and its own exit, at the
++ * end of Start's leaving: only when a tile or a row is held back. With none
++ * (launch_origin found none), Start is gone when its last tile is. */
++static float tapped_tail_ms(struct zt_server *server) {
++	return server->tapped >= 0 || server->tapped_item >= 0 ?
++		TILE_TAPPED_WAIT_MS + TILE_TAPPED_LIFE_MS : 0.0f;
++}
++
+ static float start_out_ms(struct zt_server *server) {
+ 	float rows = start_rows(server);
+ 	return TILE_ROW_MS * (rows > 1 ? rows - 1 : 0) + TILE_LEFT_MS + TILE_OUT_LIFE_MS +
+-		TILE_TAPPED_WAIT_MS + TILE_TAPPED_LIFE_MS;
++		tapped_tail_ms(server);
+ }
+ 
+ static void start_turn(struct zt_server *server, bool away, uint32_t delay) {
+@@ -10056,6 +10070,48 @@ static void line_forget(struct zt_server *server, struct zt_toplevel *toplevel)
+ 	}
+ }
+ 
++/* ztOS (Galaxy S10), 0400: the tile or the row that leaves last belongs to
++ * one launch, and to no other. Who launches from a tile or a row names it
++ * first (launch_tile, launch_item: origin_set); the name is read here once
++ * and forgotten. Everything else (the action centre, a notification, the
++ * switcher, the line, the control pipe, the SIM PIN's screen) names nothing,
++ * and used to find the last tile tapped still there, held back in its place
++ * (0.5.3, seen by x13alx). With no name: the app's own tile if Start shows it,
++ * its row if the list does, else none, and every tile leaves by its place
++ * alone. The way the upstream names where its landscape "launch flip" starts
++ * from (lf_src_kind), written here for the turnstile. */
++static void launch_origin(struct zt_server *server, const char *command) {
++	if (server->origin_set) {
++		server->origin_set = false;
++		return;
++	}
++	server->tapped = -1;
++	server->tapped_item = -1;
++	if (!command || !command[0] || retro_on(server)) {
++		return;
++	}
++	/* (on the screen as start_rows counts it: this runs with the app
++	 * already "shown", which tile_on_screen would refuse) */
++	double visible = server->height - STATUS_H - NAV_H;
++	if (server->page > 0.5f) {
++		for (int i = 0; i < server->n_items; i++) {
++			const struct app_item *it = &server->items[i];
++			if (!it->header && !it->hidden && strcmp(it->command, command) == 0 &&
++					it->y + LIST_ICON > server->list_scroll &&
++					it->y < server->list_scroll + visible) {
++				server->tapped_item = i;
++				return;
++			}
++		}
++		return;
++	}
++	int i = tile_of(server, command);
++	if (i >= 0 && server->tiles[i].y + server->tiles[i].h > server->scroll &&
++			server->tiles[i].y < server->scroll + visible) {
++		server->tapped = i;
++	}
++}
++
+ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel) {
+     bg_reload();
+     if (toplevel) toplevel->background_hidden = false;
+@@ -10134,8 +10190,12 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
+ 	line_wake(server);
+ 	bool start_was_visible = server->start_t < 0.5f;
+ 	if (anim_target(server, &server->start_t) < 0.999f) {
++		/* ztOS 0400: brought back by the switcher, the line, "focus", or
++		 * a window that came by itself: its own tile, not the last tapped */
++		launch_origin(server, toplevel->launch_command);
+ 		start_turn(server, true, 0);
+ 	}
++	server->origin_set = false;	/* (Start was away already: nothing to keep) */
+ 	const char *app_id = toplevel->xdg_toplevel->app_id;
+ 	if (!toplevel->introduced && app_id &&
+ 			(strncmp(app_id, "zt", 2) == 0 || strncmp(app_id, "zrn", 3) == 0)) {
+@@ -10217,11 +10277,15 @@ static void close_inherited(void) {
+ }
+ 
+ static void launch(struct zt_server *server, const char *command) {
++	/* ztOS 0400: which tile or row leaves last, for this launch alone; the
++	 * three ways below to a window already there keep it (origin_set) */
++	launch_origin(server, command);
+     struct zt_toplevel *existing;
+     wl_list_for_each(existing, &server->toplevels, link) {
+         if (existing->mapped && !existing->waydroid_boot && existing->launch_command[0] &&
+                 strcmp(existing->launch_command, command) == 0) {
+             server->launch_ms = now_ms();
++			server->origin_set = true;
+             show_toplevel(server, existing);
+             return;
+         }
+@@ -10239,6 +10303,7 @@ static void launch(struct zt_server *server, const char *command) {
+ 			const char *id = t->xdg_toplevel->app_id;
+ 			if (t->mapped && id && strcmp(id, want) == 0) {
+ 				server->launch_ms = now_ms();
++				server->origin_set = true;
+ 				show_toplevel(server, t);
+ 				return;
+ 			}
+@@ -10250,6 +10315,7 @@ static void launch(struct zt_server *server, const char *command) {
+ 		wl_list_for_each(t, &server->toplevels, link) {
+ 			if (t->mapped && toplevel_pid(t) == *started) {
+ 				server->launch_ms = now_ms();
++				server->origin_set = true;
+ 				show_toplevel(server, t);
+ 				return;
+ 			}
+@@ -10321,6 +10387,7 @@ static void launch_tile(struct zt_server *server, int index) {
+ 	hap(server, HAP_TAP, HG_TILES);
+ 	server->tapped = index;
+ 	server->tapped_item = -1;
++	server->origin_set = true;	/* ztOS 0400: named, for the launch that follows */
+ 	launch(server, server->tiles[index].command);
+ }
+ 
+@@ -10328,6 +10395,7 @@ static void launch_item(struct zt_server *server, int index) {
+ 	hap(server, HAP_TAP, HG_TILES);
+ 	server->tapped = -1;
+ 	server->tapped_item = index;
++	server->origin_set = true;	/* ztOS 0400 */
+ 	launch(server, server->items[index].command);
+ }
+ 
+@@ -10603,13 +10671,12 @@ static void switcher_close_all(struct zt_server *server) {
+ 	switcher_close(server);
+ }
+ 
++/* ztOS (Galaxy S10), 0400: this looked for a tile whose command had `cmd`
++ * somewhere in it (strstr) and launched that tile: "ztsettings" could be
++ * taken for a tile of "ztsettings app X", and with no such tile the last
++ * tile tapped left last. launch() now finds the app's own tile, by its whole
++ * command (launch_origin). */
+ static void launch_cmd(struct zt_server *server, const char *cmd) {
+-	for (int i = 0; i < server->n_tiles; i++) {
+-		if (strstr(server->tiles[i].command, cmd)) {
+-			launch_tile(server, i);
+-			return;
+-		}
+-	}
+ 	launch(server, cmd);
+ }
+ 
+@@ -10805,6 +10872,7 @@ static void shade_activate(struct zt_server *server, int index) {
+ 		damage(server);
+ 		break;
+ 	case 9: /* ALL SETTINGS */
++		hap(server, HAP_TAP, HG_SYSTEM);	/* ztOS 0400: (launch_cmd gave it through launch_tile) */
+ 		shade_set_open(server, false);
+ 		launch_cmd(server, "ztsettings");
+ 		break;
+@@ -18793,7 +18861,7 @@ static float turn_at(struct zt_server *server, float rows_up, float left, bool s
+ 		start -= TILE_SMALL_EARLY_MS;
+ 	}
+ 	float life = TILE_OUT_LIFE_MS;
+-	float others = server->out_ms - TILE_TAPPED_WAIT_MS - TILE_TAPPED_LIFE_MS;
++	float others = server->out_ms - tapped_tail_ms(server);	/* ztOS 0400: no wait with no tile held back */
+ 	if (tapped) {
+ 		life = TILE_TAPPED_LIFE_MS;
+ 		start = server->out_ms - life;

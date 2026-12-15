@@ -57,6 +57,35 @@
 # changement de seconde (SEC..YEAR avant, WUDR à son début) : rien à faire
 # ici ; il dure environ 4 à 15 s, sous le TimeoutSec=30 du service.
 #
+# ÉCRITURE PAR LE NOYAU (ztOS 0.6, ligne 1.7, décision de x13alx du 2026-12-14) :
+# quand le module zrtc-b1lte tient rtc0 en mode rudr ou alarme avec
+# ecrire_heure=1 (posé par /usr/local/sbin/zrtc-b1lte, sauf heure.off ou
+# zboot.heure=off), c'est le noyau qui écrit l'heure (RTC_SYSTOHC : à la
+# synchronisation de timesyncd, puis toutes les 11 min environ). Ici, plus
+# de « zacpm-b1lte rtc » ni de « rtc set » dans ce cas : un seul propriétaire
+# de l'écriture. « ecrire sync|arret » relit seulement la RTC par le noyau
+# (/sys/class/rtc/rtc0/since_epoch : un RUDR, comme la lecture d'avant) et
+# publie l'écart (ecriture_etat=noyau). À l'arrêt, avec une heure sûre, un
+# écart de plus de 2 s veut dire que le noyau n'a pas écrit : c'est dit
+# (ecriture_etat=noyau-ecart), rien n'est écrit ici. Sans le module, ou avec
+# ecrire_heure=0, tout se passe comme en 0.5.x (paragraphe ÉCRITURE).
+#
+# SOCLE (ztOS 0.6, demande R7 du shell 11, 2026-12-14) : quand le noyau
+# tient l'ACPM (marque /run/zsocle-b1lte/acpm, posée par zsocle-b1lte),
+# zacpm-b1lte refuse tout accès (code 5) et la RTC est au pilote rtc-s5m du
+# noyau (rtc0). Ici, alors, plus aucun « zacpm-b1lte rtc » (le mode, lu sans
+# accès au matériel, reste demandé : coupure clock.off, simulation dry) :
+#   - démarrage : l'heure est lue par le noyau (/sys/class/rtc/rtc0/since_epoch,
+#     la même lecture que « hwclock -r »), jugée par les mêmes règles
+#     (plancher, 2019, dix ans), posée par date -u -s en mode rudr ou on ;
+#     RTC_HCTOSYS ne le fait pas : il passe avant le module rtc-s5m ;
+#   - écriture : depuis une heure sûre seulement, la RTC relue par le noyau,
+#     réécrite par « hwclock --systohc --utc -f /dev/rtc0 » si l'écart passe
+#     2 s, en mode on (sinon affichée), puis relue pour vérifier.
+# Marque posée mais pas de rtc0 de rtc-s5m : rien n'est lu ni écrit (erreur
+# publiée ; zacpm-b1lte refuserait de toute façon). Sans la marque : le chemin
+# d'avant, inchangé (zacpm-b1lte, ou le noyau par zrtc-b1lte).
+#
 # Code de sortie : 0 (le démarrage ne dépend pas de l'horloge), 2 (usage).
 
 ZACPM=/usr/bin/zacpm-b1lte
@@ -64,6 +93,10 @@ ETAT=/run/zclock-b1lte
 BUILD=/etc/ztos-build
 TSCLOCK=/var/lib/systemd/timesync/clock
 SYNC=/run/systemd/timesync/synchronized
+SYS=/sys
+SOCLE=/run/zsocle-b1lte/acpm
+HWCLOCK=hwclock
+RTCDEV=/dev/rtc0
 PLANCHER_DEPOT=1796256000	# 2026-12-03 00:00:00 UTC
 DIX_ANS=$((3653 * 86400))
 ECART_MAX=2
@@ -161,11 +194,64 @@ pose_rtc() {
 	QPOSE="heure du RUDR + $e ms ecoules depuis lui"
 }
 
+# socle : 0 si le noyau tient l'ACPM (marque) ; RTC_NOYAU=oui si rtc0 est
+# alors au pilote rtc-s5m (tout nom sauf zrtc-b1lte), non sinon
+socle() {
+	[ -e "$SOCLE" ] || return 1
+	RTC_NOYAU=non
+	n=$(cat "$SYS/class/rtc/rtc0/name" 2>/dev/null)
+	case $n in '' | zrtc-b1lte*) ;; *) RTC_NOYAU=oui ;; esac
+	return 0
+}
+
+# lire_noyau : RC (0 ou 1) et RTC_E, lus par le noyau (rtc0)
+lire_noyau() {
+	RTC_E=$(cat "$SYS/class/rtc/rtc0/since_epoch" 2>/dev/null)
+	if nombre "$RTC_E"; then RC=0; else RC=1; fi
+}
+
+demarrage_socle() {
+	if [ "$RTC_NOYAU" != oui ]; then
+		dit "le noyau tient l'ACPM ($SOCLE) mais rtc0 n'est pas a rtc-s5m : heure non lue (zacpm-b1lte refuse)"
+		publie etat=erreur "raison=socle sans rtc0"; return
+	fi
+	lire_noyau
+	if [ "$RC" -ne 0 ]; then
+		dit "rtc0 illisible (since_epoch : RTC perdue ou pilote en erreur) : horloge non reglee"
+		publie etat=erreur "raison=rtc0 illisible (socle)" source=noyau; return
+	fi
+	plancher
+	avant=$(date -u +%s)
+	ecart=$((RTC_E - avant))
+	set -- source=noyau "rtc_epoch=$RTC_E" "rtc_utc=$(utc "$RTC_E")" \
+		"avant_epoch=$avant" "ecart_s=$ecart" "plancher_epoch=$P" "plancher_source=$PSRC"
+	if ! plausible "$RTC_E"; then
+		dit "RTC $(utc "$RTC_E") UTC (noyau) REFUSEE : $RAISON ; horloge non reglee"
+		publie etat=refuse "raison=$RAISON" "$@"; return
+	fi
+	if [ "$MODE" = read ]; then
+		dit "RTC $(utc "$RTC_E") UTC lue par le noyau ; mode read : horloge non reglee"
+		publie etat=fige "$@"; return
+	fi
+	if [ "$MODE" = dry ]; then
+		dit "simulation : reglerait l'horloge a $(utc "$RTC_E") UTC (noyau, rtc0 ; ecart $ecart s)"
+		publie etat=simulation "$@"; return
+	fi
+	if date -u -s "@$RTC_E" > /dev/null; then
+		dit "horloge reglee depuis la RTC (noyau, rtc0) : $(utc "$RTC_E") UTC (ecart $ecart s, plancher $PSRC)"
+		publie etat=regle "$@"
+	else
+		dit "date -u -s a echoue : horloge non reglee"
+		publie etat=erreur "raison=date -u -s" "$@"
+	fi
+}
+
 demarrage() {
 	if [ "$MODE" = off ]; then
 		dit "coupe (zboot.clock=off ou /etc/ztos/clock.off) : RTC ni lue ni ecrite"
 		publie etat=arret; return
 	fi
+	if socle; then demarrage_socle; return; fi
 	lire_rtc
 	if [ "$RC" -eq 3 ]; then
 		dit "RTC PERDUE : horloge non reglee (timesyncd la donnera avec le reseau)"
@@ -217,11 +303,89 @@ heure_sure() {
 	plausible "$now"
 }
 
+# noyau_ecrit : 0 si le noyau tient l'écriture de l'heure (module zrtc-b1lte
+# sur rtc0, mode rudr ou alarme, ecrire_heure=1)
+noyau_ecrit() {
+	[ "$(cat "$SYS/module/zrtc_b1lte/parameters/ecrire_heure" 2>/dev/null)" = Y ] || return 1
+	case $(cat "$SYS/module/zrtc_b1lte/parameters/mode" 2>/dev/null) in
+	rudr | alarme) ;;
+	*) return 1 ;;
+	esac
+	case $(cat "$SYS/class/rtc/rtc0/name" 2>/dev/null) in
+	zrtc-b1lte*) ;;
+	*) return 1 ;;
+	esac
+}
+
+# ecrire_noyau sync|arret : rien n'est écrit ici ; la RTC est relue par le
+# noyau et l'écart publié
+ecrire_noyau() {
+	quand=$1
+	r=$(cat "$SYS/class/rtc/rtc0/since_epoch" 2>/dev/null)
+	now=$(date -u +%s)
+	if ! nombre "$r" || ! nombre "$now"; then
+		dit "le noyau ecrit la RTC (zrtc-b1lte, ecrire_heure=1), mais rtc0 est illisible ($quand)"
+		publie_ecriture etat=erreur "moment=$quand" "raison=rtc0 illisible (since_epoch)"; return
+	fi
+	d=$((now - r)); a=$d; [ $a -lt 0 ] && a=$((-a))
+	if [ $a -le $ECART_MAX ]; then
+		dit "le noyau ecrit la RTC (zrtc-b1lte, ecrire_heure=1) : RTC $(utc "$r") UTC, ecart $d s ($quand) ; rien n'est ecrit ici"
+		publie_ecriture etat=noyau "moment=$quand" "ecart_s=$d"; return
+	fi
+	if [ "$quand" = arret ] && heure_sure; then
+		dit "RTC $(utc "$r") UTC, ECART $d s a l'arret avec une heure sure : LE NOYAU N'A PAS ECRIT (journalctl -k | grep zrtc) ; rien n'est ecrit ici"
+		publie_ecriture etat=noyau-ecart "moment=$quand" "ecart_s=$d"; return
+	fi
+	dit "le noyau ecrit la RTC (zrtc-b1lte, ecrire_heure=1) : RTC $(utc "$r") UTC, ecart $d s ($quand), pas encore reecrite ou heure non sure ; rien n'est ecrit ici"
+	publie_ecriture etat=noyau "moment=$quand" "ecart_s=$d"
+}
+
+# ecrire_socle sync|arret : par /dev/rtc0 (hwclock), heure sûre seulement
+ecrire_socle() {
+	quand=$1
+	if [ "$RTC_NOYAU" != oui ]; then
+		dit "le noyau tient l'ACPM mais rtc0 n'est pas a rtc-s5m ($quand) : rien n'est ecrit"
+		publie_ecriture etat=erreur "moment=$quand" "raison=socle sans rtc0"; return
+	fi
+	if ! heure_sure; then
+		dit "heure non sure ($quand) : $RAISON ; RTC NON ECRITE"
+		publie_ecriture "etat=non-sure" "moment=$quand" "raison=$RAISON" source=noyau; return
+	fi
+	lire_noyau
+	if [ "$RC" -ne 0 ]; then
+		dit "rtc0 illisible ($quand) : rien n'est ecrit"
+		publie_ecriture etat=erreur "moment=$quand" "raison=rtc0 illisible (socle)" source=noyau; return
+	fi
+	d=$(( $(date -u +%s) - RTC_E )); a=$d; [ $a -lt 0 ] && a=$((-a))
+	if [ $a -le $ECART_MAX ]; then
+		dit "RTC $(utc "$RTC_E") UTC (noyau), ecart $d s ($quand) : rien a ecrire"
+		publie_ecriture etat=inutile "moment=$quand" "ecart_s=$d" source=noyau; return
+	fi
+	if [ "$MODE" != on ]; then
+		dit "RTC $(utc "$RTC_E") UTC (noyau), ecart $d s ($quand) : ecrirait par $HWCLOCK --systohc (mode $MODE)"
+		publie_ecriture etat=simulation "moment=$quand" "ecart_s=$d" source=noyau; return
+	fi
+	dit "RTC $(utc "$RTC_E") UTC (noyau), ecart $d s ($quand) : $HWCLOCK --systohc --utc -f $RTCDEV"
+	if ! "$HWCLOCK" --systohc --utc -f "$RTCDEV"; then
+		dit "ecriture par $HWCLOCK en echec ($quand)"
+		publie_ecriture etat=erreur "moment=$quand" "ecart_s=$d" "raison=hwclock --systohc" source=noyau; return
+	fi
+	lire_noyau
+	d2=$(( $(date -u +%s) - ${RTC_E:-0} )); a=$d2; [ $a -lt 0 ] && a=$((-a))
+	if [ "$RC" -ne 0 ] || [ $a -gt $ECART_MAX ]; then
+		dit "RTC relue apres ecriture : ecart ${d2} s : ECRITURE NON CONFIRMEE ($quand)"
+		publie_ecriture etat=erreur "moment=$quand" "ecart_s=$d" "raison=relecture apres hwclock" source=noyau; return
+	fi
+	publie_ecriture etat=ecrite "moment=$quand" "ecart_s=$d" source=noyau
+}
+
 ecrire() {	# ecrire sync|arret
 	quand=$1
 	if [ "$MODE" = off ]; then
 		dit "coupe : RTC non ecrite ($quand)"; return
 	fi
+	if socle; then ecrire_socle "$quand"; return; fi
+	if noyau_ecrit; then ecrire_noyau "$quand"; return; fi
 	if ! heure_sure; then
 		dit "heure non sure ($quand) : $RAISON ; RTC NON ECRITE"
 		publie_ecriture "etat=non-sure" "moment=$quand" "raison=$RAISON"; return

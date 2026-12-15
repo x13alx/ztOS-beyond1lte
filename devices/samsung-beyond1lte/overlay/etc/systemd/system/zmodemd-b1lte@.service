@@ -8,15 +8,26 @@
 # À la main, en root, pour une séance :
 #   systemctl start zmodemd-b1lte@sim     module en simulation (sim=1)
 #   systemctl start zmodemd-b1lte@reel    module en réel (sim=0, sys_rev=0xaa)
+# 0.6 (ligne 2.6, shell 15) : plus jamais « failed » pour une mort du démon.
+# zmodemd se reprend seul (pannes du modem, erreurs à lui) ; systemd ne sert
+# que si le processus lui-même meurt (tué, mémoire) : relance après 5 s, délai
+# croissant jusqu'à 5 min, sans limite de nombre. Jamais de relance sur un
+# arrêt franc (code 3 : garde-fous du lanceur et de zmodemd, cause publiée
+# dans modem_cause=) ni sur une faute d'argument (code 2).
 [Unit]
 Description=ztOS : modem, notre démon zmodemd (%i)
 ConditionKernelCommandLine=!zboot.modem=off
 After=local-fs.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/zmodemd-b1lte demarrer %i
-Restart=no
+Restart=on-failure
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=300
+RestartPreventExitStatus=2 3
 
 [Install]
 WantedBy=multi-user.target
