@@ -38,6 +38,12 @@ The applications of 0.6, drawn on the test bench (these pictures are not capture
 | Files | ![Files](docs/apercu/en/06-fichiers.png) |
 | Browser | ![Browser](docs/apercu/en/06-navigateur.png) |
 
+### The design system
+
+The building blocks shared by every application of the port (circles, grids, wheels, PIN pad, colours), dark and light, drawn on the test bench.
+
+![The design system](docs/apercu/systeme-de-design.png)
+
 ---
 
 ## En français
@@ -77,6 +83,12 @@ Les applications de la 0.6, dessinées sur le banc d'essai (ces images ne sont p
 | Galerie | ![Galerie](docs/apercu/fr/06-galerie.png) |
 | Fichiers | ![Fichiers](docs/apercu/fr/06-fichiers.png) |
 | Navigateur | ![Navigateur](docs/apercu/fr/06-navigateur.png) |
+
+### Le système de design
+
+Les pièces communes à toutes les applications du portage (cercles, grilles, roues, clavier du code PIN, couleurs), en sombre et en clair, dessinées sur le banc d'essai.
+
+![Le système de design](docs/apercu/systeme-de-design.png)
 
 ## État en bref
 
